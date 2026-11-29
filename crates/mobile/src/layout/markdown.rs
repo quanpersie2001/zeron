@@ -268,7 +268,8 @@ pub(crate) struct PText {
     pub lh: f32,
     pub base: f32,
     pub paints: Vec<SpanPaint>,
-    pub links: Vec<String>,
+    /// Each link's target as written, with its kind classified once here.
+    pub links: Vec<(String, super::display::LinkKind)>,
     /// Chip rect within a line box: (top offset, height).
     pub chip: (f32, f32),
     /// Spans painted as mention chips (the desktop's file badge: a soft pill
@@ -351,7 +352,7 @@ pub(crate) fn prepare_runs(ctx: &mut Ctx, runs: &[InlineRun], kind: TextKind, mu
     let mut text = String::new();
     let mut spans = Vec::with_capacity(runs.len());
     let mut paints = Vec::with_capacity(runs.len());
-    let mut links: Vec<String> = Vec::new();
+    let mut links: Vec<(String, super::display::LinkKind)> = Vec::new();
     let mut math = Vec::new();
     for run in runs {
         let s = &run.style;
@@ -369,8 +370,9 @@ pub(crate) fn prepare_runs(ctx: &mut Ctx, runs: &[InlineRun], kind: TextKind, mu
             continue;
         }
         let link = link.map(|url| {
-            let ix = links.iter().position(|l| *l == url).unwrap_or_else(|| {
-                links.push(url);
+            let ix = links.iter().position(|l| l.0 == url).unwrap_or_else(|| {
+                let kind = super::display::link_kind(&url);
+                links.push((url, kind));
                 links.len() - 1
             });
             ix as u16
@@ -906,14 +908,14 @@ pub(crate) fn place_text(t: &PText, x: f32, y: f32, width: f32, out: Option<&mut
                 });
             }
             if let Some(link) = paint.link {
-                let url = t.links[link as usize].clone();
+                let (url, kind) = &t.links[link as usize];
                 out.links.push(super::display::LinkHit {
                     x: x + f.x,
                     y: top,
                     w: f.width,
                     h: line_h,
-                    kind: super::display::link_kind(&url),
-                    url,
+                    url: url.clone(),
+                    kind: kind.clone(),
                     scroller: out.scroller,
                 });
             }
