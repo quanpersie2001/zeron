@@ -15,6 +15,7 @@ pub mod entities;
 pub mod annotation;
 pub mod file_mentions;
 pub mod invocation;
+pub mod links;
 pub mod mcp;
 pub mod motion;
 pub mod plan_usage;
