@@ -278,6 +278,9 @@ pub mod methods {
     pub const SEARCH_WORKSPACE_FILES: &str = "SearchWorkspaceFiles";
     /// Start or keep alive a workspace's search index (fire-and-forget warm).
     pub const WARM_WORKSPACE_SEARCH: &str = "WarmWorkspaceSearch";
+    /// Metadata of absolute host paths, independent of any workspace
+    /// (§16.2 of docs/plans/2026-11-29-transcript-file-links.md).
+    pub const GET_PATHS_METADATA: &str = "GetPathsMetadata";
     /// Plain-text search over a workspace's file contents.
     pub const SEARCH_WORKSPACE_CONTENT: &str = "SearchWorkspaceContent";
     pub const READ_WORKSPACE_IMAGE: &str = "ReadWorkspaceImage";
