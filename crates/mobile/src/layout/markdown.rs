@@ -369,7 +369,7 @@ pub(crate) fn prepare_runs(ctx: &mut Ctx, runs: &[InlineRun], kind: TextKind, mu
         if content.is_empty() {
             continue;
         }
-        let link = link.map(|url| {
+        let mut link = link.map(|url| {
             let ix = links.iter().position(|l| l.0 == url).unwrap_or_else(|| {
                 let kind = super::display::link_kind(&url);
                 links.push((url, kind));
@@ -377,6 +377,13 @@ pub(crate) fn prepare_runs(ctx: &mut Ctx, runs: &[InlineRun], kind: TextKind, mu
             });
             ix as u16
         });
+        // Plan §14 M1: an unknown target is not a link at all; a file draws
+        // as plain text but keeps its hit so long-press can copy the path.
+        let plain_file = link.is_some_and(|ix| matches!(links[ix as usize].1, super::display::LinkKind::File { .. }));
+        if link.is_some_and(|ix| matches!(links[ix as usize].1, super::display::LinkKind::Unknown)) {
+            link = None;
+        }
+        let styled_link = link.is_some() && !plain_file;
         // Inline math is one U+FFFC laid out as the formula's box. Source
         // zatex can't render (an unknown command, a half-streamed formula),
         // or any with math rendering off, shows as a code chip, delimiters
@@ -386,7 +393,7 @@ pub(crate) fn prepare_runs(ctx: &mut Ctx, runs: &[InlineRun], kind: TextKind, mu
         let style = if chip {
             code
         } else {
-            let weight = if s.bold { Weight::Semibold.max(base_weight) } else if link.is_some() { Weight::Medium.max(base_weight) } else { base_weight };
+            let weight = if s.bold { Weight::Semibold.max(base_weight) } else if styled_link { Weight::Medium.max(base_weight) } else { base_weight };
             ctx.typo.style(Family::Sans, weight, s.italic, size)
         };
         let start = text.len();
@@ -425,7 +432,7 @@ pub(crate) fn prepare_runs(ctx: &mut Ctx, runs: &[InlineRun], kind: TextKind, mu
             }
         };
         spans.push(span);
-        let color = if link.is_some() {
+        let color = if styled_link {
             ColorRole::Link
         } else if chip {
             ColorRole::InlineCodeText

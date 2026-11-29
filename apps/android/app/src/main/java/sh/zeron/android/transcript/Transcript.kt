@@ -57,6 +57,8 @@ import sh.zeron.android.design.LocalDarkTheme
 import sh.zeron.android.design.ZIcons
 import sh.zeron.android.design.TranscriptPalette
 import uniffi.zeron_core.LayoutFrame
+import uniffi.zeron_core.LinkHit
+import uniffi.zeron_core.LinkKind
 import uniffi.zeron_core.RowPlacement
 import kotlin.math.abs
 import kotlin.math.exp
@@ -68,6 +70,8 @@ import kotlin.math.pow
 /** What the transcript asks of its host (links, images, text sheets). */
 class TranscriptActions(
     val openUrl: (String) -> Unit,
+    /** A transcript link was tapped: dispatch on its core-classified kind, never the URL string (plan §14 M1). */
+    val openLink: (LinkHit) -> Unit = {},
     val loadImage: suspend (String) -> androidx.compose.ui.graphics.ImageBitmap?,
     val showText: (title: String, text: String, mono: Boolean) -> Unit,
     /** Open an attachment full size (a tapped image, or an image chip's upload). */
@@ -273,16 +277,18 @@ private fun RowHost(
     }
 }
 
+/** The link at a point in row coordinates (the tap target's slack included). */
+private fun linkAt(model: RowModel, x: Float, y: Float): LinkHit? =
+    model.display.links.firstOrNull { l ->
+        l.scroller == null && x >= l.x - 4 && x <= l.x + l.w + 4 && y >= l.y - 2 && y <= l.y + l.h + 2
+    }
+
 /** Link taps (row coordinates) and the long-press menu. */
 private fun Modifier.pointerTaps(model: RowModel, d: Float, actions: TranscriptActions, onLongPress: (Offset) -> Unit) =
     pointerInput(model) {
         detectTapGestures(
             onTap = { pos ->
-                val x = pos.x / d
-                val y = pos.y / d
-                model.display.links.firstOrNull { l ->
-                    l.scroller == null && x >= l.x - 4 && x <= l.x + l.w + 4 && y >= l.y - 2 && y <= l.y + l.h + 2
-                }?.let { actions.openUrl(it.url) }
+                linkAt(model, pos.x / d, pos.y / d)?.let { actions.openLink(it) }
             },
             onLongPress = onLongPress,
         )
@@ -302,12 +308,16 @@ private fun RowMenu(
     val density = LocalDensity.current
     val block = model.display.copyText
     val message = remember(frame, p.index) { frame.messageText(p.index) }
+    // A file link under the finger: plain text whose long-press copies the
+    // path (plan §14 M1).
+    val filePath = (linkAt(model, at.x / density.density, at.y / density.density)?.kind as? LinkKind.File)?.path
     Box(Modifier.offset(with(density) { at.x.toDp() }, with(density) { at.y.toDp() })) {
         val selectable = message ?: block
         sh.zeron.android.ui.ActionMenu(
             true,
             dismiss,
             listOfNotNull(
+                if (filePath != null) sh.zeron.android.ui.MenuAction("Copy path", ZIcons.Copy) { clipboard.setText(AnnotatedString(filePath)) } else null,
                 if (block.isNotEmpty()) sh.zeron.android.ui.MenuAction("Copy", ZIcons.Copy) { clipboard.setText(AnnotatedString(block)) } else null,
                 if (!message.isNullOrEmpty() && message != block) sh.zeron.android.ui.MenuAction("Copy message", ZIcons.Chat) { clipboard.setText(AnnotatedString(message)) } else null,
                 if (selectable.isNotEmpty()) sh.zeron.android.ui.MenuAction("Select text", ZIcons.Text) { actions.showText("Select text", selectable, false) } else null,
