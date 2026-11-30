@@ -34,7 +34,7 @@ final class RowCanvas: UIView {
 protocol RowViewDelegate: AnyObject {
     func rowView(_ view: RowView, toggle key: UInt64)
     func rowView(_ view: RowView, toggleDetail detail: UInt64, open: Bool)
-    func rowView(_ view: RowView, open url: URL)
+    func rowView(_ view: RowView, open hit: LinkHit)
     func rowView(_ view: RowView, imageFor reference: String, into imageView: UIImageView)
     /// The live view for an agent visual (kept across row reuse).
     func rowView(_ view: RowView, visualFor id: String) -> UIView?
@@ -74,9 +74,13 @@ final class RowView: UIView {
     private func rebuildLinkElements(_ d: RowDisplay) {
         linkElements = d.links.map { l in
             let e = UIAccessibilityElement(accessibilityContainer: self)
-            let url = URL(string: l.url)
+            switch l.kind {
             // A caption over a message between chats opens the other chat.
-            e.accessibilityLabel = url?.scheme == "zeron-chat" ? "Open chat" : url?.host() ?? l.url
+            case .chat: e.accessibilityLabel = "Open chat"
+            // A file draws as plain text; its path is what Copy path copies.
+            case .file(let path, _, _, _): e.accessibilityLabel = path
+            default: e.accessibilityLabel = URL(string: l.url)?.host() ?? l.url
+            }
             e.accessibilityValue = l.url
             e.accessibilityTraits = .link
             e.accessibilityIdentifier = "transcript-link"
@@ -369,7 +373,7 @@ final class RowView: UIView {
     }
 
     /// Link at a point in row coordinates.
-    func link(at point: CGPoint) -> URL? {
+    func link(at point: CGPoint) -> LinkHit? {
         guard let d = model?.display else { return nil }
         for l in d.links {
             var p = point
@@ -378,7 +382,7 @@ final class RowView: UIView {
                 p = CGPoint(x: point.x - sv.frame.minX + sv.contentOffset.x, y: point.y - sv.frame.minY)
             }
             let r = CGRect(x: CGFloat(l.x), y: CGFloat(l.y), width: CGFloat(l.w), height: CGFloat(l.h)).insetBy(dx: -4, dy: -2)
-            if r.contains(p) { return URL(string: l.url) }
+            if r.contains(p) { return l }
         }
         return nil
     }
