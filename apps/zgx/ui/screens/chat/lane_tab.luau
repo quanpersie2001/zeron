@@ -1178,7 +1178,9 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 			return view.session:peek()
 		end,
 	}
-	local links = LaneLinks.view(lane)
+	local links = LaneLinks.view(lane, function(): { any }
+		return view.messages:peek()
+	end)
 	-- A passage quoted (its menu's Mention, or Attach): into its own draft.
 	local draft = ui.state(`chat_lane_draft_{chat}`, "")
 	local quotes = ui.state(`chat_lane_quotes_{chat}`, {} :: { [string]: string })
@@ -1291,6 +1293,7 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		-- (Its inline code that is a path, a link once found; the busy cursor.)
 		link_code = links.code,
 		link_busy = links.busy,
+		link_reply = links.of_reply,
 		-- (A split's pane, made again at the place taken up: whether
 		-- that was its end.)
 		was_at_end = if split then anchor:peek() == nil else nil,

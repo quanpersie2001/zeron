@@ -258,6 +258,21 @@ local function folder(w: Workspace, v: View, props: Props, here: () -> Where?): 
 			end)
 		end
 	end)
+	-- A name to find (a link to a file nothing found, Panel.find_in_files): the
+	-- tree's filter set to it, the tree brought out as a folder's reveal does.
+	ui.effect(function()
+		local want = Workspace.filters:get()[v.id]
+		if want then
+			ui.batch(function()
+				Workspace.filters:set_key(v.id, nil)
+				w.filter:set(want)
+				tree_shown:set(true)
+				if FilesPane.narrow(w.pane_room:peek()) then
+					tree_over:set(true)
+				end
+			end)
+		end
+	end)
 	-- A later session in the same folder: its own chat to address.
 	ui.effect(function()
 		local now = here()
@@ -718,6 +733,7 @@ M.show_in_tab = Workspace.show_in_view
 M.show_line = Workspace.show_line
 -- Once its pane builds (or has), the tree of tab view `id` shows folder `path`.
 M.show_dir = Workspace.show_dir
+M.show_filter = Workspace.show_filter
 
 -- A file tab closed: its view's slot goes back.
 function M.close_tab(id: string)

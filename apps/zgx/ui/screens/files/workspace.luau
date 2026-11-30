@@ -627,6 +627,15 @@ function M.show_dir(id: string, path: string)
 	M.dirs:set_key(id, path)
 end
 
+-- Names to find, by view: the pane of view `id` has its tree's filter set to
+-- `query` (a link to a file nothing found: Find in files), the tree out
+-- (and over a file, if it is narrow) so the filter shows what it finds.
+M.filters = ui.state("files_filters", {} :: { [string]: string })
+
+function M.show_filter(id: string, query: string)
+	M.filters:set_key(id, query)
+end
+
 -- Folder `w`'s git statuses as the host has them now, `{ [path] = status }`.
 function M.git_of(w: Workspace): { [string]: string }
 	return (api.git:peek() :: any)[w.key] or {}
