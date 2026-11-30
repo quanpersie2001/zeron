@@ -12,6 +12,8 @@
 --                            project, device, cwd, pid, started, process,
 --                            command }
 --   previews.looking(chat)   asked, no answer yet (tracked)
+--   previews.known(chat)     the host has answered for it: it is the chat
+--                            watched and its first frame came (tracked)
 --   previews.trouble(chat)   why local previews can't open now (the
 --                            engine's words, for a tooltip or the log;
 --                            never shown as they are), else nil (tracked)
@@ -71,6 +73,11 @@ end
 function M.services(chat: string?): { any }
 	local p = of(chat)
 	return if p and type(p.services) == "table" then p.services else {}
+end
+
+function M.known(chat: string?): boolean
+	local p = of(chat)
+	return p ~= nil and p.ready == true
 end
 
 function M.looking(chat: string?): boolean
