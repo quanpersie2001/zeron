@@ -1180,13 +1180,13 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     /**
      * Direct-path preview failures counted on this phone: a P2P connection
      * that could not be made, or a link that died under open streams or
-     * tunnels (counted once per dead link, not once per stream) — input to the relay/TURN decision
-     * (plan §11). On-device only; nothing is sent anywhere.
+     * tunnels (counted once per dead link, not once per stream) — input to the
+     * relay/TURN decision. On-device only; nothing is sent anywhere.
      */
     func previewNetworkFailures()  -> UInt64
     
     /**
-     * Rewrite a reply's `localhost:<port>` link (plan §16.7) to the preview
+     * Rewrite a reply's `localhost:<port>` link to the preview
      * service of the device hosting `chat_id`: the target the in-app preview
      * webview loads, proxied by this phone's CONNECT listener. The error
      * says why it cannot open (no such service / device offline / no direct
@@ -2037,8 +2037,8 @@ open func preloadSessions()  {try! rustCall() {
     /**
      * Direct-path preview failures counted on this phone: a P2P connection
      * that could not be made, or a link that died under open streams or
-     * tunnels (counted once per dead link, not once per stream) — input to the relay/TURN decision
-     * (plan §11). On-device only; nothing is sent anywhere.
+     * tunnels (counted once per dead link, not once per stream) — input to the
+     * relay/TURN decision. On-device only; nothing is sent anywhere.
      */
 open func previewNetworkFailures() -> UInt64  {
     return try!  FfiConverterUInt64.lift(try! rustCall() {
@@ -2050,7 +2050,7 @@ open func previewNetworkFailures() -> UInt64  {
 }
     
     /**
-     * Rewrite a reply's `localhost:<port>` link (plan §16.7) to the preview
+     * Rewrite a reply's `localhost:<port>` link to the preview
      * service of the device hosting `chat_id`: the target the in-app preview
      * webview loads, proxied by this phone's CONNECT listener. The error
      * says why it cannot open (no such service / device offline / no direct
@@ -10828,7 +10828,7 @@ public func FfiConverterTypeLinkPlace_lower(_ value: LinkPlace) -> RustBuffer {
 
 
 /**
- * One candidate's answer (§16.1 `Resolution`). Which fields are set depends
+ * One candidate's answer. Which fields are set depends
  * on `kind`; the position (`line`, `column`, `endLine`) is the link's own,
  * on a file.
  */
@@ -17713,7 +17713,7 @@ public func FfiConverterTypeLinkFound_lower(_ value: LinkFound) -> RustBuffer {
 
 
 /**
- * What a link target is (plan §16.6): apps dispatch on this, never on the
+ * What a link target is: apps dispatch on this, never on the
  * URL string, and never hand a target to the OS.
  */
 
@@ -17745,7 +17745,7 @@ public enum LinkKind: Equatable, Hashable {
     )
     /**
      * A loopback web URL — localhost of the machine running the agent,
-     * never of the phone (plan §14 M1).
+     * never of the phone.
      */
     case localhost(port: UInt16, url: String
     )
@@ -17996,7 +17996,7 @@ public func FfiConverterTypeLinkResolutionKind_lower(_ value: LinkResolutionKind
 
 
 /**
- * Where a candidate came from (§16.1): what the resolver may do with it.
+ * Where a candidate came from: what the resolver may do with it.
  */
 
 public enum LinkSource: Equatable, Hashable {
@@ -24038,7 +24038,7 @@ public func layoutFixtureMarkdown() -> String  {
 /**
  * Classify one link target that is not a transcript row's link — a visual
  * control's, or a navigation inside the preview webview — so the app
- * dispatches it exactly like a tapped Markdown link (plan §16.6): by this
+ * dispatches it exactly like a tapped Markdown link: by this
  * kind, never by the URL string.
  */
 public func classifyLink(target: String) -> LinkKind  {
@@ -24195,7 +24195,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_zeron_mobile_checksum_func_layout_fixture_markdown() != 37734) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_zeron_mobile_checksum_func_classify_link() != 59056) {
+    if (uniffi_zeron_mobile_checksum_func_classify_link() != 62122) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_func_math_font_data() != 16862) {
@@ -24318,10 +24318,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_zeron_mobile_checksum_method_coreclient_preload_sessions() != 4026) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_zeron_mobile_checksum_method_coreclient_preview_network_failures() != 923) {
+    if (uniffi_zeron_mobile_checksum_method_coreclient_preview_network_failures() != 14129) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_zeron_mobile_checksum_method_coreclient_preview_target() != 22573) {
+    if (uniffi_zeron_mobile_checksum_method_coreclient_preview_target() != 62214) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_project() != 50153) {
