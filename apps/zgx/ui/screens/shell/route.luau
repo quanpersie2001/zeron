@@ -696,7 +696,8 @@ function M.settings(page: string?)
 end
 
 -- A `zeron://` link the system handed the app (a clicked banner, a chat's
--- link), read by the host (src/links.rs): `{ seq, chat?, settings? }`, `seq`
+-- link, a reply's `zeron://settings/<page>`), read by the host (src/links.rs):
+-- `{ seq, chat?, settings? }` (`settings` a page's id, "" for none), `seq`
 -- moving with each. Followed once each, never on a reload.
 local link = ui.shared("app.link", { seq = 0 } :: { seq: number, chat: string?, settings: string? })
 local followed = ui.state("shell_link_followed", 0)
@@ -709,7 +710,8 @@ ui.effect(function()
 	if l.chat then
 		M.open_session(l.chat)
 	elseif l.settings then
-		M.settings(l.settings)
+		-- (A link naming no page: Settings as it was left.)
+		M.settings(if l.settings ~= "" then l.settings else nil)
 	end
 end)
 

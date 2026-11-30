@@ -79,8 +79,16 @@ export type Props = {
 	-- column still the limit. Without it, a picture's own size.
 	image_size: ((src: string) -> (number?, number?))?,
 	-- A link that isn't the web's (a path in the document's folder, `#a`):
-	-- what opens it, or nil to leave it styled only.
-	open: ((target: string) -> ())?,
+	-- what opens it, or nil to leave it styled only. `mods` are the keys
+	-- the click held, when any that mean something (ds/links `Mods`: ⌘, or a
+	-- middle click; ⌥), else nil.
+	open: ((target: string, mods: Links.Mods?) -> ())?,
+	-- The chat whose panel a web link belongs to (a lane's, a split pane's:
+	-- screens/chat/links `panel_of`), a string or a function giving it as the
+	-- page may change it: handed to the app's opener (ds/links `opener`), which
+	-- opens the browser tab there instead of beside the chat on show. Nil:
+	-- the app's own pick (the chat on show).
+	owner: (string | () -> string?)?,
 	-- A link's context menu where it isn't the web's (a file, a chat): its
 	-- entries (ds/links `file`, `chat`), asked as the menu opens; nil for
 	-- the kind's own (a web link's: Open, the other place, Copy link; any
@@ -411,7 +419,8 @@ type Ctx = {
 	veil_seed: boolean?,
 	image: ((src: string) -> string?)?,
 	image_size: ((src: string) -> (number?, number?))?,
-	open: ((target: string) -> ())?,
+	open: ((target: string, mods: Links.Mods?) -> ())?,
+	owner: (string | () -> string?)?,
 	link_menu: ((target: string) -> Links.Menu?)?,
 	link_chip: ((target: string) -> LinkChip?)?,
 	attached: { [string]: { kind: string, icon: string? } }?,
@@ -525,9 +534,18 @@ local function size_of(ctx: Ctx?): (string, string)
 end
 
 -- A web link opens; anything else (a path, a link still arriving) is only
--- styled as one.
+-- styled as one. (An address that isn't sound is no link: ds/links `inert`.)
 local function opens(a: string): boolean
-	return string.match(a, "^https?://") ~= nil or string.match(a, "^mailto:") ~= nil
+	return Links.web(a)
+end
+
+-- The chat whose panel a web link belongs to, as the page says now.
+local function owner_of(ctx: Ctx?): string?
+	local owner = if ctx then ctx.owner else nil
+	if type(owner) == "function" then
+		return (owner :: () -> string?)()
+	end
+	return owner :: string?
 end
 
 -- Whether inline code reads as a file's path (`src/app.rs`, `./a/b.ts:12`,
@@ -957,8 +975,8 @@ local function runs_now(list: { MarkdownRun }, style: { [string]: any }?, ctx: C
 				span.hover = { underline = true }
 				span.underline_offset = 4
 				span.href = target
-				span.on_click = function(): boolean
-					open(target)
+				span.on_click = function(e: ClickEvent): boolean
+					open(target, Links.mods(e))
 					return true
 				end
 				span.context_menu = Links.menu_for(target, function(): { Links.Entry }?
@@ -994,6 +1012,19 @@ local function runs_now(list: { MarkdownRun }, style: { [string]: any }?, ctx: C
 		elseif chip and chip.skill then
 			-- A skill's chip, by its name (opening nothing, as a picked one).
 			invocation_chip(span, "$" .. chip.skill)
+		elseif r.a and not pending and Links.inert(r.a) then
+			-- Not a link (a scheme Zeron doesn't open, a web address that isn't
+			-- sound): words, their underline dotted, which opens nothing; only
+			-- Copy link in its menu.
+			span.underline = true
+			span.underline_style = "dotted"
+			span.underline_offset = 4
+			local target = r.a
+			if Links.can_copy then
+				span.context_menu = Links.menu_for(target, function(): { Links.Entry }?
+					return Links.other(target, nil)
+				end)
+			end
 		elseif r.a then
 			-- (Its ink the accent with "Accent colour throughout", as the
 			-- shipping app's; else the text's own.)
@@ -1018,8 +1049,8 @@ local function runs_now(list: { MarkdownRun }, style: { [string]: any }?, ctx: C
 					-- opener takes its click where it takes links (ds/links: its
 					-- browser tab), which keeps the href from opening outside.
 					span.href = target
-					span.on_click = function(): boolean
-						return Links.take(target)
+					span.on_click = function(e: ClickEvent): boolean
+						return Links.take(target, owner_of(ctx), Links.mods(e))
 					end
 				elseif open then
 					-- A link too (its role, as a reader hears it), going where
@@ -1027,8 +1058,8 @@ local function runs_now(list: { MarkdownRun }, style: { [string]: any }?, ctx: C
 					-- (Its click handled here, so a web address doesn't open
 					-- outside as well; zgx opens no other scheme.)
 					span.href = target
-					span.on_click = function(): boolean
-						open(target)
+					span.on_click = function(e: ClickEvent): boolean
+						open(target, Links.mods(e))
 						return true
 					end
 				end
@@ -1036,8 +1067,10 @@ local function runs_now(list: { MarkdownRun }, style: { [string]: any }?, ctx: C
 				if opens(target) or open or asked then
 					span.context_menu = Links.menu_for(target, function(): { Links.Entry }?
 						local own = if asked then asked(target) else nil
-						if own ~= nil or opens(target) then
+						if own ~= nil then
 							return own
+						elseif opens(target) then
+							return Links.web_items(target, owner_of(ctx))
 						end
 						return Links.other(target, if open
 							then function()
@@ -2020,8 +2053,8 @@ end
 return function(props: Props): Node
 	local text = props.text
 	local opts: MarkdownOptions = { key = props.key, breaks = props.breaks }
-	local ctx: Ctx? = if props.image or props.open or props.link_menu or props.link_chip or props.attached or props.task or props.pictures or props.small
-		then { image = props.image, image_size = props.image_size, open = props.open, link_menu = props.link_menu, link_chip = props.link_chip, attached = props.attached, task = props.task, tasks = {}, pictures = props.pictures, group = props.group, small = props.small }
+	local ctx: Ctx? = if props.image or props.open or props.owner or props.link_menu or props.link_chip or props.attached or props.task or props.pictures or props.small
+		then { image = props.image, image_size = props.image_size, open = props.open, owner = props.owner, link_menu = props.link_menu, link_chip = props.link_chip, attached = props.attached, task = props.task, tasks = {}, pictures = props.pictures, group = props.group, small = props.small }
 		else nil
 	-- A text that grows: what a ```mermaid fence reads to know whether
 	-- it's still being written (ds/mermaid).

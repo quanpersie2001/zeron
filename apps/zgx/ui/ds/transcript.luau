@@ -205,6 +205,9 @@ export type Props = {
 	open_path: ((target: string) -> ())?,
 	path_menu: ((target: string) -> Markdown.LinkMenu?)?,
 	path_tip: ((target: string) -> any?)?,
+	-- The chat whose panel a web link here belongs to (a lane's, a split
+	-- pane's), a string or a function: ds/markdown's `owner`.
+	link_owner: (string | () -> string?)?,
 	-- A chat as it's listed now: its title and agent's mark. Nil for one that
 	-- isn't listed, which a message from it can't open.
 	chat_of: ((id: string) -> { title: string, mark: Mark.Name?, status: string?, detail: string? }?)?,
@@ -792,6 +795,7 @@ type View = {
 	-- `sent_pictures`: they're files on the chat's host, as sent ones are).
 	shown_pictures: ReplyPicture.Pictures?,
 	open: ((target: string) -> ())?,
+	owner: (string | () -> string?)?,
 	link_menu: ((target: string) -> Markdown.LinkMenu?)?,
 	-- (A tool row's file: Props' `open_path`, `path_menu`, `path_tip`.)
 	open_path: ((target: string) -> ())?,
@@ -1053,6 +1057,7 @@ local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, 
 				else nil,
 			pictures = if view then view.pictures else nil,
 			open = if view then view.open else nil,
+			owner = if view then view.owner else nil,
 			link_menu = if view then view.link_menu else nil,
 			link_chip = if view then view.link_chip else nil,
 			find = if view and view.find then view.find(`{m.id}:{b.id}`) else nil,
@@ -1405,6 +1410,7 @@ local function reply(
 			veil_seed = ui.now() - opened_at < 300,
 			pictures = if view then view.pictures else nil,
 			open = if view then view.open else nil,
+			owner = if view then view.owner else nil,
 			link_menu = if view then view.link_menu else nil,
 			link_chip = if view then view.link_chip else nil,
 			find = if view and view.find then view.find(`{m.id}:r`) else nil,
@@ -2759,6 +2765,7 @@ local function Transcript(props: Props): Node
 								return state:get()
 							end,
 							open = props.open_link,
+							owner = props.link_owner,
 							link_menu = props.link_menu,
 							link_chip = props.link_chip,
 							pictures = props.sent_pictures,
@@ -2767,7 +2774,7 @@ local function Transcript(props: Props): Node
 						strip(m, state, hovered),
 						waiting_line(state, props.on_retry, props.turn_state),
 					}
-					else reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_path = props.open_path, path_menu = props.path_menu, path_tip = props.path_tip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for }),
+					else reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, owner = props.link_owner, link_menu = props.link_menu, link_chip = props.link_chip, open_path = props.open_path, path_menu = props.path_menu, path_tip = props.path_tip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for }),
 			},
 		}
 	end
