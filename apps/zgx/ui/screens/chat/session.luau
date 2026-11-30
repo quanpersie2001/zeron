@@ -19,12 +19,9 @@ local TurnGlue = require("@app/screens/chat/turn_glue")
 local shared = require("@app/screens/chat/shared")
 local prefs = require("@app/screens/settings/prefs")
 local ReplyImages = require("@app/screens/chat/reply_images")
-local FileLinks = require("@app/screens/chat/file_links")
-local ChatLinks = require("@app/screens/chat/chat_links")
-local LinkChips = require("@app/screens/chat/link_chips")
-local LinkMenu = require("@app/screens/chat/link_menu")
+-- What its links open (screens/chat/links): one view for the page.
+local Links = require("@app/screens/chat/links")
 local Find = require("@app/screens/chat/find")
-local boundary = require("@app/screens/shell/boundary")
 
 -- The pictures replies show, read from the open chat's folder on its device.
 local pictures = ReplyImages.for_session(function(): any
@@ -98,24 +95,16 @@ end
 
 local function Session(id: Id?): Node
 	local which = resolve(id :: any)
-	-- A file a reply links or a prompt mentions: opened in the session's
-	-- panel (a link outside its folder stays as it is); a chat mentioned,
-	-- that chat.
-	local function open_link(target: string)
-		local chat = ChatLinks.id_of(target)
-		if chat then
-			route.open_session(chat)
-			return
-		end
-		local s = store.session:peek()
-		local r = FileLinks.resolve(target, if s then s.cwd else nil)
-		local panel: any = boundary.load("@app/screens/panel")
-		local id = which()
-		if r and not r.outside and panel and panel.open_file and id then
-			-- (Its line too, for the files pane to go to.)
-			(panel.open_file :: any)(id, r.path, route.project:peek(), { line = r.line, column = r.column, end_line = r.end_line })
-		end
-	end
+	-- What a reply links or a prompt mentions, opened where it is (a file in
+	-- the session's panel, a chat, the web: screens/chat/links/open). Its
+	-- context is the session on show, built again only when it changes.
+	local links = Links.for_view(function(): any
+		return Links.context.build(store.session:peek())
+	end, {
+		session = function(): any
+			return store.session:peek()
+		end,
+	})
 	-- Watch the session the page is on, and let it go as the page goes.
 	ui.effect(function()
 		store.open(which())
@@ -338,14 +327,10 @@ local function Session(id: Id?): Node
 								lanes.open_subagent(s, sub)
 							end
 						end,
-						open_link = open_link,
+						open_link = links.open,
 						-- Their context menus (screens/chat/link_menu).
-						link_chip = LinkChips(function(): any
-							return store.session:peek()
-						end),
-						link_menu = LinkMenu(open_link, function(): any
-							return store.session:peek()
-						end),
+						link_chip = links.link_chip,
+						link_menu = links.link_menu,
 						-- ⌘F's find (screens/chat/find): its matches marked.
 						find = Find.marks(),
 					},
