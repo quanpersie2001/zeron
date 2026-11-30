@@ -23,10 +23,7 @@ local Dock = require("@app/screens/chat/dock")
 local CloudTray = require("@app/screens/chat/cloud_tray")
 local LinkNotice = require("@app/screens/chat/link_notice")
 local ReplyImages = require("@app/screens/chat/reply_images")
-local FileLinks = require("@app/screens/chat/file_links")
-local ChatLinks = require("@app/screens/chat/chat_links")
-local LinkChips = require("@app/screens/chat/link_chips")
-local LinkMenu = require("@app/screens/chat/link_menu")
+local LaneLinks = require("@app/screens/chat/links/lane")
 local boundary = require("@app/screens/shell/boundary")
 local Quote = require("@ds/quote")
 local Draft = require("@ds/draft_text")
@@ -1163,24 +1160,18 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		local s = route.session:peek()
 		return if s then s.id else nil
 	end
-	local function open_link(target: string)
-		local other = ChatLinks.id_of(target)
-		if other then
-			route.open_session(other)
-			return
-		end
-		local s = view.session:peek()
-		local r = FileLinks.resolve(target, if s then s.cwd else nil)
-		local panel: any = boundary.load("@app/screens/panel")
-		local home = home_session()
-		-- (A split's pane: focused, so its panel, where the file opens, shows.)
-		if split and r and not r.outside then
-			route.open_session(chat)
-		end
-		if r and not r.outside and panel and panel.open_file and home then
-			(panel.open_file :: any)(home, r.path, route.project:peek(), { line = r.line, column = r.column, end_line = r.end_line })
-		end
-	end
+	-- What the lane's replies link and its tool rows read or edited, opened
+	-- as its owner's (screens/chat/links/lane: the lane's own chat, or the one
+	-- it is a tab of): a file in the owner's panel, never just the page's.
+	local links = LaneLinks.view {
+		kind = tab.kind,
+		chat = chat,
+		parent = data.parent,
+		split = split,
+		session = function(): any
+			return view.session:peek()
+		end,
+	}
 	-- A passage quoted (its menu's Mention, or Attach): into its own draft.
 	local draft = ui.state(`chat_lane_draft_{chat}`, "")
 	local quotes = ui.state(`chat_lane_quotes_{chat}`, {} :: { [string]: string })
@@ -1270,24 +1261,23 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 				lanes.open_subagent(home, sub)
 			end
 		end,
-		open_link = open_link,
+		open_link = links.open,
+		open_path = links.open_path,
+		path_menu = links.path_menu,
+		path_tip = links.path_tip,
 		chat_of = Shared.chat_of,
 		-- (The chat this lane is beside is already on show: to it, as ever.)
 		open_sender = function(chat: string, title: string)
 			local home = home_session()
 			if chat == home then
-				open_link(`zeron-chat:{chat}`)
+				links.open(`zeron-chat:{chat}`)
 			elseif home then
 				lanes.open(home, { kind = "side_chat", id = chat, title = title })
 			end
 		end,
-		link_menu = LinkMenu(open_link, function(): any
-			return view.session:peek()
-		end),
+		link_menu = links.link_menu,
 		-- (A reply's link to one of its files or its agent's skills: a chip.)
-		link_chip = LinkChips(function(): any
-			return view.session:peek()
-		end),
+		link_chip = links.link_chip,
 		-- (A split's pane, made again at the place taken up: whether
 		-- that was its end.)
 		was_at_end = if split then anchor:peek() == nil else nil,

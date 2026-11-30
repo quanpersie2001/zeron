@@ -198,6 +198,13 @@ export type Props = {
 	-- names, a prompt's file mention): what opens it. Without it, it's
 	-- styled only.
 	open_link: ((target: string) -> ())?,
+	-- A file a tool row read, wrote or edited (ds/activity's `open_path`,
+	-- `path_menu`, `path_tip`): what opens it, its menu and its tooltip.
+	-- Without `open_path`, the row uses `open_link`; without the others, it
+	-- has no menu of its own and says its path.
+	open_path: ((target: string) -> ())?,
+	path_menu: ((target: string) -> Markdown.LinkMenu?)?,
+	path_tip: ((target: string) -> any?)?,
 	-- A chat as it's listed now: its title and agent's mark. Nil for one that
 	-- isn't listed, which a message from it can't open.
 	chat_of: ((id: string) -> { title: string, mark: Mark.Name?, status: string?, detail: string? }?)?,
@@ -786,6 +793,10 @@ type View = {
 	shown_pictures: ReplyPicture.Pictures?,
 	open: ((target: string) -> ())?,
 	link_menu: ((target: string) -> Markdown.LinkMenu?)?,
+	-- (A tool row's file: Props' `open_path`, `path_menu`, `path_tip`.)
+	open_path: ((target: string) -> ())?,
+	path_menu: ((target: string) -> Markdown.LinkMenu?)?,
+	path_tip: ((target: string) -> any?)?,
 	open_subagent: ((sub: any) -> ())?,
 	-- A chat work was handed to: as it's listed now, and what opens it.
 	chat_of: ((id: string) -> { title: string, mark: Mark.Name?, status: string?, detail: string? }?)?,
@@ -930,8 +941,9 @@ local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, 
 				open_subagent = if view then view.open_subagent else nil,
 				-- (A file a tool read or edited: its line opens it where a
 				-- reply's link to it opens.)
-				open_path = if view then view.open else nil,
-				path_menu = if view then view.link_menu else nil,
+				open_path = if view then (view.open_path or view.open) else nil,
+				path_menu = if view then view.path_menu else nil,
+				path_tip = if view then view.path_tip else nil,
 				pictures = if view then view.shown_pictures else nil,
 				-- (A long group builds only what's near the view, as a long
 				-- reply does.)
@@ -1369,8 +1381,9 @@ local function reply(
 				open_subagent = if view then view.open_subagent else nil,
 				-- (A file a tool read or edited: its line opens it where a
 				-- reply's link to it opens.)
-				open_path = if view then view.open else nil,
-				path_menu = if view then view.link_menu else nil,
+				open_path = if view then (view.open_path or view.open) else nil,
+				path_menu = if view then view.path_menu else nil,
+				path_tip = if view then view.path_tip else nil,
 				pictures = if view then view.shown_pictures else nil,
 				thought = thought_of(m, now, draft),
 				tools = function()
@@ -2754,7 +2767,7 @@ local function Transcript(props: Props): Node
 						strip(m, state, hovered),
 						waiting_line(state, props.on_retry, props.turn_state),
 					}
-					else reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for }),
+					else reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_path = props.open_path, path_menu = props.path_menu, path_tip = props.path_tip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for }),
 			},
 		}
 	end
