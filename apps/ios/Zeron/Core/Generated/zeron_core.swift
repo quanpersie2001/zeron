@@ -1439,7 +1439,8 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
      * `LinkKind::File`'s `path` and `outside`. A path inside the chat's
      * folder is read there — written relative or absolute — anything else
      * (outside the folder, `~/x`, `../x`) is read as a plain host file; the
-     * apps need not tell the two apart.
+     * apps need not tell the two apart. A symlink is followed; one that
+     * leads nowhere is `NotAFile`.
      */
     func readFile(chatId: String, path: String, outside: Bool) async throws  -> FileContent
     
@@ -2912,7 +2913,8 @@ open func pathsMetadata(chatId: String, paths: [String])async throws  -> [PathMe
      * `LinkKind::File`'s `path` and `outside`. A path inside the chat's
      * folder is read there — written relative or absolute — anything else
      * (outside the folder, `~/x`, `../x`) is read as a plain host file; the
-     * apps need not tell the two apart.
+     * apps need not tell the two apart. A symlink is followed; one that
+     * leads nowhere is `NotAFile`.
      */
 open func readFile(chatId: String, path: String, outside: Bool)async throws  -> FileContent  {
     return
@@ -23571,7 +23573,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_zeron_mobile_checksum_method_coreclient_paths_metadata() != 56054) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_zeron_mobile_checksum_method_coreclient_read_file() != 45445) {
+    if (uniffi_zeron_mobile_checksum_method_coreclient_read_file() != 16917) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_device_activate_account() != 7247) {
