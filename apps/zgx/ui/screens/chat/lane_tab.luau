@@ -1288,6 +1288,9 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		link_menu = links.link_menu,
 		-- (A reply's link to one of its files or its agent's skills: a chip.)
 		link_chip = links.link_chip,
+		-- (Its inline code that is a path, a link once found; the busy cursor.)
+		link_code = links.code,
+		link_busy = links.busy,
 		-- (A split's pane, made again at the place taken up: whether
 		-- that was its end.)
 		was_at_end = if split then anchor:peek() == nil else nil,

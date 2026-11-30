@@ -339,6 +339,10 @@ local function Session(id: Id?): Node
 						-- Their context menus (screens/chat/link_menu).
 						link_chip = links.link_chip,
 						link_menu = links.link_menu,
+						-- A reply's inline code that is a path, a link once found, and the
+						-- busy cursor of a link waiting for the host.
+						link_code = links.code,
+						link_busy = links.busy,
 						-- ⌘F's find (screens/chat/find): its matches marked.
 						find = Find.marks(),
 					},
