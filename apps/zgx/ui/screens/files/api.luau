@@ -7,13 +7,22 @@
 --   api.list(target, dir)          { checkout, can_move, can_delete, truncated,
 --                                    entries = { Entry } }
 --   api.read(target, path)         File
+--   api.read_host(target, path)    File of a file anywhere on its device (a
+--                                  whole path), read-only, plus `absolute`,
+--                                  the engine's own path for it; an error's
+--                                  message is a bare code: "not_found",
+--                                  "too_large", "blocked", "network_path" or
+--                                  "offline"
 --   api.write(target, request)     { status = "written", hash, size }
 --                                  or { status = "conflict", reason, hash? }
 --   api.move(target, request)      { status = "applied" }
 --   api.delete(target, request)    or { status = "rejected", message }
 --   api.search(target, query)      { { path, dir } }, best first
 --   api.create(target, path, dir, checkout)
---   api.reveal(target, path), api.open_external(target, path)   (this Mac's)
+--   api.reveal(target, path, absolute?), api.open_external(target, path,
+--     absolute?)                   (this Mac's; `absolute`: `path` is a whole
+--                                  one, outside the folder, the `absolute`
+--                                  of a `read_host`)
 --   api.watch(key, target)         its changes from now on, in `api.events`
 --   api.unwatch(key)
 --   api.frames(key, since)         a folder's kept frames past `since`, now
@@ -53,6 +62,8 @@ export type File = {
 	truncated: boolean?,
 	-- On this Mac (an image shows from its path).
 	here: boolean?,
+	-- `read_host`'s: the file's whole path on its device.
+	absolute: string?,
 }
 
 export type Change = { kind: string, path: string, old_path: string? }
@@ -86,6 +97,12 @@ end
 
 function M.read(target: Target, path: string): any
 	return ui.call("files.read", { target = target, path = path })
+end
+
+-- A file by its whole path on the target's device, whatever folder it's in
+-- (`target.device`; the chat and folder don't matter). Read-only.
+function M.read_host(target: Target, path: string): any
+	return ui.call("files.read_host", { target = target, path = path })
 end
 
 export type Write = { path: string, text: string, hash: string, checkout: string, encoding: string?, line_ending: string? }
@@ -126,12 +143,12 @@ function M.image(target: Target, path: string, checkout: string): any
 	return ui.call("files.image", { target = target, path = path, checkout = checkout })
 end
 
-function M.reveal(target: Target, path: string): any
-	return ui.call("files.reveal", { target = target, path = path })
+function M.reveal(target: Target, path: string, absolute: boolean?): any
+	return ui.call("files.reveal", { target = target, path = path, absolute = absolute })
 end
 
-function M.open_external(target: Target, path: string): any
-	return ui.call("files.open_external", { target = target, path = path })
+function M.open_external(target: Target, path: string, absolute: boolean?): any
+	return ui.call("files.open_external", { target = target, path = path, absolute = absolute })
 end
 
 -- `{ kept }`: whether that watch was running already (kept a moment after

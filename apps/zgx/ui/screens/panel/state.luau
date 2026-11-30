@@ -17,17 +17,20 @@
 
 local M = {}
 
-export type Kind = "files" | "terminal" | "plugin" | "browser" | "side_chat" | "subagent"
+export type Kind = "files" | "file" | "terminal" | "plugin" | "browser" | "side_chat" | "subagent"
 export type Tab = {
 	id: string,
 	kind: Kind,
-	-- A file tab's first file (opened as the tab is made).
+	-- A file tab's first file (opened as the tab is made). A `file` tab's
+	-- (screens/panel/host_file: one outside the chat's folder, read-only) is
+	-- its whole path, and the tab's own for good.
 	path: string?,
 	-- A browser tab's address, as it was last navigated (its page lives in
 	-- the host by the tab's id, screens/panel/browser).
 	url: string?,
 	-- A terminal's number, for its title ("Terminal 2"); the engine's
-	-- terminal it shows, on which device, and the command zgx runs for it.
+	-- terminal it shows, on which device (a `file` tab's: the device its file
+	-- is on, nil for this one), and the command zgx runs for it.
 	n: number?,
 	terminal: string?,
 	device: string?,
@@ -176,6 +179,9 @@ function M.open(key: string, kind: Kind, extra: { [string]: any }?): string
 	end
 	if kind == "browser" and extra then
 		tab.url = extra.url
+	end
+	if kind == "file" and extra then
+		tab.device = extra.device
 	end
 	if (kind == "side_chat" or kind == "subagent") and extra then
 		tab.chat, tab.title, tab.data = extra.chat, extra.title, extra.data

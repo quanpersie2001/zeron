@@ -39,6 +39,11 @@
 --   Panel.open_file(session, path, project?, at?)  a file mentioned in a chat or the
 --                                 composer, opened in the session's panel:
 --                                 its tab if open already (never twice)
+--   Panel.open_host_file(owner, absolute, device?, at?)  a file outside the
+--                                 chat's folder (`/tmp/x.log`), read-only, in
+--                                 a `file` tab of the owner chat's panel
+--                                 (screens/panel/host_file): its tab if open
+--                                 already (never twice)
 --   Panel.open_url(session, url)   a web link from a chat, in a browser tab
 --                                 of the session's panel (the one already
 --                                 showing it, else a new one); nil: an
@@ -80,6 +85,7 @@ local state = require("@app/screens/panel/state")
 -- Lanes seen as their tabs come to the front (the panel home's done checks).
 require("@app/screens/panel/lanes_seen")
 local Files = require("@app/screens/files")
+local HostFile = require("@app/screens/panel/host_file")
 local FilePaths = require("@app/screens/files/paths")
 -- The shell's layout (whether a session's panel is expanded), if it's there
 -- (a fixture mounts the panel alone).
@@ -526,6 +532,37 @@ function M.open_file(session: any, path: string, project: any?, at: any?)
 	end
 end
 
+-- A file outside `owner`'s folder (`absolute`: its whole path, on `device`,
+-- nil for this one) in the owner chat's panel, read-only: the `file` tab
+-- already showing it (the same path on the same device), else a new one, and
+-- the panel open. `at` (`{ line, column?, end_line? }`, or a number): its
+-- editor goes there once it shows, the line washed.
+function M.open_host_file(owner: string, absolute: string, device: string?, at: any?)
+	local k = if type(owner) == "string" and type(absolute) == "string" and absolute ~= "" then state.key(owner, nil) else nil
+	if not k then
+		return
+	end
+	local shown: string? = nil
+	for _, t in state.of(k).tabs do
+		if t.kind == "file" and t.path == absolute and t.device == device then
+			shown = t.id
+			break
+		end
+	end
+	if shown then
+		state.activate(k, shown)
+	else
+		shown = state.open(k, "file", { path = absolute, device = device })
+	end
+	if at ~= nil then
+		HostFile.show_line(shown :: string, at)
+	end
+	local set_files = (if shell_view then shell_view.set_files else nil) :: ((boolean) -> ())?
+	if set_files then
+		set_files(true)
+	end
+end
+
 -- A web link (a chat's, with "Open links in Zeron" on) in `session`'s
 -- panel: the browser tab already showing it, else a new one; nil opens an
 -- empty browser tab. The panel opens for the session showing (or, with
@@ -652,6 +689,10 @@ local function title_of(tab: Tab): (string, boolean)
 		local path, dirty = Files.tab_file(tab.id)
 		return if path then base_name(path) else ui.t("panel.tab.files"):get(), dirty
 	end
+	if tab.kind == "file" then
+		-- (Read-only: never unsaved.)
+		return base_name(tab.path or ""), false
+	end
 	-- (A run action's: its name, as the shipping app titles it.)
 	if tab.title and tab.title ~= "" then
 		return tab.title, false
@@ -729,6 +770,8 @@ M.Panel = ui.component(function(props: Props): Node
 			lanes_card.watch(tab.id, nil)
 		elseif tab.kind == "files" then
 			Files.close_tab(tab.id)
+		elseif tab.kind == "file" then
+			HostFile.close(tab.id)
 		end
 	end
 	local function close_now(k: string, id: string)
@@ -1419,6 +1462,17 @@ M.Panel = ui.component(function(props: Props): Node
 				fill = true,
 				title = ui.t("panel.broken.browser.title") :: any,
 				body = ui.t("panel.broken.browser.body") :: any,
+			}
+		end
+		if tab.kind == "file" then
+			return HostFile.Tab {
+				tab = tab.id,
+				path = tab.path or "",
+				device = tab.device,
+				project = project,
+				session = session,
+				-- (A string, read as the tab is made.)
+				escape_hint = ui.t("panel.escape_hint"):get(),
 			}
 		end
 		if tab.kind == "files" then
