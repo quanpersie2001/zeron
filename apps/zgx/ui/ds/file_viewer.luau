@@ -129,10 +129,12 @@ export type Props = {
 	escape_hint: string?,
 	-- A Markdown preview's pictures and links, in the file at `path`: what
 	-- a picture (`src` as written) shows from, nil while it can't; and a
-	-- link that isn't the web's, followed. Without them, pictures are their
-	-- alt text and such links only styled.
+	-- link that isn't the web's, followed (`target` as written, `#anchor`
+	-- and `:line` too; `source`, when the Markdown says what the target was
+	-- written as: "code" for inline code, else nil). Without them, pictures
+	-- are their alt text and such links only styled.
 	picture: ((path: string, src: string) -> string?)?,
-	on_link: ((path: string, target: string) -> ())?,
+	on_link: ((path: string, target: string, source: string?) -> ())?,
 	readonly: boolean?,
 	-- What stands between a code file's lines (`ds/code_editor`'s).
 	blocks: any?,
@@ -1721,8 +1723,8 @@ local function component(props: Props): Node
 									end
 									else nil,
 								open = if props.on_link
-									then function(target: string)
-										(props.on_link :: any)(doc_.path, target)
+									then function(target: string, source: any?)
+										(props.on_link :: any)(doc_.path, target, if type(source) == "string" then source else nil)
 									end
 									else nil,
 								-- A task's box: the text's own `[ ]` ticked, an edit
