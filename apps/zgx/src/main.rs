@@ -776,20 +776,25 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
         window.close();
     });
     // A web page in the browser (a post's draft on X, a link's Open), or a
-    // `mailto:` in the mail app: what a link's `href` opens. Anything else
-    // is ignored.
+    // `mailto:` in the mail app: what a link's `href` opens, if it is a
+    // sound URL (links.rs `url_route`: no credentials, whitespace, `\` or
+    // broken `%`); a `zeron://` route goes to the app. Anything else is
+    // refused, never handed to the system.
     host.action("open_url", |url| {
         // A link carries out what a preview put in it.
         if plugins::preview::current().is_some() {
             plugins::host_bar::links_need_keeping();
             return;
         }
-        if let Value::Str(url) = url
-            && (url.starts_with("https://") || url.starts_with("http://") || url.starts_with("mailto:"))
-            && !url.chars().any(char::is_control)
-            && let Err(error) = open::that_detached(&*url)
-        {
-            eprintln!("zeron-zgx: the browser didn't open: {error}");
+        let Value::Str(url) = url else { return };
+        match links::url_route(&url) {
+            links::UrlRoute::Browser => {
+                if let Err(error) = open::that_detached(&*url) {
+                    eprintln!("zeron-zgx: the browser didn't open: {error}");
+                }
+            }
+            links::UrlRoute::App => links::open(&url),
+            links::UrlRoute::Refused => eprintln!("zeron-zgx: not opened, not a link: {url:?}"),
         }
     });
     // Scripts can't reach the text selection (zgx gives Luau no API for it):
