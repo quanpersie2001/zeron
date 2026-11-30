@@ -38,6 +38,7 @@ pub mod events;
 pub mod files;
 mod host_stream;
 mod live;
+pub mod links;
 pub mod preview;
 mod preview_proxy;
 pub mod provider_login;
