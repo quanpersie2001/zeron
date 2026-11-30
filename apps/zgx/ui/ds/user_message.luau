@@ -51,7 +51,10 @@ export type Props = {
 	id: string?,
 	open: ((target: string) -> ())?,
 	-- Their context menus where they aren't the web's (ds/markdown's).
-	link_menu: ((target: string) -> { Markdown.LinkEntry }?)?,
+	link_menu: ((target: string) -> Markdown.LinkMenu?)?,
+	-- What a link is drawn as (ds/markdown's `link_chip`): a chat linked is a
+	-- chip with its title now.
+	link_chip: ((target: string) -> Markdown.LinkChip?)?,
 	pictures: ReplyPicture.Pictures?,
 	find: any?,
 }
@@ -360,7 +363,7 @@ return ui.component(function(props: Props): Node
 					ref = body,
 					w_full = true,
 					shrink = 0,
-					Markdown { text = props.text, breaks = true, open = props.open, link_menu = props.link_menu, find = props.find, attached = attached_by_name(props.attachments) },
+					Markdown { text = props.text, breaks = true, open = props.open, link_menu = props.link_menu, link_chip = props.link_chip, find = props.find, attached = attached_by_name(props.attachments) },
 				},
 			},
 			-- The way to open it: a plain link under the text, at its left

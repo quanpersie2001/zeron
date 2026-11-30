@@ -24,6 +24,11 @@ export type Entry = ContextMenu.Entry
 local hosts: { (x: number, y: number) -> boolean } = {}
 -- What the next opening shows.
 local pending: { Entry } = {}
+-- Which opening is the latest (each `show` that opens one counts), and
+-- whether the host's menu is open now: for a menu shown for what isn't
+-- known yet, replaced by its entries only while it is still the one open.
+local opened = 0
+local showing = ui.state("menu_at_open", false)
 
 -- zgx's own rows for `entries` (no host to open the menus' panel).
 local function rows(entries: { Entry }): { Node }
@@ -43,10 +48,19 @@ function M.show(e: PointerEvent, entries: { Entry }?): { Node }?
 	local host = hosts[#hosts]
 	if host then
 		pending = entries
+		opened += 1
 		host(e.x, e.y)
 		return nil
 	end
 	return rows(entries)
+end
+
+-- The latest opening's number, and whether the host's menu shows now.
+function M.serial(): number
+	return opened
+end
+function M.is_open(): boolean
+	return showing:peek()
 end
 
 -- The host: nothing to see or reach (no size, no pointer) until it opens.
@@ -64,6 +78,7 @@ function M.Host(_props: {}?): Node
 		items = function(): { Entry }?
 			return pending
 		end,
+		open = showing,
 		hook = opener,
 		absolute = true,
 		left = 0,

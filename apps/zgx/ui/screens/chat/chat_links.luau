@@ -7,6 +7,11 @@
 --   chat_links.id_of(target)     the chat a link opens (a mention or a
 --                                chat's `zeron://open/chat/…` link), or nil
 --   chat_links.title(title)      the title as the chip and the link say it
+--   chat_links.listed(id)        the chat as the sessions list has it now
+--                                (`{ title }`), nil for one that isn't in
+--                                it; `false` while the list is loading
+--                                (not known yet). Tracked: a chip follows
+--                                the chat's renaming.
 
 local M = {}
 
@@ -31,6 +36,61 @@ function M.id_of(target: string): string?
 		return id
 	end
 	return nil
+end
+
+function M.listed(id: string): { title: string }? | false
+	-- (Read as the page needs it: a test of the words alone has no `ui`.)
+	local sessions = require("@account/sessions")
+	local now = sessions.now:get()
+	if now.state ~= "ready" then
+		return false
+	end
+	for _, c in now.chats do
+		if c.id == id then
+			return { title = c.title }
+		end
+	end
+	for _, c in now.archived or {} do
+		if c.id == id then
+			return { title = c.title }
+		end
+	end
+	-- (A subagent's or a side chat, under the chat it belongs to.)
+	for _, children in now.children or {} do
+		for _, c in children do
+			if c.id == id then
+				return { title = c.title }
+			end
+		end
+	end
+	return nil
+end
+
+-- The chat a link names as its chip knows it: `id_of`'s, or an id the
+-- link wrote percent-encoded (`zeron-chat:%73%31`, which the host decodes
+-- to open it).
+function M.chip_id(target: string): string?
+	local id = M.id_of(target)
+	if id then
+		return id
+	end
+	local raw = string.match(target, "^zeron%-chat:([%w_%-%%]+)$")
+		or string.match(target, "^zeron://open/chat/([%w_%-%%]+)$")
+		or string.match(target, "^zeron://open/chat/([%w_%-%%]+)[?#]")
+	if not raw or not string.find(raw, "%", 1, true) then
+		return nil
+	end
+	local bad = false
+	local decoded = string.gsub(raw, "%%(%x%x)", function(h: string): string
+		return string.char(tonumber(h, 16) :: number)
+	end)
+	if string.find(decoded, "%", 1, true) then
+		bad = true
+	end
+	if bad or not M.valid(decoded) then
+		return nil
+	end
+	return decoded
 end
 
 function M.link(title: string?, id: string): string?

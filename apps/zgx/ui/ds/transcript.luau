@@ -205,10 +205,10 @@ export type Props = {
 	open_sender: ((chat: string, title: string) -> ())?,
 	-- Those links' context menus where they aren't the web's (ds/markdown's
 	-- `link_menu`).
-	link_menu: ((target: string) -> { Markdown.LinkEntry }?)?,
+	link_menu: ((target: string) -> Markdown.LinkMenu?)?,
 	-- What a link is drawn as: one of the chat's files or its agent's
 	-- skills, as a chip (ds/markdown `link_chip`).
-	link_chip: ((target: string) -> { file: boolean?, skill: string? }?)?,
+	link_chip: ((target: string) -> Markdown.LinkChip?)?,
 	-- A find over the conversation (screens/chat/find): its matches marked
 	-- in every message, the current one's message scrolled to and its block
 	-- into view. `current().row` is its message's place in `messages`.
@@ -785,7 +785,7 @@ type View = {
 	-- `sent_pictures`: they're files on the chat's host, as sent ones are).
 	shown_pictures: ReplyPicture.Pictures?,
 	open: ((target: string) -> ())?,
-	link_menu: ((target: string) -> { Markdown.LinkEntry }?)?,
+	link_menu: ((target: string) -> Markdown.LinkMenu?)?,
 	open_subagent: ((sub: any) -> ())?,
 	-- A chat work was handed to: as it's listed now, and what opens it.
 	chat_of: ((id: string) -> { title: string, mark: Mark.Name?, status: string?, detail: string? }?)?,
@@ -2747,6 +2747,7 @@ local function Transcript(props: Props): Node
 							end,
 							open = props.open_link,
 							link_menu = props.link_menu,
+							link_chip = props.link_chip,
 							pictures = props.sent_pictures,
 							find = if find_for then find_for(`{m.id}:u`) else nil,
 						},

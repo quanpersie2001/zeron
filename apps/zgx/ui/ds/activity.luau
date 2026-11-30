@@ -103,7 +103,7 @@ export type Props = {
 	-- menu (`link_menu`: Open, Reveal, Copy path). Without it, the line is
 	-- only words.
 	open_path: ((target: string) -> ())?,
-	path_menu: ((target: string) -> { Links.Entry }?)?,
+	path_menu: ((target: string) -> Links.Menu?)?,
 	-- Where a tool's pictures are read from (ds/transcript's
 	-- `shown_pictures`: files on the chat's host). Without it, none show.
 	pictures: ReplyPicture.Pictures?,
@@ -317,7 +317,7 @@ local function path_link(path: string): string
 	return if string.sub(path, 1, 1) == "/" then "file://" .. path else path
 end
 
-local function target_line(now: () -> Tool, open_path: ((target: string) -> ())?, path_menu: ((target: string) -> { Links.Entry }?)?): Node
+local function target_line(now: () -> Tool, open_path: ((target: string) -> ())?, path_menu: ((target: string) -> Links.Menu?)?): Node
 	local clip, text = ui.ref(), ui.ref()
 	-- A file's line opens the file (the innermost click: the row's own,
 	-- which opens its detail, is left to the rest of the row).
@@ -364,7 +364,7 @@ local function target_line(now: () -> Tool, open_path: ((target: string) -> ())?
 					local target = path_link(path)
 					return Links.menu_for(target, function(): { Links.Entry }?
 						local own = if path_menu then path_menu(target) else nil
-						if own ~= nil and #own > 0 then
+						if own ~= nil and (Links.later(own) or #(own :: { Links.Entry }) > 0) then
 							return own
 						end
 						return Links.file {
@@ -704,7 +704,7 @@ local function row(
 	settled: boolean?,
 	pictures: ReplyPicture.Pictures?,
 	open_path: ((target: string) -> ())?,
-	path_menu: ((target: string) -> { Links.Entry }?)?
+	path_menu: ((target: string) -> Links.Menu?)?
 ): Node
 	local t = now()
 	if t.kind == "thought" then
