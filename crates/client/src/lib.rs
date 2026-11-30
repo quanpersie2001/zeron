@@ -38,6 +38,7 @@ pub mod events;
 mod host_stream;
 mod live;
 pub mod preview;
+mod preview_proxy;
 pub mod provider_login;
 pub mod providers;
 pub mod rpc;
