@@ -35,6 +35,7 @@ pub mod connectivity;
 mod demo;
 pub mod error;
 pub mod events;
+pub mod files;
 mod host_stream;
 mod live;
 pub mod preview;
@@ -56,6 +57,7 @@ pub use config::{
 pub use connectivity::{Connectivity, ConnectivityState, SendState};
 pub use error::ClientError;
 pub use events::{ClientEvent, ClientListener};
+pub use files::{FileError, FileRead, PathKind, PathMeta};
 pub use preview::{PreviewError, PreviewTarget};
 pub use provider_login::{LoginProvider, ProviderLoginStart};
 pub use session::{
