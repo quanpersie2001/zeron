@@ -438,6 +438,15 @@ ui.command {
 		Panel.open_host_file(session:peek().id, open_host:peek(), if device == "" then nil else device, open_host_at:peek())
 	end,
 }
+-- This Mac's id, as the account says it (`sessions.here`): `test_here`.
+local here_id = ui.state("test_here", "")
+ui.command {
+	id = "test.set_here",
+	title = "This Mac's Id",
+	run = function()
+		(require("@account/sessions") :: any).now:set_key("here", here_id:peek())
+	end,
+}
 -- A plugin's tab (the Git plugin's, from ZERON_ZGX_DEV_PLUGINS), opened as
 -- its own rows open it (Panel.open_plugin_tab): for captures beside the
 -- panel's own tabs.
