@@ -11028,7 +11028,8 @@ public struct PreviewTarget: Equatable, Hashable {
      */
     public var proxyPort: UInt16
     /**
-     * `http://<hostname>:<proxy_port>` plus the original path and query.
+     * `http://<hostname>:<proxy_port>` plus the original path, query and
+     * fragment.
      */
     public var url: String
     /**
@@ -11044,7 +11045,8 @@ public struct PreviewTarget: Equatable, Hashable {
          * 127.0.0.1 port of this phone's HTTP CONNECT proxy.
          */proxyPort: UInt16, 
         /**
-         * `http://<hostname>:<proxy_port>` plus the original path and query.
+         * `http://<hostname>:<proxy_port>` plus the original path, query and
+         * fragment.
          */url: String, 
         /**
          * The service's preview hostname (`<device>.<project>.localhost`); the
