@@ -36,6 +36,7 @@ local route = require("@app/screens/shell/route")
 local boundary = require("@app/screens/shell/boundary")
 local view = require("@app/screens/shell/view")
 local Links = require("@ds/links")
+local Loopback = require("@app/screens/chat/links/loopback")
 local plugin_links = require("@app/screens/shell/plugin_links")
 local MenuAt = require("@ds/menu_at")
 local prefs = require("@app/screens/settings/prefs")
@@ -240,6 +241,10 @@ return function(): Node
 		end
 		return (Links.panel :: (string, string?) -> boolean)(url, owner)
 	end
+	-- A link to localhost is its chat's machine's, not this one's: it goes
+	-- through its dev server's preview (screens/chat/links/loopback), by
+	-- every road a link opens.
+	Loopback.install()
 	-- ⌘E, ⌘J: the session's panel on its files, on its terminal (open there,
 	-- or closed if that's what it shows). (Zeron's Files and terminal.)
 	local function panel_call(name: string): () -> ()
