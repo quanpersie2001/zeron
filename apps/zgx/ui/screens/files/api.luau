@@ -22,7 +22,11 @@
 --                                  at the first chunk of a file that isn't
 --                                  one. At most 10 MiB. An error's message is
 --                                  read_host's codes or "unsupported" (a
---                                  device from before it)
+--                                  device from before it), "changed" (it kept
+--                                  changing while it was read), "garbled" or
+--                                  "no_root" (a relative path, no folder)
+--   api.read_cached(src)           { base64 } of a picture kept here by
+--                                  `read_bytes` (its `src`)
 --   api.write(target, request)     { status = "written", hash, size }
 --                                  or { status = "conflict", reason, hash? }
 --   api.move(target, request)      { status = "applied" }
@@ -150,6 +154,12 @@ end
 -- as `src`, a file I want whole (`data`) as `base64`.
 function M.read_bytes(target: Target, path: string, data: boolean?): any
 	return ui.call("files.read_bytes", { target = target, path = path, data = data })
+end
+
+-- A picture kept here by `read_bytes` (its `src`), whole: `{ base64 }`; an error
+-- when it's gone from the cache.
+function M.read_cached(src: string): any
+	return ui.call("files.read_cached", { src = src })
 end
 
 -- On this Mac only: shown in Finder, or opened in the app it opens in.
