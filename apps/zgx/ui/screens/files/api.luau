@@ -11,8 +11,18 @@
 --                                  whole path), read-only, plus `absolute`,
 --                                  the engine's own path for it; an error's
 --                                  message is a bare code: "not_found",
---                                  "too_large", "blocked", "network_path" or
---                                  "offline"
+--                                  "too_large", "blocked", "network_path",
+--                                  "not_a_file" or "offline"
+--   api.read_bytes(target, path, data?)
+--                                  a file's bytes on its device: { name, mime,
+--                                  size, image, src?, base64? } (`src`: a
+--                                  picture, as a file here; `base64`: with
+--                                  `data`, the whole file). Without `data` it
+--                                  reads only what shows a picture, and stops
+--                                  at the first chunk of a file that isn't
+--                                  one. At most 10 MiB. An error's message is
+--                                  read_host's codes or "unsupported" (a
+--                                  device from before it)
 --   api.write(target, request)     { status = "written", hash, size }
 --                                  or { status = "conflict", reason, hash? }
 --   api.move(target, request)      { status = "applied" }
@@ -134,6 +144,12 @@ end
 -- `{ status = "applied" }` or `{ status = "rejected", message }`.
 function M.create(target: Target, path: string, dir: boolean, checkout: string): any
 	return ui.call("files.create", { target = target, path = path, dir = dir, checkout = checkout })
+end
+
+-- A file's bytes on its device (src/files.rs `files.read_bytes`): a picture
+-- as `src`, a file I want whole (`data`) as `base64`.
+function M.read_bytes(target: Target, path: string, data: boolean?): any
+	return ui.call("files.read_bytes", { target = target, path = path, data = data })
 end
 
 -- On this Mac only: shown in Finder, or opened in the app it opens in.
