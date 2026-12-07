@@ -271,7 +271,7 @@ end)
 
 test("with both levels on, the rail's tiles are the outer groups and a flyout holds all of its sessions", function()
 	local app = mount("sidebar_fixture.luau")
-	app:resize(900, 700)
+	app:resize(900, 1100)
 	app:frames(30)
 	app:set_state("test_sidebar_organize", { "project", "device" })
 	app:frames(40)

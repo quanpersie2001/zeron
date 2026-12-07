@@ -19,6 +19,7 @@ local control = require("@ds/control")
 local locale = require("@ds/locale")
 local ds_session_row = require("@ds/session_row")
 local activity = require("@app/screens/shell/activity")
+local kid_tree = require("@app/screens/shell/kids")
 
 export type Props = {
 	collapsed: State<boolean>,
@@ -45,6 +46,7 @@ local shared = {
 		project_filter = ui.persist("shell_sidebar_show_project_filter", false),
 		empty_projects = ui.persist("shell_sidebar_show_empty_projects", false),
 		keep_active = ui.persist("shell_sidebar_keep_active", true),
+		kids = ui.persist("shell_sidebar_show_kids", true),
 	},
 	expanded = ui.state("shell_sidebar_expanded", {} :: { [string]: boolean }),
 	project = ui.persist("shell_sidebar_project", nil :: string?),
@@ -200,6 +202,10 @@ local function device_named(name: string, project: string?): string?
 		end
 	end
 	return first or cloud
+end
+
+local function lanes(): any
+	return boundary.load("@app/screens/chat/lanes")
 end
 
 local NO_PROJECT = "none"
@@ -384,6 +390,15 @@ local shelf = ui.computed(function(): { any }
 	return out
 end)
 
+local function row_status(c: sessions.Chat, asked: { [string]: string }): string?
+	local status = ASKED[asked[c.id] or ""] or asked_under(c, asked) or c.status
+	local act = activity.on:get()
+	if act and c.woke and (status == nil or status == "done") then
+		status = "woke"
+	end
+	return status
+end
+
 local projects = ui.computed(function(): { ds.SidebarProject }
 	local now = sessions.now:get()
 	local asked = asks:get()
@@ -434,11 +449,8 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 			continue
 		end
 		local group = (c.project and by[c.project]) or loose
-		local status = ASKED[asked[c.id] or ""] or asked_under(c, asked) or c.status
+		local status = row_status(c, asked)
 		local act = activity.on:get()
-		if act and c.woke and (status == nil or status == "done") then
-			status = "woke"
-		end
 		if only and not only.statuses[status or "idle"] then
 			continue
 		end
@@ -456,6 +468,7 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 			device = names[c.device] or locale.s("shell.sidebar.unknown_device"),
 			branch = c.branch,
 			subagents = (c.running_subagents or 0) + (c.working_side_chats or 0),
+			working_side_chats = c.working_side_chats or 0,
 		}) :: any)
 	end
 	if #loose.sessions > 0 then
@@ -469,6 +482,70 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 			end
 		end
 		return kept
+	end
+	return out
+end)
+
+local kids = ui.computed(function(): { [string]: any }
+	if activity.on:get() or not shared.details.kids:get() then
+		return {}
+	end
+	local now = sessions.now:get()
+	local asked = asks:get()
+	local only = narrow:get()
+	local just = only_project()
+	local names = devices()
+	local of = groups:get().of
+	local out: { [string]: any } = {}
+	local function row(child: kid_tree.Kid, elsewhere: boolean): ds.SidebarSession
+		return kept({
+			id = child.id,
+			title = child.title,
+			status = (ASKED[asked[child.id] or ""] or child.status) :: any,
+			time = child.updated,
+			created = child.created,
+			agent = child.agent :: any,
+			device = names[child.device] or locale.s("shell.sidebar.unknown_device"),
+			branch = child.branch,
+			project = if child.project then of[(child.project :: string)] or child.project else nil,
+			elsewhere = elsewhere,
+		}) :: any
+	end
+	local all_children = now.children or {}
+	for _, parent in now.chats do
+		local raw = all_children[parent.id]
+		if raw == nil or #raw == 0 then
+			continue
+		end
+		if just and not (parent.project and of[parent.project] ~= nil and of[parent.project] == of[just]) then
+			continue
+		end
+		local status = row_status(parent, asked)
+		if only and not only.statuses[status or "idle"] then
+			continue
+		end
+		local tree = kid_tree.tree(parent, raw :: any)
+		local direct: { ds.SidebarSession } = {}
+		for _, child in tree.direct do
+			table.insert(direct, row(child, child.device ~= parent.device))
+		end
+		local grouped: { any } = {}
+		for _, group in tree.groups do
+			local rows: { ds.SidebarSession } = {}
+			for _, child in group.kids do
+				table.insert(rows, row(child, group.elsewhere))
+			end
+			table.insert(grouped, {
+				key = group.key,
+				label = kid_tree.label(group, function(device: string): string?
+					return names[device]
+				end),
+				sessions = rows,
+			})
+		end
+		if #direct > 0 or #grouped > 0 then
+			out[parent.id] = { direct = direct, groups = grouped }
+		end
 	end
 	return out
 end)
@@ -1495,6 +1572,18 @@ M.Sidebar = ui.component(function(props: Props): Node
 			local _, here = devices()
 			return here
 		end :: any,
+		kids = kids,
+		on_open_kid = function(parent: string, kid: string, title: string)
+			route.open_session(parent)
+			-- The panel opens for the page on screen, and the route only moves once this press is over:
+			-- opened now, it would be the panel of the page being left.
+			ui.after(0, function()
+				local l = lanes()
+				if l then
+					l.open(parent, { kind = "side_chat", id = kid, title = title })
+				end
+			end)
+		end,
 		user = user,
 		top = props.top,
 		card = card,

@@ -241,37 +241,65 @@ function M.pr_badge(pr: { number: number, state: string?, title: string? }): Nod
 	}
 end
 
+local function pill(n: () -> number, kind: () -> status.Kind?, says: (() -> string)?): Node
+	local function ink(plain: string): string
+		local k = kind()
+		return if k then `$zeron.status.{if k == "waiting" then "working" else k}` else plain
+	end
+	return ui.row {
+		shrink = 0,
+		relative = true,
+		h = 16,
+		min_w = 16,
+		px = "$space.1",
+		gap = "$space.1",
+		items = "center",
+		justify = "center",
+		rounded = "$radius.full",
+		label = says,
+		ui.div {
+			absolute = true,
+			left = 0,
+			right = 0,
+			top = 0,
+			bottom = 0,
+			rounded = "$radius.full",
+			bg = function(): string
+				return ink("$text.tertiary")
+			end,
+			opacity = 0.1,
+		},
+		ui.presence(kind, function(k: status.Kind): Node
+			return status.StatusDot { kind = k, size = 5 }
+		end),
+		ui.text {
+			function(): string
+				local c = n()
+				return if c > 99 then "99+" else tostring(c)
+			end,
+			text_size = "$font.size.xs",
+			weight = "$font.weight.medium",
+			color = function(): string
+				return ink("$text.secondary")
+			end,
+			tabular = true,
+		},
+	}
+end
+
 function M.subagents(n: () -> number): Node
 	return ui.show(
 		function(): boolean
 			return n() > 0
 		end,
-		ui.row {
-			shrink = 0,
-			relative = true,
-			h = 16,
-			px = "$space.1",
-			gap = "$space.1",
-			items = "center",
-			rounded = "$radius.full",
-			label = function(): string
-				return locale.s("ds.sidebar.subagents_running", { n = n() })
-			end,
-			ui.div { absolute = true, left = 0, right = 0, top = 0, bottom = 0, rounded = "$radius.full", bg = "$zeron.status.working", opacity = 0.1 },
-			status.StatusDot { kind = "working", size = 5 },
-			ui.text {
-				function(): string
-					local c = n()
-					return if c > 99 then "99+" else tostring(c)
-				end,
-				text_size = "$font.size.xs",
-				weight = "$font.weight.medium",
-				color = "$zeron.status.working",
-				tabular = true,
-			},
-		}
+		pill(n, function(): status.Kind?
+			return "working"
+		end, function(): string
+			return locale.s("ds.sidebar.subagents_running", { n = n() })
+		end)
 	)
 end
+M.count_pill = pill
 
 export type Tree = { last: () -> boolean, trunk: () -> number, through: (() -> { number })? }
 M.BEND, M.REACH, M.BREAK = 6, 0, 4
