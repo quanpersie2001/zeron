@@ -1616,6 +1616,8 @@
       "dialog_body_cloud": "For every Cloud chat, on whichever machine runs it. Changes apply as you make them.",
       "done": "Done",
       "updates": "Updates",
+      "settings_gone_title": "This agent isn't on {device}",
+      "settings_gone_body": "It may have been removed. Go back to see the agents that are there.",
       "description": "The coding agents on a device, and the accounts they sign in with.",
       "device": "Device",
       "add": {
