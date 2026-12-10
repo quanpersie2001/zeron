@@ -3,6 +3,7 @@
 local ds = require("@ds")
 local store = require("@app/screens/chat/store")
 local hidden = require("@account/hidden_models")
+local sessions = require("@account/sessions")
 
 local M = {}
 
@@ -22,6 +23,11 @@ end
 
 function M.has_models(id: string): boolean
 	return #listed(id) > 0
+end
+
+function M.on_device(device: string?): boolean
+	local shown = (store.catalog:get() :: any).device
+	return shown == device or (shown == nil and (device == nil or device == sessions.now:get().here))
 end
 
 local function hidden_count(id: string): number

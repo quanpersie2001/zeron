@@ -62,10 +62,11 @@ local function agent(id: string, name: string, mark: string): any
 	}
 end
 
-local function catalog(app: any, models: { any })
+local function catalog(app: any, models: { any }, device: string?)
 	app:set_state("chat.catalog", {
 		state = "ready",
 		complete = true,
+		device = device,
 		harnesses = {
 			{ id = "claude-code", label = "Claude", mark = "claude" },
 			{ id = "codex", label = "Codex", mark = "openai" },
@@ -239,6 +240,23 @@ test("models tab is not offered on Cloud", function()
 	settings(app, "Codex")
 	expect(app:has(`{PAGE} >> role:tab "Models"`)).to_be(false)
 	expect(app:has(`{PAGE} >> role:tab "General"`)).to_be(false)
+	expect(app:error()).to_be(nil)
+	clear(app)
+end)
+
+test("models tab follows the catalog's device and falls back when it leaves", function()
+	local app = open(false)
+	app:set_state("agents", { state = "ready", list = { agent("codex", "Codex", "openai") } })
+	app:frames(20)
+	catalog(app, { { value = "codex/gpt-5.5", label = "GPT", harness = "codex" } })
+	models_tab(app, "Codex")
+	expect(app:state("settings_agent_tab_codex")).to_be("models")
+	app:click(`{PAGE} >> role:button "Device"`)
+	app:frames(10)
+	app:click('role:menuitem "devbox"')
+	app:frames(30)
+	expect(app:state("settings_agent_tab_codex")).to_be("general")
+	expect(app:has(`{PAGE} >> role:tab "Models"`)).to_be(false)
 	expect(app:error()).to_be(nil)
 	clear(app)
 end)
