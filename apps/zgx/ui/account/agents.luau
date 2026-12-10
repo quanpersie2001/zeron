@@ -32,6 +32,7 @@ export type Agent = {
 	mark: string?,
 	icon: string?,
 	installed: boolean,
+	problem: string?,
 	can_install: boolean,
 	enabled: boolean,
 	version: string?,

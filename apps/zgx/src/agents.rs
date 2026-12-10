@@ -657,6 +657,7 @@ impl Agents {
                     ("registry", Value::Bool(id.starts_with("acp."))),
                     ("icon", h["icon"].as_str().map_or(Value::Nil, Value::from)),
                     ("installed", Value::Bool(h["installed"].as_bool().unwrap_or(true))),
+                    ("problem", Value::from(h["problem"].as_str().unwrap_or(""))),
                     ("can_install", Value::Bool(h["canInstall"].as_bool().unwrap_or(false))),
                     ("enabled", Value::Bool(h["enabled"].as_bool().unwrap_or(true))),
                     ("version", versions.get(id).map_or(Value::Nil, |v| Value::from(v.as_str()))),
