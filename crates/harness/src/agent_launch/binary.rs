@@ -11,6 +11,10 @@ pub fn binary_path(text: &str) -> Option<PathBuf> {
     path.is_absolute().then_some(path)
 }
 
+pub fn launchable_file(path: &Path) -> bool {
+    path.is_absolute() && path.is_file() && launchable(path)
+}
+
 pub fn check_binary(text: &str) -> Result<Option<PathBuf>, LaunchError> {
     if text.trim().is_empty() {
         return Ok(None);
