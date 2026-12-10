@@ -1,6 +1,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use futures::stream::BoxStream;
 use futures::StreamExt;
@@ -9,6 +10,9 @@ use zeron_engine::{EngineCore, HarnessRegistry};
 use zeron_harness::{Harness, HarnessError, RunControls};
 use zeron_proto::{AgentEvent, HarnessId, Model, ReasoningLevel, RunRequest, SteeringMode};
 use zeron_rpc::{RpcError, RpcService, methods};
+
+#[path = "support/voice_relay.rs"]
+mod voice_relay;
 
 static TABLE_LOCK: Mutex<()> = Mutex::new(());
 
@@ -117,8 +121,12 @@ fn executable(dir: &Path, name: &str) -> PathBuf {
 }
 
 fn assemble(dir: &Path, found: PathBuf) -> EngineCore {
+    assemble_on(dir, found, "device-a")
+}
+
+fn assemble_on(dir: &Path, found: PathBuf, device: &str) -> EngineCore {
     std::fs::create_dir_all(dir).unwrap();
-    std::fs::write(dir.join("device-id"), "device-a").unwrap();
+    std::fs::write(dir.join("device-id"), device).unwrap();
     let registry = HarnessRegistry::new();
     registry.register(Arc::new(LaunchHarness { path: found }));
     EngineCore::assemble(dir, Arc::new(registry), HarnessId::Mock, None).unwrap()
@@ -150,6 +158,108 @@ fn patch_secret(secret: &str) -> Value {
             "env": {"put": [{"name": "TOKEN", "value": secret, "secret": true}]}
         }
     })
+}
+
+struct RecordingService {
+    inner: Arc<dyn RpcService>,
+    calls: Arc<Mutex<Vec<(String, Value)>>>,
+}
+
+#[async_trait::async_trait]
+impl RpcService for RecordingService {
+    async fn handle(&self, method: &str, params: Value) -> Result<zeron_rpc::RpcReply, RpcError> {
+        if matches!(method, methods::GET_AGENT_LAUNCH | methods::SET_AGENT_LAUNCH) {
+            self.calls
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .push((method.to_owned(), params.clone()));
+        }
+        self.inner.handle(method, params).await
+    }
+}
+
+#[tokio::test]
+async fn local_get_and_set_are_forwarded_with_their_params() {
+    let _test = table_guard();
+    let dirs = tempfile::tempdir().unwrap();
+    let host_dir = dirs.path().join("host");
+    let viewer_dir = dirs.path().join("viewer");
+    std::fs::create_dir_all(&host_dir).unwrap();
+    let host_found = executable(&host_dir, "host-pi");
+    let custom = executable(&host_dir, "custom-pi");
+    let host = assemble_on(&host_dir, host_found.clone(), "device-b");
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let host_service: Arc<dyn RpcService> = Arc::new(RecordingService {
+        inner: host.rpc_service(),
+        calls: calls.clone(),
+    });
+    let (url, room) = voice_relay::fake_device_room().await;
+    let connected = Arc::new(tokio::sync::Notify::new());
+    let notify = connected.clone();
+    let mut config = zeron_rpc::HostRelayConfig::new(
+        &url,
+        "device-b",
+        Arc::new(zeron_rpc::StaticToken("test".into())),
+    );
+    config.on_connected = Some(Arc::new(move || notify.notify_one()));
+    let relay = zeron_rpc::HostRelay::spawn(config, host_service, Arc::new(|_| true));
+    tokio::time::timeout(Duration::from_secs(5), connected.notified())
+        .await
+        .unwrap();
+
+    std::fs::create_dir_all(&viewer_dir).unwrap();
+    let viewer_found = executable(&viewer_dir, "viewer-pi");
+    let viewer = assemble_on(&viewer_dir, viewer_found, "device-a");
+    let mut links = zeron_rpc::LinkCacheConfig::new(
+        url,
+        Arc::new(zeron_rpc::StaticToken("test".into())),
+    );
+    links.probe_timeout = Duration::from_secs(3);
+    viewer.set_links(zeron_rpc::LinkCache::new(links));
+    let client = zeron_rpc::memory_client(viewer.rpc_service());
+
+    let get_params = json!({"targetDeviceId": "device-b", "harness": "pi"});
+    let got = client
+        .call(methods::GET_AGENT_LAUNCH, get_params.clone())
+        .await
+        .unwrap();
+    assert_eq!(got["resolved"]["path"], json!(host_found.to_string_lossy()));
+
+    let set_params = json!({
+        "targetDeviceId": "device-b",
+        "harness": "pi",
+        "patch": {
+            "binary": custom.to_string_lossy(),
+            "args": "--extension remote",
+            "env": {"put": [{"name": "PLAIN", "value": "remote", "secret": false}]}
+        }
+    });
+    let set = client
+        .call(methods::SET_AGENT_LAUNCH, set_params.clone())
+        .await
+        .unwrap();
+    assert_eq!(set["ok"], json!(true), "{set}");
+    assert_eq!(set["view"]["binary"], json!(custom.to_string_lossy()));
+
+    let saved: Value = serde_json::from_slice(
+        &std::fs::read(host_dir.join("agent-launch.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(saved["agents"]["pi"]["binary"], json!(custom.to_string_lossy()));
+    assert_eq!(saved["agents"]["pi"]["args"], json!("--extension remote"));
+    assert!(!viewer_dir.join("agent-launch.json").exists());
+    assert_eq!(
+        calls.lock().unwrap_or_else(|error| error.into_inner()).as_slice(),
+        &[
+            (methods::GET_AGENT_LAUNCH.to_owned(), get_params),
+            (methods::SET_AGENT_LAUNCH.to_owned(), set_params),
+        ]
+    );
+
+    drop(relay);
+    room.abort();
+    shutdown(host).await;
+    shutdown(viewer).await;
 }
 
 #[tokio::test]
@@ -316,22 +426,27 @@ async fn agents_peers_and_cloud_targets_may_not_change_launch_settings() {
     }
 
     let service = core.rpc_service();
-    let forwarded = zeron_rpc::with_caller(
-        zeron_rpc::Caller::Peer { device: Some("device-b".into()) },
-        service.handle(
+    for (method, params) in [
+        (methods::GET_AGENT_LAUNCH, json!({"targetDeviceId": "device-b", "harness": "pi"})),
+        (
             methods::SET_AGENT_LAUNCH,
             json!({"targetDeviceId": "device-b", "harness": "pi", "patch": {"args": "--extension test"}}),
         ),
-    )
-    .await;
-    let error = match forwarded {
-        Err(error) => error,
-        Ok(_) => panic!("a peer forwarded launch settings"),
-    };
-    assert_eq!(
-        error.to_string(),
-        "An agent's launch settings are changed on another device only from this computer's own Zeron."
-    );
+    ] {
+        let forwarded = zeron_rpc::with_caller(
+            zeron_rpc::Caller::Peer { device: Some("device-b".into()) },
+            service.handle(method, params),
+        )
+        .await;
+        let error = match forwarded {
+            Err(error) => error,
+            Ok(_) => panic!("a peer forwarded launch settings with {method}"),
+        };
+        assert_eq!(
+            error.to_string(),
+            "An agent's launch settings are read or changed on another device only from this computer's own Zeron."
+        );
+    }
 
     let client = zeron_rpc::memory_client(core.rpc_service());
     for target in ["cloud", "cloud-session-1"] {
