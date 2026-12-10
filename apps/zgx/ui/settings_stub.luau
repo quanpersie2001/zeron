@@ -41,6 +41,7 @@ local function signed_in_again(word: string?)
 end
 local photo_word = ui.state("settings_stub_photo_word", "ok")
 local launch_mode = ui.state("settings_stub_launch_mode", "ok")
+local launch_file = ui.state("settings_stub_launch_file", nil :: string?)
 local launch_get_wait = ui.state("settings_stub_launch_get_wait", false)
 local launch_save_wait = ui.state("settings_stub_launch_save_wait", false)
 local pending_launch_get: any = nil
@@ -415,6 +416,7 @@ local function save_env_launch(params: any, view: any, patch: any): any
 		return settled({ ok = false, errors = { problem } })
 	end
 	view.env = next_env
+	launch_file:set(nil)
 	return settled({ ok = true, view = copy_launch(view), warnings = {} })
 end
 
@@ -426,7 +428,9 @@ local function answer_launch_now(params: any): any
 		end
 		return settled(nil, if mode == "outdated" then "outdated" else "offline")
 	end
-	return settled(copy_launch(launch_view(params)))
+	local view = copy_launch(launch_view(params))
+	view.file = launch_file:peek()
+	return settled(view)
 end
 
 local function answer_launch(params: any): any
@@ -456,6 +460,7 @@ local function answer_launch(params: any): any
 		}
 	end
 	local view = copy_launch(launch_view(params))
+	view.file = launch_file:peek()
 	return {
 		after = function(_self: any, ok: ((any) -> ())?, _bad: ((any) -> ())?)
 			ui.after(0, function()
@@ -508,6 +513,7 @@ local function save_launch_now(params: any): any
 			table.insert(warnings, { field = "binary", code = "version_unknown" })
 		end
 	end
+	launch_file:set(nil)
 	return settled({ ok = true, view = copy_launch(view), warnings = warnings })
 end
 
