@@ -9,6 +9,7 @@ local store = require("@app/screens/chat/store")
 local prefs = require("@app/screens/settings/prefs")
 local locale = require("@ds/locale")
 local sessions = require("@account/sessions")
+local Hidden = require("@account/hidden_models")
 local route = require("@app/screens/shell/route")
 local Where = require("@app/screens/chat/where")
 local Dock = require("@app/screens/chat/dock")
@@ -372,7 +373,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 	ui.effect(function()
 		local harness, want, eff, acc = as_made()
 		if not want and harness then
-			for _, m in store.catalog:get().models do
+			for _, m in Hidden.visible(store.catalog:get().models) do
 				if m.harness == harness then
 					want = m.value
 					break
