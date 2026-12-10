@@ -28,15 +28,15 @@ return function(props: Props): Node
 		role = "switch",
 		checked = value,
 		label = props.label,
-		focusable = function(): boolean
-			return not disabled()
-		end,
-		disabled = disabled,
-		opacity = function()
-			return if disabled() then "$zeron.disabled" else nil
-		end,
+		focusable = true,
+		disabled = if props.disabled == nil then nil else disabled,
+		opacity = if props.disabled == nil
+			then nil
+			else function()
+				return if disabled() then "$zeron.disabled" else 1
+			end,
 		cursor = function()
-			return if disabled() then nil else "pointer"
+			return if disabled() then "default" else "pointer"
 		end,
 		focus = { outline = 1, outline_offset = 1, outline_color = "$focus.ring" },
 		on_click = flip,

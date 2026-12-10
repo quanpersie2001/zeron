@@ -615,7 +615,7 @@ local function settings_page(id: string, nav: add_agent.Nav): Node
 		return "none"
 	end
 	local function tab_bar(kind: string): Node
-		local options = {
+		local options: { any } = {
 			{ value = "general", label = ui.t("settings.providers.runtime.general") },
 		}
 		if kind == "both" or kind == "runtime" then
