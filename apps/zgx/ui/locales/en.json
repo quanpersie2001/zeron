@@ -1571,6 +1571,7 @@
         "sent": "Sent to {device} through Zeron's servers.",
         "outdated": "Update Zeron on {device} to change this.",
         "saved_version_unknown": "Saved. Zeron couldn't read its version.",
+        "save_refused": "{field}: {error}",
         "errors": {
           "not_absolute": "Use a full path, like /usr/local/bin/claude.",
           "not_found": "There's no file there.",

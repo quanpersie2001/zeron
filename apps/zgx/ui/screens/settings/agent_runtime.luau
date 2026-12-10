@@ -72,6 +72,10 @@ local function binary_ticket(id: string): State<number>
 	return ui.state(`settings_agent_runtime_binary_ticket_{id}`, 0)
 end
 
+local function binary_in_flight(id: string): State<number>
+	return ui.state(`settings_agent_runtime_binary_in_flight_{id}`, 0)
+end
+
 local function args(id: string): State<string>
 	return ui.state(`settings_agent_runtime_args_{id}`, "")
 end
@@ -92,6 +96,14 @@ local function args_ticket(id: string): State<number>
 	return ui.state(`settings_agent_runtime_args_ticket_{id}`, 0)
 end
 
+local function args_in_flight(id: string): State<number>
+	return ui.state(`settings_agent_runtime_args_in_flight_{id}`, 0)
+end
+
+local function env_ticket(id: string): State<number>
+	return ui.state(`settings_agent_runtime_env_ticket_{id}`, 0)
+end
+
 local function reset(id: string)
 	launch(id):set(nil)
 	status(id):set("loading")
@@ -102,11 +114,14 @@ local function reset(id: string)
 	binary_problem_for(id):set("")
 	binary_warning(id):set(false)
 	binary_ticket(id):set(0)
+	binary_in_flight(id):set(0)
 	args(id):set("")
 	args_saved(id):set("")
 	args_error(id):set("")
 	args_warning(id):set(false)
 	args_ticket(id):set(0)
+	args_in_flight(id):set(0)
+	env_ticket(id):set(0)
 end
 
 local function fresh(id: string, c: Context, device: string): boolean
@@ -280,6 +295,10 @@ local function states_for(id: string, name: string): (State<string>, State<strin
 	return args(id), args_saved(id), args_error(id), args_warning(id), args_ticket(id)
 end
 
+local function in_flight(id: string, name: string): State<number>
+	return if name == "binary" then binary_in_flight(id) else args_in_flight(id)
+end
+
 local function launch_problem(v: any): string
 	local code = if type(v) == "table" then v.problem else nil
 	if code == "not_found" or code == "not_executable" then
@@ -307,6 +326,10 @@ local function apply_view(id: string, name: string, v: any, sent: string)
 	set_launch_problem(id, next, if type(next) == "table" and type(next.binary) == "string" then next.binary else "")
 end
 
+local function field_label(name: string): string
+	return ui.t(if name == "binary" then "settings.providers.runtime.binary" else "settings.providers.runtime.args"):get()
+end
+
 local function save(id: string, c: Context, name: string, text: string)
 	local device = device_key(c.shown_device())
 	local _value, saved, problem, warning, ticket = states_for(id, name)
@@ -315,19 +338,41 @@ local function save(id: string, c: Context, name: string, text: string)
 	end
 	ticket:set(ticket:peek() + 1)
 	local mine = ticket:peek()
+	local flying = in_flight(id, name)
+	flying:set(flying:peek() + 1)
+	local function finished()
+		flying:set(math.max(0, flying:peek() - 1))
+	end
 	local patch: { [string]: any } = {}
 	patch[name] = text
 	host.call("settings.engine", { method = "SetAgentLaunch", params = c.engine_params({ harness = id, patch = patch }) }):after(function(v: any)
-		if not fresh(id, c, device) or ticket:peek() ~= mine then
-			return
-		end
+		finished()
+		local is_fresh = fresh(id, c, device)
 		if type(v) == "table" and v.ok == false then
-			problem:set(error_text(error_for(v.errors, name)))
-		else
+			local message = error_text(error_for(v.errors, name))
+			if is_fresh then
+				if ticket:peek() == mine then
+					problem:set(message)
+				end
+			else
+				if ticket:peek() == mine then
+					problem:set(message)
+				end
+				toast.show {
+					title = ui.t("settings.providers.runtime.save_refused", { field = field_label(name), error = message }):get(),
+					tone = "danger",
+				}
+			end
+		elseif is_fresh and ticket:peek() == mine then
 			apply_view(id, name, v, text)
 		end
 	end, function(err: any)
-		if not fresh(id, c, device) or ticket:peek() ~= mine then
+		finished()
+		if not fresh(id, c, device) then
+			save_failed()
+			return
+		end
+		if ticket:peek() ~= mine then
 			return
 		end
 		if failure_word(err) == "outdated" then
@@ -372,19 +417,19 @@ end
 
 local function save_env(id: string, c: Context, patch: agent_env.Patch): any
 	local device = device_key(c.shown_device())
+	env_ticket(id):set(env_ticket(id):peek() + 1)
 	local reply = host.call("settings.engine", { method = "SetAgentLaunch", params = c.engine_params({ harness = id, patch = { env = patch } }) })
 	local p = {}
 	function p.after(_self: any, ok: ((any) -> ())?, fail: ((any) -> ())?)
 		reply:after(function(v: any)
-			if not fresh(id, c, device) then
-				return
-			end
 			if type(v) == "table" and v.ok == false then
 				if ok then
 					ok({ text = env_error_text(error_for(v.errors, "env")) })
 				end
 			elseif type(v) == "table" and v.ok == true and type(v.view) == "table" then
-				launch(id):set(v.view)
+				if fresh(id, c, device) then
+					launch(id):set(v.view)
+				end
 				if ok then
 					ok(nil)
 				end
@@ -392,10 +437,7 @@ local function save_env(id: string, c: Context, patch: agent_env.Patch): any
 				fail({ message = "bad_reply" })
 			end
 		end, function(err: any)
-			if not fresh(id, c, device) then
-				return
-			end
-			if failure_word(err) == "outdated" then
+			if fresh(id, c, device) and failure_word(err) == "outdated" then
 				status(id):set("outdated")
 			end
 			if fail then
@@ -418,10 +460,26 @@ local function env_section(id: string, c: Context): Node
 	}
 end
 
+local function quiet_field(id: string, name: string, text: string, sent_ticket: number)
+	local value, saved, problem, warning, ticket = states_for(id, name)
+	if ticket:peek() ~= sent_ticket or in_flight(id, name):peek() > 0 then
+		return
+	end
+	if value:peek() == saved:peek() then
+		value:set(text)
+		problem:set("")
+	end
+	saved:set(text)
+	warning:set(false)
+end
+
 local function load(id: string, c: Context, device: string, quiet: boolean?)
 	if not quiet then
 		status(id):set("loading")
 	end
+	local binary_sent = binary_ticket(id):peek()
+	local args_sent = args_ticket(id):peek()
+	local env_sent = env_ticket(id):peek()
 	host.call("settings.engine", { method = "GetAgentLaunch", params = c.engine_params({ harness = id }) }):after(function(v: any)
 		if not fresh(id, c, device) then
 			return
@@ -432,16 +490,25 @@ local function load(id: string, c: Context, device: string, quiet: boolean?)
 		end
 		local binary_text = if type(v.binary) == "string" then v.binary else ""
 		local args_text = if type(v.args) == "string" then v.args else ""
-		launch(id):set(v)
-		binary(id):set(binary_text)
-		binary_saved(id):set(binary_text)
-		binary_error(id):set("")
-		binary_warning(id):set(false)
-		set_launch_problem(id, v, binary_text)
-		args(id):set(args_text)
-		args_saved(id):set(args_text)
-		args_error(id):set("")
-		args_warning(id):set(false)
+		if quiet then
+			if binary_ticket(id):peek() == binary_sent and args_ticket(id):peek() == args_sent and env_ticket(id):peek() == env_sent then
+				launch(id):set(v)
+				set_launch_problem(id, v, binary_text)
+			end
+			quiet_field(id, "binary", binary_text, binary_sent)
+			quiet_field(id, "args", args_text, args_sent)
+		else
+			launch(id):set(v)
+			binary(id):set(binary_text)
+			binary_saved(id):set(binary_text)
+			binary_error(id):set("")
+			binary_warning(id):set(false)
+			set_launch_problem(id, v, binary_text)
+			args(id):set(args_text)
+			args_saved(id):set(args_text)
+			args_error(id):set("")
+			args_warning(id):set(false)
+		end
 		status(id):set("ready")
 	end, function(err: any)
 		if not fresh(id, c, device) then

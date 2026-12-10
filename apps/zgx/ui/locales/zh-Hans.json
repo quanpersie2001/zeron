@@ -1571,6 +1571,7 @@
         "sent": "通过 Zeron 的服务器发送到 {device}。",
         "outdated": "更新 {device} 上的 Zeron 后才能更改此项。",
         "saved_version_unknown": "已保存。Zeron 无法读取其版本。",
+        "save_refused": "{field}：{error}",
         "errors": {
           "not_absolute": "使用完整路径，例如 /usr/local/bin/claude。",
           "not_found": "那里没有文件。",
