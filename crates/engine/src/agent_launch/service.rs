@@ -100,7 +100,11 @@ impl AgentLaunches {
             Err(UpdateError::Io(error)) => Err(vec![FieldError {
                 field: "file".into(),
                 name: None,
-                code: "couldnt_save".into(),
+                code: if error.kind() == std::io::ErrorKind::Unsupported {
+                    "newer_file".into()
+                } else {
+                    "couldnt_save".into()
+                },
                 detail: Some(error.to_string()),
             }]),
         }

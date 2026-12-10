@@ -1581,7 +1581,8 @@
           "not_a_flag": "“{detail}”不是有效选项。",
           "reserved_flag": "{detail} 由 Zeron 自行设置。",
           "too_long": "内容太长。",
-          "couldnt_save": "无法保存。"
+          "couldnt_save": "无法保存。",
+          "newer_file": "由较新版本的 Zeron 保存。请更新 Zeron 后再更改。"
         }
       },
       "agents": {

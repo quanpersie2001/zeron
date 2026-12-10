@@ -142,6 +142,7 @@ local function error_text(e: any): string
 		reserved_flag = true,
 		too_long = true,
 		couldnt_save = true,
+		newer_file = true,
 	}
 	if not known[code] then
 		code = "couldnt_save"
@@ -336,6 +337,9 @@ local function env_error_text(e: any): string
 		value_needed = true,
 		too_many = true,
 	}
+	if code == "newer_file" then
+		return error_text(e)
+	end
 	if not known[code] then
 		return ui.t("settings.engine.couldnt_save"):get()
 	end

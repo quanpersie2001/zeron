@@ -1581,7 +1581,8 @@
           "not_a_flag": "“{detail}” isn't an option.",
           "reserved_flag": "Zeron sets {detail} itself.",
           "too_long": "That's too long.",
-          "couldnt_save": "Couldn't save that."
+          "couldnt_save": "Couldn't save that.",
+          "newer_file": "Saved by a newer Zeron. Update Zeron to change this."
         }
       },
       "agents": {
