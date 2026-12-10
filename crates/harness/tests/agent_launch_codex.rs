@@ -277,6 +277,30 @@ async fn configured_binary_is_started_and_clearing_it_goes_back() {
 }
 
 #[tokio::test]
+async fn a_configured_binary_that_cannot_run_says_where_to_change_it() {
+    let _lock = lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let missing = temp.path().join("missing-codex");
+    agent_launch::set(HarnessId::Codex, launch(&missing, &[], &[]));
+    let (run, _steer, _token) = controls("Yes");
+    let error = match harness().run(request("scenario:happy"), run).await {
+        Err(error) => error,
+        Ok(_) => panic!("a missing configured binary started"),
+    };
+    let message = match error {
+        zeron_harness::HarnessError::NotInstalled(message) => message,
+        other => panic!("wrong error: {other:?}"),
+    };
+    assert_eq!(
+        message,
+        format!(
+            "{} can't be run. Change it in Settings › Providers › Codex.",
+            missing.display()
+        )
+    );
+}
+
+#[tokio::test]
 async fn run_argv_is_app_server_then_the_configured_args_with_the_env() {
     let _lock = lock().await;
     let temp = tempfile::tempdir().unwrap();

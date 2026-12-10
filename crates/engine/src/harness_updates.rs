@@ -899,6 +899,16 @@ impl HarnessUpdateCoordinator {
         tokio::spawn(async move { coordinator.recheck_changed_binaries().await });
     }
 
+    pub fn recheck_binary_soon(&self, harness: HarnessId) {
+        if tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        let coordinator = self.clone();
+        tokio::spawn(async move {
+            let _ = coordinator.check_one(harness).await;
+        });
+    }
+
     pub async fn recheck_changed_binaries(&self) {
         let coordinator = self.clone();
         let changed = tokio::task::spawn_blocking(move || coordinator.changed_binaries())
@@ -6005,6 +6015,26 @@ esac
         assert_eq!(after.phase, HarnessUpdatePhase::Failed);
         assert_eq!(after.error.as_ref().map(|e| &e.message), failed.error.as_ref().map(|e| &e.message));
         assert!(after.can_apply, "Retry is still offered");
+        coordinator.shutdown().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_single_binary_recheck_runs_even_when_the_path_is_unchanged() {
+        let (temp, coordinator) = cli_fixture("node_modules");
+        coordinator.check_one(HarnessId::Grok).await.unwrap();
+        assert_eq!(
+            coordinator.status(HarnessId::Grok).installed_version.as_deref(),
+            Some("1.0.0")
+        );
+
+        std::fs::write(temp.path().join("version"), "2.0.0\n").unwrap();
+        coordinator.recheck_binary_soon(HarnessId::Grok);
+        wait_for_phase(&coordinator, HarnessId::Grok, HarnessUpdatePhase::Current).await;
+        assert_eq!(
+            coordinator.status(HarnessId::Grok).installed_version.as_deref(),
+            Some("2.0.0")
+        );
         coordinator.shutdown().await;
     }
 

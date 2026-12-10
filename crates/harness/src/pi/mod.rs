@@ -84,12 +84,14 @@ impl PiHarness {
         self
     }
     pub fn resolve_executable(&self) -> Result<PathBuf, HarnessError> {
-        if let Some(path) = self
-            .executable
-            .clone()
-            .or_else(|| crate::agent_launch::get(HarnessId::Pi).binary.clone())
-            .or_else(|| std::env::var_os("PI_EXECUTABLE").map(PathBuf::from))
-        {
+        if let Some(path) = &self.executable {
+            return crate::executable::validate_native_override(path);
+        }
+        let configured = crate::agent_launch::get(HarnessId::Pi);
+        if let Some(path) = &configured.binary {
+            return crate::agent_launch::validate_configured_binary(HarnessId::Pi, path);
+        }
+        if let Some(path) = std::env::var_os("PI_EXECUTABLE").map(PathBuf::from) {
             return crate::executable::validate_native_override(&path);
         }
         let home = crate::executable::home_or_current_dir();
