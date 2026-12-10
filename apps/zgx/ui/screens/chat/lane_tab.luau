@@ -370,15 +370,30 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		return nil, nil, nil, nil
 	end
 	local seeded = ui.state(`chat_lane_seeded_{chat}`, {} :: { [string]: any })
+	local function first_visible(harness: string): string?
+		for _, m in Hidden.visible(store.catalog:get().models) do
+			if m.harness == harness then
+				return m.value
+			end
+		end
+		return nil
+	end
 	ui.effect(function()
 		local harness, want, eff, acc = as_made()
-		if not want and harness then
-			for _, m in Hidden.visible(store.catalog:get().models) do
-				if m.harness == harness then
-					want = m.value
+		local fresh = unsent()
+		if fresh then
+			for _, m in view.messages:get() do
+				if m.role == "user" then
+					fresh = false
 					break
 				end
 			end
+		end
+		if want and harness and fresh and Hidden.is(want) then
+			want = first_visible(harness)
+		end
+		if not want and harness then
+			want = first_visible(harness)
 		end
 		acc = acc or "full"
 		local was = seeded:peek()

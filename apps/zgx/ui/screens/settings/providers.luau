@@ -244,6 +244,7 @@ local function go(v: string, open_tab: string?)
 	end
 end
 local nav = { go = go, device = device_name }
+local followed_search: string? = nil
 
 local function by_id(a: agents.Agent): string
 	return a.id
@@ -660,9 +661,15 @@ function M.view(): Node
 	end)
 	ui.effect(function()
 		local key = search.lit:get()
+		if key == followed_search then
+			return
+		end
 		local id = if key then search_agent(key) else nil
 		if id then
+			followed_search = key
 			go("settings:" .. id, if runtime_search(key) then "runtime" else nil)
+		elseif key == nil or now().state ~= "looking" then
+			followed_search = key
 		end
 	end)
 	return ui.column {
