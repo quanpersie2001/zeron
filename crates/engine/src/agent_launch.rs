@@ -711,10 +711,7 @@ mod tests {
         let (parsed, log) = logged(|| parse_launch_bytes(&bytes));
         assert!(matches!(
             parsed,
-            LaunchFileParse::Current(ParsedLaunchFile {
-                bad_entries: true,
-                ..
-            })
+            LaunchFileParse::Current(file) if file.bad_entries.contains("claude-code")
         ));
         assert!(log.contains("claude-code"), "{log}");
         assert!(log.contains("an agent launch settings entry was left out"), "{log}");
