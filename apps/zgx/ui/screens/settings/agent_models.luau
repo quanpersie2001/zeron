@@ -333,6 +333,10 @@ local function failed(retry: () -> ()): Node
 end
 
 function M.view(id: string, c: Context): Node
+	local last = own(id):peek()
+	if active[id] == nil and last.state ~= "idle" then
+		own(id):set({ state = "idle", device = last.device, models = last.models })
+	end
 	local catalog = ui.computed(function(): any
 		local shared = store.catalog:get() :: any
 		local picked = c.shown_device()
@@ -389,10 +393,10 @@ function M.view(id: string, c: Context): Node
 		if now.state == "failed" then
 			return "failed"
 		end
-		if now.state ~= "ready" then
-			return "loading"
+		if #listed(id, catalog) > 0 then
+			return "list"
 		end
-		return if #listed(id, catalog) == 0 then "empty" else "list"
+		return if now.state == "ready" then "empty" else "loading"
 	end
 	local function body(k: string): Node
 		if k == "loading" then
