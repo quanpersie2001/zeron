@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -69,7 +69,7 @@ impl AgentLaunches {
         }
         let _update = lock(&self.updates);
         let mut publish = None;
-        let result = self.store.update(id, patch, |next| {
+        let outcome = self.store.update(id, patch, |next| {
             let errors = check_launch(id, next, patch);
             if errors.is_empty() {
                 publish = Some(table_launch(id, next, false));
@@ -78,7 +78,10 @@ impl AgentLaunches {
                 Err(errors)
             }
         });
-        match result {
+        if let Some(recovered) = &outcome.recovered {
+            publish_recovered(recovered);
+        }
+        match outcome.result {
             Ok(()) => {
                 let launch = publish.unwrap_or_default();
                 agent_launch::set(id, launch.clone());
@@ -200,6 +203,16 @@ fn duplicate_key(name: &str) -> String {
 #[cfg(not(windows))]
 fn duplicate_key(name: &str) -> String {
     name.to_string()
+}
+
+fn publish_recovered(recovered: &BTreeMap<String, StoredLaunch>) {
+    for id in HarnessId::ALL {
+        if agent_launch::supports(id)
+            && let Some(stored) = recovered.get(id.as_str())
+        {
+            agent_launch::set(id, table_launch(id, stored, true));
+        }
+    }
 }
 
 fn table_launch(id: HarnessId, stored: &StoredLaunch, log: bool) -> AgentLaunch {
@@ -1086,6 +1099,99 @@ mod tests {
         assert_eq!(
             codes(&errors),
             vec![("file".to_string(), None, "couldnt_save".to_string())]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn recovery_publishes_every_agent_when_the_patch_is_saved() {
+        use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let _test = table_guard();
+        let tmp = tempfile::tempdir().unwrap();
+        write_launch_file(
+            tmp.path(),
+            json!({
+                "version": 1,
+                "agents": {
+                    "pi": {"env": [{"name": "A", "value": "1", "secret": false}]},
+                    "codex": {"env": [{"name": "B", "value": "2", "secret": false}]}
+                }
+            }),
+        );
+        let path = tmp.path().join(FILE_NAME);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let service = AgentLaunches::open(tmp.path());
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        service
+            .set(
+                HarnessId::Pi,
+                &patch(json!({"env": {"put": [
+                    {"name": "C", "value": "3", "secret": false}
+                ]}})),
+            )
+            .unwrap();
+        let pi = agent_launch::get(HarnessId::Pi);
+        assert_eq!(pi.env.get("A").map(String::as_str), Some("1"));
+        assert_eq!(pi.env.get("C").map(String::as_str), Some("3"));
+        assert_eq!(
+            agent_launch::get(HarnessId::Codex)
+                .env
+                .get("B")
+                .map(String::as_str),
+            Some("2")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn recovery_publishes_every_agent_even_when_the_patch_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let _test = table_guard();
+        let tmp = tempfile::tempdir().unwrap();
+        write_launch_file(
+            tmp.path(),
+            json!({
+                "version": 1,
+                "agents": {
+                    "pi": {"env": [{"name": "A", "value": "1", "secret": false}]},
+                    "codex": {"env": [{"name": "B", "value": "2", "secret": false}]}
+                }
+            }),
+        );
+        let path = tmp.path().join(FILE_NAME);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let service = AgentLaunches::open(tmp.path());
+        assert!(agent_launch::get(HarnessId::Pi).is_empty());
+        assert!(agent_launch::get(HarnessId::Codex).is_empty());
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        let errors = service
+            .set(HarnessId::Pi, &patch(json!({"args": "--print"})))
+            .unwrap_err();
+        assert_eq!(
+            codes(&errors),
+            vec![("args".to_string(), None, "reserved_flag".to_string())]
+        );
+        assert_eq!(
+            agent_launch::get(HarnessId::Pi)
+                .env
+                .get("A")
+                .map(String::as_str),
+            Some("1")
+        );
+        assert_eq!(
+            agent_launch::get(HarnessId::Codex)
+                .env
+                .get("B")
+                .map(String::as_str),
+            Some("2")
         );
     }
 
