@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
@@ -19,6 +19,7 @@ pub struct AgentLaunch {
     pub binary: Option<PathBuf>,
     pub args: Vec<String>,
     pub env: BTreeMap<String, String>,
+    pub secrets: BTreeSet<String>,
 }
 
 impl AgentLaunch {
@@ -125,14 +126,21 @@ const MIN_REDACTED_BYTES: usize = 8;
 const REMEMBERED_VALUES: usize = 256;
 const REDACTED: &str = "[redacted]";
 
+#[derive(PartialEq, Eq)]
+struct Redaction {
+    value: String,
+    whole_word: bool,
+}
+
 struct RememberedValues {
     order: VecDeque<String>,
     values: HashSet<String>,
+    ready: Vec<Redaction>,
 }
 
 impl RememberedValues {
     fn remember(&mut self, value: &str) {
-        if value.len() < MIN_REDACTED_BYTES || self.values.contains(value) {
+        if value.trim().is_empty() || self.values.contains(value) {
             return;
         }
         let value = value.to_owned();
@@ -144,6 +152,48 @@ impl RememberedValues {
             }
         }
     }
+
+    fn rebuild(&mut self, table: &HashMap<HarnessId, Arc<AgentLaunch>>) {
+        let mut values: Vec<String> = table
+            .values()
+            .flat_map(|launch| {
+                launch.env.iter().filter_map(|(name, value)| {
+                    launch.secrets.contains(name).then_some(value)
+                })
+            })
+            .filter(|value| !value.trim().is_empty())
+            .cloned()
+            .collect();
+        values.extend(self.values.iter().cloned());
+        values.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+        values.dedup();
+        let mut ready = Vec::new();
+        for value in values {
+            ready.push(Redaction {
+                whole_word: value.len() < MIN_REDACTED_BYTES,
+                value: value.clone(),
+            });
+            ready.extend(
+                value
+                    .lines()
+                    .map(str::trim)
+                    .filter(|line| line.len() >= MIN_REDACTED_BYTES)
+                    .map(|line| Redaction {
+                        value: line.to_owned(),
+                        whole_word: false,
+                    }),
+            );
+        }
+        ready.sort_by(|a, b| {
+            b.value
+                .len()
+                .cmp(&a.value.len())
+                .then_with(|| a.value.cmp(&b.value))
+                .then_with(|| a.whole_word.cmp(&b.whole_word))
+        });
+        ready.dedup_by(|a, b| a.value == b.value && a.whole_word == b.whole_word);
+        self.ready = ready;
+    }
 }
 
 fn remembered_values() -> &'static RwLock<RememberedValues> {
@@ -152,51 +202,71 @@ fn remembered_values() -> &'static RwLock<RememberedValues> {
         RwLock::new(RememberedValues {
             order: VecDeque::new(),
             values: HashSet::new(),
+            ready: Vec::new(),
         })
     })
 }
 
 pub fn set(id: HarnessId, launch: AgentLaunch) {
-    if !launch.env.is_empty() {
-        let mut remembered = remembered_values()
-            .write()
-            .unwrap_or_else(PoisonError::into_inner);
-        for value in launch.env.values() {
+    let mut table = table().write().unwrap_or_else(PoisonError::into_inner);
+    let mut remembered = remembered_values()
+        .write()
+        .unwrap_or_else(PoisonError::into_inner);
+    for (name, value) in &launch.env {
+        if launch.secrets.contains(name) {
             remembered.remember(value);
         }
     }
-    let mut table = table().write().unwrap_or_else(PoisonError::into_inner);
     if launch.is_empty() {
         table.remove(&id);
     } else {
         table.insert(id, Arc::new(launch));
     }
+    remembered.rebuild(&table);
+}
+
+fn ascii_word_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
+fn replace_whole_word(text: &str, value: &str) -> Option<String> {
+    let mut replaced = String::new();
+    let mut offset = 0;
+    let mut found = false;
+    for (start, _) in text.match_indices(value) {
+        if start < offset {
+            continue;
+        }
+        let end = start + value.len();
+        let before = start > 0 && ascii_word_byte(text.as_bytes()[start - 1]);
+        let after = end < text.len() && ascii_word_byte(text.as_bytes()[end]);
+        if before || after {
+            continue;
+        }
+        replaced.push_str(&text[offset..start]);
+        replaced.push_str(REDACTED);
+        offset = end;
+        found = true;
+    }
+    if !found {
+        return None;
+    }
+    replaced.push_str(&text[offset..]);
+    Some(replaced)
 }
 
 pub fn redact(text: &str) -> Cow<'_, str> {
-    let mut values: Vec<String> = {
-        let table = table().read().unwrap_or_else(PoisonError::into_inner);
-        table
-            .values()
-            .flat_map(|launch| launch.env.values())
-            .filter(|value| value.len() >= MIN_REDACTED_BYTES)
-            .cloned()
-            .collect()
-    };
-    values.extend(
-        remembered_values()
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .values
-            .iter()
-            .cloned(),
-    );
-    values.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
-    values.dedup();
+    let remembered = remembered_values()
+        .read()
+        .unwrap_or_else(PoisonError::into_inner);
     let mut redacted = Cow::Borrowed(text);
-    for value in values {
-        if redacted.contains(&value) {
-            redacted = Cow::Owned(redacted.as_ref().replace(&value, REDACTED));
+    for redaction in &remembered.ready {
+        if redaction.whole_word {
+            if let Some(replaced) = replace_whole_word(redacted.as_ref(), &redaction.value) {
+                redacted = Cow::Owned(replaced);
+            }
+        } else if redacted.contains(&redaction.value) {
+            redacted = Cow::Owned(redacted.as_ref().replace(&redaction.value, REDACTED));
         }
     }
     redacted
@@ -240,6 +310,7 @@ mod tests {
                 .iter()
                 .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
                 .collect(),
+            secrets: entries.iter().map(|(key, _)| (*key).to_owned()).collect(),
             ..Default::default()
         }
     }
@@ -272,11 +343,56 @@ mod tests {
     }
 
     #[test]
-    fn redact_leaves_short_values_alone() {
+    fn redact_hides_short_secrets_only_as_whole_words() {
         let id = HarnessId::Hermes;
-        let value = "seven77";
-        set(id, env_only(&[("SHORT", value)]));
-        assert_eq!(redact(value).as_ref(), value);
+        set(id, env_only(&[("SHORT", "z9")]));
+        assert_eq!(
+            redact("z9 xz9 z9x _z9 z9_ z9.").as_ref(),
+            "[redacted] xz9 z9x _z9 z9_ [redacted]."
+        );
+        set(id, AgentLaunch::default());
+    }
+
+    #[test]
+    fn redact_skips_empty_and_whitespace_secrets() {
+        let id = HarnessId::Antigravity;
+        set(id, env_only(&[("EMPTY", ""), ("BLANK", " \t\n  ")]));
+        let text = "empty and whitespace secrets leave this line untouched";
+        assert_eq!(redact(text).as_ref(), text);
+        set(id, AgentLaunch::default());
+    }
+
+    #[test]
+    fn redact_hides_each_long_line_of_a_multiline_secret() {
+        let id = HarnessId::Muse;
+        let first = "multiline-first-12345";
+        let second = "multiline-second-12345";
+        let value = format!("{first}\n  {second}  \nshort");
+        set(id, env_only(&[("TOKEN", &value)]));
+        let text = format!("{first} then {second} then short");
+        assert_eq!(
+            redact(&text).as_ref(),
+            "[redacted] then [redacted] then short"
+        );
+        set(id, AgentLaunch::default());
+    }
+
+    #[test]
+    fn redact_uses_secret_marks_and_not_plain_values() {
+        let id = HarnessId::Cursor;
+        let mut launch = env_only(&[("NODE_ENV", "production")]);
+        launch.secrets.clear();
+        set(id, launch.clone());
+        assert_eq!(
+            redact("NODE_ENV=production").as_ref(),
+            "NODE_ENV=production"
+        );
+        launch.secrets.insert("NODE_ENV".into());
+        set(id, launch);
+        assert_eq!(
+            redact("NODE_ENV=production").as_ref(),
+            "NODE_ENV=[redacted]"
+        );
         set(id, AgentLaunch::default());
     }
 
@@ -321,6 +437,44 @@ mod tests {
         set(id, AgentLaunch::default());
         assert_eq!(fingerprint(id), none);
         assert!(get(id).is_empty());
+    }
+
+    #[test]
+    fn secret_marks_do_not_change_the_fingerprint() {
+        let id = HarnessId::Opencode;
+        let mut launch = env_only(&[("TOKEN", "fingerprint-secret-12345")]);
+        launch.secrets.clear();
+        set(id, launch.clone());
+        let unmarked = fingerprint(id);
+        launch.secrets.insert("TOKEN".into());
+        set(id, launch);
+        assert_eq!(fingerprint(id), unmarked);
+        set(id, AgentLaunch::default());
+    }
+
+    #[test]
+    fn remembered_values_stay_bounded_but_current_secrets_are_ready() {
+        let current = "current-secret-value-12345";
+        let mut remembered = RememberedValues {
+            order: VecDeque::new(),
+            values: HashSet::new(),
+            ready: Vec::new(),
+        };
+        remembered.remember(current);
+        for index in 0..REMEMBERED_VALUES {
+            remembered.remember(&format!("replaced-{index}-secret-value"));
+        }
+        assert_eq!(remembered.values.len(), REMEMBERED_VALUES);
+        assert!(!remembered.values.contains(current));
+        let mut table = HashMap::new();
+        table.insert(HarnessId::Pi, Arc::new(env_only(&[("TOKEN", current)])));
+        remembered.rebuild(&table);
+        assert!(
+            remembered
+                .ready
+                .iter()
+                .any(|redaction| redaction.value == current)
+        );
     }
 
     #[test]
