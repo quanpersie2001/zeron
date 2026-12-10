@@ -172,6 +172,7 @@ pub fn login_command(codex_home: &std::path::Path) -> Result<Command, HarnessErr
     let exe = CodexHarness::new().resolve_executable()?;
     let mut cmd = Command::new(&exe);
     crate::compose_child_path(&mut cmd, &exe);
+    crate::agent_launch::apply_env(&mut cmd, HarnessId::Codex);
     cmd.arg("login").env("CODEX_HOME", codex_home);
     Ok(cmd)
 }
@@ -188,6 +189,7 @@ struct WarmServer {
     exe: PathBuf,
     cwd: String,
     env: std::collections::BTreeMap<String, String>,
+    launch: [u8; 32],
     server: AppServer,
 }
 
@@ -241,6 +243,10 @@ impl CodexHarness {
         if let Some(p) = &self.executable {
             return crate::executable::validate_native_override(p);
         }
+        let configured = crate::agent_launch::get(HarnessId::Codex);
+        if let Some(path) = &configured.binary {
+            return crate::executable::validate_native_override(path);
+        }
         if let Some(p) = std::env::var_os("CODEX_EXECUTABLE")
             && !p.is_empty()
         {
@@ -262,10 +268,12 @@ impl CodexHarness {
         let exe = self.resolve_executable()?;
         let mut cmd = Command::new(&exe);
         cmd.arg("app-server");
+        append_configured_args(&mut cmd);
         if let Some(cwd) = cwd {
             cmd.current_dir(cwd);
         }
         crate::compose_child_path(&mut cmd, &exe);
+        crate::agent_launch::apply_env(&mut cmd, HarnessId::Codex);
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -312,7 +320,9 @@ impl CodexHarness {
         let exe = self.resolve_executable()?;
         let mut cmd = Command::new(&exe);
         cmd.arg("app-server");
+        append_configured_args(&mut cmd);
         crate::compose_child_path(&mut cmd, &exe);
+        crate::agent_launch::apply_env(&mut cmd, HarnessId::Codex);
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -792,6 +802,7 @@ impl Harness for CodexHarness {
 
     async fn prewarm(&self, key: &str, mut request: RunRequest) -> Result<(), HarnessError> {
         self.discard_warm(key).await;
+        let launch = crate::agent_launch::fingerprint(HarnessId::Codex);
         let exe = self.launch_executable().await?;
         request.sandbox = permissions(run_access(&request), false).1;
         let mut server = spawn_app_server(&exe, &request)?;
@@ -818,6 +829,7 @@ impl Harness for CodexHarness {
             exe,
             cwd: request.cwd.clone(),
             env: request.env.clone(),
+            launch,
             server,
         };
         let replaced = lock_warm(&self.warm).insert(key.to_owned(), warm);
@@ -838,12 +850,14 @@ impl Harness for CodexHarness {
             .as_mut()
             .is_some_and(|w| matches!(w.server.child.try_wait(), Ok(None)) && !w.server.client.is_closed());
         let exe = self.launch_executable().await.ok();
+        let launch = crate::agent_launch::fingerprint(HarnessId::Codex);
         let server = match warm {
             Some(w)
                 if alive
                     && exe.as_ref() == Some(&w.exe)
                     && w.cwd == request.cwd
-                    && w.env == request.env =>
+                    && w.env == request.env
+                    && w.launch == launch =>
             {
                 Some(w.server)
             }
@@ -981,10 +995,19 @@ struct AppServer {
     stderr_tail: crate::StderrTail,
 }
 
+fn append_configured_args(cmd: &mut Command) {
+    let launch = crate::agent_launch::get(HarnessId::Codex);
+    for arg in &launch.args {
+        cmd.arg(arg);
+    }
+}
+
 fn spawn_app_server(exe: &Path, request: &RunRequest) -> Result<AppServer, HarnessError> {
     let mut cmd = Command::new(exe);
     cmd.arg("app-server");
+    append_configured_args(&mut cmd);
     crate::compose_child_path(&mut cmd, exe);
+    crate::agent_launch::apply_env(&mut cmd, HarnessId::Codex);
     crate::apply_run_env(&mut cmd, &request.env);
     if !request.cwd.is_empty() {
         cmd.current_dir(&request.cwd);
