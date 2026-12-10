@@ -1754,6 +1754,7 @@
           "reserved_name": "{name} 由 Zeron 自行设置。",
           "use_accounts": "请改为在账户中添加 {name}。",
           "duplicate": "已经存在 {name}。",
+          "changed": "这个变量已在其他地方更改。重新加载即可查看。",
           "bad_value": "无法使用该值。",
           "value_needed": "请再次输入该值以显示它。",
           "too_many": "已达到一个智能体可使用的数量上限。"

@@ -1754,6 +1754,7 @@
           "reserved_name": "Zeron sets {name} itself.",
           "use_accounts": "Add {name} in Accounts instead.",
           "duplicate": "There's already a {name}.",
+          "changed": "This variable changed somewhere else. Reload to see it.",
           "bad_value": "That value can't be used.",
           "value_needed": "Enter the value again to show it.",
           "too_many": "That's as many as an agent takes."

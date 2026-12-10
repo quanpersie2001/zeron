@@ -359,7 +359,22 @@ local function apply_env_patch(current: any, harness: string, patch: any): ({ an
 		if put.value ~= nil and #put.value > 8192 then
 			return nil, env_error(put.name, "bad_value")
 		end
-		local at = find_env(env, put.was or put.name) or find_env(env, put.name)
+		local at: number? = nil
+		if put.was ~= nil then
+			at = find_env(env, put.was)
+			if not at then
+				return nil, env_error(put.name, "changed")
+			end
+			if put.was ~= put.name and find_env(env, put.name) then
+				return nil, env_error(put.name, "duplicate")
+			end
+		elseif put.add then
+			if find_env(env, put.name) then
+				return nil, env_error(put.name, "duplicate")
+			end
+		else
+			at = find_env(env, put.name)
+		end
 		if at then
 			local row = table.clone(env[at])
 			if put.value ~= nil then
@@ -1009,6 +1024,20 @@ ui.command {
 local function claude_launch(): any
 	return launch_view({ harness = "claude-code" })
 end
+
+ui.command {
+	id = "settings_stub.env_elsewhere",
+	title = "Remove Claude's token elsewhere",
+	run = function()
+		local view = claude_launch()
+		for i, row in view.env do
+			if row.name == "TOKEN" then
+				table.remove(view.env, i)
+				return
+			end
+		end
+	end,
+}
 
 ui.command {
 	id = "settings_stub.launch_elsewhere",

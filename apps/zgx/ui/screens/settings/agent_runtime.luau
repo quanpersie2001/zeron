@@ -405,6 +405,7 @@ local function env_error_text(e: any): string
 		reserved_name = true,
 		use_accounts = true,
 		duplicate = true,
+		changed = true,
 		bad_value = true,
 		value_needed = true,
 		too_many = true,
@@ -423,8 +424,12 @@ local function save_env(id: string, c: Context, patch: agent_env.Patch): any
 	function p.after(_self: any, ok: ((any) -> ())?, fail: ((any) -> ())?)
 		reply:after(function(v: any)
 			if type(v) == "table" and v.ok == false then
+				local problem = error_for(v.errors, "env")
+				if type(problem) == "table" and problem.code == "changed" and fresh(id, c, device) then
+					M.reload(id)
+				end
 				if ok then
-					ok({ text = env_error_text(error_for(v.errors, "env")) })
+					ok({ text = env_error_text(problem) })
 				end
 			elseif type(v) == "table" and v.ok == true and type(v.view) == "table" then
 				if fresh(id, c, device) then

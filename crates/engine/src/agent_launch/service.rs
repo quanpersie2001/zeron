@@ -262,6 +262,7 @@ fn patch_error(error: PatchError) -> FieldError {
     let (name, code) = match error {
         PatchError::ValueNeeded(name) => (name, "value_needed"),
         PatchError::Duplicate(name) => (name, "duplicate"),
+        PatchError::Changed(name) => (name, "changed"),
     };
     FieldError {
         field: "env".into(),
@@ -959,7 +960,7 @@ mod tests {
             .set(
                 HarnessId::Pi,
                 &patch(json!({"env": {"put": [
-                    {"name": "name", "value": "2", "secret": false}
+                    {"name": "name", "value": "2", "secret": false, "add": true}
                 ]}})),
             )
             .unwrap_err();

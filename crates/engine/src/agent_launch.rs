@@ -145,6 +145,8 @@ pub struct VarPatch {
     #[serde(default)]
     pub value: Option<String>,
     pub secret: bool,
+    #[serde(default)]
+    pub add: bool,
 }
 
 impl std::fmt::Debug for VarPatch {
@@ -154,6 +156,7 @@ impl std::fmt::Debug for VarPatch {
             .field("was", &self.was)
             .field("value", &self.value.as_ref().map(|_| "<set>"))
             .field("secret", &self.secret)
+            .field("add", &self.add)
             .finish()
     }
 }
@@ -164,6 +167,8 @@ pub enum PatchError {
     ValueNeeded(String),
     #[error("duplicate environment variable {0}")]
     Duplicate(String),
+    #[error("environment variable {0} changed elsewhere")]
+    Changed(String),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -387,11 +392,37 @@ fn apply_text(current: &mut Option<String>, patch: &Option<Option<String>>) {
 }
 
 fn apply_var(env: &mut Vec<StoredVar>, patch: &VarPatch) -> Result<(), PatchError> {
-    let source = patch.was.as_deref().unwrap_or(patch.name.as_str());
-    let position = env
-        .iter()
-        .position(|var| var.name == source)
-        .or_else(|| env.iter().position(|var| var.name == patch.name));
+    fn same_name(left: &str, right: &str) -> bool {
+        #[cfg(windows)]
+        {
+            left.to_lowercase() == right.to_lowercase()
+        }
+        #[cfg(not(windows))]
+        {
+            left == right
+        }
+    }
+
+    let position = if let Some(was) = &patch.was {
+        let Some(position) = env.iter().position(|var| same_name(&var.name, was)) else {
+            return Err(PatchError::Changed(patch.name.clone()));
+        };
+        if !same_name(was, &patch.name)
+            && env
+                .iter()
+                .any(|var| same_name(&var.name, &patch.name))
+        {
+            return Err(PatchError::Duplicate(patch.name.clone()));
+        }
+        Some(position)
+    } else if patch.add {
+        if env.iter().any(|var| same_name(&var.name, &patch.name)) {
+            return Err(PatchError::Duplicate(patch.name.clone()));
+        }
+        None
+    } else {
+        env.iter().position(|var| same_name(&var.name, &patch.name))
+    };
     if let Some(position) = position {
         let mut var = env[position].clone();
         if let Some(value) = &patch.value {
@@ -747,6 +778,54 @@ mod tests {
             &patch(json!({"env": {"put": [{"name": "B", "was": "A", "secret": false}]}})),
         );
         assert_eq!(duplicate, Err(PatchError::Duplicate("B".into())));
+    }
+
+    #[test]
+    fn env_rename_refuses_when_the_old_row_is_gone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = LaunchStore::open(tmp.path());
+        let id = HarnessId::Codex;
+        store
+            .save(id, launch(None, None, vec![var("B", "other", false)]))
+            .unwrap();
+        let before_memory = store.get(id);
+        let before_disk = std::fs::read(tmp.path().join(FILE_NAME)).unwrap();
+        let change = patch(json!({"env": {"put": [
+            {"name": "B", "was": "A", "value": "stale", "secret": false}
+        ]}}));
+        let result = store.update(id, &change, |_| Ok::<(), &'static str>(()));
+        assert!(
+            matches!(result, Err(UpdateError::Patch(PatchError::Changed(name))) if name == "B")
+        );
+        assert_eq!(store.get(id), before_memory);
+        assert_eq!(
+            std::fs::read(tmp.path().join(FILE_NAME)).unwrap(),
+            before_disk
+        );
+    }
+
+    #[test]
+    fn env_add_refuses_when_the_name_is_already_there() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = LaunchStore::open(tmp.path());
+        let id = HarnessId::Pi;
+        store
+            .save(id, launch(None, None, vec![var("TOKEN", "current", true)]))
+            .unwrap();
+        let before_memory = store.get(id);
+        let before_disk = std::fs::read(tmp.path().join(FILE_NAME)).unwrap();
+        let change = patch(json!({"env": {"put": [
+            {"name": "TOKEN", "value": "stale", "secret": true, "add": true}
+        ]}}));
+        let result = store.update(id, &change, |_| Ok::<(), &'static str>(()));
+        assert!(
+            matches!(result, Err(UpdateError::Patch(PatchError::Duplicate(name))) if name == "TOKEN")
+        );
+        assert_eq!(store.get(id), before_memory);
+        assert_eq!(
+            std::fs::read(tmp.path().join(FILE_NAME)).unwrap(),
+            before_disk
+        );
     }
 
     #[test]
