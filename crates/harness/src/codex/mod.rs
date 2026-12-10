@@ -22,6 +22,7 @@ use zeron_proto::{
     UserInputQuestion,
 };
 
+use crate::agent_launch::AgentLaunch;
 use crate::jsonrpc::{Incoming, RpcClient, transport_lost};
 use crate::process::{Child, Command, Stdio};
 use crate::{Harness, HarnessError, RunControls};
@@ -169,10 +170,11 @@ async fn plugin_mcp_servers_off(client: &RpcClient, cwd: &str) -> Option<Value> 
 const ZERON_TOOL_TIMEOUT_SECS: u64 = 3600 + 120;
 
 pub fn login_command(codex_home: &std::path::Path) -> Result<Command, HarnessError> {
-    let exe = CodexHarness::new().resolve_executable()?;
+    let launch = crate::agent_launch::get(HarnessId::Codex);
+    let exe = CodexHarness::new().resolve_executable_with_launch(&launch)?;
     let mut cmd = Command::new(&exe);
     crate::compose_child_path(&mut cmd, &exe);
-    crate::agent_launch::apply_env(&mut cmd, HarnessId::Codex);
+    launch.apply_env(&mut cmd);
     cmd.arg("login").env("CODEX_HOME", codex_home);
     Ok(cmd)
 }
@@ -189,7 +191,7 @@ struct WarmServer {
     exe: PathBuf,
     cwd: String,
     env: std::collections::BTreeMap<String, String>,
-    launch: [u8; 32],
+    launch: Arc<AgentLaunch>,
     server: AppServer,
 }
 
@@ -210,9 +212,9 @@ impl CodexHarness {
         Self::default()
     }
 
-    async fn launch_executable(&self) -> Result<PathBuf, HarnessError> {
+    async fn launch_executable(&self, launch: &AgentLaunch) -> Result<PathBuf, HarnessError> {
         let exe = plain_executable(
-            self.resolve_executable()?
+            self.resolve_executable_with_launch(launch)?
                 .canonicalize()
                 .map_err(HarnessError::Io)?,
         );
@@ -240,11 +242,18 @@ impl CodexHarness {
     }
 
     fn resolve_executable(&self) -> Result<PathBuf, HarnessError> {
+        let launch = crate::agent_launch::get(HarnessId::Codex);
+        self.resolve_executable_with_launch(&launch)
+    }
+
+    fn resolve_executable_with_launch(
+        &self,
+        launch: &AgentLaunch,
+    ) -> Result<PathBuf, HarnessError> {
         if let Some(p) = &self.executable {
             return crate::executable::validate_native_override(p);
         }
-        let configured = crate::agent_launch::get(HarnessId::Codex);
-        if let Some(path) = &configured.binary {
+        if let Some(path) = &launch.binary {
             return crate::agent_launch::validate_configured_binary(HarnessId::Codex, path);
         }
         if let Some(p) = std::env::var_os("CODEX_EXECUTABLE")
@@ -265,15 +274,16 @@ impl CodexHarness {
     }
 
     async fn discover_skills(&self, cwd: Option<&std::path::Path>) -> Result<Value, HarnessError> {
-        let exe = self.resolve_executable()?;
+        let launch = crate::agent_launch::get(HarnessId::Codex);
+        let exe = self.resolve_executable_with_launch(&launch)?;
         let mut cmd = Command::new(&exe);
         cmd.arg("app-server");
-        append_configured_args(&mut cmd);
+        append_configured_args(&mut cmd, &launch);
         if let Some(cwd) = cwd {
             cmd.current_dir(cwd);
         }
         crate::compose_child_path(&mut cmd, &exe);
-        crate::agent_launch::apply_env(&mut cmd, HarnessId::Codex);
+        launch.apply_env(&mut cmd);
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -317,12 +327,13 @@ impl CodexHarness {
     }
 
     async fn discover_models(&self) -> Result<Vec<Model>, HarnessError> {
-        let exe = self.resolve_executable()?;
+        let launch = crate::agent_launch::get(HarnessId::Codex);
+        let exe = self.resolve_executable_with_launch(&launch)?;
         let mut cmd = Command::new(&exe);
         cmd.arg("app-server");
-        append_configured_args(&mut cmd);
+        append_configured_args(&mut cmd, &launch);
         crate::compose_child_path(&mut cmd, &exe);
-        crate::agent_launch::apply_env(&mut cmd, HarnessId::Codex);
+        launch.apply_env(&mut cmd);
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -803,10 +814,10 @@ impl Harness for CodexHarness {
 
     async fn prewarm(&self, key: &str, mut request: RunRequest) -> Result<(), HarnessError> {
         self.discard_warm(key).await;
-        let launch = crate::agent_launch::fingerprint(HarnessId::Codex);
-        let exe = self.launch_executable().await?;
+        let launch = crate::agent_launch::get(HarnessId::Codex);
+        let exe = self.launch_executable(&launch).await?;
         request.sandbox = permissions(run_access(&request), false).1;
-        let mut server = spawn_app_server(&exe, &request)?;
+        let mut server = spawn_app_server(&exe, &request, &launch)?;
         let mut opt_out = true;
         loop {
             let handshake = server.client.request("initialize", initialize_params(opt_out));
@@ -850,17 +861,18 @@ impl Harness for CodexHarness {
         let alive = warm
             .as_mut()
             .is_some_and(|w| matches!(w.server.child.try_wait(), Ok(None)) && !w.server.client.is_closed());
-        let exe = self.launch_executable().await.ok();
-        let launch = crate::agent_launch::fingerprint(HarnessId::Codex);
+        let launch = crate::agent_launch::get(HarnessId::Codex);
+        let exe = self.launch_executable(&launch).await.ok();
+        let launch_key = launch.fingerprint();
         let server = match warm {
             Some(w)
                 if alive
                     && exe.as_ref() == Some(&w.exe)
                     && w.cwd == request.cwd
                     && w.env == request.env
-                    && w.launch == launch =>
+                    && w.launch.fingerprint() == launch_key =>
             {
-                Some(w.server)
+                Some(w)
             }
             Some(w) => {
                 tracing::info!(target: "zeron_harness::codex", key, "warm start not used; starting afresh");
@@ -936,7 +948,7 @@ impl CodexHarness {
         controls: RunControls,
         title_only: bool,
         idle: bool,
-        warm: Option<AppServer>,
+        warm: Option<WarmServer>,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
         let native = command_request(&request.prompt, "")?;
         if native
@@ -953,24 +965,38 @@ impl CodexHarness {
                 "Codex commands cannot include attachments; send them in a separate prompt".into(),
             ));
         }
-        let exe = self.launch_executable().await?;
         request.sandbox = permissions(run_access(&request), title_only).1;
         let initialized = warm.is_some();
+        let (exe, launch, server) = match warm {
+            Some(warm) => {
+                let WarmServer {
+                    exe,
+                    launch,
+                    server,
+                    ..
+                } = warm;
+                (exe, launch, server)
+            }
+            None => {
+                let launch = crate::agent_launch::get(HarnessId::Codex);
+                let exe = self.launch_executable(&launch).await?;
+                let server = spawn_app_server(&exe, &request, &launch)?;
+                (exe, launch, server)
+            }
+        };
         let AppServer {
             child,
             client,
             incoming,
             stderr_tail,
-        } = match warm {
-            Some(server) => server,
-            None => spawn_app_server(&exe, &request)?,
-        };
+        } = server;
         let (event_tx, event_rx) = mpsc::channel::<Result<AgentEvent, HarnessError>>(256);
         tokio::spawn(run_session(Session {
             title_only,
             idle,
             initialized,
             executable: exe,
+            launch,
             child,
             client,
             incoming,
@@ -996,19 +1022,22 @@ struct AppServer {
     stderr_tail: crate::StderrTail,
 }
 
-fn append_configured_args(cmd: &mut Command) {
-    let launch = crate::agent_launch::get(HarnessId::Codex);
+fn append_configured_args(cmd: &mut Command, launch: &AgentLaunch) {
     for arg in &launch.args {
         cmd.arg(arg);
     }
 }
 
-fn spawn_app_server(exe: &Path, request: &RunRequest) -> Result<AppServer, HarnessError> {
+fn spawn_app_server(
+    exe: &Path,
+    request: &RunRequest,
+    launch: &AgentLaunch,
+) -> Result<AppServer, HarnessError> {
     let mut cmd = Command::new(exe);
     cmd.arg("app-server");
-    append_configured_args(&mut cmd);
+    append_configured_args(&mut cmd, launch);
     crate::compose_child_path(&mut cmd, exe);
-    crate::agent_launch::apply_env(&mut cmd, HarnessId::Codex);
+    launch.apply_env(&mut cmd);
     crate::apply_run_env(&mut cmd, &request.env);
     if !request.cwd.is_empty() {
         cmd.current_dir(&request.cwd);
@@ -1178,6 +1207,7 @@ async fn resume_thread(client: &RpcClient, params: Value) -> Result<Value, Harne
 
 struct Session {
     executable: PathBuf,
+    launch: Arc<AgentLaunch>,
     title_only: bool,
     idle: bool,
     initialized: bool,
@@ -1356,6 +1386,7 @@ struct ThreadMode {
 async fn run_session(session: Session) {
     let Session {
         executable,
+        launch,
         title_only,
         idle,
         initialized,
@@ -1535,7 +1566,7 @@ async fn run_session(session: Session) {
                 }
             }
             attempt += 1;
-            match spawn_app_server(&executable, &request) {
+            match spawn_app_server(&executable, &request, &launch) {
                 Ok(next) => {
                     child = next.child;
                     client = next.client;
