@@ -233,7 +233,7 @@ struct RunHandle {
     binary: Option<String>,
     side_chats_only: bool,
     code_mode: bool,
-    launch_key: [u8; 32],
+    launch_key: Option<[u8; 32]>,
     zeron_mcp_only: bool,
     delegation: zeron_mcp::Delegation,
     extra_mcp_key: [u8; 32],
@@ -1435,7 +1435,7 @@ impl SessionsEngine {
                     .await
                 || self.native_subagents_changed(chat_id, harness_id, side_chats_only)
                 || self.code_mode_changed(chat_id, harness_id, code_mode)
-                || self.launch_changed(chat_id, harness_id, &launch_key)
+                || self.launch_changed(chat_id, harness_id, launch_key)
                 || self.zeron_mcp_only_changed(chat_id, harness_id, zeron_mcp_only)
                 || self.delegation_changed(chat_id, delegation)
                 || self.extra_mcp_changed(chat_id, harness_id, &request, &extra_mcp_key)
@@ -1738,7 +1738,7 @@ impl SessionsEngine {
                 binary,
                 side_chats_only,
                 code_mode,
-                launch_key,
+                launch_key: Some(launch_key),
                 zeron_mcp_only,
                 delegation,
                 extra_mcp_key: self.inner.expected_extra_mcp_key(harness_id, &request),
@@ -1901,10 +1901,10 @@ impl SessionsEngine {
         &self,
         chat_id: &str,
         harness_id: HarnessId,
-        started: &[u8; 32],
+        started: Option<[u8; 32]>,
     ) -> bool {
         let current = zeron_harness::agent_launch::fingerprint(harness_id);
-        if &current == started
+        if started == Some(current)
             || self.turn_in_flight(chat_id)
             || self.holds_background_work(chat_id)
         {
@@ -6405,12 +6405,25 @@ async fn drive_run(
                     Ok(()) if resume_state.idle => harness.start_idle(wire_request, controls).await,
                     Ok(()) => {
                         crate::wake_trace::mark(crate::wake_trace::Stage::AgentSpawn);
-                        let res = match warm.take() {
+                        let taken = warm.take();
+                        let launch_before = taken
+                            .is_none()
+                            .then(|| zeron_harness::agent_launch::fingerprint(harness_id));
+                        let res = match taken {
                             Some(taken) => {
                                 harness.run_warm(&taken.key, wire_request, controls).await
                             }
                             None => harness.run(wire_request, controls).await,
                         };
+                        if let Some(before) = launch_before {
+                            let after = zeron_harness::agent_launch::fingerprint(harness_id);
+                            if let Some(handle) = lock(&inner.runs)
+                                .get_mut(&chat_id)
+                                .filter(|h| h.run_id == run_id)
+                            {
+                                handle.launch_key = (before == after).then_some(before);
+                            }
+                        }
                         if res.is_ok()
                             && let Some(notice_key) = pending_legacy_notice_key.take()
                         {
@@ -11102,7 +11115,7 @@ mod tests {
                 binary: None,
                 side_chats_only: false,
                 code_mode: false,
-                launch_key: zeron_harness::agent_launch::fingerprint(HarnessId::Mock),
+                launch_key: Some(zeron_harness::agent_launch::fingerprint(HarnessId::Mock)),
                 zeron_mcp_only: false,
                 delegation: zeron_mcp::Delegation::Off,
                 extra_mcp_key: [0u8; 32],
