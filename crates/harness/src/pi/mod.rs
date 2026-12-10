@@ -87,6 +87,7 @@ impl PiHarness {
         if let Some(path) = self
             .executable
             .clone()
+            .or_else(|| crate::agent_launch::get(HarnessId::Pi).binary.clone())
             .or_else(|| std::env::var_os("PI_EXECUTABLE").map(PathBuf::from))
         {
             return crate::executable::validate_native_override(&path);
@@ -152,11 +153,13 @@ impl PiHarness {
         let mut cmd = Command::new(&exe);
         crate::process::owned::configure(&mut cmd);
         crate::compose_child_path(&mut cmd, &exe);
+        crate::agent_launch::apply_env(&mut cmd, HarnessId::Pi);
         if let Some(dir) = &self.agent_dir {
             cmd.env("PI_CODING_AGENT_DIR", dir);
         }
         crate::apply_run_env(&mut cmd, run_env);
         cmd.args(["--mode", "rpc", "--no-themes"])
+            .args(&crate::agent_launch::get(HarnessId::Pi).args)
             .args(args)
             .current_dir(cwd)
             .stdin(Stdio::piped())
@@ -339,9 +342,11 @@ impl Harness for PiHarness {
         cwd: &Path,
     ) -> Result<Vec<zeron_proto::SlashCommand>, HarnessError> {
         self.workspace_commands
-            .get(cwd, async {
-                Ok(catalog::commands(&self.probe(cwd, false).await?))
-            })
+            .get_with_fingerprint(
+                cwd,
+                crate::agent_launch::fingerprint(HarnessId::Pi),
+                async { Ok(catalog::commands(&self.probe(cwd, false).await?)) },
+            )
             .await
     }
     async fn skills(
