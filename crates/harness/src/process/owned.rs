@@ -11,7 +11,7 @@ pub fn configure(command: &mut Command) {
     command.env("CLAUDE_CODE_ENTRYPOINT", "zeron");
 }
 
-const INHERITED_SESSION_MARKERS: [&str; 11] = [
+pub(crate) const INHERITED_SESSION_MARKERS: [&str; 11] = [
     "CLAUDECODE",
     "CLAUDE_CODE_SESSION_ID",
     "CLAUDE_CODE_CHILD_SESSION",
