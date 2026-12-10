@@ -180,6 +180,7 @@ pub enum UpdateError<E> {
 struct LaunchState {
     agents: BTreeMap<String, StoredLaunch>,
     extra: Extra,
+    write_blocked: bool,
 }
 
 #[derive(Deserialize)]
@@ -212,27 +213,38 @@ impl LaunchStore {
                 Ok(file) => LaunchState {
                     agents: file.agents,
                     extra: file.extra,
+                    write_blocked: false,
                 },
                 Err(_) => {
                     let bad = path.with_file_name(format!("{FILE_NAME}.bad"));
-                    match std::fs::rename(&path, &bad) {
+                    let write_blocked = match std::fs::rename(&path, &bad) {
                         Ok(()) => {
                             tracing::warn!(
                                 "agent launch settings did not parse and were moved aside"
-                            )
+                            );
+                            false
                         }
-                        Err(error) => tracing::warn!(
-                            %error,
-                            "agent launch settings did not parse and could not be moved aside"
-                        ),
+                        Err(error) => {
+                            tracing::warn!(
+                                %error,
+                                "agent launch settings did not parse and could not be moved aside"
+                            );
+                            true
+                        }
+                    };
+                    LaunchState {
+                        write_blocked,
+                        ..Default::default()
                     }
-                    LaunchState::default()
                 }
             },
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => LaunchState::default(),
             Err(error) => {
                 tracing::warn!(%error, "agent launch settings could not be read");
-                LaunchState::default()
+                LaunchState {
+                    write_blocked: true,
+                    ..Default::default()
+                }
             }
         };
         LaunchStore {
@@ -256,6 +268,7 @@ impl LaunchStore {
 
     pub fn save(&self, id: HarnessId, launch: StoredLaunch) -> std::io::Result<()> {
         let mut state = lock(&self.state);
+        retry_read(&self.path, &mut state)?;
         let mut agents = state.agents.clone();
         insert_or_remove(&mut agents, id, launch);
         write_file(&self.path, &agents, &state.extra)?;
@@ -270,6 +283,7 @@ impl LaunchStore {
         check: impl FnOnce(&StoredLaunch) -> Result<(), E>,
     ) -> Result<(), UpdateError<E>> {
         let mut state = lock(&self.state);
+        retry_read(&self.path, &mut state)?;
         let current = state.agents.get(id.as_str()).cloned().unwrap_or_default();
         let next = apply_patch(current, patch).map_err(UpdateError::Patch)?;
         check(&next).map_err(UpdateError::Check)?;
@@ -279,6 +293,23 @@ impl LaunchStore {
         state.agents = agents;
         Ok(())
     }
+}
+
+fn retry_read(path: &Path, state: &mut LaunchState) -> std::io::Result<()> {
+    if !state.write_blocked {
+        return Ok(());
+    }
+    let bytes = std::fs::read(path)?;
+    let file = serde_json::from_slice::<LaunchFile>(&bytes).map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "agent launch settings could not be parsed",
+        )
+    })?;
+    state.agents = file.agents;
+    state.extra = file.extra;
+    state.write_blocked = false;
+    Ok(())
 }
 
 fn insert_or_remove(
@@ -498,6 +529,78 @@ mod tests {
             std::fs::read(tmp.path().join(format!("{FILE_NAME}.bad"))).unwrap(),
             b"not json"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_file_is_not_replaced_and_a_retry_keeps_it() {
+        use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(FILE_NAME);
+        let original = br#"{
+  "version": 1,
+  "agents": {
+    "claude-code": {"binary": "/bin/claude"}
+  }
+}
+"#;
+        std::fs::write(&path, original).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        let store = LaunchStore::open(tmp.path());
+        assert_eq!(store.get(HarnessId::ClaudeCode), StoredLaunch::default());
+        let saved = store.save(
+            HarnessId::Codex,
+            launch(Some("/bin/codex"), None, vec![]),
+        );
+        let change = patch(json!({"binary": "/bin/new"}));
+        let updated = store.update(HarnessId::Codex, &change, |_| Ok::<(), &'static str>(()));
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(saved.is_err());
+        assert!(matches!(updated, Err(UpdateError::Io(_))));
+        assert_eq!(store.get(HarnessId::Codex), StoredLaunch::default());
+        assert_eq!(std::fs::read(&path).unwrap(), original.to_vec());
+
+        store
+            .save(
+                HarnessId::Codex,
+                launch(Some("/bin/codex"), None, vec![]),
+            )
+            .unwrap();
+        let raw = file_json(tmp.path());
+        assert_eq!(raw["agents"]["claude-code"]["binary"], json!("/bin/claude"));
+        assert_eq!(raw["agents"]["codex"]["binary"], json!("/bin/codex"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn corrupt_file_that_cannot_move_aside_is_not_replaced() {
+        use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(FILE_NAME);
+        std::fs::write(&path, b"not json").unwrap();
+        std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+        let store = LaunchStore::open(tmp.path());
+        std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        assert_eq!(store.get(HarnessId::ClaudeCode), StoredLaunch::default());
+        let saved = store.save(
+            HarnessId::Codex,
+            launch(Some("/bin/codex"), None, vec![]),
+        );
+        let change = patch(json!({"binary": "/bin/new"}));
+        let updated = store.update(HarnessId::Codex, &change, |_| Ok::<(), &'static str>(()));
+        assert!(saved.is_err());
+        assert!(matches!(updated, Err(UpdateError::Io(_))));
+        assert_eq!(std::fs::read(&path).unwrap(), b"not json");
+        assert!(!tmp.path().join(format!("{FILE_NAME}.bad")).exists());
     }
 
     #[test]
