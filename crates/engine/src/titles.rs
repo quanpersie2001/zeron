@@ -298,14 +298,10 @@ fn clean_title(raw: &str) -> String {
         .collect()
 }
 
-fn redact_error_text(text: &str) -> String {
-    zeron_harness::agent_launch::redact(text).into_owned()
-}
-
 fn redacted_harness_error(error: &zeron_harness::HarnessError) -> EngineError {
     EngineError::Other(format!(
         "harness: {}",
-        redact_error_text(&error.to_string())
+        crate::sessions::redact_error_text(&error.to_string())
     ))
 }
 
@@ -347,7 +343,7 @@ async fn collect_text(
             AgentEvent::Error { message } => {
                 return Err(EngineError::Other(format!(
                     "titling run error: {}",
-                    redact_error_text(&message)
+                    crate::sessions::redact_error_text(&message)
                 )));
             }
             AgentEvent::Done { status, error, .. } => {
@@ -357,7 +353,7 @@ async fn collect_text(
                 }
                 return Err(EngineError::Other(format!(
                     "titling run ended {status:?}: {}",
-                    error.map(|error| redact_error_text(&error)).unwrap_or_default()
+                    error.map(|error| crate::sessions::redact_error_text(&error)).unwrap_or_default()
                 )));
             }
             _ => {}
@@ -377,38 +373,6 @@ async fn collect_text(
 mod tests {
     use super::*;
     use zeron_proto::Model;
-
-    struct LaunchTableGuard<'a> {
-        _guard: std::sync::MutexGuard<'a, ()>,
-    }
-
-    impl Drop for LaunchTableGuard<'_> {
-        fn drop(&mut self) {
-            for id in HarnessId::ALL {
-                if zeron_harness::agent_launch::supports(id) {
-                    zeron_harness::agent_launch::set(
-                        id,
-                        zeron_harness::agent_launch::AgentLaunch::default(),
-                    );
-                }
-            }
-        }
-    }
-
-    fn launch_table_guard() -> LaunchTableGuard<'static> {
-        let guard = crate::AgentLaunches::table_lock()
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        for id in HarnessId::ALL {
-            if zeron_harness::agent_launch::supports(id) {
-                zeron_harness::agent_launch::set(
-                    id,
-                    zeron_harness::agent_launch::AgentLaunch::default(),
-                );
-            }
-        }
-        LaunchTableGuard { _guard: guard }
-    }
 
     fn model(id: &str, label: &str) -> Model {
         Model {
@@ -484,7 +448,7 @@ mod tests {
 
     #[tokio::test]
     async fn title_error_text_redacts_configured_launch_values() {
-        let _launch = launch_table_guard();
+        let _launch = crate::agent_launch::test_table();
         let secret = "title-secret-61bf29e8";
         zeron_harness::agent_launch::set(
             HarnessId::Codex,
@@ -493,6 +457,7 @@ mod tests {
                     "ZERON_TEST_TITLE_SECRET".into(),
                     secret.into(),
                 )]),
+                secrets: std::collections::BTreeSet::from(["ZERON_TEST_TITLE_SECRET".into()]),
                 ..Default::default()
             },
         );
