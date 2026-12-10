@@ -172,9 +172,7 @@ function M.Section(props: Props): Node
 		end
 		local put: Put = { name = name, secret = secret }
 		if old then
-			if name ~= old then
-				put.was = old
-			end
+			put.was = old
 		else
 			put.add = true
 		end

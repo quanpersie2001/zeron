@@ -51,6 +51,7 @@ local models_mode = ui.state("settings_stub_models_mode", "ok")
 local models_wait = ui.state("settings_stub_models_wait", false)
 local pending_models: any = nil
 local last_crop = ui.state("settings_stub_last_crop", {} :: any)
+local agents_both = ui.state("settings_stub_agents_both", false)
 local photo_n = 0
 
 local function log(entry: string)
@@ -958,23 +959,28 @@ local function agents_of(target: string?): any
 	end
 	local name = if target then "Codex" else "Claude Code"
 	local id = if target then "codex" else "claude-code"
+	local function listed_agent(agent_id: string, agent_name: string, mark: string): any
+		return {
+			id = agent_id,
+			name = agent_name,
+			mark = mark,
+			installed = true,
+			can_install = true,
+			enabled = true,
+			version = "1.0.0",
+			installing = false,
+			login = "idle",
+			accounts = {},
+		}
+	end
+	local list = { listed_agent(id, name, if target then "openai" else "claude") }
+	if agents_both:peek() then
+		table.insert(list, listed_agent(if target then "claude-code" else "codex", if target then "Claude Code" else "Codex", if target then "claude" else "openai"))
+	end
 	return {
 		state = "ready",
 		target = target,
-		list = {
-			{
-				id = id,
-				name = name,
-				mark = if target then "openai" else "claude",
-				installed = true,
-				can_install = true,
-				enabled = true,
-				version = "1.0.0",
-				installing = false,
-				login = "idle",
-				accounts = {},
-			},
-		},
+		list = list,
 	}
 end
 local agent_stub = agents :: any
