@@ -714,6 +714,13 @@ mod tests {
         assert_eq!(claude["file"], json!("reset"));
         assert!(pi.get("file").is_none(), "{pi}");
 
+        service.set(HarnessId::Pi, &patch(json!({}))).unwrap();
+        service.set(HarnessId::Pi, &patch(json!({}))).unwrap();
+        let claude = serde_json::to_value(service.view(HarnessId::ClaudeCode, None)).unwrap();
+        assert_eq!(claude["file"], json!("reset"));
+        assert!(tmp.path().join("agent-launch.json.bad").exists());
+        assert!(!tmp.path().join("agent-launch.json.bad.1").exists());
+
         service
             .set(HarnessId::ClaudeCode, &patch(json!({})))
             .unwrap();
