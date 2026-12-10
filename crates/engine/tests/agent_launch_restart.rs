@@ -267,6 +267,9 @@ impl Harness for Agent {
         request: RunRequest,
         controls: RunControls,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+        if self.id == HarnessId::Codex && request.prompt == "change while starting" {
+            set_args(HarnessId::Codex, &["--changed-while-starting"]);
+        }
         self.seen
             .lock()
             .unwrap()
@@ -483,6 +486,35 @@ async fn an_idle_chat_starts_a_new_process_that_resumes_the_same_session() {
             .steers
             .iter()
             .any(|prompt| prompt == "after the launch change")
+    );
+}
+
+#[tokio::test]
+async fn a_change_while_starting_replaces_the_process_after_settings_are_restored() {
+    let _serial = SERIAL.lock().await;
+    let _reset = ResetLaunch;
+    let rig = rig();
+    rig.send(CHAT, "change while starting").await;
+    rig.wait_parked(CHAT).await;
+    zeron_harness::agent_launch::set(
+        HarnessId::Codex,
+        zeron_harness::agent_launch::AgentLaunch::default(),
+    );
+    rig.queue(CHAT, {
+        let mut request = ask(&rig.cwd());
+        request.prompt = "after the start race".into();
+        request
+    })
+    .await;
+    let seen = rig.seen.lock().unwrap();
+    assert_eq!(seen.runs.len(), 2, "the uncertain process is replaced");
+    assert_eq!(seen.runs[1].1.prompt, "after the start race");
+    assert_eq!(seen.runs[1].1.resume.as_deref(), Some("provider-session"));
+    assert!(
+        !seen
+            .steers
+            .iter()
+            .any(|prompt| prompt == "after the start race")
     );
 }
 
