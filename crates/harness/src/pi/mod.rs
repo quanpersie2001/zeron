@@ -160,7 +160,6 @@ impl PiHarness {
             }
         }
         let mut all = vec!["--mode".into(), "rpc".into(), "--no-themes".into()];
-        all.extend(crate::agent_launch::get(HarnessId::Pi).args.iter().cloned());
         all.extend_from_slice(args);
         spawn(Launch {
             label: "Pi",
@@ -209,6 +208,9 @@ pub(crate) fn spawn(launch: Launch<'_>) -> Result<Process, HarnessError> {
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     let scratch = self::mcp::configure_all(&mut cmd, launch.mcp, launch.extra_mcp)?;
+    if let Some(harness) = launch.launch_harness {
+        cmd.args(&crate::agent_launch::get(harness).args);
+    }
     let child = crate::process::spawn_agent(&mut cmd).map_err(|e| {
         crate::executable::spawn_error(e, Some(launch.cwd), || {
             crate::executable::binary_hint(launch.exe)
