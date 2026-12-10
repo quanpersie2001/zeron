@@ -84,7 +84,7 @@ local function field_state(id: string, device: string, name: string): any
 	local key = `{id}|{device}|{name}`
 	local state = field_states[key]
 	if not state then
-		state = { ticket = 0, in_flight = 0, wanted = nil, params = nil }
+		state = { ticket = 0, in_flight = 0, saved = 0, wanted = nil, params = nil }
 		field_states[key] = state
 	end
 	return state
@@ -94,7 +94,7 @@ local function env_save_queue(id: string, device: string): any
 	local key = `{id}|{device}`
 	local queue = env_save_queues[key]
 	if not queue then
-		queue = { waiting = {}, running = false }
+		queue = { waiting = {}, running = false, saved = 0 }
 		env_save_queues[key] = queue
 	end
 	return queue
@@ -270,6 +270,9 @@ local function send_field(id: string, c: Context, name: string, device: string, 
 	host.call("settings.engine", { method = "SetAgentLaunch", params = params }):after(function(v: any)
 		finished()
 		local same_device = on_device(id, c, device)
+		if type(v) ~= "table" or v.ok ~= false then
+			state.saved += 1
+		end
 		if type(v) == "table" and v.ok == false then
 			local message = error_text(error_for(v.errors, name))
 			if same_device and state.wanted == text then
@@ -394,6 +397,7 @@ local function send_next_env_save(id: string, c: Context, device: string)
 			end
 			answer_env_save(item, { text = env_error_text(problem) }, false)
 		elseif type(v) == "table" and v.ok == true and type(v.view) == "table" then
+			queue.saved += 1
 			if on_device(id, c, device) then
 				merge_env(id, v.view)
 			end
@@ -448,12 +452,16 @@ local function env_section(id: string, c: Context): Node
 	}
 end
 
-local function quiet_field(id: string, device: string, name: string, text: string, sent_ticket: number, sent_flying: boolean)
+local function quiet_field(id: string, device: string, name: string, text: string, sent: any)
 	local value, saved, problem = states_for(id, name)
 	local state = field_state(id, device, name)
-	if state.ticket ~= sent_ticket or state.in_flight > 0 or sent_flying then
-		if type(state.wanted) == "string" and value:peek() == saved:peek() then
-			value:set(state.wanted)
+	if state.ticket ~= sent.ticket or state.in_flight > 0 or sent.flying then
+		local untouched = value:peek() == saved:peek()
+		if state.saved == sent.saved then
+			saved:set(text)
+		end
+		if untouched then
+			value:set(if state.in_flight > 0 and type(state.wanted) == "string" then state.wanted else saved:peek())
 		end
 		return
 	end
@@ -473,12 +481,12 @@ local function load(id: string, c: Context, device: string, quiet: boolean?)
 	end
 	load_generations[id] = (load_generations[id] or 0) + 1
 	local generation = load_generations[id]
-	local binary_state = field_state(id, device, "binary")
-	local args_state = field_state(id, device, "args")
-	local binary_sent = binary_state.ticket
-	local args_sent = args_state.ticket
-	local binary_flying = binary_state.in_flight > 0
-	local args_flying = args_state.in_flight > 0
+	local function sent_of(name: string): any
+		local state = field_state(id, device, name)
+		return { ticket = state.ticket, saved = state.saved, flying = state.in_flight > 0 }
+	end
+	local binary_sent, args_sent = sent_of("binary"), sent_of("args")
+	local env_saved = env_save_queue(id, device).saved
 	local env_sent = field_state(id, device, "env").ticket
 	host.call("settings.engine", { method = "GetAgentLaunch", params = c.engine_params({ harness = id }) }):after(function(v: any)
 		if load_generations[id] ~= generation or not fresh(id, c, device) then
@@ -488,10 +496,14 @@ local function load(id: string, c: Context, device: string, quiet: boolean?)
 			status(id):set("failed")
 			return
 		end
+		if env_save_queue(id, device).saved ~= env_saved then
+			v = table.clone(v)
+			v.env = env_vars(id)
+		end
 		local binary_text = if type(v.binary) == "string" then v.binary else ""
 		local args_text = if type(v.args) == "string" then v.args else ""
 		if quiet then
-			if field_state(id, device, "binary").ticket == binary_sent and field_state(id, device, "args").ticket == args_sent and field_state(id, device, "env").ticket == env_sent then
+			if field_state(id, device, "binary").ticket == binary_sent.ticket and field_state(id, device, "args").ticket == args_sent.ticket and field_state(id, device, "env").ticket == env_sent then
 				launch(id):set(v)
 				set_launch_problem(id, v, binary_text)
 			end
@@ -499,8 +511,8 @@ local function load(id: string, c: Context, device: string, quiet: boolean?)
 			launch(id):set(v)
 			set_launch_problem(id, v, binary_text)
 		end
-		quiet_field(id, device, "binary", binary_text, binary_sent, binary_flying)
-		quiet_field(id, device, "args", args_text, args_sent, args_flying)
+		quiet_field(id, device, "binary", binary_text, binary_sent)
+		quiet_field(id, device, "args", args_text, args_sent)
 		status(id):set("ready")
 	end, function(err: any)
 		if load_generations[id] ~= generation or not fresh(id, c, device) then
