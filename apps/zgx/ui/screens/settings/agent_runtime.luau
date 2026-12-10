@@ -96,6 +96,10 @@ local function field_params(id: string, device: string, name: string): State<any
 	return ui.state(`settings_agent_runtime_{name}_params_{id}_{device}`, nil :: any)
 end
 
+local function env_applied(id: string, device: string): State<number>
+	return ui.state(`settings_agent_runtime_env_applied_{id}_{device}`, 0)
+end
+
 local function reset(id: string)
 	launch(id):set(nil)
 	status(id):set("loading")
@@ -390,11 +394,8 @@ local function save(id: string, c: Context, name: string, text: string)
 	local device = device_key(c.shown_device())
 	local _value, saved, _problem = states_for(id, name)
 	local wanted = field_wanted(id, device, name)
-	local last = wanted:peek()
-	if last == nil then
-		last = saved:peek()
-	end
-	if text == last then
+	local flying = field_in_flight(id, device, name):peek() > 0
+	if text == (if flying then wanted:peek() else saved:peek()) then
 		return
 	end
 	local patch: { [string]: any } = {}
@@ -402,7 +403,7 @@ local function save(id: string, c: Context, name: string, text: string)
 	local params = c.engine_params({ harness = id, patch = patch })
 	wanted:set(text)
 	field_params(id, device, name):set(params)
-	if field_in_flight(id, device, name):peek() > 0 then
+	if flying then
 		return
 	end
 	send_field(id, c, name, device, text, params)
@@ -469,7 +470,8 @@ local function save_env(id: string, c: Context, patch: agent_env.Patch): any
 					ok({ text = env_error_text(problem) })
 				end
 			elseif type(v) == "table" and v.ok == true and type(v.view) == "table" then
-				if on_device(id, c, device) and ticket:peek() == mine then
+				if on_device(id, c, device) and mine > env_applied(id, device):peek() then
+					env_applied(id, device):set(mine)
 					merge_env(id, v.view)
 				end
 				if ok then
@@ -512,7 +514,6 @@ local function quiet_field(id: string, device: string, name: string, text: strin
 		problem:set("")
 	end
 	saved:set(text)
-	field_wanted(id, device, name):set(text)
 	if name == "binary" then
 		binary_warning(id):set(false)
 	end
@@ -549,15 +550,9 @@ local function load(id: string, c: Context, device: string, quiet: boolean?)
 			binary_error(id):set("")
 			binary_warning(id):set(false)
 			set_launch_problem(id, v, binary_text)
-			if field_in_flight(id, device, "binary"):peek() == 0 then
-				field_wanted(id, device, "binary"):set(binary_text)
-			end
 			args(id):set(args_text)
 			args_saved(id):set(args_text)
 			args_error(id):set("")
-			if field_in_flight(id, device, "args"):peek() == 0 then
-				field_wanted(id, device, "args"):set(args_text)
-			end
 		end
 		status(id):set("ready")
 	end, function(err: any)
