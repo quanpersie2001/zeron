@@ -114,8 +114,10 @@ function M.dismiss(id: string)
 	ui.invoke("agents.dismiss", id)
 end
 
-function M.set_enabled(id: string, on: boolean)
-	ui.call("agents.set_enabled", { id = id, enabled = on }):after(function() end, quietly())
+function M.set_enabled(id: string, on: boolean): any
+	local answer = ui.call("agents.set_enabled", { id = id, enabled = on })
+	answer:after(function() end, quietly())
+	return answer
 end
 
 function M.switch(id: string, account: string): any
@@ -144,6 +146,10 @@ end
 
 function M.install(id: string)
 	ui.call("agents.install", id):after(function() end, quietly())
+end
+
+function M.runtime_agent(id: string): boolean
+	return id == "claude-code" or id == "codex" or id == "pi"
 end
 
 function M.use_reset(account: string, credit: string)

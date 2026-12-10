@@ -27,6 +27,19 @@ local function name_rows(app: any): number
 	return n
 end
 
+local function calls(app: any): { string }
+	return (app:state("settings_stub_calls") :: any) or {}
+end
+
+local function asked(app: any, entry: string): boolean
+	for _, c in calls(app) do
+		if c == entry then
+			return true
+		end
+	end
+	return false
+end
+
 test("a custom binary problem keeps the agent as a card, out of More agents", function()
 	local app = open()
 	app:command("settings_stub.custom_binary")
@@ -56,7 +69,8 @@ test("a custom binary problem's runtime settings action opens the Runtime tab", 
 	settle(app)
 	expect(app:has(`{PAGE} >> role:heading "Claude Code"`)).to_be(true)
 	expect(app:has(`{PAGE} >> role:textbox "Binary path"`)).to_be(false)
-	expect(shows(app, PAGE, "Native subagents")).to_be(true)
+	expect(shows(app, PAGE, "Native subagents")).to_be(false)
+	expect(shows(app, PAGE, "Use $ for skills")).to_be(true)
 	expect(app:error()).to_be_nil()
 end)
 
@@ -78,5 +92,82 @@ test("a record with no custom binary problem field behaves as today", function()
 	expect(app:has(`{PAGE} >> role:button "Runtime settings"`)).to_be(false)
 	expect(app:has(`{PAGE} >> role:button "Connect a Claude Code account"`)).to_be(true)
 	expect(app:has(`{PAGE} >> role:button "Install"`)).to_be(false)
+	expect(app:error()).to_be_nil()
+end)
+
+test("an uninstalled runtime agent offers choosing an existing binary", function()
+	local app = open()
+	app:command("settings_stub.missing_binary")
+	settle(app)
+	expect(app:has(`{PAGE} >> role:button "Install"`)).to_be(true)
+	app:click(`{PAGE} >> role:button "Choose an existing binary"`)
+	settle(app)
+	expect(app:has(`{PAGE} >> role:heading "Claude Code"`)).to_be(true)
+	expect(app:has(`{PAGE} >> role:textbox "Binary path"`)).to_be(true)
+	expect(app:has(`{PAGE} >> role:textbox "Launch arguments"`)).to_be(true)
+	app:click(`{PAGE} >> role:tab "General"`)
+	settle(app)
+	expect(shows(app, PAGE, "Native subagents")).to_be(false)
+	expect(shows(app, PAGE, "Only Zeron's MCP servers")).to_be(false)
+	expect(shows(app, PAGE, "Updates")).to_be(false)
+	expect(shows(app, PAGE, "Use $ for skills")).to_be(true)
+	expect(app:error()).to_be_nil()
+end)
+
+test("saving a missing agent's binary puts it in Your agents", function()
+	local app = open()
+	app:command("settings_stub.missing_binary")
+	settle(app)
+	app:click(`{PAGE} >> role:button "Choose an existing binary"`)
+	settle(app)
+	app:fill(`{PAGE} >> role:textbox "Binary path"`, "/private/claude")
+	app:key("Enter")
+	settle(app)
+	expect(asked(app, "settings.engine:SetAgentLaunch:claude-code:binary:/private/claude:here")).to_be(true)
+	app:command("settings_stub.binary_found")
+	settle(app)
+	app:click(`{PAGE} >> "Providers"`)
+	settle(app)
+	expect(app:has(`{PAGE} >> role:button "Claude Code settings"`)).to_be(true)
+	expect(app:has(`{PAGE} >> role:button "Install"`)).to_be(false)
+	expect(app:error()).to_be_nil()
+end)
+
+test("a troubled agent that is off cannot be switched on", function()
+	local app = open()
+	app:command("settings_stub.custom_binary")
+	settle(app)
+	local switch = `{PAGE} >> role:switch "Claude Code on"`
+	expect(app:tree(switch)).to_contain("disabled")
+	app:click(switch)
+	settle(app)
+	expect(asked(app, "agents.set_enabled:claude-code:true")).to_be(false)
+	expect(app:tree(switch)).to_contain("unchecked")
+	expect(app:error()).to_be_nil()
+end)
+
+test("a troubled agent that is on can still be switched off", function()
+	local app = open()
+	app:command("settings_stub.custom_binary_on")
+	settle(app)
+	local switch = `{PAGE} >> role:switch "Claude Code on"`
+	expect(app:tree(switch)).never.to_contain("disabled")
+	app:click(switch)
+	settle(app)
+	expect(asked(app, "agents.set_enabled:claude-code:false")).to_be(true)
+	expect(app:tree(switch)).to_contain("unchecked")
+	expect(app:error()).to_be_nil()
+end)
+
+test("a refused enable puts the switch back", function()
+	local app = open()
+	app:command("settings_stub.agent_off")
+	settle(app)
+	app:command("settings_stub.refuse_next")
+	local switch = `{PAGE} >> role:switch "Claude Code on"`
+	app:click(switch)
+	settle(app)
+	expect(asked(app, "agents.set_enabled:claude-code:true")).to_be(true)
+	expect(app:tree(switch)).to_contain("unchecked")
 	expect(app:error()).to_be_nil()
 end)

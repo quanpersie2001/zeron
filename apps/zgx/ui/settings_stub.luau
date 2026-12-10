@@ -998,6 +998,18 @@ local function patch_agent(id: string, change: (any) -> ())
 	agents.now:set(current)
 end
 
+agent_stub.set_enabled = function(id: string, on: boolean)
+	log(`agents.set_enabled:{id}:{tostring(on)}`)
+	local r = change(nil)
+	if r.error then
+		return r
+	end
+	patch_agent(id, function(one: any)
+		one.enabled = on
+	end)
+	return settled(nil)
+end
+
 ui.command {
 	id = "settings_stub.many_env",
 	title = "Claude has sixty-four environment variables",
@@ -1100,6 +1112,52 @@ ui.command {
 		end)
 	end,
 }
+ui.command {
+	id = "settings_stub.missing_binary",
+	title = "Claude's binary is outside PATH",
+	run = function()
+		patch_agent("claude-code", function(one: any)
+			one.installed = false
+			one.enabled = false
+			one.problem = nil
+			one.version = nil
+		end)
+	end,
+}
+ui.command {
+	id = "settings_stub.binary_found",
+	title = "Claude's chosen binary is found",
+	run = function()
+		patch_agent("claude-code", function(one: any)
+			one.installed = true
+			one.enabled = false
+			one.problem = nil
+			one.version = "1.0.0"
+		end)
+	end,
+}
+ui.command {
+	id = "settings_stub.custom_binary_on",
+	title = "An enabled agent's custom binary is missing",
+	run = function()
+		patch_agent("claude-code", function(one: any)
+			one.installed = false
+			one.enabled = true
+			one.problem = "custom_binary"
+			one.version = "1.0.0"
+		end)
+	end,
+}
+ui.command {
+	id = "settings_stub.agent_off",
+	title = "Claude is off",
+	run = function()
+		patch_agent("claude-code", function(one: any)
+			one.enabled = false
+		end)
+	end,
+}
+
 ui.command {
 	id = "settings_stub.empty_problem",
 	title = "An agent has no problem",
