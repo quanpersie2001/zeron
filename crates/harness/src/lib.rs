@@ -1229,7 +1229,7 @@ mod stderr_tests {
     fn stderr_tail_redacts_before_truncating() {
         let secret = format!("truncation-secret-{}", "x".repeat(720));
         crate::agent_launch::set(
-            zeron_proto::HarnessId::Mock,
+            zeron_proto::HarnessId::Pi,
             crate::agent_launch::AgentLaunch {
                 env: std::collections::BTreeMap::from([(
                     "TRUNCATION_SECRET".into(),
@@ -1242,7 +1242,7 @@ mod stderr_tests {
         let tail = super::StderrTail::default();
         tail.push(&secret);
         assert_eq!(tail.snapshot().as_deref(), Some("[redacted]"));
-        crate::agent_launch::set(zeron_proto::HarnessId::Mock, Default::default());
+        crate::agent_launch::set(zeron_proto::HarnessId::Pi, Default::default());
     }
 
     #[test]

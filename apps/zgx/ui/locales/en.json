@@ -1572,7 +1572,7 @@
         "outdated": "Update Zeron on {device} to change this.",
         "file_newer": "These settings were saved by a newer Zeron, so this one isn't using them. Update Zeron to change them.",
         "file_unreadable": "Zeron couldn't read this agent's saved settings, so it's using the defaults.",
-        "file_reset": "Zeron couldn't use this agent's saved settings. It kept a copy and is using the defaults.",
+        "file_reset": "Zeron couldn't use this agent's saved settings. It keeps a copy and is using the defaults.",
         "saved_version_unknown": "Saved. Zeron couldn't read its version.",
         "save_refused": "{field}: {error}",
         "errors": {

@@ -1572,7 +1572,7 @@
         "outdated": "更新 {device} 上的 Zeron 后才能更改此项。",
         "file_newer": "这些设置由较新版本的 Zeron 保存，因此当前版本不会使用它们。更新 Zeron 后才能更改。",
         "file_unreadable": "Zeron 无法读取此智能体保存的设置，因此正在使用默认设置。",
-        "file_reset": "Zeron 无法使用此智能体保存的设置。它已保留一份副本，并正在使用默认设置。",
+        "file_reset": "Zeron 无法使用此智能体保存的设置。它会保留一份副本，并使用默认设置。",
         "saved_version_unknown": "已保存。Zeron 无法读取其版本。",
         "save_refused": "{field}：{error}",
         "errors": {

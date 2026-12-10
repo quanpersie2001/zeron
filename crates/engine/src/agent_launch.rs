@@ -199,6 +199,7 @@ struct LaunchState {
     write_blocked: bool,
     file: Option<LaunchFileState>,
     bad_entries: BTreeSet<String>,
+    bad_entries_kept: bool,
 }
 
 #[derive(Deserialize)]
@@ -250,6 +251,7 @@ impl LaunchStore {
                     write_blocked: false,
                     file: None,
                     bad_entries: file.bad_entries,
+                    bad_entries_kept: false,
                 },
                 LaunchFileParse::Newer => {
                     tracing::warn!("agent launch settings were saved by a newer Zeron");
@@ -344,7 +346,8 @@ impl LaunchStore {
             write_file(&self.path, &agents, &state.extra)?;
             state.agents = agents;
             state.file = None;
-            state.bad_entries.clear();
+            state.bad_entries.remove(id.as_str());
+            state.bad_entries_kept = true;
             Ok(())
         })();
         UpdateOutcome { result, recovered }
@@ -438,6 +441,7 @@ fn retry_read(
     state.agents = file.agents;
     state.extra = file.extra;
     state.bad_entries = file.bad_entries;
+    state.bad_entries_kept = false;
     state.write_blocked = false;
     state.file = None;
     Ok(Some(state.agents.clone()))
@@ -459,7 +463,7 @@ fn bad_path(path: &Path) -> PathBuf {
 }
 
 fn preserve_bad_entries(path: &Path, state: &LaunchState) -> std::io::Result<()> {
-    if state.bad_entries.is_empty() {
+    if state.bad_entries.is_empty() || state.bad_entries_kept {
         return Ok(());
     }
     let bad = bad_path(path);

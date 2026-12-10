@@ -460,8 +460,8 @@ local function quiet_field(id: string, device: string, name: string, text: strin
 		if state.saved == sent.saved then
 			saved:set(text)
 		end
-		if untouched then
-			value:set(if state.in_flight > 0 and type(state.wanted) == "string" then state.wanted else saved:peek())
+		if untouched and state.in_flight == 0 then
+			value:set(saved:peek())
 		end
 		return
 	end
