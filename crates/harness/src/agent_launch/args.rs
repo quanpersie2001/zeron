@@ -185,15 +185,8 @@ fn codex_reserved_flag(words: &[String], index: usize) -> Option<String> {
     {
         return Some(name.to_string());
     }
-    if codex_config_is_reserved(words, index) {
-        return Some(
-            if word.starts_with("--config") {
-                "--config"
-            } else {
-                "-c"
-            }
-            .to_string(),
-        );
+    if let Some(key) = codex_reserved_key(words, index) {
+        return Some(key.to_string());
     }
     if single_dash(name) && !codex_config_attached(word) {
         for letter in name[1..].chars() {
@@ -210,7 +203,7 @@ fn codex_config_attached(word: &str) -> bool {
     word.starts_with("-c") && !word.starts_with("--") && word.len() > 2
 }
 
-fn codex_config_is_reserved(words: &[String], index: usize) -> bool {
+fn codex_reserved_key(words: &[String], index: usize) -> Option<&'static str> {
     let word = &words[index];
     let value = if word == "-c" || word == "--config" {
         words.get(index + 1).map(String::as_str)
@@ -222,13 +215,11 @@ fn codex_config_is_reserved(words: &[String], index: usize) -> bool {
     } else {
         None
     };
-    let Some(value) = value else {
-        return false;
-    };
-    let Some((key, _)) = value.split_once('=') else {
-        return false;
-    };
-    matches!(key.trim().trim_matches('"'), "approval_policy" | "sandbox_mode")
+    let (key, _) = value?.split_once('=')?;
+    let key = key.trim().trim_matches('"');
+    ["approval_policy", "sandbox_mode"]
+        .into_iter()
+        .find(|reserved| *reserved == key)
 }
 
 #[cfg(test)]
@@ -334,12 +325,12 @@ mod tests {
     #[test]
     fn codex_refuses_only_reserved_configuration_keys() {
         for (text, flag) in [
-            ("-c approval_policy=x", "-c"),
-            ("-c sandbox_mode=x", "-c"),
-            ("-c=approval_policy=x", "-c"),
-            ("-capproval_policy=x", "-c"),
-            ("--config approval_policy=x", "--config"),
-            ("--config=sandbox_mode=x", "--config"),
+            ("-c approval_policy=x", "approval_policy"),
+            ("-c sandbox_mode=x", "sandbox_mode"),
+            ("-c=approval_policy=x", "approval_policy"),
+            ("-capproval_policy=x", "approval_policy"),
+            ("--config approval_policy=x", "approval_policy"),
+            ("--config=sandbox_mode=x", "sandbox_mode"),
         ] {
             assert_eq!(
                 error(HarnessId::Codex, text),
