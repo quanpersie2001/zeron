@@ -3,6 +3,14 @@ local ds = require("@ds")
 ds.setup()
 ds.PrivateText.hidden:set(false)
 local sessions = require("@account/sessions")
+local hidden_models = require("@account/hidden_models")
+local hidden_reads = ui.state("model_hidden_is_calls", 0)
+local mutable_hidden = hidden_models :: any
+local hidden_is = mutable_hidden.is
+mutable_hidden.is = function(value: string?): boolean
+	hidden_reads:add(1)
+	return hidden_is(value)
+end
 require("@app/screens/shell/route").launched:set(true)
 require("@app/screens/shell/activity").on:set(false)
 local sidebar_options = require("@app/screens/shell/sidebar").options
