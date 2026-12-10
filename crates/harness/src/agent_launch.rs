@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
 use sha2::{Digest, Sha256};
@@ -10,7 +10,7 @@ mod binary;
 mod env;
 
 pub use args::check_args;
-pub use binary::{binary_path, check_binary};
+pub use binary::{binary_path, check_binary, launchable_file};
 pub use env::{check_env_name, check_env_value};
 
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -57,6 +57,25 @@ impl LaunchError {
 
 pub fn supports(id: HarnessId) -> bool {
     matches!(id, HarnessId::ClaudeCode | HarnessId::Codex | HarnessId::Pi)
+}
+
+pub fn validate_configured_binary(
+    id: HarnessId,
+    path: &Path,
+) -> Result<PathBuf, crate::HarnessError> {
+    if launchable_file(path) {
+        return Ok(path.to_path_buf());
+    }
+    let agent = match id {
+        HarnessId::ClaudeCode => "Claude Code",
+        HarnessId::Codex => "Codex",
+        HarnessId::Pi => "Pi",
+        _ => id.as_str(),
+    };
+    Err(crate::HarnessError::NotInstalled(format!(
+        "{} can't be run. Change it in Settings › Providers › {agent}.",
+        path.display()
+    )))
 }
 
 fn table() -> &'static RwLock<HashMap<HarnessId, Arc<AgentLaunch>>> {

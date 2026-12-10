@@ -279,6 +279,31 @@ async fn the_configured_binary_starts_and_clearing_it_goes_back() {
 }
 
 #[tokio::test]
+async fn a_configured_binary_that_cannot_run_says_where_to_change_it() {
+    let _lock = LAUNCH_LOCK.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let _cleanup = isolate(dir.path());
+    let missing = dir.path().join("missing-claude");
+    agent_launch::set(HarnessId::ClaudeCode, launch(missing.clone()));
+    let (run, _steer, _token) = controls();
+    let error = match ClaudeHarness::new().run(request("hi"), run).await {
+        Err(error) => error,
+        Ok(_) => panic!("a missing configured binary started"),
+    };
+    let message = match error {
+        zeron_harness::HarnessError::NotInstalled(message) => message,
+        other => panic!("wrong error: {other:?}"),
+    };
+    assert_eq!(
+        message,
+        format!(
+            "{} can't be run. Change it in Settings › Providers › Claude Code.",
+            missing.display()
+        )
+    );
+}
+
+#[tokio::test]
 async fn with_executable_still_wins_over_the_configured_binary() {
     let _lock = LAUNCH_LOCK.lock().await;
     let dir = tempfile::tempdir().unwrap();
