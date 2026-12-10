@@ -1553,6 +1553,34 @@
       "title": "提供方",
       "terms": "提供方 智能体 命令行 安装 启用 停用 账户 登录 harnesses agents cli claude code codex cursor devin grok hermes pi opencode antigravity muse install enable disable accounts sign in login",
       "agent_settings": "智能体设置",
+      "runtime": {
+        "tabs": "智能体设置分区",
+        "general": "常规",
+        "tab": "运行时",
+        "binary": "二进制文件路径",
+        "binary_placeholder": "自动",
+        "using": "正在使用 {what}",
+        "args": "启动参数",
+        "args_placeholder_claude": "例如 --chrome",
+        "args_placeholder_codex": "例如 --enable <feature>",
+        "args_placeholder_pi": "例如 --no-skills",
+        "applies": "从每个对话的下一条消息开始生效，并等待其后台任务完成。",
+        "claude_settings": "Claude 自己的 settings.json 中的值优先于此处设置的环境变量。",
+        "sent": "通过 Zeron 的服务器发送到 {device}。",
+        "outdated": "更新 {device} 上的 Zeron 后才能更改此项。",
+        "saved_version_unknown": "已保存。Zeron 无法读取其版本。",
+        "errors": {
+          "not_absolute": "使用完整路径，例如 /usr/local/bin/claude。",
+          "not_found": "那里没有文件。",
+          "not_executable": "该文件无法运行。",
+          "unclosed_quote": "有引号未闭合。",
+          "shell_syntax": "不能使用管道、重定向或变量：这里是参数，不是脚本。",
+          "not_a_flag": "“{detail}”不是有效选项。",
+          "reserved_flag": "{detail} 由 Zeron 自行设置。",
+          "too_long": "内容太长。",
+          "couldnt_save": "无法保存。"
+        }
+      },
       "agents": {
         "label": "你的智能体",
         "terms": "账户 登录 用量 套餐 切换 移除 accounts sign in usage plan switch remove"

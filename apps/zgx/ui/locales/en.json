@@ -1553,6 +1553,34 @@
       "title": "Providers",
       "terms": "harnesses agents cli claude code codex cursor devin grok hermes pi opencode antigravity muse install enable disable accounts sign in login",
       "agent_settings": "Agent settings",
+      "runtime": {
+        "tabs": "Agent settings sections",
+        "general": "General",
+        "tab": "Runtime",
+        "binary": "Binary path",
+        "binary_placeholder": "Automatic",
+        "using": "Using {what}",
+        "args": "Launch arguments",
+        "args_placeholder_claude": "e.g. --chrome",
+        "args_placeholder_codex": "e.g. --enable <feature>",
+        "args_placeholder_pi": "e.g. --no-skills",
+        "applies": "Applies from each chat's next message, once its background tasks are done.",
+        "claude_settings": "Values in Claude's own settings.json win over environment variables set here.",
+        "sent": "Sent to {device} through Zeron's servers.",
+        "outdated": "Update Zeron on {device} to change this.",
+        "saved_version_unknown": "Saved. Zeron couldn't read its version.",
+        "errors": {
+          "not_absolute": "Use a full path, like /usr/local/bin/claude.",
+          "not_found": "There's no file there.",
+          "not_executable": "That file can't be run.",
+          "unclosed_quote": "A quote isn't closed.",
+          "shell_syntax": "No pipes, redirects or variables: these are arguments, not a script.",
+          "not_a_flag": "“{detail}” isn't an option.",
+          "reserved_flag": "Zeron sets {detail} itself.",
+          "too_long": "That's too long.",
+          "couldnt_save": "Couldn't save that."
+        }
+      },
       "agents": {
         "label": "Your agents",
         "terms": "accounts sign in usage plan switch remove"
