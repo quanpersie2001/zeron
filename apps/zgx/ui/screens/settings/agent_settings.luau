@@ -9,6 +9,7 @@ local registry = require("@account/registry")
 local add_agent = require("@app/screens/settings/add_agent")
 local search = require("@app/screens/settings/search")
 local agent_runtime = require("@app/screens/settings/agent_runtime")
+local agent_models = require("@app/screens/settings/agent_models")
 
 local M = {}
 
@@ -568,14 +569,47 @@ local function settings_page(id: string, nav: add_agent.Nav): Node
 	local function runtime_available(): boolean
 		return runtime_agent(id) and not cx().on_cloud()
 	end
+	local function models_available(): boolean
+		return not cx().on_cloud() and agent_models.has_models(id)
+	end
 	ui.effect(function()
-		if not runtime_available() then
+		local now = tab(id):get()
+		if (now == "runtime" and not runtime_available()) or (now == "models" and not models_available()) then
 			tab(id):set("general")
 		end
 	end)
+	local function tabs_kind(): string
+		local r, m = runtime_available(), models_available()
+		if r and m then
+			return "both"
+		elseif r then
+			return "runtime"
+		elseif m then
+			return "models"
+		end
+		return "none"
+	end
+	local function tab_bar(kind: string): Node
+		local options = {
+			{ value = "general", label = ui.t("settings.providers.runtime.general") },
+		}
+		if kind == "both" or kind == "runtime" then
+			table.insert(options, { value = "runtime", label = ui.t("settings.providers.runtime.tab") })
+		end
+		if kind == "both" or kind == "models" then
+			table.insert(options, { value = "models", label = ui.t("settings.providers.models.tab") })
+		end
+		return ds.Tabs {
+			value = tab(id),
+			label = ui.t("settings.providers.runtime.tabs"),
+			options = options,
+		}
+	end
 	local function body(kind: string): Node
 		if kind == "runtime" then
 			return agent_runtime.view(id, cx())
+		elseif kind == "models" then
+			return agent_models.view(id)
 		end
 		return rows(id, nav, c, env, env_error)
 	end
@@ -594,18 +628,17 @@ local function settings_page(id: string, nav: add_agent.Nav): Node
 		ui.column {
 			w_full = true,
 			gap = "$space.4",
-			ui.show(runtime_available, function(): Node
-				return ds.Tabs {
-					value = tab(id),
-					label = ui.t("settings.providers.runtime.tabs"),
-					options = {
-						{ value = "general", label = ui.t("settings.providers.runtime.general") },
-						{ value = "runtime", label = ui.t("settings.providers.runtime.tab") },
-					},
-				}
-			end),
+			ui.show(function(): boolean
+				return tabs_kind() ~= "none"
+			end, ui.presence(tabs_kind, tab_bar, { w_full = true })),
 			ui.presence(function(): string
-				return if runtime_available() and tab(id):get() == "runtime" then "runtime" else "general"
+				local now = tab(id):get()
+				if now == "runtime" and runtime_available() then
+					return "runtime"
+				elseif now == "models" and models_available() then
+					return "models"
+				end
+				return "general"
 			end, body, { w_full = true, enter = { opacity = { 0, 1 }, duration = 120 }, exit = { opacity = 0, duration = 60 }, mode = "wait" }),
 		},
 	}
