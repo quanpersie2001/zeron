@@ -200,6 +200,11 @@ local function own(id: string): boolean
 	return string.sub(id, 1, 8) == "acp.own."
 end
 
+local function agent_installed(id: string): boolean
+	local a = find_agent(id)
+	return a ~= nil and a.installed
+end
+
 local function save_failed()
 	toast.show { title = ui.t("settings.engine.couldnt_save"):get(), tone = "danger" }
 end
@@ -524,21 +529,15 @@ local function env_states(id: string): (State<string>, State<string>)
 end
 
 local function rows(id: string, nav: add_agent.Nav, c: Controls, env: State<string>, env_error: State<string>): Node
-	return ds.Settings.Group {
-		ui.column {
-			w_full = true,
-			search.anchor("native_subagents", native_row(id, c.native)),
-			later(function()
-				return supports_code_mode(id)
-			end, search.anchor("code_mode", code_mode_row(id, c.code_mode))),
-		},
-		search.anchor("zeron_mcp_only", mcp_only_row(id, c.mcp_only)),
-		search.anchor("skills_dollar", ds.Settings.Row {
+	local function dollar_row(): Node
+		return search.anchor("skills_dollar", ds.Settings.Row {
 			label = ui.t("settings.providers.skills_dollar.label"),
 			description = ui.t("settings.providers.skills_dollar.description"),
 			control = ds.Switch { value = c.dollar, label = ui.t("settings.providers.skills_dollar.label"), on_change = completion(id, "dollar") },
-		}),
-		ui.column {
+		})
+	end
+	local function tail(installed: boolean): Node
+		return ui.column {
 			w_full = true,
 			search.anchor("skills_separate", ds.Settings.Row {
 				label = ui.t("settings.providers.skills_separate.label"),
@@ -546,7 +545,7 @@ local function rows(id: string, nav: add_agent.Nav, c: Controls, env: State<stri
 				control = ds.Switch { value = c.separate, label = ui.t("settings.providers.skills_separate.label"), on_change = completion(id, "separate") },
 			}),
 			later(function()
-				return not own(id) and not cx().on_cloud()
+				return installed and not own(id) and not cx().on_cloud()
 			end, search.anchor("update_policy", updates_row(id, c.policy))),
 			later(function()
 				return from_registry(id)
@@ -554,12 +553,37 @@ local function rows(id: string, nav: add_agent.Nav, c: Controls, env: State<stri
 			later(function()
 				return from_registry(id)
 			end, remove_row(id, nav)),
-		},
+		}
+	end
+	local function group(installed: boolean): Node
+		if not installed then
+			return ds.Settings.Group {
+				dollar_row(),
+				tail(false),
+			}
+		end
+		return ds.Settings.Group {
+			ui.column {
+				w_full = true,
+				search.anchor("native_subagents", native_row(id, c.native)),
+				later(function()
+					return supports_code_mode(id)
+				end, search.anchor("code_mode", code_mode_row(id, c.code_mode))),
+			},
+			search.anchor("zeron_mcp_only", mcp_only_row(id, c.mcp_only)),
+			dollar_row(),
+			tail(true),
+		}
+	end
+	return ui.column {
+		w_full = true,
+		ui.show(function()
+			return agent_installed(id)
+		end, group(true)),
+		ui.show(function()
+			return not agent_installed(id)
+		end, group(false)),
 	}
-end
-
-local function runtime_agent(id: string): boolean
-	return id == "claude-code" or id == "codex" or id == "pi"
 end
 
 local function settings_page(id: string, nav: add_agent.Nav): Node
@@ -568,7 +592,7 @@ local function settings_page(id: string, nav: add_agent.Nav): Node
 	local c = controls(id)
 	local env, env_error = env_states(id)
 	local function runtime_available(): boolean
-		return runtime_agent(id) and not cx().on_cloud()
+		return agents.runtime_agent(id) and not cx().on_cloud()
 	end
 	local function models_available(): boolean
 		return not cx().on_cloud() and agent_models.on_device(cx().shown_device()) and agent_models.has_models(id)
@@ -610,7 +634,7 @@ local function settings_page(id: string, nav: add_agent.Nav): Node
 		if kind == "runtime" then
 			return agent_runtime.view(id, cx())
 		elseif kind == "models" then
-			return agent_models.view(id)
+			return search.anchor("models", agent_models.view(id))
 		end
 		return rows(id, nav, c, env, env_error)
 	end

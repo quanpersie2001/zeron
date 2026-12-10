@@ -1306,7 +1306,15 @@ function M.Card(c: CardProps): Node
 					on_click = c.on_settings,
 				}
 				else nil,
-			if c.fixed then nil else Switch { value = c.enabled, label = locale.t("ds.provider_card.enabled", { name = provider.name }) :: any },
+			if c.fixed
+				then nil
+				else Switch {
+					value = c.enabled,
+					label = locale.t("ds.provider_card.enabled", { name = provider.name }) :: any,
+					disabled = function(): boolean
+						return troubled() and not c.enabled:get()
+					end,
+				},
 		},
 	}
 	local list = ui.each(ui.computed(accounts), function(_a: Account, _i: number, row: State<Account>): Node
@@ -1392,24 +1400,30 @@ function M.Card(c: CardProps): Node
 	}
 end
 
-function M.InstallRow(p: { id: string?, name: string, mark: string?, icon: string?, manual: boolean? }, installing: (() -> boolean)?, on_install: (() -> ())?): Node
+function M.InstallRow(p: { id: string?, name: string, mark: string?, icon: string?, manual: boolean?, action: Node? }, installing: (() -> boolean)?, on_install: (() -> ())?): Node
 	local function busy(): boolean
 		return installing ~= nil and installing()
 	end
 	local control: Node? = nil
-	if not p.manual then
+	if not p.manual or p.action then
 		control = ui.row {
 			items = "center",
-			ui.show(busy, ui.row {
-				gap = "$space.2",
-				items = "center",
-				color = "$text.tertiary",
-				progress.ProgressRing { size = 12, tone = "neutral", label = locale.s("ds.provider_card.installing_named", { name = p.name }) },
-				ui.text { locale.t("ds.provider_card.installing"), text_size = "$font.size.sm", line_height = "$font.line.sm" },
-			}),
-			ui.show(function()
-				return not busy()
-			end, Button { locale.t("ds.provider_card.install"), tone = "secondary", size = "sm", on_click = on_install }),
+			gap = "$space.2",
+			p.action,
+			if not p.manual
+				then ui.show(busy, ui.row {
+					gap = "$space.2",
+					items = "center",
+					color = "$text.tertiary",
+					progress.ProgressRing { size = 12, tone = "neutral", label = locale.s("ds.provider_card.installing_named", { name = p.name }) },
+					ui.text { locale.t("ds.provider_card.installing"), text_size = "$font.size.sm", line_height = "$font.line.sm" },
+				})
+				else nil,
+			if not p.manual
+				then ui.show(function()
+					return not busy()
+				end, Button { locale.t("ds.provider_card.install"), tone = "secondary", size = "sm", on_click = on_install })
+				else nil,
 		}
 	end
 	return Settings.Row {

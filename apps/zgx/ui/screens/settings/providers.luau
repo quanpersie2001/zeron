@@ -11,6 +11,7 @@ local visits = require("@app/screens/settings/visits")
 local registry = require("@account/registry")
 local add_agent = require("@app/screens/settings/add_agent")
 local agent_settings = require("@app/screens/settings/agent_settings")
+local agent_models = require("@app/screens/settings/agent_models")
 local sign_in_terminal = require("@app/screens/settings/sign_in_terminal")
 local cloud = require("@account/cloud")
 
@@ -89,6 +90,12 @@ search.index(M.ID, ui.t("settings.providers.title"), ui.t("settings.providers.te
 		section = ui.t("settings.providers.agent_settings"),
 		terms = ui.t("settings.providers.env_vars.terms"),
 	},
+	{
+		key = "models",
+		title = ui.t("settings.providers.models.tab"),
+		section = ui.t("settings.providers.agent_settings"),
+		terms = ui.t("settings.providers.models.terms"),
+	},
 	{ key = "more", title = ui.t("settings.providers.more.label"), terms = ui.t("settings.providers.more.terms") },
 })
 
@@ -150,29 +157,54 @@ local function on_cloud(): boolean
 	return now().target == CLOUD
 end
 
-local RUNTIME_AGENTS = { "claude-code", "codex", "pi" }
 local SEARCH_AGENTS: { [string]: { string } } = {
 	native_subagents = { "claude-code" },
 	code_mode = { "codex", "muse" },
-	zeron_mcp_only = RUNTIME_AGENTS,
 	update_policy = {},
 	skills_dollar = {},
 	skills_separate = {},
-	binary_path = RUNTIME_AGENTS,
-	launch_args = RUNTIME_AGENTS,
-	env_vars = RUNTIME_AGENTS,
 }
+
+local function runtime_ids(list: { agents.Agent }): { string }
+	local out = {}
+	for _, a in list do
+		if agents.runtime_agent(a.id) then
+			table.insert(out, a.id)
+		end
+	end
+	return out
+end
 
 local function runtime_search(key: string?): boolean
 	return key == "binary_path" or key == "launch_args" or key == "env_vars"
 end
 
 local function search_agent(key: string): string?
-	local preferred = SEARCH_AGENTS[key]
-	if not preferred or ((key == "update_policy" or runtime_search(key)) and on_cloud()) then
+	if key == "models" then
+		if on_cloud() or not agent_models.on_device(now().target or here()) then
+			return nil
+		end
+		for _, a in installed() do
+			if agent_models.has_models(a.id) then
+				return a.id
+			end
+		end
+		return nil
+	end
+	if runtime_search(key) and on_cloud() then
 		return nil
 	end
 	local list = installed()
+	local preferred = SEARCH_AGENTS[key]
+	if key == "zeron_mcp_only" then
+		preferred = runtime_ids(list)
+	elseif runtime_search(key) then
+		list = shown()
+		preferred = runtime_ids(list)
+	end
+	if not preferred or (key == "update_policy" and on_cloud()) then
+		return nil
+	end
 	if #preferred == 0 then
 		for _, a in list do
 			if key ~= "update_policy" or string.sub(a.id, 1, 8) ~= "acp.own." then
@@ -187,6 +219,15 @@ local function search_agent(key: string): string?
 				return id
 			end
 		end
+	end
+	return nil
+end
+
+local function search_tab(key: string): string?
+	if runtime_search(key) then
+		return "runtime"
+	elseif key == "models" then
+		return "models"
 	end
 	return nil
 end
@@ -341,7 +382,14 @@ local function card(row: State<agents.Agent>): Node
 				on:set(said)
 			end
 		elseif flipped ~= said and not cloud_card then
-			agents.set_enabled(id, flipped)
+			local answer = agents.set_enabled(id, flipped)
+			if answer then
+				answer:after(function() end, function()
+					if on:peek() == flipped and row:peek().enabled == said then
+						on:set(said)
+					end
+				end)
+			end
 		end
 	end)
 	return ds.ProviderCard.Card {
@@ -578,7 +626,27 @@ local function more(): Node
 							ui.show(function()
 								return top() ~= a.id
 							end, settings_rule()),
-							ds.ProviderCard.InstallRow({ id = a.id, name = a.name, mark = a.mark, icon = a.icon, manual = not a.can_install }, function()
+							ds.ProviderCard.InstallRow({
+								id = a.id,
+								name = a.name,
+								mark = a.mark,
+								icon = a.icon,
+								manual = not a.can_install,
+								action = if agents.runtime_agent(a.id)
+									then ui.show(function()
+										return not on_cloud()
+									end, function(): Node
+										return ds.Button {
+											ui.t("settings.providers.choose_binary"),
+											tone = "ghost",
+											size = "sm",
+											on_click = function()
+												go(`settings:{a.id}`, "runtime")
+											end,
+										}
+									end)
+									else nil,
+							}, function()
 								return row:get().installing
 							end, function()
 								agents.install(a.id)
@@ -667,7 +735,7 @@ function M.view(): Node
 		local id = if key then search_agent(key) else nil
 		if id then
 			followed_search = key
-			go("settings:" .. id, if runtime_search(key) then "runtime" else nil)
+			go("settings:" .. id, search_tab(key))
 		elseif key == nil or now().state ~= "looking" then
 			followed_search = key
 		end

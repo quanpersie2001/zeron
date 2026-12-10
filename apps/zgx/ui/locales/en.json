@@ -1621,6 +1621,7 @@
         "message": "Its custom binary is missing or can't be run.",
         "action": "Runtime settings"
       },
+      "choose_binary": "Choose an existing binary",
       "this_mac": "this computer",
       "couldnt_update": "Couldn't update {name}",
       "cant_reach": "Zeron can't reach {device}.",
