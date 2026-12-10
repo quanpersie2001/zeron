@@ -40,6 +40,18 @@ local function same_device(a: string?, b: string?): boolean
 	return device_id(a) == device_id(b)
 end
 
+local function shared_catalog(id: string, picked: string?, shared: any): any?
+	if not same_device(picked, shared.device) then
+		return nil
+	end
+	for _, m in shared.models or {} do
+		if type(m) == "table" and m.harness == id then
+			return shared
+		end
+	end
+	return nil
+end
+
 local function listed(id: string, catalog: any): { any }
 	local out = {}
 	for _, m in (catalog:get() :: any).models or {} do
@@ -340,7 +352,7 @@ function M.view(id: string, c: Context): Node
 	local catalog = ui.computed(function(): any
 		local shared = store.catalog:get() :: any
 		local picked = c.shown_device()
-		if same_device(picked, shared.device) then
+		if shared_catalog(id, picked, shared) then
 			return shared
 		end
 		local device = device_id(picked)
@@ -353,7 +365,7 @@ function M.view(id: string, c: Context): Node
 	ui.effect(function()
 		local picked = c.shown_device()
 		local shared = store.catalog:get() :: any
-		if same_device(picked, shared.device) then
+		if shared_catalog(id, picked, shared) then
 			return
 		end
 		local device = device_id(picked)
