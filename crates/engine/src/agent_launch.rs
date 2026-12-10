@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -61,9 +59,14 @@ impl std::fmt::Debug for StoredLaunch {
 pub struct StoredVar {
     pub name: String,
     pub value: String,
+    #[serde(default = "default_secret")]
     pub secret: bool,
     #[serde(flatten)]
     pub extra: Extra,
+}
+
+fn default_secret() -> bool {
+    true
 }
 
 impl std::fmt::Debug for StoredVar {
@@ -186,15 +189,32 @@ struct LaunchState {
     agents: BTreeMap<String, StoredLaunch>,
     extra: Extra,
     write_blocked: bool,
+    bad_entries: bool,
+}
+
+#[derive(Deserialize)]
+struct LaunchEnvelope {
+    version: u32,
 }
 
 #[derive(Deserialize)]
 struct LaunchFile {
-    version: u32,
     #[serde(default)]
-    agents: BTreeMap<String, StoredLaunch>,
+    agents: BTreeMap<String, serde_json::Value>,
     #[serde(flatten)]
     extra: Extra,
+}
+
+struct ParsedLaunchFile {
+    agents: BTreeMap<String, StoredLaunch>,
+    extra: Extra,
+    bad_entries: bool,
+}
+
+enum LaunchFileParse {
+    Current(ParsedLaunchFile),
+    Newer,
+    Corrupt,
 }
 
 #[derive(Serialize)]
@@ -214,14 +234,22 @@ impl LaunchStore {
     pub fn open(device_root: &Path) -> LaunchStore {
         let path = device_root.join(FILE_NAME);
         let state = match std::fs::read(&path) {
-            Ok(bytes) => match serde_json::from_slice::<LaunchFile>(&bytes) {
-                Ok(file) => LaunchState {
+            Ok(bytes) => match parse_launch_bytes(&bytes) {
+                LaunchFileParse::Current(file) => LaunchState {
                     agents: file.agents,
                     extra: file.extra,
                     write_blocked: false,
+                    bad_entries: file.bad_entries,
                 },
-                Err(_) => {
-                    let bad = path.with_file_name(format!("{FILE_NAME}.bad"));
+                LaunchFileParse::Newer => {
+                    tracing::warn!("agent launch settings were saved by a newer Zeron");
+                    LaunchState {
+                        write_blocked: true,
+                        ..Default::default()
+                    }
+                }
+                LaunchFileParse::Corrupt => {
+                    let bad = bad_path(&path);
                     let write_blocked = match std::fs::rename(&path, &bad) {
                         Ok(()) => {
                             tracing::warn!(
@@ -266,55 +294,152 @@ impl LaunchStore {
             .unwrap_or_default()
     }
 
-    pub fn preview(&self, id: HarnessId, patch: &LaunchPatch) -> Result<StoredLaunch, PatchError> {
-        let current = self.get(id);
-        apply_patch(current, patch)
-    }
-
-    pub fn save(&self, id: HarnessId, launch: StoredLaunch) -> std::io::Result<()> {
-        let mut state = lock(&self.state);
-        retry_read(&self.path, &mut state)?;
-        let mut agents = state.agents.clone();
-        insert_or_remove(&mut agents, id, launch);
-        write_file(&self.path, &agents, &state.extra)?;
-        state.agents = agents;
-        Ok(())
-    }
-
     pub fn update<E>(
         &self,
         id: HarnessId,
         patch: &LaunchPatch,
         check: impl FnOnce(&StoredLaunch) -> Result<(), E>,
-    ) -> Result<(), UpdateError<E>> {
+    ) -> UpdateOutcome<E> {
         let mut state = lock(&self.state);
-        retry_read(&self.path, &mut state)?;
-        let current = state.agents.get(id.as_str()).cloned().unwrap_or_default();
-        let next = apply_patch(current, patch).map_err(UpdateError::Patch)?;
-        check(&next).map_err(UpdateError::Check)?;
-        let mut agents = state.agents.clone();
-        insert_or_remove(&mut agents, id, next);
-        write_file(&self.path, &agents, &state.extra)?;
-        state.agents = agents;
-        Ok(())
+        let recovered = match retry_read(&self.path, &mut state) {
+            Ok(recovered) => recovered,
+            Err(error) => {
+                return UpdateOutcome {
+                    result: Err(UpdateError::Io(error)),
+                    recovered: None,
+                };
+            }
+        };
+        let result = (|| -> Result<(), UpdateError<E>> {
+            let current = state.agents.get(id.as_str()).cloned().unwrap_or_default();
+            let next = apply_patch(current, patch).map_err(UpdateError::Patch)?;
+            check(&next).map_err(UpdateError::Check)?;
+            let mut agents = state.agents.clone();
+            insert_or_remove(&mut agents, id, next);
+            preserve_bad_entries(&self.path, &mut state)?;
+            write_file(&self.path, &agents, &state.extra)?;
+            state.agents = agents;
+            Ok(())
+        })();
+        UpdateOutcome { result, recovered }
     }
 }
 
-fn retry_read(path: &Path, state: &mut LaunchState) -> std::io::Result<()> {
-    if !state.write_blocked {
-        return Ok(());
+pub struct UpdateOutcome<E> {
+    pub result: Result<(), UpdateError<E>>,
+    pub recovered: Option<BTreeMap<String, StoredLaunch>>,
+}
+
+fn parse_launch_bytes(bytes: &[u8]) -> LaunchFileParse {
+    let Ok(envelope) = serde_json::from_slice::<LaunchEnvelope>(bytes) else {
+        return LaunchFileParse::Corrupt;
+    };
+    if envelope.version > VERSION {
+        return LaunchFileParse::Newer;
     }
-    let bytes = std::fs::read(path)?;
-    let file = serde_json::from_slice::<LaunchFile>(&bytes).map_err(|_| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "agent launch settings could not be parsed",
-        )
-    })?;
+    let Ok(file) = serde_json::from_slice::<LaunchFile>(bytes) else {
+        return LaunchFileParse::Corrupt;
+    };
+    let LaunchFile {
+        agents: raw_agents,
+        mut extra,
+    } = file;
+    extra.remove("version");
+    let mut agents = BTreeMap::new();
+    let mut bad_entries = false;
+    for (agent, raw) in raw_agents {
+        match serde_json::from_value::<StoredLaunch>(raw) {
+            Ok(launch) => {
+                agents.insert(agent, launch);
+            }
+            Err(error) => {
+                tracing::warn!(
+                    agent,
+                    %error,
+                    "an agent launch settings entry was left out"
+                );
+                bad_entries = true;
+            }
+        }
+    }
+    LaunchFileParse::Current(ParsedLaunchFile {
+        agents,
+        extra,
+        bad_entries,
+    })
+}
+
+fn retry_read(
+    path: &Path,
+    state: &mut LaunchState,
+) -> std::io::Result<Option<BTreeMap<String, StoredLaunch>>> {
+    if !state.write_blocked {
+        return Ok(None);
+    }
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            state.agents.clear();
+            state.extra.clear();
+            state.bad_entries = false;
+            state.write_blocked = false;
+            return Ok(None);
+        }
+        Err(error) => return Err(error),
+    };
+    let file = match parse_launch_bytes(&bytes) {
+        LaunchFileParse::Current(file) => file,
+        LaunchFileParse::Newer => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "agent launch settings were saved by a newer Zeron",
+            ));
+        }
+        LaunchFileParse::Corrupt => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "agent launch settings could not be parsed",
+            ));
+        }
+    };
     state.agents = file.agents;
     state.extra = file.extra;
+    state.bad_entries = file.bad_entries;
     state.write_blocked = false;
-    Ok(())
+    Ok(Some(state.agents.clone()))
+}
+
+fn bad_path(path: &Path) -> PathBuf {
+    for index in 0usize.. {
+        let name = if index == 0 {
+            format!("{FILE_NAME}.bad")
+        } else {
+            format!("{FILE_NAME}.bad.{index}")
+        };
+        let candidate = path.with_file_name(name);
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    unreachable!()
+}
+
+fn preserve_bad_entries(path: &Path, state: &mut LaunchState) -> std::io::Result<()> {
+    if !state.bad_entries {
+        return Ok(());
+    }
+    let bad = bad_path(path);
+    match std::fs::copy(path, bad) {
+        Ok(_) => {
+            state.bad_entries = false;
+            Ok(())
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            state.bad_entries = false;
+            Ok(())
+        }
+        Err(error) => Err(error),
+    }
 }
 
 fn insert_or_remove(
@@ -474,8 +599,22 @@ mod tests {
         serde_json::from_value(value).unwrap()
     }
 
+    fn update(store: &LaunchStore, id: HarnessId, value: serde_json::Value) {
+        let change = patch(value);
+        store
+            .update(id, &change, |_| Ok::<(), &'static str>(()))
+            .result
+            .unwrap();
+    }
+
     fn file_json(root: &Path) -> serde_json::Value {
         serde_json::from_slice(&std::fs::read(root.join(FILE_NAME)).unwrap()).unwrap()
+    }
+
+    fn write_launch_file(root: &Path, value: serde_json::Value) {
+        let mut bytes = serde_json::to_vec_pretty(&value).unwrap();
+        bytes.push(b'\n');
+        std::fs::write(root.join(FILE_NAME), bytes).unwrap();
     }
 
     #[test]
@@ -487,17 +626,33 @@ mod tests {
             Some("--chrome"),
             vec![var("A", "1", false), var("TOKEN", "secret", true)],
         );
-        LaunchStore::open(tmp.path())
-            .save(id, stored.clone())
-            .unwrap();
+        let store = LaunchStore::open(tmp.path());
+        update(
+            &store,
+            id,
+            json!({
+                "binary": "~/bin/claude",
+                "args": "--chrome",
+                "env": {"put": [
+                    {"name": "A", "value": "1", "secret": false},
+                    {"name": "TOKEN", "value": "secret", "secret": true}
+                ]}
+            }),
+        );
         let reloaded = LaunchStore::open(tmp.path());
         assert_eq!(reloaded.get(id), stored);
         assert_eq!(reloaded.get(HarnessId::Codex), StoredLaunch::default());
-        reloaded.save(id, StoredLaunch::default()).unwrap();
-        assert!(!file_json(tmp.path())["agents"]
-            .as_object()
-            .unwrap()
-            .contains_key("claude-code"));
+        update(
+            &reloaded,
+            id,
+            json!({"binary": null, "args": null, "env": {"remove": ["A", "TOKEN"]}}),
+        );
+        assert!(
+            !file_json(tmp.path())["agents"]
+                .as_object()
+                .unwrap()
+                .contains_key("claude-code")
+        );
     }
 
     #[cfg(unix)]
@@ -505,9 +660,8 @@ mod tests {
     fn written_file_is_owner_only() {
         use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
-        LaunchStore::open(tmp.path())
-            .save(HarnessId::Codex, launch(None, Some("--x"), vec![]))
-            .unwrap();
+        let store = LaunchStore::open(tmp.path());
+        update(&store, HarnessId::Codex, json!({"args": "--x"}));
         let mode = std::fs::metadata(tmp.path().join(FILE_NAME))
             .unwrap()
             .permissions()
@@ -537,8 +691,7 @@ mod tests {
         .unwrap();
         let store = LaunchStore::open(tmp.path());
         let id = HarnessId::ClaudeCode;
-        let stored = store.get(id);
-        store.save(id, stored).unwrap();
+        update(&store, id, json!({}));
         let raw = file_json(tmp.path());
         assert_eq!(raw["futureRoot"], json!({"keep": true}));
         assert_eq!(raw["agents"]["claude-code"]["futureAgent"], json!([1, 2]));
@@ -559,6 +712,142 @@ mod tests {
         assert_eq!(
             std::fs::read(tmp.path().join(format!("{FILE_NAME}.bad"))).unwrap(),
             b"not json"
+        );
+    }
+
+    #[test]
+    fn a_newer_file_with_the_same_shape_is_kept_and_blocks_saving() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_launch_file(
+            tmp.path(),
+            json!({
+                "version": 2,
+                "agents": {"pi": {"binary": "/bin/newer"}}
+            }),
+        );
+        let before = std::fs::read(tmp.path().join(FILE_NAME)).unwrap();
+        let store = LaunchStore::open(tmp.path());
+        assert_eq!(store.get(HarnessId::Pi), StoredLaunch::default());
+        let change = patch(json!({}));
+        let outcome = store.update(HarnessId::Pi, &change, |_| Ok::<(), &'static str>(()));
+        assert!(matches!(outcome.result, Err(UpdateError::Io(_))));
+        if let Err(UpdateError::Io(error)) = outcome.result {
+            assert!(
+                error
+                    .to_string()
+                    .contains("agent launch settings were saved by a newer Zeron"),
+                "{error}"
+            );
+        }
+        assert_eq!(std::fs::read(tmp.path().join(FILE_NAME)).unwrap(), before);
+        assert!(!tmp.path().join(format!("{FILE_NAME}.bad")).exists());
+    }
+
+    #[test]
+    fn a_newer_file_with_a_changed_shape_is_newer_not_corrupt() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_launch_file(
+            tmp.path(),
+            json!({
+                "version": 2,
+                "futureSettings": {"pi": {"binary": "/bin/newer"}}
+            }),
+        );
+        let before = std::fs::read(tmp.path().join(FILE_NAME)).unwrap();
+        let store = LaunchStore::open(tmp.path());
+        assert_eq!(store.get(HarnessId::Pi), StoredLaunch::default());
+        let change = patch(json!({}));
+        let outcome = store.update(HarnessId::Pi, &change, |_| Ok::<(), &'static str>(()));
+        assert!(matches!(outcome.result, Err(UpdateError::Io(_))));
+        assert_eq!(std::fs::read(tmp.path().join(FILE_NAME)).unwrap(), before);
+        assert!(!tmp.path().join(format!("{FILE_NAME}.bad")).exists());
+    }
+
+    #[test]
+    fn one_bad_agent_entry_is_left_out_and_the_original_file_survives_a_write() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_launch_file(
+            tmp.path(),
+            json!({
+                "version": 1,
+                "agents": {
+                    "pi": {
+                        "args": "--safe",
+                        "env": [{"name": "TOKEN", "value": "secret"}]
+                    },
+                    "claude-code": {"binary": 7},
+                    "codex": {"args": "--codex"}
+                }
+            }),
+        );
+        let before = std::fs::read(tmp.path().join(FILE_NAME)).unwrap();
+        let store = LaunchStore::open(tmp.path());
+        let pi = store.get(HarnessId::Pi);
+        assert_eq!(pi.args.as_deref(), Some("--safe"));
+        assert_eq!(pi.env.len(), 1);
+        assert!(pi.env[0].secret);
+        assert_eq!(store.get(HarnessId::Codex).args.as_deref(), Some("--codex"));
+        assert_eq!(store.get(HarnessId::ClaudeCode), StoredLaunch::default());
+
+        let change = patch(json!({}));
+        store
+            .update(HarnessId::Pi, &change, |_| Ok::<(), &'static str>(()))
+            .result
+            .unwrap();
+        let disk = file_json(tmp.path());
+        assert_eq!(disk["agents"]["pi"]["args"], json!("--safe"));
+        assert_eq!(disk["agents"]["codex"]["args"], json!("--codex"));
+        assert!(
+            !disk["agents"]
+                .as_object()
+                .unwrap()
+                .contains_key("claude-code")
+        );
+        assert_eq!(
+            std::fs::read(tmp.path().join(format!("{FILE_NAME}.bad"))).unwrap(),
+            before
+        );
+    }
+
+    #[test]
+    fn repeated_corrupt_files_use_numbered_bad_names() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(FILE_NAME);
+        std::fs::write(&path, b"first bad").unwrap();
+        let _first = LaunchStore::open(tmp.path());
+        std::fs::write(&path, b"second bad").unwrap();
+        let _second = LaunchStore::open(tmp.path());
+        assert_eq!(
+            std::fs::read(tmp.path().join(format!("{FILE_NAME}.bad"))).unwrap(),
+            b"first bad"
+        );
+        assert_eq!(
+            std::fs::read(tmp.path().join(format!("{FILE_NAME}.bad.1"))).unwrap(),
+            b"second bad"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn deleting_an_unreadable_file_allows_saving_again() {
+        use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(FILE_NAME);
+        std::fs::write(&path, br#"{"version": 1, "agents": {}}"#).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let store = LaunchStore::open(tmp.path());
+        std::fs::remove_file(&path).unwrap();
+        let change = patch(json!({"args": "--new"}));
+        store
+            .update(HarnessId::Pi, &change, |_| Ok::<(), &'static str>(()))
+            .result
+            .unwrap();
+        assert_eq!(
+            file_json(tmp.path())["agents"]["pi"]["args"],
+            json!("--new")
         );
     }
 
@@ -583,12 +872,14 @@ mod tests {
 
         let store = LaunchStore::open(tmp.path());
         assert_eq!(store.get(HarnessId::ClaudeCode), StoredLaunch::default());
-        let saved = store.save(
-            HarnessId::Codex,
-            launch(Some("/bin/codex"), None, vec![]),
-        );
+        let codex = patch(json!({"binary": "/bin/codex"}));
+        let saved = store
+            .update(HarnessId::Codex, &codex, |_| Ok::<(), &'static str>(()))
+            .result;
         let change = patch(json!({"binary": "/bin/new"}));
-        let updated = store.update(HarnessId::Codex, &change, |_| Ok::<(), &'static str>(()));
+        let updated = store
+            .update(HarnessId::Codex, &change, |_| Ok::<(), &'static str>(()))
+            .result;
 
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
         assert!(saved.is_err());
@@ -597,10 +888,8 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), original.to_vec());
 
         store
-            .save(
-                HarnessId::Codex,
-                launch(Some("/bin/codex"), None, vec![]),
-            )
+            .update(HarnessId::Codex, &codex, |_| Ok::<(), &'static str>(()))
+            .result
             .unwrap();
         let raw = file_json(tmp.path());
         assert_eq!(raw["agents"]["claude-code"]["binary"], json!("/bin/claude"));
@@ -622,12 +911,14 @@ mod tests {
         std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
 
         assert_eq!(store.get(HarnessId::ClaudeCode), StoredLaunch::default());
-        let saved = store.save(
-            HarnessId::Codex,
-            launch(Some("/bin/codex"), None, vec![]),
-        );
+        let codex = patch(json!({"binary": "/bin/codex"}));
+        let saved = store
+            .update(HarnessId::Codex, &codex, |_| Ok::<(), &'static str>(()))
+            .result;
         let change = patch(json!({"binary": "/bin/new"}));
-        let updated = store.update(HarnessId::Codex, &change, |_| Ok::<(), &'static str>(()));
+        let updated = store
+            .update(HarnessId::Codex, &change, |_| Ok::<(), &'static str>(()))
+            .result;
         assert!(saved.is_err());
         assert!(matches!(updated, Err(UpdateError::Io(_))));
         assert_eq!(std::fs::read(&path).unwrap(), b"not json");
@@ -639,34 +930,31 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let store = LaunchStore::open(tmp.path());
         let id = HarnessId::ClaudeCode;
-        store
-            .save(id, launch(Some("/bin/old"), Some("--old"), vec![]))
-            .unwrap();
+        update(
+            &store,
+            id,
+            json!({"binary": "/bin/old", "args": "--old"}),
+        );
 
-        let unchanged = store.preview(id, &patch(json!({}))).unwrap();
-        assert_eq!(unchanged.binary.as_deref(), Some("/bin/old"));
-        assert_eq!(unchanged.args.as_deref(), Some("--old"));
+        update(&store, id, json!({}));
+        assert_eq!(store.get(id).binary.as_deref(), Some("/bin/old"));
+        assert_eq!(store.get(id).args.as_deref(), Some("--old"));
 
-        let cleared = store
-            .preview(id, &patch(json!({"binary": null, "args": null})))
-            .unwrap();
-        assert_eq!(cleared.binary, None);
-        assert_eq!(cleared.args, None);
+        update(&store, id, json!({"binary": null, "args": null}));
+        assert_eq!(store.get(id).binary, None);
+        assert_eq!(store.get(id).args, None);
 
-        let strings = store
-            .preview(
-                id,
-                &patch(json!({"binary": " /bin/new ", "args": " --new "})),
-            )
-            .unwrap();
-        assert_eq!(strings.binary.as_deref(), Some(" /bin/new "));
-        assert_eq!(strings.args.as_deref(), Some(" --new "));
+        update(
+            &store,
+            id,
+            json!({"binary": " /bin/new ", "args": " --new "}),
+        );
+        assert_eq!(store.get(id).binary.as_deref(), Some(" /bin/new "));
+        assert_eq!(store.get(id).args.as_deref(), Some(" --new "));
 
-        let blank = store
-            .preview(id, &patch(json!({"binary": " \t", "args": ""})))
-            .unwrap();
-        assert_eq!(blank.binary, None);
-        assert_eq!(blank.args, None);
+        update(&store, id, json!({"binary": " \t", "args": ""}));
+        assert_eq!(store.get(id).binary, None);
+        assert_eq!(store.get(id).args, None);
     }
 
     #[test]
@@ -674,24 +962,29 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let store = LaunchStore::open(tmp.path());
         let id = HarnessId::Codex;
-        store
-            .save(id, launch(None, None, vec![var("A", "1", false)]))
-            .unwrap();
-        let changed = store
-            .preview(
-                id,
-                &patch(json!({"env": {"put": [
-                    {"name": "A", "value": "2", "secret": false},
-                    {"name": "B", "value": "3", "secret": true}
-                ]}})),
-            )
-            .unwrap();
-        assert_eq!(changed.env, vec![var("A", "2", false), var("B", "3", true)]);
-        store.save(id, changed).unwrap();
-        let removed = store
-            .preview(id, &patch(json!({"env": {"remove": ["A", "UNKNOWN"]}})))
-            .unwrap();
-        assert_eq!(removed.env, vec![var("B", "3", true)]);
+        update(
+            &store,
+            id,
+            json!({"env": {"put": [{"name": "A", "value": "1", "secret": false}]}}),
+        );
+        update(
+            &store,
+            id,
+            json!({"env": {"put": [
+                {"name": "A", "value": "2", "secret": false},
+                {"name": "B", "value": "3", "secret": true}
+            ]}}),
+        );
+        assert_eq!(
+            store.get(id).env,
+            vec![var("A", "2", false), var("B", "3", true)]
+        );
+        update(
+            &store,
+            id,
+            json!({"env": {"remove": ["A", "UNKNOWN"]}}),
+        );
+        assert_eq!(store.get(id).env, vec![var("B", "3", true)]);
     }
 
     #[test]
@@ -699,30 +992,24 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let store = LaunchStore::open(tmp.path());
         let id = HarnessId::Pi;
-        store
-            .save(
-                id,
-                launch(
-                    None,
-                    None,
-                    vec![
-                        var("X", "x", false),
-                        var("A", "1", false),
-                        var("Y", "y", false),
-                    ],
-                ),
-            )
-            .unwrap();
-        let renamed = store
-            .preview(
-                id,
-                &patch(json!({"env": {"put": [
-                    {"name": "B", "was": "A", "secret": false}
-                ]}})),
-            )
-            .unwrap();
+        update(
+            &store,
+            id,
+            json!({"env": {"put": [
+                {"name": "X", "value": "x", "secret": false},
+                {"name": "A", "value": "1", "secret": false},
+                {"name": "Y", "value": "y", "secret": false}
+            ]}}),
+        );
+        update(
+            &store,
+            id,
+            json!({"env": {"put": [
+                {"name": "B", "was": "A", "secret": false}
+            ]}}),
+        );
         assert_eq!(
-            renamed.env,
+            store.get(id).env,
             vec![
                 var("X", "x", false),
                 var("B", "1", false),
@@ -730,18 +1017,22 @@ mod tests {
             ]
         );
 
-        store
-            .save(id, launch(None, None, vec![var("TOKEN", "secret", true)]))
-            .unwrap();
-        let secret_renamed = store
-            .preview(
-                id,
-                &patch(json!({"env": {"put": [
-                    {"name": "NEW_TOKEN", "was": "TOKEN", "secret": true}
-                ]}})),
-            )
-            .unwrap();
-        assert_eq!(secret_renamed.env, vec![var("NEW_TOKEN", "secret", true)]);
+        update(
+            &store,
+            id,
+            json!({"env": {
+                "remove": ["X", "B", "Y"],
+                "put": [{"name": "TOKEN", "value": "secret", "secret": true}]
+            }}),
+        );
+        update(
+            &store,
+            id,
+            json!({"env": {"put": [
+                {"name": "NEW_TOKEN", "was": "TOKEN", "secret": true}
+            ]}}),
+        );
+        assert_eq!(store.get(id).env, vec![var("NEW_TOKEN", "secret", true)]);
     }
 
     #[test]
@@ -749,35 +1040,40 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let store = LaunchStore::open(tmp.path());
         let id = HarnessId::ClaudeCode;
-        store
-            .save(
-                id,
-                launch(
-                    None,
-                    None,
-                    vec![
-                        var("TOKEN", "secret", true),
-                        var("A", "1", false),
-                        var("B", "2", false),
-                    ],
-                ),
-            )
-            .unwrap();
-        let secret_off = store.preview(
+        update(
+            &store,
             id,
-            &patch(json!({"env": {"put": [{"name": "TOKEN", "secret": false}]}})),
+            json!({"env": {"put": [
+                {"name": "TOKEN", "value": "secret", "secret": true},
+                {"name": "A", "value": "1", "secret": false},
+                {"name": "B", "value": "2", "secret": false}
+            ]}}),
         );
-        assert_eq!(secret_off, Err(PatchError::ValueNeeded("TOKEN".into())));
-        let missing = store.preview(
-            id,
-            &patch(json!({"env": {"put": [{"name": "NEW", "secret": true}]}})),
+        for (value, name) in [
+            (
+                json!({"env": {"put": [{"name": "TOKEN", "secret": false}]}}),
+                "TOKEN",
+            ),
+            (
+                json!({"env": {"put": [{"name": "NEW", "secret": true}]}}),
+                "NEW",
+            ),
+        ] {
+            let change = patch(value);
+            let outcome = store.update(id, &change, |_| Ok::<(), &'static str>(()));
+            assert!(matches!(
+                outcome.result,
+                Err(UpdateError::Patch(PatchError::ValueNeeded(ref needed))) if needed == name
+            ));
+        }
+        let change = patch(
+            json!({"env": {"put": [{"name": "B", "was": "A", "secret": false}]}}),
         );
-        assert_eq!(missing, Err(PatchError::ValueNeeded("NEW".into())));
-        let duplicate = store.preview(
-            id,
-            &patch(json!({"env": {"put": [{"name": "B", "was": "A", "secret": false}]}})),
-        );
-        assert_eq!(duplicate, Err(PatchError::Duplicate("B".into())));
+        let outcome = store.update(id, &change, |_| Ok::<(), &'static str>(()));
+        assert!(matches!(
+            outcome.result,
+            Err(UpdateError::Patch(PatchError::Duplicate(ref name))) if name == "B"
+        ));
     }
 
     #[test]
@@ -833,17 +1129,15 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let store = LaunchStore::open(tmp.path());
         let id = HarnessId::Codex;
-        store
-            .save(id, launch(Some("/bin/old"), None, vec![]))
-            .unwrap();
+        update(&store, id, json!({"binary": "/bin/old"}));
         let before_memory = store.get(id);
         let before_disk = std::fs::read(tmp.path().join(FILE_NAME)).unwrap();
         let change = patch(json!({"binary": "/bin/new"}));
-        let result = store.update(id, &change, |next| {
+        let outcome = store.update(id, &change, |next| {
             assert_eq!(next.binary.as_deref(), Some("/bin/new"));
             Err("stop")
         });
-        assert!(matches!(result, Err(UpdateError::Check("stop"))));
+        assert!(matches!(outcome.result, Err(UpdateError::Check("stop"))));
         assert_eq!(store.get(id), before_memory);
         assert_eq!(
             std::fs::read(tmp.path().join(FILE_NAME)).unwrap(),
@@ -852,6 +1146,7 @@ mod tests {
 
         store
             .update(id, &change, |_| Ok::<(), &'static str>(()))
+            .result
             .unwrap();
         assert_eq!(store.get(id).binary.as_deref(), Some("/bin/new"));
     }
@@ -863,15 +1158,14 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let store = LaunchStore::open(tmp.path());
         let id = HarnessId::Pi;
-        store
-            .save(id, launch(Some("/bin/old"), None, vec![]))
-            .unwrap();
+        update(&store, id, json!({"binary": "/bin/old"}));
         let before_memory = store.get(id);
         let before_disk = std::fs::read(tmp.path().join(FILE_NAME)).unwrap();
         std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
-        let result = store.save(id, launch(Some("/bin/new"), None, vec![]));
+        let change = patch(json!({"binary": "/bin/new"}));
+        let outcome = store.update(id, &change, |_| Ok::<(), &'static str>(()));
         std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        assert!(result.is_err());
+        assert!(outcome.result.is_err());
         assert_eq!(store.get(id), before_memory);
         assert_eq!(
             std::fs::read(tmp.path().join(FILE_NAME)).unwrap(),
