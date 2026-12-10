@@ -160,11 +160,12 @@ fn check_launch(id: HarnessId, next: &StoredLaunch, patch: &LaunchPatch) -> Vec<
             if !put.contains(var.name.as_str()) {
                 continue;
             }
+            let name = Some(agent_launch::name_for_error(&var.name));
             if let Err(error) = agent_launch::check_env_name(id, &var.name) {
-                errors.push(launch_error("env", Some(var.name.clone()), error));
+                errors.push(launch_error("env", name.clone(), error));
             }
             if let Err(error) = agent_launch::check_env_value(&var.value) {
-                errors.push(launch_error("env", Some(var.name.clone()), error));
+                errors.push(launch_error("env", name, error));
             }
         }
         if next.env.len() > 64 {
@@ -182,7 +183,7 @@ fn duplicate_errors(env: &[StoredVar]) -> Vec<FieldError> {
         if !seen.insert(duplicate_key(&var.name)) {
             errors.push(FieldError {
                 field: "env".into(),
-                name: Some(var.name.clone()),
+                name: Some(agent_launch::name_for_error(&var.name)),
                 code: "duplicate".into(),
                 detail: None,
             });
@@ -257,9 +258,17 @@ fn log_left_out(log: bool, id: HarnessId, part: &'static str, code: &'static str
 fn launch_error(field: &'static str, name: Option<String>, error: LaunchError) -> FieldError {
     FieldError {
         field: field.into(),
-        name,
+        name: if field == "env" {
+            name.map(|name| agent_launch::name_for_error(&name))
+        } else {
+            name
+        },
         code: error.code.into(),
-        detail: error.detail,
+        detail: if field == "env" {
+            error.detail.map(|detail| agent_launch::name_for_error(&detail))
+        } else {
+            error.detail
+        },
     }
 }
 
@@ -271,7 +280,7 @@ fn patch_error(error: PatchError) -> FieldError {
     };
     FieldError {
         field: "env".into(),
-        name: Some(name),
+        name: Some(agent_launch::name_for_error(&name)),
         code: code.into(),
         detail: None,
     }
@@ -914,6 +923,66 @@ mod tests {
                 "value_needed".to_string()
             )]
         );
+    }
+
+    #[test]
+    fn env_error_replies_cut_assignment_values_and_long_names() {
+        let _test = table_guard();
+        let tmp = tempfile::tempdir().unwrap();
+        let service = AgentLaunches::open(tmp.path());
+        let secret = "sk-abc-secret";
+        let pasted = format!("TOKEN={secret}");
+        let errors = service
+            .set(
+                HarnessId::Pi,
+                &patch(json!({"env": {"put": [
+                    {"name": pasted, "value": "x", "secret": true}
+                ]}})),
+            )
+            .unwrap_err();
+        assert_eq!(
+            serde_json::to_value(&errors).unwrap(),
+            json!([{
+                "field": "env",
+                "name": "TOKEN",
+                "code": "bad_name",
+                "detail": "TOKEN"
+            }])
+        );
+        let serialized = serde_json::to_string(&errors).unwrap();
+        assert!(!serialized.contains(secret), "{serialized}");
+
+        let long = format!("{}!{}", "A".repeat(39), "Z".repeat(80));
+        let error = launch_error(
+            "env",
+            Some(long.clone()),
+            LaunchError::about("bad_name", long),
+        );
+        let expected = format!("{}!", "A".repeat(39));
+        assert_eq!(error.name.as_deref(), Some(expected.as_str()));
+        assert_eq!(error.detail.as_deref(), Some(expected.as_str()));
+    }
+
+    #[test]
+    fn duplicate_env_error_names_cut_assignment_values() {
+        let secret = "sk-duplicate-secret";
+        let pasted = format!("TOKEN={secret}");
+        let var = |name: &str| StoredVar {
+            name: name.to_string(),
+            value: "x".to_string(),
+            secret: true,
+            extra: Default::default(),
+        };
+        let errors = duplicate_errors(&[var(&pasted), var(&pasted)]);
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].name.as_deref(), Some("TOKEN"));
+        let serialized = serde_json::to_string(&errors).unwrap();
+        assert!(!serialized.contains(secret), "{serialized}");
+
+        let error = patch_error(PatchError::Duplicate(pasted));
+        assert_eq!(error.name.as_deref(), Some("TOKEN"));
+        let serialized = serde_json::to_string(&error).unwrap();
+        assert!(!serialized.contains(secret), "{serialized}");
     }
 
     #[test]

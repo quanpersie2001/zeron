@@ -31,17 +31,24 @@ pub(crate) fn home_or_current_dir() -> PathBuf {
 
 pub(crate) fn expand_home(text: &str) -> PathBuf {
     match home_dir() {
-        Some(home) => expand_home_with(text, &home),
+        Some(home) => expand_home_with(text, &home, Platform::current()),
         None => PathBuf::from(text),
     }
 }
 
-fn expand_home_with(text: &str, home: &Path) -> PathBuf {
+fn expand_home_with(text: &str, home: &Path, platform: Platform) -> PathBuf {
     if text == "~" {
         return home.to_path_buf();
     }
-    text.strip_prefix("~/")
-        .map_or_else(|| PathBuf::from(text), |rest| home.join(rest))
+    if let Some(rest) = text.strip_prefix("~/") {
+        return home.join(rest);
+    }
+    if platform == Platform::Windows
+        && let Some(rest) = text.strip_prefix("~\\")
+    {
+        return home.join(rest);
+    }
+    PathBuf::from(text)
 }
 
 fn home_or_current_dir_with(
@@ -777,10 +784,20 @@ mod tests {
         } else {
             "/home/ada"
         });
-        assert_eq!(expand_home_with("~", &home), home);
-        assert_eq!(expand_home_with("~/x", &home), home.join("x"));
-        assert_eq!(expand_home_with("~x", &home), PathBuf::from("~x"));
-        assert_eq!(expand_home_with("/x", &home), PathBuf::from("/x"));
+        for platform in [Platform::Unix, Platform::Windows] {
+            assert_eq!(expand_home_with("~", &home, platform), home);
+            assert_eq!(expand_home_with("~/x", &home, platform), home.join("x"));
+            assert_eq!(expand_home_with("~x", &home, platform), PathBuf::from("~x"));
+            assert_eq!(expand_home_with("/x", &home, platform), PathBuf::from("/x"));
+        }
+        assert_eq!(
+            expand_home_with("~\\bin\\x.exe", &home, Platform::Windows),
+            home.join("bin\\x.exe")
+        );
+        assert_eq!(
+            expand_home_with("~\\bin\\x.exe", &home, Platform::Unix),
+            PathBuf::from("~\\bin\\x.exe")
+        );
     }
 
     #[cfg(unix)]

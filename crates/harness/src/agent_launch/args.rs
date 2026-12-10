@@ -11,6 +11,12 @@ const CLAUDE_CODE_RESERVED: &[&str] = &[
     "--include-partial-messages",
     "--replay-user-messages",
     "--thinking-display",
+    "--include-hook-events",
+    "--forward-subagent-text",
+    "--prompt-suggestions",
+    "--await-initialize",
+    "--initialize-fields",
+    "--managed-settings-in-initialize",
     "--permission-prompt-tool",
     "--permission-prompts",
     "--json-schema",
@@ -26,6 +32,14 @@ const CLAUDE_CODE_RESERVED: &[&str] = &[
     "--fork-session",
     "--session-id",
     "--from-pr",
+    "--remote",
+    "--resume-session-at",
+    "--resume-drops-turn",
+    "--rewind-files",
+    "--attach-serve",
+    "--on-branch",
+    "--await-claim",
+    "--session-args-file",
     "--no-session-persistence",
     "--bg",
     "--background",
@@ -36,6 +50,11 @@ const CLAUDE_CODE_RESERVED: &[&str] = &[
     "--remote-control",
     "--rc",
     "--sdk-url",
+    "--messaging-socket-path",
+    "--init",
+    "--init-only",
+    "--maintenance",
+    "--managed-settings",
     "--tmux",
     "-w",
     "--worktree",
@@ -63,6 +82,24 @@ const CODEX_RESERVED: &[&str] = &[
     "--help",
     "-V",
     "--version",
+];
+
+const CODEX_VALUE_FLAGS: &[&str] = &[
+    "-c",
+    "--config",
+    "--enable",
+    "--disable",
+    "--startup-client-info",
+    "--cloud-skills-snapshot",
+    "--code-mode-host",
+    "--listen",
+    "--ws-auth",
+    "--ws-token-file",
+    "--ws-token-sha256",
+    "--ws-shared-secret-file",
+    "--ws-issuer",
+    "--ws-audience",
+    "--ws-max-clock-skew-seconds",
 ];
 
 const PI_RESERVED: &[&str] = &[
@@ -93,6 +130,19 @@ const PI_RESERVED: &[&str] = &[
 ];
 
 pub fn check_args(id: HarnessId, text: &str) -> Result<Vec<String>, LaunchError> {
+    let mode = if cfg!(windows) {
+        crate::acp_registry::SplitMode::Windows
+    } else {
+        crate::acp_registry::SplitMode::Unix
+    };
+    check_args_with_mode(id, text, mode)
+}
+
+fn check_args_with_mode(
+    id: HarnessId,
+    text: &str,
+    mode: crate::acp_registry::SplitMode,
+) -> Result<Vec<String>, LaunchError> {
     if !super::supports(id) {
         return Err(LaunchError::new("unsupported"));
     }
@@ -103,7 +153,7 @@ pub fn check_args(id: HarnessId, text: &str) -> Result<Vec<String>, LaunchError>
     if text.chars().count() > 4096 {
         return Err(LaunchError::new("too_long"));
     }
-    let words = crate::acp_registry::split_command(text).map_err(|error| {
+    let words = crate::acp_registry::split_command_with_mode(text, mode).map_err(|error| {
         if error == "a quote isn't closed" || error == "the command ends in \\" {
             LaunchError::new("unclosed_quote")
         } else {
@@ -126,8 +176,10 @@ pub fn check_args(id: HarnessId, text: &str) -> Result<Vec<String>, LaunchError>
             if is_flag(word) {
                 continue;
             }
-            let follows_flag =
-                index > 0 && is_flag(&words[index - 1]) && !words[index - 1].contains('=');
+            let follows_flag = index > 0
+                && is_flag(&words[index - 1])
+                && !words[index - 1].contains('=')
+                && CODEX_VALUE_FLAGS.contains(&flag_name(&words[index - 1]));
             if !follows_flag {
                 return Err(LaunchError::about("not_a_flag", word.clone()));
             }
@@ -410,11 +462,15 @@ mod tests {
         );
         assert_eq!(
             error(HarnessId::Codex, "--x y z"),
-            LaunchError::about("not_a_flag", "z")
+            LaunchError::about("not_a_flag", "y")
         );
-        assert!(check_args(HarnessId::Codex, "--x -1").is_ok());
+        assert!(check_args(HarnessId::Codex, "--enable -1").is_ok());
         assert_eq!(
-            error(HarnessId::Codex, "--x -1 z"),
+            error(HarnessId::Codex, "--strict-config -1"),
+            LaunchError::about("not_a_flag", "-1")
+        );
+        assert_eq!(
+            error(HarnessId::Codex, "--enable -1 z"),
             LaunchError::about("not_a_flag", "z")
         );
     }
@@ -429,6 +485,105 @@ mod tests {
             check_args(HarnessId::Codex, "--disable 'aa--listenzz'").unwrap(),
             ["--disable", "aa--listenzz"]
         );
+    }
+
+    #[test]
+    fn unix_and_windows_modes_split_backslashes_differently() {
+        use crate::acp_registry::SplitMode::{Unix, Windows};
+
+        let unix_path = "--add-dir C:\\Users\\me\\src";
+        assert_eq!(
+            check_args_with_mode(HarnessId::ClaudeCode, unix_path, Unix).unwrap(),
+            ["--add-dir", "C:Usersmesrc"]
+        );
+        assert_eq!(
+            check_args_with_mode(HarnessId::ClaudeCode, unix_path, Windows).unwrap(),
+            ["--add-dir", "C:\\Users\\me\\src"]
+        );
+
+        let quoted_path = "--add-dir \"C:\\Users\\me\\src\"";
+        assert_eq!(
+            check_args_with_mode(HarnessId::ClaudeCode, quoted_path, Unix).unwrap(),
+            ["--add-dir", "C:Usersmesrc"]
+        );
+        assert_eq!(
+            check_args_with_mode(HarnessId::ClaudeCode, quoted_path, Windows).unwrap(),
+            ["--add-dir", "C:\\Users\\me\\src"]
+        );
+    }
+
+    #[test]
+    fn windows_mode_treats_only_quote_escapes_and_trailing_backslashes_specially() {
+        use crate::acp_registry::SplitMode::{Unix, Windows};
+
+        for (mode, text, expected) in [
+            (Windows, "--x \\\"name\\\"", vec!["--x", "\"name\""]),
+            (Windows, "--x \"a\\\"b\"", vec!["--x", "a\"b"]),
+            (Windows, "--x C:\\", vec!["--x", "C:\\"]),
+        ] {
+            assert_eq!(
+                check_args_with_mode(HarnessId::ClaudeCode, text, mode).unwrap(),
+                expected,
+                "{mode:?} {text}"
+            );
+        }
+        assert_eq!(
+            check_args_with_mode(HarnessId::ClaudeCode, "--x \\some", Windows).unwrap(),
+            ["--x", "\\some"]
+        );
+        assert_eq!(
+            check_args_with_mode(HarnessId::ClaudeCode, "--x C:\\", Unix).unwrap_err(),
+            LaunchError::new("unclosed_quote")
+        );
+    }
+
+    #[test]
+    fn claude_flags_found_in_the_installed_cli_are_reserved() {
+        for flag in [
+            "--remote",
+            "--resume-session-at",
+            "--resume-drops-turn",
+            "--rewind-files",
+            "--attach-serve",
+            "--on-branch",
+            "--await-claim",
+            "--session-args-file",
+            "--init",
+            "--init-only",
+            "--maintenance",
+            "--managed-settings",
+            "--managed-settings-in-initialize",
+            "--await-initialize",
+            "--initialize-fields",
+            "--messaging-socket-path",
+            "--include-hook-events",
+            "--forward-subagent-text",
+            "--prompt-suggestions",
+        ] {
+            assert_eq!(
+                error(HarnessId::ClaudeCode, flag),
+                LaunchError::about("reserved_flag", flag),
+                "{flag}"
+            );
+        }
+    }
+
+    #[test]
+    fn codex_lets_a_bare_word_follow_only_a_flag_that_takes_a_value() {
+        for flag in ["-c", "--config", "--enable", "--disable", "--cloud-skills-snapshot"] {
+            assert_eq!(
+                check_args(HarnessId::Codex, &format!("{flag} value")).unwrap(),
+                [flag, "value"],
+                "{flag}"
+            );
+        }
+        for flag in ["--strict-config", "--analytics-default-enabled", "--stdio"] {
+            assert_eq!(
+                error(HarnessId::Codex, &format!("{flag} daemon")),
+                LaunchError::about("not_a_flag", "daemon"),
+                "{flag}"
+            );
+        }
     }
 
     #[test]

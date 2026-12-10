@@ -32,6 +32,11 @@ const CLAUDE_SIGN_IN: &[&str] = &[
 
 const CODEX_SIGN_IN: &[&str] = &["OPENAI_API_KEY", "CODEX_API_KEY"];
 
+pub fn name_for_error(name: &str) -> String {
+    let name = name.split_once('=').map_or(name, |(before, _)| before);
+    name.chars().take(40).collect()
+}
+
 pub fn check_env_name(id: HarnessId, name: &str) -> Result<(), LaunchError> {
     let valid = !name.is_empty()
         && name.len() <= 128
@@ -42,7 +47,7 @@ pub fn check_env_name(id: HarnessId, name: &str) -> Result<(), LaunchError> {
                 || (index > 0 && byte.is_ascii_digit())
         });
     if !valid {
-        return Err(LaunchError::about("bad_name", name));
+        return Err(LaunchError::about("bad_name", name_for_error(name)));
     }
 
     let upper = name.to_ascii_uppercase();
@@ -102,7 +107,38 @@ mod tests {
         let too_long = "A".repeat(129);
         assert_eq!(
             check_env_name(HarnessId::ClaudeCode, &too_long),
-            Err(LaunchError::about("bad_name", &too_long))
+            Err(LaunchError::about("bad_name", "A".repeat(40)))
+        );
+    }
+
+    #[test]
+    fn a_pasted_assignment_is_cut_before_the_secret_and_invalid_names_are_shortened() {
+        let pasted = "TOKEN=sk-abc-secret";
+        let error = check_env_name(HarnessId::ClaudeCode, pasted).unwrap_err();
+        assert_eq!(error, LaunchError::about("bad_name", "TOKEN"));
+        let debug = format!("{error:?}");
+        assert!(!debug.contains("sk-abc-secret"), "{debug}");
+
+        for (name, expected) in [
+            ("=sk-abc-secret", ""),
+            ("TOKEN=sk-abc=more", "TOKEN"),
+            (
+                "AN_OVER_LONG_OTHERWISE_VALID_PREFIX_THAT_KEEPS_GOING=sk-abc",
+                "AN_OVER_LONG_OTHERWISE_VALID_PREFIX_THAT",
+            ),
+        ] {
+            assert_eq!(
+                check_env_name(HarnessId::ClaudeCode, name),
+                Err(LaunchError::about("bad_name", expected)),
+                "{name}"
+            );
+        }
+
+        let invalid = format!("{}!{}", "A".repeat(39), "Z".repeat(80));
+        let expected = format!("{}!", "A".repeat(39));
+        assert_eq!(
+            check_env_name(HarnessId::ClaudeCode, &invalid),
+            Err(LaunchError::about("bad_name", expected))
         );
     }
 
