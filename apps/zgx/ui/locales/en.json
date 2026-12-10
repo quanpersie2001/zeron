@@ -1770,6 +1770,19 @@
         "description": "Hide {name}'s own MCP servers and connectors, so it uses the ones in Settings → MCP without duplicates or extra tokens.",
         "unavailable": "{name} can't hide its own MCP servers, so it keeps them beside Zeron's.",
         "terms": "mcp servers connectors built-in duplicates tokens chatgpt apps claude.ai own hide"
+      },
+      "models": {
+        "tab": "Models",
+        "terms": "models picker show hide opus sonnet",
+        "search": "Search models",
+        "show_in_picker": "Show {name} in the model picker",
+        "hidden_count": "{n} hidden",
+        "show_all": "Show all",
+        "hide_all": "Hide all",
+        "no_match": "No models match.",
+        "last_stays": "At least one model stays in the picker.",
+        "note": "Hidden on this computer. Chats already using a model keep it.",
+        "empty": "This agent lists no models."
       }
     },
     "devices": {
