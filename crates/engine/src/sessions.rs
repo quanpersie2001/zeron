@@ -6401,29 +6401,17 @@ async fn drive_run(
                     }
                 }
                 tracing::debug!(target: "first_word", chat = %chat_id, "drive_run: prepared");
-                match prepared {
+                let launch_before = zeron_harness::agent_launch::fingerprint(harness_id);
+                let started = match prepared {
                     Ok(()) if resume_state.idle => harness.start_idle(wire_request, controls).await,
                     Ok(()) => {
                         crate::wake_trace::mark(crate::wake_trace::Stage::AgentSpawn);
-                        let taken = warm.take();
-                        let launch_before = taken
-                            .is_none()
-                            .then(|| zeron_harness::agent_launch::fingerprint(harness_id));
-                        let res = match taken {
+                        let res = match warm.take() {
                             Some(taken) => {
                                 harness.run_warm(&taken.key, wire_request, controls).await
                             }
                             None => harness.run(wire_request, controls).await,
                         };
-                        if let Some(before) = launch_before {
-                            let after = zeron_harness::agent_launch::fingerprint(harness_id);
-                            if let Some(handle) = lock(&inner.runs)
-                                .get_mut(&chat_id)
-                                .filter(|h| h.run_id == run_id)
-                            {
-                                handle.launch_key = (before == after).then_some(before);
-                            }
-                        }
                         if res.is_ok()
                             && let Some(notice_key) = pending_legacy_notice_key.take()
                         {
@@ -6432,7 +6420,15 @@ async fn drive_run(
                         res
                     }
                     Err(message) => Err(zeron_harness::HarnessError::NotSignedIn(message)),
+                };
+                let launch_after = zeron_harness::agent_launch::fingerprint(harness_id);
+                if let Some(handle) = lock(&inner.runs)
+                    .get_mut(&chat_id)
+                    .filter(|h| h.run_id == run_id)
+                {
+                    handle.launch_key = (launch_before == launch_after).then_some(launch_before);
                 }
+                started
             } else {
                 Ok(futures::stream::once(async {
                     Ok(AgentEvent::Done {
