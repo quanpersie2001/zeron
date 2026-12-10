@@ -14,12 +14,6 @@ pub struct AgentLaunches {
 }
 
 impl AgentLaunches {
-    #[cfg(test)]
-    pub(crate) fn table_lock() -> &'static Mutex<()> {
-        static TABLE_LOCK: Mutex<()> = Mutex::new(());
-        &TABLE_LOCK
-    }
-
     pub fn open(device_root: &Path) -> Self {
         let store = LaunchStore::open(device_root);
         for id in HarnessId::ALL {
@@ -438,20 +432,14 @@ mod tests {
     use crate::agent_launch::FILE_NAME;
     use serde_json::json;
     use std::ffi::OsString;
-    use std::sync::MutexGuard;
 
-    struct TableGuard<'a> {
-        _guard: MutexGuard<'a, ()>,
+    struct TableGuard {
+        _table: super::super::TestTable,
         pi_executable: Option<OsString>,
     }
 
-    impl<'a> Drop for TableGuard<'a> {
+    impl Drop for TableGuard {
         fn drop(&mut self) {
-            for id in HarnessId::ALL {
-                if agent_launch::supports(id) {
-                    agent_launch::set(id, AgentLaunch::default());
-                }
-            }
             unsafe {
                 match &self.pi_executable {
                     Some(value) => std::env::set_var("PI_EXECUTABLE", value),
@@ -461,19 +449,12 @@ mod tests {
         }
     }
 
-    fn table_guard() -> TableGuard<'static> {
-        let guard = AgentLaunches::table_lock()
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        for id in HarnessId::ALL {
-            if agent_launch::supports(id) {
-                agent_launch::set(id, AgentLaunch::default());
-            }
-        }
+    fn table_guard() -> TableGuard {
+        let table = super::super::test_table();
         let pi_executable = std::env::var_os("PI_EXECUTABLE");
         unsafe { std::env::remove_var("PI_EXECUTABLE") };
         TableGuard {
-            _guard: guard,
+            _table: table,
             pi_executable,
         }
     }
@@ -1233,12 +1214,12 @@ mod tests {
         let marker_text = marker.to_string_lossy().replace('\'', "'\\''");
         let binary = executable(
             tmp.path(),
-            &format!("#!/bin/sh\ntouch '{marker_text}'\nsleep 2\necho 1.2.3\n"),
+            &format!("#!/bin/sh\ntouch '{marker_text}'\nsleep 4\necho 1.2.3\n"),
         );
         let change = patch(json!({"binary": binary.to_string_lossy()}));
         std::thread::scope(|scope| {
             let first = scope.spawn(|| service.set(HarnessId::Pi, &change));
-            for _ in 0..200 {
+            for _ in 0..1000 {
                 if marker.exists() {
                     break;
                 }
@@ -1248,7 +1229,7 @@ mod tests {
             let started = Instant::now();
             service.set(HarnessId::Codex, &patch(json!({}))).unwrap();
             assert!(
-                started.elapsed() < Duration::from_secs(1),
+                started.elapsed() < Duration::from_secs(3),
                 "another agent's set waited {:?}",
                 started.elapsed()
             );

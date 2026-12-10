@@ -5952,7 +5952,7 @@ async fn next_wake(
     rx.wait_for(|&seq| seq > seen).await.map(|_| ())
 }
 
-fn redact_error_text(text: &str) -> String {
+pub(crate) fn redact_error_text(text: &str) -> String {
     zeron_harness::agent_launch::redact(text).into_owned()
 }
 
@@ -8586,38 +8586,6 @@ async fn drive_run(
 mod tests {
     use super::*;
 
-    struct LaunchTableGuard<'a> {
-        _guard: std::sync::MutexGuard<'a, ()>,
-    }
-
-    impl Drop for LaunchTableGuard<'_> {
-        fn drop(&mut self) {
-            for id in HarnessId::ALL {
-                if zeron_harness::agent_launch::supports(id) {
-                    zeron_harness::agent_launch::set(
-                        id,
-                        zeron_harness::agent_launch::AgentLaunch::default(),
-                    );
-                }
-            }
-        }
-    }
-
-    fn launch_table_guard() -> LaunchTableGuard<'static> {
-        let guard = crate::AgentLaunches::table_lock()
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        for id in HarnessId::ALL {
-            if zeron_harness::agent_launch::supports(id) {
-                zeron_harness::agent_launch::set(
-                    id,
-                    zeron_harness::agent_launch::AgentLaunch::default(),
-                );
-            }
-        }
-        LaunchTableGuard { _guard: guard }
-    }
-
     fn session_at(status: SessionStatus, updated_at: chrono::DateTime<Utc>) -> Session {
         Session {
             chat_id: "c".into(),
@@ -9540,7 +9508,7 @@ mod tests {
     #[tokio::test]
     async fn harness_done_errors_redact_configured_launch_values_before_journaling() {
         use super::*;
-        let _launch = launch_table_guard();
+        let _launch = crate::agent_launch::test_table();
         let secret = "session-secret-9c4d27f1";
         zeron_harness::agent_launch::set(
             HarnessId::Codex,
@@ -9549,6 +9517,7 @@ mod tests {
                     "ZERON_TEST_SESSION_SECRET".into(),
                     secret.into(),
                 )]),
+                secrets: std::collections::BTreeSet::from(["ZERON_TEST_SESSION_SECRET".into()]),
                 ..Default::default()
             },
         );
