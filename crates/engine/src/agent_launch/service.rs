@@ -23,8 +23,9 @@ impl AgentLaunches {
     pub fn open(device_root: &Path) -> Self {
         let store = LaunchStore::open(device_root);
         for id in HarnessId::ALL {
-            if agent_launch::supports(id) {
-                agent_launch::set(id, table_launch(id, &store.get(id), true));
+            let stored = store.get(id);
+            if agent_launch::supports(id) && stored != StoredLaunch::default() {
+                agent_launch::set(id, table_launch(id, &stored, true));
             }
         }
         Self {
