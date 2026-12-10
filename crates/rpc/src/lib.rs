@@ -1045,6 +1045,8 @@ mod tests {
             methods::WRITE_WORKSPACE_FILE,
             methods::WATCH_THEMES,
             methods::READ_TOOL_OUTPUT,
+            methods::GET_AGENT_LAUNCH,
+            methods::SET_AGENT_LAUNCH,
         ] {
             assert!(!agent_allowed(method), "{method}");
             match agent.call(method, serde_json::json!({})).await {

@@ -184,6 +184,7 @@ pub struct EngineCore {
     pub spaces_sync: SpacesSync,
     pub uploads: Uploads,
     pub agent_accounts: AgentAccounts,
+    pub agent_launches: Arc<AgentLaunches>,
     pub harness_updates: harness_updates::HarnessUpdateCoordinator,
     pub device_id: String,
     pub viewport_focus: desktop_notify::ViewportFocus,
@@ -252,6 +253,7 @@ impl EngineCore {
         let legacy_uploads_root = profile.claim_legacy_uploads_root()?;
         let device_id = load_or_create_device_id(data_dir)?;
         registry.load_prefs(data_dir);
+        let agent_launches = Arc::new(AgentLaunches::open(data_dir));
         let store = Arc::new(DocsStore::open(profile.store_root())?);
         if store.recovery().is_some() {
             runner::note_store_recovered(chrono::Utc::now().timestamp_millis());
@@ -470,6 +472,7 @@ impl EngineCore {
             spaces_sync,
             uploads,
             agent_accounts,
+            agent_launches,
             harness_updates,
             device_id,
             local_import,
@@ -620,6 +623,7 @@ impl EngineCore {
             self.diff_sync.clone(),
             self.uploads.clone(),
             self.agent_accounts.clone(),
+            self.agent_launches.clone(),
             self.workspace_scope,
         )
         .with_auth(self.auth())
