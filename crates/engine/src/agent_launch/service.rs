@@ -14,6 +14,12 @@ pub struct AgentLaunches {
 }
 
 impl AgentLaunches {
+    #[cfg(test)]
+    pub(crate) fn table_lock() -> &'static Mutex<()> {
+        static TABLE_LOCK: Mutex<()> = Mutex::new(());
+        &TABLE_LOCK
+    }
+
     pub fn open(device_root: &Path) -> Self {
         let store = LaunchStore::open(device_root);
         for id in HarnessId::ALL {
@@ -30,6 +36,7 @@ impl AgentLaunches {
     pub fn view(&self, id: HarnessId, found: Option<PathBuf>) -> LaunchView {
         let stored = self.store.get(id);
         let resolved = resolve(id, &agent_launch::get(id), found);
+        let problem = custom_problem(&stored, resolved.as_ref());
         LaunchView {
             supported: agent_launch::supports(id),
             binary: stored.binary,
@@ -46,6 +53,7 @@ impl AgentLaunches {
                 })
                 .collect(),
             resolved,
+            problem,
         }
     }
 
@@ -103,6 +111,15 @@ fn resolve(id: HarnessId, launch: &AgentLaunch, found: Option<PathBuf>) -> Optio
         version,
         source,
     })
+}
+
+fn custom_problem(stored: &StoredLaunch, resolved: Option<&ResolvedLaunch>) -> Option<String> {
+    if resolved?.source != LaunchSource::Custom {
+        return None;
+    }
+    agent_launch::check_binary(stored.binary.as_deref()?)
+        .err()
+        .map(|error| error.code.to_string())
 }
 
 fn executable_override(id: HarnessId) -> Option<PathBuf> {
@@ -183,7 +200,12 @@ fn table_launch(id: HarnessId, stored: &StoredLaunch, log: bool) -> AgentLaunch 
     if let Some(binary) = &stored.binary {
         match agent_launch::check_binary(binary) {
             Ok(binary) => launch.binary = binary,
-            Err(error) => log_left_out(log, id, "binary", error.code),
+            Err(error) => {
+                log_left_out(log, id, "binary", error.code);
+                if matches!(error.code, "not_found" | "not_executable") {
+                    launch.binary = agent_launch::binary_path(binary);
+                }
+            }
         }
     }
     if let Some(args) = &stored.args {
@@ -256,6 +278,7 @@ pub struct LaunchView {
     args: String,
     env: Vec<LaunchEnvVar>,
     resolved: Option<ResolvedLaunch>,
+    problem: Option<String>,
 }
 
 impl std::fmt::Debug for LaunchView {
@@ -266,6 +289,7 @@ impl std::fmt::Debug for LaunchView {
             .field("args", &self.args)
             .field("env", &self.env)
             .field("resolved", &self.resolved)
+            .field("problem", &self.problem)
             .finish()
     }
 }
@@ -380,8 +404,6 @@ mod tests {
     use std::ffi::OsString;
     use std::sync::MutexGuard;
 
-    static TABLE_LOCK: Mutex<()> = Mutex::new(());
-
     struct TableGuard<'a> {
         _guard: MutexGuard<'a, ()>,
         pi_executable: Option<OsString>,
@@ -404,7 +426,9 @@ mod tests {
     }
 
     fn table_guard() -> TableGuard<'static> {
-        let guard = TABLE_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let guard = AgentLaunches::table_lock()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         for id in HarnessId::ALL {
             if agent_launch::supports(id) {
                 agent_launch::set(id, AgentLaunch::default());
@@ -501,6 +525,7 @@ mod tests {
         );
         assert_eq!(view_json["resolved"]["source"], json!("custom"));
         assert_eq!(view_json["resolved"]["path"], json!(binary_text));
+        assert_eq!(view_json["problem"], serde_json::Value::Null);
         #[cfg(unix)]
         assert_eq!(view_json["resolved"]["version"], json!("1.2.3"));
         let serialized = view_json.to_string();
@@ -584,6 +609,104 @@ mod tests {
     }
 
     #[test]
+    fn open_keeps_a_missing_custom_binary_in_the_table() {
+        let _test = table_guard();
+        let tmp = tempfile::tempdir().unwrap();
+        let binary = executable(tmp.path(), "#!/bin/sh\nexit 0\n");
+        write_launch_file(
+            tmp.path(),
+            json!({
+                "version": 1,
+                "agents": {"pi": {"binary": binary.to_string_lossy()}}
+            }),
+        );
+        std::fs::remove_file(&binary).unwrap();
+        let service = AgentLaunches::open(tmp.path());
+        assert_eq!(
+            agent_launch::get(HarnessId::Pi).binary.as_deref(),
+            Some(binary.as_path())
+        );
+        let view = serde_json::to_value(service.view(HarnessId::Pi, None)).unwrap();
+        assert_eq!(view["resolved"]["source"], json!("custom"));
+        assert_eq!(view["resolved"]["path"], json!(binary.to_string_lossy()));
+        assert_eq!(view["resolved"]["version"], serde_json::Value::Null);
+        assert_eq!(view["problem"], json!("not_found"));
+    }
+
+    #[test]
+    fn an_env_edit_keeps_a_missing_binary_in_the_table() {
+        let _test = table_guard();
+        let tmp = tempfile::tempdir().unwrap();
+        let binary = executable(tmp.path(), "#!/bin/sh\nexit 0\n");
+        write_launch_file(
+            tmp.path(),
+            json!({
+                "version": 1,
+                "agents": {"pi": {"binary": binary.to_string_lossy()}}
+            }),
+        );
+        std::fs::remove_file(&binary).unwrap();
+        let service = AgentLaunches::open(tmp.path());
+        service
+            .set(
+                HarnessId::Pi,
+                &patch(json!({"env": {"put": [
+                    {"name": "A", "value": "1", "secret": false}
+                ]}})),
+            )
+            .unwrap();
+        let table = agent_launch::get(HarnessId::Pi);
+        assert_eq!(table.binary.as_deref(), Some(binary.as_path()));
+        assert_eq!(table.env.get("A").map(String::as_str), Some("1"));
+    }
+
+    #[test]
+    fn a_new_missing_binary_is_refused() {
+        let _test = table_guard();
+        let tmp = tempfile::tempdir().unwrap();
+        let service = AgentLaunches::open(tmp.path());
+        let missing = tmp.path().join("missing-agent");
+        let errors = service
+            .set(
+                HarnessId::Pi,
+                &patch(json!({"binary": missing.to_string_lossy()})),
+            )
+            .unwrap_err();
+        assert_eq!(
+            codes(&errors),
+            vec![("binary".to_string(), None, "not_found".to_string())]
+        );
+        assert!(agent_launch::get(HarnessId::Pi).is_empty());
+    }
+
+    #[test]
+    fn the_view_marks_a_custom_binary_that_is_not_executable() {
+        let _test = table_guard();
+        let tmp = tempfile::tempdir().unwrap();
+        #[cfg(windows)]
+        let binary = tmp.path().join("agent.txt");
+        #[cfg(not(windows))]
+        let binary = tmp.path().join("agent");
+        std::fs::write(&binary, "not launchable").unwrap();
+        write_launch_file(
+            tmp.path(),
+            json!({
+                "version": 1,
+                "agents": {"pi": {"binary": binary.to_string_lossy()}}
+            }),
+        );
+        let service = AgentLaunches::open(tmp.path());
+        assert_eq!(
+            agent_launch::get(HarnessId::Pi).binary.as_deref(),
+            Some(binary.as_path())
+        );
+        let view = serde_json::to_value(service.view(HarnessId::Pi, None)).unwrap();
+        assert_eq!(view["resolved"]["source"], json!("custom"));
+        assert_eq!(view["resolved"]["version"], serde_json::Value::Null);
+        assert_eq!(view["problem"], json!("not_executable"));
+    }
+
+    #[test]
     fn an_unsupported_agent_is_rejected_and_views_as_unsupported() {
         let _test = table_guard();
         let tmp = tempfile::tempdir().unwrap();
@@ -606,7 +729,8 @@ mod tests {
                     "path": found.to_string_lossy(),
                     "version": null,
                     "source": "found"
-                }
+                },
+                "problem": null
             })
         );
     }
