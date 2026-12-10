@@ -399,12 +399,24 @@ local function save_env_launch(params: any, view: any, patch: any): any
 	return settled({ ok = true, view = copy_launch(view), warnings = {} })
 end
 
+local function answer_launch_now(params: any): any
+	local mode = launch_mode:peek()
+	if mode ~= "ok" then
+		if mode == "fail_once" then
+			launch_mode:set("ok")
+		end
+		return settled(nil, if mode == "outdated" then "outdated" else "offline")
+	end
+	return settled(copy_launch(launch_view(params)))
+end
+
 local function answer_launch(params: any): any
 	if launch_get_wait:peek() then
 		launch_get_wait:set(false)
+		local answer = answer_launch_now(params)
 		local p = { done = false }
 		function p.after(_self: any, ok: ((any) -> ())?, bad: ((any) -> ())?)
-			pending_launch_get = { params = params, ok = ok, bad = bad }
+			pending_launch_get = { answer = answer, ok = ok, bad = bad }
 		end
 		return p
 	end
@@ -434,17 +446,6 @@ local function answer_launch(params: any): any
 			end)
 		end,
 	}
-end
-
-local function answer_launch_now(params: any): any
-	local mode = launch_mode:peek()
-	if mode ~= "ok" then
-		if mode == "fail_once" then
-			launch_mode:set("ok")
-		end
-		return settled(nil, if mode == "outdated" then "outdated" else "offline")
-	end
-	return settled(copy_launch(launch_view(params)))
 end
 
 local function save_launch_now(params: any): any
@@ -989,7 +990,7 @@ ui.command {
 		local pending = pending_launch_get
 		pending_launch_get = nil
 		if pending then
-			answer_pending(pending, answer_launch_now(pending.params))
+			answer_pending(pending, pending.answer)
 		end
 	end,
 }

@@ -121,6 +121,11 @@ function M.Section(props: Props): Node
 		end
 	end)
 
+	ui.on_cleanup(function()
+		form_open:set(false)
+		remove_open:set(false)
+	end)
+
 	local function open_form(v: Variable?)
 		editing:set(if v then v.name else nil)
 		editing_secret:set(if v then v.secret else false)
