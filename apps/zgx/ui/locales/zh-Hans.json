@@ -1758,7 +1758,16 @@
         "remove": "移除 {name}",
         "remove_title": "要移除 {name} 吗？",
         "remove_body": "新启动的进程不会看到它。已在运行的进程会保留其环境。",
-        "masked": "••••••••"
+        "masked": "••••••••",
+        "errors": {
+          "bad_name": "“{name}”不是有效的变量名。",
+          "reserved_name": "{name} 由 Zeron 自行设置。",
+          "use_accounts": "请改为在账户中添加 {name}。",
+          "duplicate": "已经存在 {name}。",
+          "bad_value": "无法使用该值。",
+          "value_needed": "请再次输入该值以显示它。",
+          "too_many": "已达到一个智能体可使用的数量上限。"
+        }
       },
       "couldnt_switch": "无法切换账户",
       "cloud": "云端",

@@ -111,6 +111,12 @@ local function copy_launch(v: any): any
 	if type(v.resolved) == "table" then
 		out.resolved = table.clone(v.resolved)
 	end
+	if type(v.env) == "table" then
+		out.env = {}
+		for i, row in v.env do
+			out.env[i] = if row.secret then { name = row.name, secret = true } else table.clone(row)
+		end
+	end
 	return out
 end
 
@@ -120,23 +126,39 @@ local function automatic_launch(harness: string): any
 		supported = true,
 		binary = "",
 		args = "",
+		env = {},
 		resolved = { path = `/usr/local/bin/{program}`, version = "2.1.0", source = "found" },
 	}
 end
 
 local launch_views: { [string]: any } = {
-	["|claude-code"] = automatic_launch("claude-code"),
+	["|claude-code"] = {
+		supported = true,
+		binary = "",
+		args = "",
+		env = {
+			{ name = "PLAIN", secret = false, value = "plain-old" },
+			{ name = "TOKEN", secret = true, value = "token-value" },
+		},
+		resolved = { path = "/usr/local/bin/claude", version = "2.1.0", source = "found" },
+	},
 	["|codex"] = automatic_launch("codex"),
 	["box|codex"] = {
 		supported = true,
 		binary = "/opt/codex/bin/codex",
 		args = "--remote",
+		env = {
+			{ name = "BOX_VAR", secret = false, value = "box-value" },
+		},
 		resolved = { path = "/opt/codex/bin/codex", version = "9.0.0", source = "custom" },
 	},
 	["|pi"] = {
 		supported = true,
 		binary = "",
 		args = "--no-skills",
+		env = {
+			{ name = "PI_TOKEN", secret = true, value = "pi-token-value" },
+		},
 		resolved = { path = "/usr/local/bin/pi", version = "0.4.0", source = "environment" },
 	},
 }
@@ -153,6 +175,18 @@ local function launch_view(params: any): any
 	return launch_views[key]
 end
 
+local function encode_env_patch(patch: any): string
+	local out: { string } = {}
+	for _, p in patch.put or {} do
+		local value = if p.value == nil then "keep" else "set"
+		table.insert(out, `put:{p.was or ""}>{p.name}:{value}:{tostring(p.secret)}`)
+	end
+	for _, name in patch.remove or {} do
+		table.insert(out, `remove:{name}`)
+	end
+	return table.concat(out, "|")
+end
+
 local function log_launch(method: string, params: any)
 	local target = params.targetDeviceId or "here"
 	if method == "GetAgentLaunch" then
@@ -160,6 +194,10 @@ local function log_launch(method: string, params: any)
 		return
 	end
 	local patch = params.patch or {}
+	if patch.env ~= nil then
+		log(`settings.engine:SetAgentLaunch:{params.harness}:env:{encode_env_patch(patch.env)}:{target}`)
+		return
+	end
 	local name = if patch.binary ~= nil then "binary" else "args"
 	log(`settings.engine:SetAgentLaunch:{params.harness}:{name}:{patch[name] or ""}:{target}`)
 end
@@ -209,7 +247,184 @@ local function args_problem(text: string): (string?, string?)
 	return nil, nil
 end
 
+local ENV_RESERVED: { [string]: boolean } = {
+	PATH = true,
+	HOME = true,
+	USERPROFILE = true,
+	CLAUDECODE = true,
+	CLAUDE_CODE_ENTRYPOINT = true,
+	CLAUDE_CODE_FORWARD_SUBAGENT_TEXT = true,
+	CLAUDE_CODE_DISABLE_TERMINAL_TITLE = true,
+	CLAUDE_CODE_DISABLE_1M_CONTEXT = true,
+	ENABLE_CLAUDEAI_MCP_SERVERS = true,
+	CLAUDE_CODE_EXECUTABLE = true,
+	CODEX_EXECUTABLE = true,
+	PI_EXECUTABLE = true,
+	CLAUDE_CONFIG_DIR = true,
+	CLAUDE_SECURESTORAGE_CONFIG_DIR = true,
+	CODEX_HOME = true,
+	PI_CODING_AGENT_DIR = true,
+	PI_CODING_AGENT_SESSION_DIR = true,
+	CLAUDE_CODE_SESSION_ID = true,
+	CLAUDE_CODE_CHILD_SESSION = true,
+	CLAUDE_CODE_SESSION_ATTENDED = true,
+	CLAUDE_CODE_MESSAGING_SOCKET = true,
+	CLAUDE_CODE_MESSAGING_TOKEN = true,
+	CLAUDE_CODE_EXECPATH = true,
+	CLAUDE_CODE_SSE_PORT = true,
+	CLAUDE_PID = true,
+	CLAUDE_EFFORT = true,
+	CLAUDE_AGENT_SDK_VERSION = true,
+}
+
+local ENV_SIGN_IN: { [string]: { [string]: boolean } } = {
+	["claude-code"] = {
+		ANTHROPIC_API_KEY = true,
+		ANTHROPIC_AUTH_TOKEN = true,
+		ANTHROPIC_BASE_URL = true,
+		CLAUDE_CODE_OAUTH_TOKEN = true,
+	},
+	codex = {
+		OPENAI_API_KEY = true,
+		CODEX_API_KEY = true,
+	},
+}
+
+local function valid_env_name(name: string): boolean
+	if name == "" or #name > 128 then
+		return false
+	end
+	for i = 1, #name do
+		local b = string.byte(name, i)
+		local letter = (b >= 65 and b <= 90) or (b >= 97 and b <= 122)
+		local digit = b >= 48 and b <= 57
+		if not (letter or b == 95 or (i > 1 and digit)) then
+			return false
+		end
+	end
+	return true
+end
+
+local function env_name_code(harness: string, name: string): string?
+	if not valid_env_name(name) then
+		return "bad_name"
+	end
+	local upper = string.upper(name)
+	if ENV_RESERVED[upper] or string.sub(upper, 1, 6) == "ZERON_" or string.sub(upper, 1, 11) == "GIT_CONFIG_" then
+		return "reserved_name"
+	end
+	local sign_in = ENV_SIGN_IN[harness]
+	if sign_in and sign_in[upper] then
+		return "use_accounts"
+	end
+	return nil
+end
+
+local function env_error(name: string?, code: string): any
+	return { field = "env", name = name, code = code }
+end
+
+local function find_env(env: { any }, name: string): number?
+	for i, row in env do
+		if row.name == name then
+			return i
+		end
+	end
+	return nil
+end
+
+local function apply_env_patch(current: any, harness: string, patch: any): ({ any }?, any?)
+	local env = {}
+	for _, row in current or {} do
+		table.insert(env, table.clone(row))
+	end
+	for _, name in patch.remove or {} do
+		local at = find_env(env, name)
+		if at then
+			table.remove(env, at)
+		end
+	end
+	for _, put in patch.put or {} do
+		local code = env_name_code(harness, put.name)
+		if code then
+			return nil, env_error(put.name, code)
+		end
+		if put.value ~= nil and string.find(put.value, "couldnt", 1, true) then
+			return nil, env_error(put.name, "couldnt_save")
+		end
+		if put.value ~= nil and #put.value > 8192 then
+			return nil, env_error(put.name, "bad_value")
+		end
+		local at = find_env(env, put.was or put.name) or find_env(env, put.name)
+		if at then
+			local row = table.clone(env[at])
+			if put.value ~= nil then
+				row.value = put.value
+			elseif row.secret and not put.secret then
+				return nil, env_error(put.name, "value_needed")
+			end
+			row.name = put.name
+			row.secret = put.secret
+			env[at] = row
+		else
+			if put.value == nil then
+				return nil, env_error(put.name, "value_needed")
+			end
+			table.insert(env, { name = put.name, value = put.value, secret = put.secret })
+		end
+	end
+	if #env > 64 then
+		return nil, env_error(nil, "too_many")
+	end
+	local seen: { [string]: boolean } = {}
+	for _, row in env do
+		if seen[row.name] then
+			return nil, env_error(row.name, "duplicate")
+		end
+		seen[row.name] = true
+	end
+	return env, nil
+end
+
+local function save_env_launch(params: any, view: any, patch: any): any
+	local next_env, problem = apply_env_patch(view.env, params.harness or "", patch)
+	if problem then
+		return settled({ ok = false, errors = { problem } })
+	end
+	view.env = next_env
+	return settled({ ok = true, view = copy_launch(view), warnings = {} })
+end
+
 local function answer_launch(params: any): any
+	local mode = launch_mode:peek()
+	if mode ~= "ok" then
+		if mode == "fail_once" then
+			launch_mode:set("ok")
+		end
+		local word = if mode == "outdated" then "outdated" else "offline"
+		return {
+			after = function(_self: any, _ok: ((any) -> ())?, bad: ((any) -> ())?)
+				ui.after(0, function()
+					if bad then
+						bad({ message = word })
+					end
+				end)
+			end,
+		}
+	end
+	local view = copy_launch(launch_view(params))
+	return {
+		after = function(_self: any, ok: ((any) -> ())?, _bad: ((any) -> ())?)
+			ui.after(0, function()
+				if ok then
+					ok(view)
+				end
+			end)
+		end,
+	}
+end
+
+local function save_launch(params: any): any
 	local mode = launch_mode:peek()
 	if mode ~= "ok" then
 		if mode == "fail_once" then
@@ -217,16 +432,15 @@ local function answer_launch(params: any): any
 		end
 		return settled(nil, if mode == "outdated" then "outdated" else "offline")
 	end
-	return settled(copy_launch(launch_view(params)))
-end
-
-local function save_launch(params: any): any
 	local refused = change(nil)
 	if refused.error then
 		return refused
 	end
 	local view = launch_view(params)
 	local patch = params.patch or {}
+	if patch.env ~= nil then
+		return save_env_launch(params, view, patch.env)
+	end
 	local name = if patch.binary ~= nil then "binary" else "args"
 	local text = patch[name] or ""
 	local code: string?, detail: string? = nil, nil
@@ -707,6 +921,18 @@ local function patch_agent(id: string, change: (any) -> ())
 	current.list = list
 	agents.now:set(current)
 end
+
+ui.command {
+	id = "settings_stub.many_env",
+	title = "Claude has sixty-four environment variables",
+	run = function()
+		local view = launch_views["|claude-code"]
+		view.env = {}
+		for i = 1, 64 do
+			table.insert(view.env, { name = `VAR{i}`, value = "x", secret = false })
+		end
+	end,
+}
 
 ui.command {
 	id = "settings_stub.custom_binary",
