@@ -1,0 +1,297 @@
+local PAGE = "#settings-page"
+local NAV = "#settings-nav"
+
+local function shows(app: any, scope: string, text: string): boolean
+	return app:tree(scope):find(text, 1, true) ~= nil
+end
+
+local function calls(app: any): { string }
+	return (app:state("settings_stub_calls") :: any) or {}
+end
+
+local function asked(app: any, entry: string): boolean
+	for _, c in calls(app) do
+		if c == entry then
+			return true
+		end
+	end
+	return false
+end
+
+local function call_count(app: any, entry: string): number
+	local n = 0
+	for _, c in calls(app) do
+		n += if c == entry then 1 else 0
+	end
+	return n
+end
+
+local function toast_has(app: any, text: string): boolean
+	for _, t in (app:state("ds_toasts") :: any) or {} do
+		if type(t.title) == "string" and string.find(t.title, text, 1, true) then
+			return true
+		end
+	end
+	return false
+end
+
+local function agent(id: string, name: string, mark: string): any
+	return {
+		id = id,
+		name = name,
+		mark = mark,
+		installed = true,
+		can_install = true,
+		enabled = true,
+		version = "1.0.0",
+		installing = false,
+		login = "idle",
+		accounts = {},
+	}
+end
+
+local function open(with_cloud: boolean?): any
+	local app = mount("shell_fixture.luau")
+	app:resize(1200, 900)
+	app:frames(30)
+	app:command("settings_stub.sign_in")
+	if with_cloud then
+		app:command("cloud_stub.offer")
+	end
+	app:command("shell.settings")
+	app:frames(20)
+	app:click(`{NAV} >> role:tab "Providers"`)
+	app:frames(30)
+	return app
+end
+
+local function settings(app: any, name: string)
+	app:click(`{PAGE} >> role:button "{name} settings"`)
+	app:frames(30)
+end
+
+local function runtime(app: any, name: string)
+	settings(app, name)
+	app:click(`{PAGE} >> role:tab "Runtime"`)
+	app:frames(30)
+end
+
+local function put_agents(app: any, list: { any })
+	app:set_state("agents", { state = "ready", list = list })
+	app:frames(20)
+end
+
+local function cloud(app: any)
+	app:click(`{PAGE} >> role:button "Device"`)
+	app:frames(10)
+	app:click('role:menuitem "Cloud"')
+	app:frames(30)
+end
+
+test("runtime tabs show for Claude on General first, and not for an unsupported agent or Cloud", function()
+	local app = open(true)
+	settings(app, "Claude Code")
+	expect(app:has(`{PAGE} >> role:tab "General"`)).to_be(true)
+	expect(app:has(`{PAGE} >> role:tab "Runtime"`)).to_be(true)
+	expect(shows(app, PAGE, "Native subagents")).to_be(true)
+	expect(call_count(app, "settings.engine:GetAgentLaunch:claude-code:here")).to_be(0)
+	app:click(`{PAGE} >> "Providers"`)
+	app:frames(30)
+	put_agents(app, { agent("muse", "Muse Code", "muse") })
+	settings(app, "Muse Code")
+	expect(app:has(`{PAGE} >> role:tab "Runtime"`)).to_be(false)
+	expect(app:has(`{PAGE} >> role:tab "General"`)).to_be(false)
+	expect(call_count(app, "settings.engine:GetAgentLaunch:muse:here")).to_be(0)
+	app:click(`{PAGE} >> "Providers"`)
+	app:frames(30)
+	cloud(app)
+	settings(app, "Codex")
+	expect(app:has(`{PAGE} >> role:tab "Runtime"`)).to_be(false)
+	expect(app:has(`{PAGE} >> role:tab "General"`)).to_be(false)
+	expect(call_count(app, "settings.engine:GetAgentLaunch:codex:cloud")).to_be(0)
+end)
+
+test("runtime switches back to General when the device becomes Cloud", function()
+	local app = open(true)
+	runtime(app, "Claude Code")
+	expect(app:has(`{PAGE} >> role:textbox "Binary path"`)).to_be(true)
+	cloud(app)
+	expect(app:has(`{PAGE} >> role:tab "Runtime"`)).to_be(false)
+	expect(app:has(`{PAGE} >> role:textbox "Binary path"`)).to_be(false)
+	expect(shows(app, PAGE, "Native subagents")).to_be(true)
+	app:click(`{PAGE} >> role:button "Device"`)
+	app:frames(10)
+	app:click('role:menuitem "MacBook Pro"')
+	app:frames(30)
+	expect(app:has(`{PAGE} >> role:tab "Runtime"`)).to_be(true)
+	expect(app:has(`{PAGE} >> role:textbox "Binary path"`)).to_be(false)
+	expect(shows(app, PAGE, "Native subagents")).to_be(true)
+end)
+
+test("runtime loads and shows the launch values and notes", function()
+	local app = open(false)
+	runtime(app, "Claude Code")
+	expect(asked(app, "settings.engine:GetAgentLaunch:claude-code:here")).to_be(true)
+	expect(app:has(`{PAGE} >> role:textbox "Binary path"`)).to_be(true)
+	expect(app:has(`{PAGE} >> role:textbox "Launch arguments"`)).to_be(true)
+	expect(app:text(`{PAGE} >> role:textbox "Binary path"`)).to_be("")
+	expect(app:text(`{PAGE} >> role:textbox "Launch arguments"`)).to_be("")
+	expect(shows(app, PAGE, "Using /usr/local/bin/claude · 2.1.0")).to_be(true)
+	expect(shows(app, PAGE, "Applies from each chat's next message")).to_be(true)
+	expect(shows(app, PAGE, "Values in Claude's own settings.json")).to_be(true)
+end)
+
+test("runtime Enter saves the binary path with the engine params and shows the saved view", function()
+	local app = open(false)
+	runtime(app, "Claude Code")
+	app:fill(`{PAGE} >> role:textbox "Binary path"`, "/custom/claude")
+	app:key("Enter")
+	app:frames(20)
+	expect(asked(app, "settings.engine:SetAgentLaunch:claude-code:binary:/custom/claude:here")).to_be(true)
+	expect(app:text(`{PAGE} >> role:textbox "Binary path"`)).to_be("/custom/claude")
+	expect(shows(app, PAGE, "Using /custom/claude · 9.9.9")).to_be(true)
+end)
+
+test("runtime clearing the binary path sends an empty patch and returns to the automatic one", function()
+	local app = open(false)
+	runtime(app, "Claude Code")
+	app:fill(`{PAGE} >> role:textbox "Binary path"`, "/custom/claude")
+	app:key("Enter")
+	app:frames(20)
+	app:fill(`{PAGE} >> role:textbox "Binary path"`, "")
+	app:key("Enter")
+	app:frames(20)
+	expect(asked(app, "settings.engine:SetAgentLaunch:claude-code:binary::here")).to_be(true)
+	expect(shows(app, PAGE, "Using /usr/local/bin/claude · 2.1.0")).to_be(true)
+end)
+
+test("runtime launch arguments save on blur", function()
+	local app = open(false)
+	runtime(app, "Claude Code")
+	app:fill(`{PAGE} >> role:textbox "Launch arguments"`, "--chrome")
+	app:click(`{PAGE} >> role:textbox "Binary path"`)
+	app:frames(20)
+	expect(asked(app, "settings.engine:SetAgentLaunch:claude-code:args:--chrome:here")).to_be(true)
+	expect(app:text(`{PAGE} >> role:textbox "Launch arguments"`)).to_be("--chrome")
+end)
+
+test("runtime shows each validation error under its field", function()
+	local app = open(false)
+	runtime(app, "Claude Code")
+	local binary = `{PAGE} >> role:textbox "Binary path"`
+	local args = `{PAGE} >> role:textbox "Launch arguments"`
+	local function bad_binary(text: string, message: string)
+		app:fill(binary, text)
+		app:key("Enter")
+		app:frames(15)
+		expect(shows(app, PAGE, message)).to_be(true)
+	end
+	local function bad_args(text: string, message: string)
+		app:fill(args, text)
+		app:click(binary)
+		app:frames(15)
+		expect(shows(app, PAGE, message)).to_be(true)
+	end
+	bad_binary("claude", "Use a full path, like /usr/local/bin/claude.")
+	bad_binary("/missing/claude", "There's no file there.")
+	bad_binary("/noexec/claude", "That file can't be run.")
+	bad_binary("/" .. string.rep("a", 510), "That's too long.")
+	bad_binary("/couldnt/claude", "Couldn't save that.")
+	bad_args('--foo "bar', "A quote isn't closed.")
+	bad_args("--foo | cat", "No pipes, redirects or variables")
+	bad_args("foo", "“foo” isn't an option.")
+	bad_args("--resume", "Zeron sets --resume itself.")
+	bad_args("--" .. string.rep("a", 510), "That's too long.")
+	bad_args("--couldnt", "Couldn't save that.")
+end)
+
+test("runtime keeps the typed text after a validation error", function()
+	local app = open(false)
+	runtime(app, "Claude Code")
+	app:fill(`{PAGE} >> role:textbox "Binary path"`, "claude")
+	app:key("Enter")
+	app:frames(15)
+	expect(shows(app, PAGE, "Use a full path, like /usr/local/bin/claude.")).to_be(true)
+	expect(app:text(`{PAGE} >> role:textbox "Binary path"`)).to_be("claude")
+end)
+
+test("runtime keeps the typed text when the connection is lost", function()
+	local app = open(false)
+	runtime(app, "Claude Code")
+	app:command("settings_stub.refuse_next")
+	app:fill(`{PAGE} >> role:textbox "Binary path"`, "/custom/claude")
+	app:key("Enter")
+	app:frames(15)
+	expect(toast_has(app, "Couldn't save that")).to_be(true)
+	expect(app:text(`{PAGE} >> role:textbox "Binary path"`)).to_be("/custom/claude")
+	expect(shows(app, PAGE, "Use a full path, like /usr/local/bin/claude.")).to_be(false)
+end)
+
+test("runtime shows the version warning quietly after saving", function()
+	local app = open(false)
+	runtime(app, "Claude Code")
+	app:fill(`{PAGE} >> role:textbox "Binary path"`, "/noversion/claude")
+	app:key("Enter")
+	app:frames(15)
+	expect(shows(app, PAGE, "Saved. Zeron couldn't read its version.")).to_be(true)
+end)
+
+test("runtime says an outdated device must update instead of showing fields", function()
+	local app = open(false)
+	settings(app, "Claude Code")
+	app:set_state("settings_stub_launch_mode", "outdated")
+	app:click(`{PAGE} >> role:tab "Runtime"`)
+	app:frames(30)
+	expect(shows(app, PAGE, "Update Zeron on this computer to change this.")).to_be(true)
+	expect(app:has(`{PAGE} >> role:textbox "Binary path"`)).to_be(false)
+	expect(app:has(`{PAGE} >> role:textbox "Launch arguments"`)).to_be(false)
+end)
+
+test("runtime a failed load uses the providers unavailable state and Try again reloads", function()
+	local app = open(false)
+	settings(app, "Claude Code")
+	app:set_state("settings_stub_launch_mode", "fail_once")
+	app:click(`{PAGE} >> role:tab "Runtime"`)
+	app:frames(30)
+	expect(shows(app, PAGE, "Couldn't check this computer for agents")).to_be(true)
+	app:click(`{PAGE} >> role:button "Try again"`)
+	app:frames(30)
+	expect(app:has(`{PAGE} >> role:textbox "Binary path"`)).to_be(true)
+	expect(shows(app, PAGE, "Using /usr/local/bin/claude · 2.1.0")).to_be(true)
+end)
+
+test("runtime switching devices resets and loads that device's values", function()
+	local app = open(false)
+	put_agents(app, { agent("codex", "Codex", "openai") })
+	runtime(app, "Codex")
+	app:fill(`{PAGE} >> role:textbox "Binary path"`, "/local/codex")
+	app:key("Enter")
+	app:frames(20)
+	expect(app:text(`{PAGE} >> role:textbox "Binary path"`)).to_be("/local/codex")
+	app:click(`{PAGE} >> role:button "Device"`)
+	app:frames(10)
+	app:click('role:menuitem "devbox"')
+	app:frames(40)
+	expect(asked(app, "settings.engine:GetAgentLaunch:codex:box")).to_be(true)
+	expect(app:text(`{PAGE} >> role:textbox "Binary path"`)).to_be("/opt/codex/bin/codex")
+	expect(app:text(`{PAGE} >> role:textbox "Launch arguments"`)).to_be("--remote")
+	expect(shows(app, PAGE, "Using /opt/codex/bin/codex · 9.0.0")).to_be(true)
+	expect(shows(app, PAGE, "Sent to devbox through Zeron's servers.")).to_be(true)
+end)
+
+test("runtime switching agents does not mix their values", function()
+	local app = open(false)
+	put_agents(app, { agent("claude-code", "Claude Code", "claude"), agent("pi", "Pi", "pi") })
+	runtime(app, "Claude Code")
+	app:fill(`{PAGE} >> role:textbox "Binary path"`, "/custom/claude")
+	app:key("Enter")
+	app:frames(20)
+	app:click(`{PAGE} >> "Providers"`)
+	app:frames(30)
+	runtime(app, "Pi")
+	expect(asked(app, "settings.engine:GetAgentLaunch:pi:here")).to_be(true)
+	expect(app:text(`{PAGE} >> role:textbox "Binary path"`)).to_be("")
+	expect(app:text(`{PAGE} >> role:textbox "Launch arguments"`)).to_be("--no-skills")
+	expect(shows(app, PAGE, "Using /usr/local/bin/pi · 0.4.0")).to_be(true)
+	expect(shows(app, PAGE, "Using /custom/claude")).to_be(false)
+end)

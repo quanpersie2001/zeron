@@ -8,6 +8,7 @@ local prefs = require("@app/screens/settings/prefs")
 local registry = require("@account/registry")
 local add_agent = require("@app/screens/settings/add_agent")
 local search = require("@app/screens/settings/search")
+local agent_runtime = require("@app/screens/settings/agent_runtime")
 
 local M = {}
 
@@ -18,6 +19,7 @@ type Context = {
 	engine_params: (params: { [string]: any }) -> { [string]: any },
 	picker: () -> Node,
 	current: (id: string) -> boolean,
+	remote: (() -> boolean)?,
 }
 
 local context: Context? = nil
@@ -66,6 +68,10 @@ end
 
 local function entered_device(id: string): State<string>
 	return ui.state(`settings_agent_entered_device_{id}`, "")
+end
+
+local function tab(id: string): State<string>
+	return ui.state(`settings_agent_tab_{id}`, "general")
 end
 
 local function env_loaded(id: string): State<string>
@@ -161,6 +167,7 @@ end
 function M.visit(id: string)
 	entered_device(id):set("")
 	env_loaded(id):set("")
+	tab(id):set("general")
 end
 
 local function has(list: { string }?, id: string): boolean
@@ -549,11 +556,29 @@ local function rows(id: string, nav: add_agent.Nav, c: Controls, env: State<stri
 	}
 end
 
+local function runtime_agent(id: string): boolean
+	return id == "claude-code" or id == "codex" or id == "pi"
+end
+
 local function settings_page(id: string, nav: add_agent.Nav): Node
 	local first = find_agent(id)
 	local fallback = if first then first.name else id
 	local c = controls(id)
 	local env, env_error = env_states(id)
+	local function runtime_available(): boolean
+		return runtime_agent(id) and not cx().on_cloud()
+	end
+	ui.effect(function()
+		if not runtime_available() then
+			tab(id):set("general")
+		end
+	end)
+	local function body(kind: string): Node
+		if kind == "runtime" then
+			return agent_runtime.view(id, cx())
+		end
+		return rows(id, nav, c, env, env_error)
+	end
 	return ds.Settings.Page {
 		title = function(): string
 			local a = find_agent(id)
@@ -566,7 +591,23 @@ local function settings_page(id: string, nav: add_agent.Nav): Node
 		end,
 		trail = cx().picker(),
 		trail_top = true,
-		rows(id, nav, c, env, env_error),
+		ui.column {
+			w_full = true,
+			gap = "$space.4",
+			ui.show(runtime_available, function(): Node
+				return ds.Tabs {
+					value = tab(id),
+					label = ui.t("settings.providers.runtime.tabs"),
+					options = {
+						{ value = "general", label = ui.t("settings.providers.runtime.general") },
+						{ value = "runtime", label = ui.t("settings.providers.runtime.tab") },
+					},
+				}
+			end),
+			ui.presence(function(): string
+				return if runtime_available() and tab(id):get() == "runtime" then "runtime" else "general"
+			end, body, { w_full = true, enter = { opacity = { 0, 1 }, duration = 120 }, exit = { opacity = 0, duration = 60 }, mode = "wait" }),
+		},
 	}
 end
 
