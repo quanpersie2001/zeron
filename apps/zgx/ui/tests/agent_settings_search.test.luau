@@ -1,0 +1,107 @@
+local PAGE = "#settings-page"
+local NAV = "#settings-nav"
+local FIELD = `{NAV} >> role:textbox "Search settings"`
+
+local function open(with_cloud: boolean?): any
+	local app = mount("shell_fixture.luau")
+	app:resize(1200, 900)
+	app:frames(30)
+	app:command("settings_stub.sign_in")
+	if with_cloud then
+		app:command("cloud_stub.offer")
+	end
+	app:command("shell.settings")
+	app:frames(20)
+	return app
+end
+
+local function providers(app: any)
+	app:click(`{NAV} >> role:tab "Providers"`)
+	app:frames(30)
+end
+
+local function choose(app: any, query: string)
+	app:fill(FIELD, query)
+	app:frames(10)
+	app:key("Enter")
+	app:frames(30)
+end
+
+local function page(app: any): string
+	return app:tree(PAGE)
+end
+
+test("settings search opens an agent's row from another settings page", function()
+	local app = open()
+	app:click(`{NAV} >> role:tab "General"`)
+	app:frames(20)
+	choose(app, "native subagents")
+	expect(page(app)).to_contain('heading "Claude Code"')
+	expect(app:has(`{PAGE} >> #setting-native_subagents`)).to_be(true)
+end)
+
+test("settings search opens an agent's row from the Providers list", function()
+	local app = open()
+	providers(app)
+	choose(app, "update policy")
+	expect(page(app)).to_contain('heading "Claude Code"')
+	expect(app:has(`{PAGE} >> #setting-update_policy`)).to_be(true)
+end)
+
+test("settings search moves from one agent's page to the right one", function()
+	local app = open(true)
+	providers(app)
+	app:click(`{PAGE} >> role:button "Device"`)
+	app:frames(10)
+	app:click('role:menuitem "Cloud"')
+	app:frames(30)
+	app:click(`{PAGE} >> role:button "Codex settings"`)
+	app:frames(30)
+	expect(page(app)).to_contain('heading "Codex"')
+	choose(app, "native subagents")
+	expect(page(app)).to_contain('heading "Claude Code"')
+	expect(app:has(`{PAGE} >> #setting-native_subagents`)).to_be(true)
+end)
+
+test("settings search stays on Providers with no suitable agent", function()
+	local app = open()
+	providers(app)
+	choose(app, "code mode")
+	expect(page(app)).to_contain('heading "Providers"')
+	expect(app:has(`{PAGE} >> #setting-code_mode`)).to_be(false)
+end)
+
+test("settings search scrolls to the row and lights it", function()
+	local app = open()
+	providers(app)
+	app:set_state("agents", { state = "looking", list = {} })
+	app:frames(5)
+	app:resize(760, 520)
+	app:frames(10)
+	app:fill(FIELD, "code mode")
+	app:frames(10)
+	app:key("Enter")
+	app:frames(40)
+	app:set_state("agents", {
+		state = "ready",
+		list = {
+			{
+				id = "codex",
+				name = "Codex",
+				mark = "openai",
+				installed = true,
+				can_install = true,
+				enabled = true,
+				version = "1.0.0",
+				installing = false,
+				login = "idle",
+				accounts = {},
+			},
+		},
+	})
+	app:frames(76)
+	expect(page(app)).to_contain('heading "Codex"')
+	expect(app:has(`{PAGE} >> #setting-code_mode`)).to_be(true)
+	expect(app:state("shell_settings_scroll") > 0).to_be(true)
+	expect(app:state("settings_search_lit")).to_be("code_mode")
+end)

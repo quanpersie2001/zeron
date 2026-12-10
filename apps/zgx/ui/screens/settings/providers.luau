@@ -123,6 +123,40 @@ local CLOUD = "cloud"
 local function on_cloud(): boolean
 	return now().target == CLOUD
 end
+
+local SEARCH_AGENTS: { [string]: { string } } = {
+	native_subagents = { "claude-code" },
+	code_mode = { "codex", "muse" },
+	zeron_mcp_only = { "claude-code", "codex", "pi" },
+	update_policy = {},
+	skills_dollar = {},
+	skills_separate = {},
+}
+
+local function search_agent(key: string): string?
+	local preferred = SEARCH_AGENTS[key]
+	if not preferred or (key == "update_policy" and on_cloud()) then
+		return nil
+	end
+	local list = installed()
+	if #preferred == 0 then
+		for _, a in list do
+			if key ~= "update_policy" or string.sub(a.id, 1, 8) ~= "acp.own." then
+				return a.id
+			end
+		end
+		return nil
+	end
+	for _, id in preferred do
+		for _, a in list do
+			if a.id == id then
+				return id
+			end
+		end
+	end
+	return nil
+end
+
 local function cloud_choice(): { any }
 	if cloud.on() or on_cloud() then
 		return { { value = CLOUD, label = ui.t("settings.providers.cloud"):get(), icon = "cloud" } }
@@ -576,6 +610,13 @@ function M.view(): Node
 		registry.load()
 		if view:peek() ~= "agents" then
 			view:set("agents")
+		end
+	end)
+	ui.effect(function()
+		local key = search.lit:get()
+		local id = if key then search_agent(key) else nil
+		if id then
+			go("settings:" .. id)
 		end
 	end)
 	return ui.column {
