@@ -19,7 +19,8 @@ end
 local function encode(patch: any): string
 	local out: { string } = {}
 	for _, p in patch.put or {} do
-		table.insert(out, `put name={p.name} was={p.was or "<nil>"} value={if p.value == nil then "<nil>" else p.value} secret={tostring(p.secret)}`)
+		local add = if p.add == nil then "" else ` add={tostring(p.add)}`
+		table.insert(out, `put name={p.name} was={p.was or "<nil>"} value={if p.value == nil then "<nil>" else p.value} secret={tostring(p.secret)}{add}`)
 	end
 	for _, name in patch.remove or {} do
 		table.insert(out, `remove:{name}`)

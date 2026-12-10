@@ -71,6 +71,16 @@ test("a variable can be added", function()
 	expect(app:error()).to_be_nil()
 end)
 
+test("adding a variable marks the patch as an add", function()
+	local app = open()
+	local dialog = open_add(app)
+	app:fill(`{dialog} >> role:textbox "Name"`, "ADD_MARK")
+	app:fill(`{dialog} >> role:textbox "Value"`, "marked")
+	save(app, dialog)
+	expect(app:state("agent_env_calls")).to_contain("put name=ADD_MARK was=<nil> value=marked secret=true add=true")
+	expect(app:error()).to_be_nil()
+end)
+
 test("a plain variable's value can be edited", function()
 	local app = open()
 	app:click(`{PAGE} >> role:button "Edit PLAIN"`)
@@ -237,6 +247,16 @@ local function env_call_count(app: any): number
 	return #env_calls(app)
 end
 
+local function launch_load_count(app: any): number
+	local n = 0
+	for _, c in (app:state("settings_stub_calls") :: any) or {} do
+		if c == "settings.engine:GetAgentLaunch:claude-code:here" then
+			n += 1
+		end
+	end
+	return n
+end
+
 local function has_env_call(app: any, tail: string): boolean
 	for _, c in env_calls(app) do
 		if string.find(c, tail, 1, true) then
@@ -394,6 +414,22 @@ test("runtime variable adding a duplicate is refused inline and sends nothing", 
 	expect(dialog_open(app, "Add variable")).to_be(true)
 	expect(shows(app, dialog, "There's already a PLAIN.")).to_be(true)
 	expect(env_call_count(app)).to_be(before)
+	expect(app:error()).to_be_nil()
+end)
+
+test("runtime variable changed elsewhere reloads and says so", function()
+	local app = open_settings()
+	open_runtime(app, "Claude Code")
+	local before = launch_load_count(app)
+	app:click(`{SETTINGS_PAGE} >> role:button "Edit TOKEN"`)
+	settle(app)
+	local dialog = 'role:dialog "Edit variable"'
+	app:command("settings_stub.env_elsewhere")
+	app:fill(`{dialog} >> role:textbox "Name"`, "NEW_TOKEN")
+	save(app, dialog)
+	expect(dialog_open(app, "Edit variable")).to_be(true)
+	expect(shows(app, dialog, "This variable changed somewhere else. Reload to see it.")).to_be(true)
+	expect(launch_load_count(app)).to_be(before + 1)
 	expect(app:error()).to_be_nil()
 end)
 
