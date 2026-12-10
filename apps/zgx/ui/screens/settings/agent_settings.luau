@@ -165,10 +165,11 @@ local function load_all(id: string)
 	load_zeron_only(id)
 end
 
-function M.visit(id: string)
+function M.visit(id: string, which: string?)
 	entered_device(id):set("")
 	env_loaded(id):set("")
-	tab(id):set("general")
+	tab(id):set(which or "general")
+	agent_runtime.reload(id)
 end
 
 local function has(list: { string }?, id: string): boolean
