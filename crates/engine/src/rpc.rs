@@ -3625,7 +3625,7 @@ impl RpcService for EngineRpc {
                 match result {
                     Ok(warnings) => {
                         if let Some(coordinator) = &self.harness_updates {
-                            coordinator.recheck_changed_binaries_soon();
+                            coordinator.recheck_binary_soon(harness);
                         }
                         RpcReply::value(&serde_json::json!({
                             "ok": true,

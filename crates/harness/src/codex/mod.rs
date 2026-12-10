@@ -245,7 +245,7 @@ impl CodexHarness {
         }
         let configured = crate::agent_launch::get(HarnessId::Codex);
         if let Some(path) = &configured.binary {
-            return crate::executable::validate_native_override(path);
+            return crate::agent_launch::validate_configured_binary(HarnessId::Codex, path);
         }
         if let Some(p) = std::env::var_os("CODEX_EXECUTABLE")
             && !p.is_empty()

@@ -177,6 +177,26 @@ async fn configured_binary_is_used_and_clearing_returns_to_the_environment_overr
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn a_configured_binary_that_cannot_run_says_where_to_change_it() {
+    let _guard = launch_guard().await;
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("missing-pi");
+    agent_launch::set(HarnessId::Pi, configured(&missing));
+    let error = PiHarness::new().resolve_executable().unwrap_err();
+    let message = match error {
+        zeron_harness::HarnessError::NotInstalled(message) => message,
+        other => panic!("wrong error: {other:?}"),
+    };
+    assert_eq!(
+        message,
+        format!(
+            "{} can't be run. Change it in Settings › Providers › Pi.",
+            missing.display()
+        )
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn configured_args_follow_zeron_arguments() {
     let _guard = launch_guard().await;
     let dir = tempfile::tempdir().unwrap();
