@@ -321,7 +321,7 @@ impl CodexHarness {
         client.close_stdin_for_teardown();
         shutdown_child(&mut child, self.kill_grace).await;
         match result {
-            Ok(inner) => inner,
+            Ok(inner) => inner.map_err(crate::redacted_error),
             Err(_) => Err(HarnessError::Protocol("command discovery timed out".into())),
         }
     }
@@ -414,7 +414,7 @@ impl CodexHarness {
         client.close_stdin_for_teardown();
         shutdown_child(&mut child, self.kill_grace).await;
         match result {
-            Ok(inner) => inner,
+            Ok(inner) => inner.map_err(crate::redacted_error),
             Err(_) => Err(HarnessError::Protocol("model discovery timed out".into())),
         }
     }
@@ -768,8 +768,11 @@ impl Harness for CodexHarness {
         self.resolve_executable()?;
         match self.model_catalog(false).await {
             Ok(catalog) => Ok(catalog.models),
-            Err(error) if !crate::CatalogFailure::classify(&error).allows_stale() => Err(error),
+            Err(error) if !crate::CatalogFailure::classify(&error).allows_stale() => {
+                Err(crate::redacted_error(error))
+            }
             Err(error) => {
+                let error = crate::redacted_error(error);
                 tracing::warn!(%error, source = "static", "Model discovery failed");
                 Ok(self.fallback_models())
             }
@@ -1537,7 +1540,8 @@ async fn run_session(session: Session) {
         if !exited && std::mem::take(&mut opt_out) {
             tracing::debug!(
                 target: "zeron_harness::codex",
-                "initialize refused ({failed}); retrying without notification opt-outs"
+                "initialize refused ({}); retrying without notification opt-outs",
+                crate::redacted_log_text(&failed.to_string())
             );
             continue;
         }
@@ -1671,7 +1675,8 @@ async fn run_session(session: Session) {
                     }
                     tracing::warn!(
                         target: "zeron_harness::codex",
-                        "thread/resume failed (starting fresh): {e}"
+                        "thread/resume failed (starting fresh): {}",
+                        crate::redacted_log_text(&e.to_string())
                     );
                     restore_notice = Some(format!(
                         "Couldn't restore the earlier Codex conversation ({reason}), so this \
@@ -2251,7 +2256,8 @@ async fn run_session(session: Session) {
                         if notice.will_retry {
                             tracing::info!(
                                 target: "zeron_harness::codex",
-                                "codex retrying: {}", notice.message
+                                "codex retrying: {}",
+                                crate::redacted_log_text(&notice.message)
                             );
                         } else if !done_current {
                             held_error = Some(notice.message);
@@ -2312,7 +2318,8 @@ async fn run_session(session: Session) {
                             Err(e) => {
                                 tracing::debug!(
                                     target: "zeron_harness::codex",
-                                    "turn/steer rejected (queued as next turn): {e}"
+                                    "turn/steer rejected (queued as next turn): {}",
+                                    crate::redacted_log_text(&e.to_string())
                                 );
                                 if router.active.as_deref() == Some(expected.as_str())
                                     && !router.is_completed(&expected)
@@ -2379,7 +2386,11 @@ async fn run_session(session: Session) {
                     tokio::spawn(async move {
                         let params = json!({ "threadId": thread, "processId": process });
                         if let Err(e) = client.request("thread/backgroundTerminals/terminate", params).await {
-                            tracing::debug!(target: "zeron_harness::codex", "terminate failed: {e}");
+                            tracing::debug!(
+                                target: "zeron_harness::codex",
+                                "terminate failed: {}",
+                                crate::redacted_log_text(&e.to_string())
+                            );
                         }
                     });
                     if prune_at.is_none() && prune_query.is_none()
@@ -2407,7 +2418,8 @@ async fn run_session(session: Session) {
                         {
                             tracing::debug!(
                                 target: "zeron_harness::codex",
-                                "turn/interrupt failed (escalation will reap): {e}"
+                                "turn/interrupt failed (escalation will reap): {}",
+                                crate::redacted_log_text(&e.to_string())
                             );
                         }
                     });
@@ -2578,7 +2590,11 @@ async fn background_terminals(client: &RpcClient, thread: &str) -> Option<HashSe
         {
             Ok(Ok(page)) => page,
             Ok(Err(e)) => {
-                tracing::debug!(target: "zeron_harness::codex", "background terminals unavailable: {e}");
+                tracing::debug!(
+                    target: "zeron_harness::codex",
+                    "background terminals unavailable: {}",
+                    crate::redacted_log_text(&e.to_string())
+                );
                 return None;
             }
             Err(_) => return None,
@@ -2645,7 +2661,11 @@ fn send_turn_interrupt(client: &RpcClient, thread_id: &str, turn: String) {
             )
             .await
         {
-            tracing::warn!(target: "zeron_harness::codex", "turn/interrupt failed: {e}");
+            tracing::warn!(
+                target: "zeron_harness::codex",
+                "turn/interrupt failed: {}",
+                crate::redacted_log_text(&e.to_string())
+            );
         }
     });
 }
