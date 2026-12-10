@@ -391,7 +391,7 @@ fn retry_read(
         LaunchFileParse::Current(file) => file,
         LaunchFileParse::Newer => {
             return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
+                std::io::ErrorKind::Unsupported,
                 "agent launch settings were saved by a newer Zeron",
             ));
         }
@@ -732,6 +732,7 @@ mod tests {
         let outcome = store.update(HarnessId::Pi, &change, |_| Ok::<(), &'static str>(()));
         assert!(matches!(outcome.result, Err(UpdateError::Io(_))));
         if let Err(UpdateError::Io(error)) = outcome.result {
+            assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
             assert!(
                 error
                     .to_string()
@@ -1081,17 +1082,19 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let store = LaunchStore::open(tmp.path());
         let id = HarnessId::Codex;
-        store
-            .save(id, launch(None, None, vec![var("B", "other", false)]))
-            .unwrap();
+        update(
+            &store,
+            id,
+            json!({"env": {"put": [{"name": "B", "value": "other", "secret": false}]}}),
+        );
         let before_memory = store.get(id);
         let before_disk = std::fs::read(tmp.path().join(FILE_NAME)).unwrap();
         let change = patch(json!({"env": {"put": [
             {"name": "B", "was": "A", "value": "stale", "secret": false}
         ]}}));
-        let result = store.update(id, &change, |_| Ok::<(), &'static str>(()));
+        let outcome = store.update(id, &change, |_| Ok::<(), &'static str>(()));
         assert!(
-            matches!(result, Err(UpdateError::Patch(PatchError::Changed(name))) if name == "B")
+            matches!(outcome.result, Err(UpdateError::Patch(PatchError::Changed(name))) if name == "B")
         );
         assert_eq!(store.get(id), before_memory);
         assert_eq!(
@@ -1105,17 +1108,19 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let store = LaunchStore::open(tmp.path());
         let id = HarnessId::Pi;
-        store
-            .save(id, launch(None, None, vec![var("TOKEN", "current", true)]))
-            .unwrap();
+        update(
+            &store,
+            id,
+            json!({"env": {"put": [{"name": "TOKEN", "value": "current", "secret": true}]}}),
+        );
         let before_memory = store.get(id);
         let before_disk = std::fs::read(tmp.path().join(FILE_NAME)).unwrap();
         let change = patch(json!({"env": {"put": [
             {"name": "TOKEN", "value": "stale", "secret": true, "add": true}
         ]}}));
-        let result = store.update(id, &change, |_| Ok::<(), &'static str>(()));
+        let outcome = store.update(id, &change, |_| Ok::<(), &'static str>(()));
         assert!(
-            matches!(result, Err(UpdateError::Patch(PatchError::Duplicate(name))) if name == "TOKEN")
+            matches!(outcome.result, Err(UpdateError::Patch(PatchError::Duplicate(name))) if name == "TOKEN")
         );
         assert_eq!(store.get(id), before_memory);
         assert_eq!(
