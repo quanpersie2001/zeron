@@ -197,6 +197,7 @@ end
 local function merge_launch(id: string, name: string, next: any)
 	local current = launch(id):peek()
 	local merged = if type(current) == "table" then table.clone(current) else {}
+	merged.file = next.file
 	if name == "binary" then
 		merged.supported = next.supported
 		merged.binary = next.binary
@@ -212,6 +213,7 @@ local function merge_env(id: string, next: any)
 	local current = launch(id):peek()
 	local merged = if type(current) == "table" then table.clone(current) else {}
 	merged.env = next.env
+	merged.file = next.file
 	launch(id):set(merged)
 end
 
@@ -602,10 +604,31 @@ local function notes(id: string, c: Context): Node
 	}
 end
 
+local function file_notice(id: string): string
+	local v = launch(id):get()
+	local file = if type(v) == "table" then v.file else nil
+	if file == "newer" or file == "unreadable" or file == "reset" then
+		return ui.t(`settings.providers.runtime.file_{file}`):get()
+	end
+	return ""
+end
+
 local function ready(id: string, c: Context): Node
 	return ui.column {
 		w_full = true,
 		gap = "$space.3",
+		ui.show(function(): boolean
+			return file_notice(id) ~= ""
+		end, function(): Node
+			return ui.div {
+				px = ds.Settings.inset(),
+				ds.Hint {
+					function(): string
+						return file_notice(id)
+					end,
+				},
+			}
+		end),
 		ds.Settings.Group {
 			search.anchor("binary_path", binary_row(id, c)),
 			search.anchor("launch_args", args_row(id, c)),

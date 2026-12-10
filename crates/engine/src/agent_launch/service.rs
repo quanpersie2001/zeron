@@ -6,7 +6,10 @@ use serde::Serialize;
 use zeron_harness::agent_launch::{self, AgentLaunch, LaunchError};
 use zeron_proto::HarnessId;
 
-use super::{LaunchPatch, LaunchStore, PatchError, StoredLaunch, StoredVar, UpdateError, lock};
+use super::{
+    LaunchFileState, LaunchPatch, LaunchStore, PatchError, StoredLaunch, StoredVar, UpdateError,
+    lock,
+};
 
 pub struct AgentLaunches {
     store: LaunchStore,
@@ -54,6 +57,7 @@ impl AgentLaunches {
                 .collect(),
             resolved,
             problem,
+            file: self.store.file(id),
         }
     }
 
@@ -309,6 +313,8 @@ pub struct LaunchView {
     env: Vec<LaunchEnvVar>,
     resolved: Option<ResolvedLaunch>,
     problem: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    file: Option<LaunchFileState>,
 }
 
 impl std::fmt::Debug for LaunchView {
@@ -320,6 +326,7 @@ impl std::fmt::Debug for LaunchView {
             .field("env", &self.env)
             .field("resolved", &self.resolved)
             .field("problem", &self.problem)
+            .field("file", &self.file)
             .finish()
     }
 }
@@ -625,6 +632,93 @@ mod tests {
         assert_eq!(table.env.get("B").map(String::as_str), Some("2"));
         let disk = file_json(tmp.path());
         assert_eq!(disk["agents"]["pi"]["args"], json!("--print"));
+    }
+
+    #[test]
+    fn the_view_marks_a_newer_file_until_a_save_reads_the_file_again() {
+        let _test = table_guard();
+        let tmp = tempfile::tempdir().unwrap();
+        write_launch_file(
+            tmp.path(),
+            json!({"version": 2, "agents": {"pi": {"args": "--newer"}}}),
+        );
+        let service = AgentLaunches::open(tmp.path());
+        let view = serde_json::to_value(service.view(HarnessId::Pi, None)).unwrap();
+        assert_eq!(view["file"], json!("newer"));
+
+        write_launch_file(
+            tmp.path(),
+            json!({"version": 1, "agents": {"pi": {"args": "--safe"}}}),
+        );
+        service.set(HarnessId::Pi, &patch(json!({}))).unwrap();
+        let view = serde_json::to_value(service.view(HarnessId::Pi, None)).unwrap();
+        assert!(view.get("file").is_none(), "{view}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_view_marks_an_unreadable_file_until_a_save_reads_it_again() {
+        use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let _test = table_guard();
+        let tmp = tempfile::tempdir().unwrap();
+        write_launch_file(
+            tmp.path(),
+            json!({"version": 1, "agents": {"pi": {"args": "--safe"}}}),
+        );
+        let path = tmp.path().join(FILE_NAME);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let service = AgentLaunches::open(tmp.path());
+        let view = serde_json::to_value(service.view(HarnessId::Pi, None)).unwrap();
+        assert_eq!(view["file"], json!("unreadable"));
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        service.set(HarnessId::Pi, &patch(json!({}))).unwrap();
+        let view = serde_json::to_value(service.view(HarnessId::Pi, None)).unwrap();
+        assert!(view.get("file").is_none(), "{view}");
+    }
+
+    #[test]
+    fn the_view_marks_a_reset_file_until_a_save_succeeds() {
+        let _test = table_guard();
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join(FILE_NAME), b"not json").unwrap();
+        let service = AgentLaunches::open(tmp.path());
+        let view = serde_json::to_value(service.view(HarnessId::Pi, None)).unwrap();
+        assert_eq!(view["file"], json!("reset"));
+
+        service.set(HarnessId::Pi, &patch(json!({}))).unwrap();
+        let view = serde_json::to_value(service.view(HarnessId::Pi, None)).unwrap();
+        assert!(view.get("file").is_none(), "{view}");
+    }
+
+    #[test]
+    fn the_view_marks_only_the_agent_whose_entry_was_left_out() {
+        let _test = table_guard();
+        let tmp = tempfile::tempdir().unwrap();
+        write_launch_file(
+            tmp.path(),
+            json!({
+                "version": 1,
+                "agents": {
+                    "claude-code": {"binary": 7},
+                    "pi": {"args": "--safe"}
+                }
+            }),
+        );
+        let service = AgentLaunches::open(tmp.path());
+        let claude = serde_json::to_value(service.view(HarnessId::ClaudeCode, None)).unwrap();
+        let pi = serde_json::to_value(service.view(HarnessId::Pi, None)).unwrap();
+        assert_eq!(claude["file"], json!("reset"));
+        assert!(pi.get("file").is_none(), "{pi}");
+
+        service
+            .set(HarnessId::ClaudeCode, &patch(json!({})))
+            .unwrap();
+        let claude = serde_json::to_value(service.view(HarnessId::ClaudeCode, None)).unwrap();
+        assert!(claude.get("file").is_none(), "{claude}");
     }
 
     #[test]
