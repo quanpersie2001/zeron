@@ -1021,14 +1021,14 @@
       "key_provider": "提供方",
       "key_body": "{agent} 会用这个密钥调用 {name} 的模型。",
       "key_field": "API 密钥",
+      "key_base_url": "Base URL（可选）",
       "key_kept": "保存在此电脑上 {agent} 的设置中。",
       "key_name_label": "名称",
       "key_name_placeholder": "工作、个人…",
       "rename": "重命名",
       "rename_title": "重命名 API 密钥",
       "rename_hint": "留空则使用默认名称。",
-      "key_name_optional": "名称（可选）",
-      "key_base_url": "Base URL（可选）"
+      "key_name_optional": "名称（可选）"
     },
     "command_palette": {
       "scope": {
@@ -1756,6 +1756,19 @@
         "description": "隐藏 {name} 自带的 MCP 服务器和连接器，让它只使用「设置 → MCP」中的服务器，避免重复和多余的 token。",
         "unavailable": "{name} 无法隐藏自带的 MCP 服务器，会与 Zeron 的一起使用。",
         "terms": "mcp 服务器 连接器 内置 重复 token chatgpt 应用 claude.ai 自带 隐藏"
+      },
+      "models": {
+        "tab": "模型",
+        "terms": "models picker show hide opus sonnet 模型 选择器 显示 隐藏",
+        "search": "搜索模型",
+        "show_in_picker": "在模型选择器中显示 {name}",
+        "hidden_count": "已隐藏 {n} 个",
+        "show_all": "全部显示",
+        "hide_all": "全部隐藏",
+        "no_match": "没有匹配的模型。",
+        "last_stays": "选择器中至少保留一个模型。",
+        "note": "在此电脑上隐藏。已在使用某个模型的对话会保留该模型。",
+        "empty": "此智能体未列出任何模型。"
       }
     },
     "devices": {
