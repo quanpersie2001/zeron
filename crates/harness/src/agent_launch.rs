@@ -132,6 +132,20 @@ struct Redaction {
     whole_word: bool,
 }
 
+fn redaction_for(value: &str) -> Option<Redaction> {
+    if value.len() < 4
+        || value.trim().is_empty()
+        || value.eq_ignore_ascii_case("true")
+        || value.eq_ignore_ascii_case("false")
+    {
+        return None;
+    }
+    Some(Redaction {
+        value: value.to_owned(),
+        whole_word: value.len() < MIN_REDACTED_BYTES,
+    })
+}
+
 struct RememberedValues {
     order: VecDeque<String>,
     values: HashSet<String>,
@@ -140,7 +154,7 @@ struct RememberedValues {
 
 impl RememberedValues {
     fn remember(&mut self, value: &str) {
-        if value.trim().is_empty() || self.values.contains(value) {
+        if redaction_for(value).is_none() || self.values.contains(value) {
             return;
         }
         let value = value.to_owned();
@@ -169,20 +183,8 @@ impl RememberedValues {
         values.dedup();
         let mut ready = Vec::new();
         for value in values {
-            ready.push(Redaction {
-                whole_word: value.len() < MIN_REDACTED_BYTES,
-                value: value.clone(),
-            });
-            ready.extend(
-                value
-                    .lines()
-                    .map(str::trim)
-                    .filter(|line| line.len() >= MIN_REDACTED_BYTES)
-                    .map(|line| Redaction {
-                        value: line.to_owned(),
-                        whole_word: false,
-                    }),
-            );
+            ready.extend(redaction_for(&value));
+            ready.extend(value.lines().map(str::trim).filter_map(redaction_for));
         }
         ready.sort_by(|a, b| {
             b.value
@@ -341,11 +343,41 @@ mod tests {
     #[test]
     fn redact_hides_short_secrets_only_as_whole_words() {
         let id = HarnessId::Hermes;
-        set(id, env_only(&[("SHORT", "z9")]));
+        set(id, env_only(&[("SHORT", "z9xy")]));
         assert_eq!(
-            redact("z9 xz9 z9x _z9 z9_ z9.").as_ref(),
-            "[redacted] xz9 z9x _z9 z9_ [redacted]."
+            redact("z9xy xz9xy z9xyx _z9xy z9xy_ z9xy.").as_ref(),
+            "[redacted] xz9xy z9xyx _z9xy z9xy_ [redacted]."
         );
+        set(id, AgentLaunch::default());
+    }
+
+    #[test]
+    fn redaction_depends_on_length_and_content() {
+        let id = HarnessId::ClaudeCode;
+        set(
+            id,
+            env_only(&[
+                ("PIN", "861204"),
+                ("FOUR", "wxyz"),
+                ("TOKEN", "sk-live-9f"),
+                ("ONE", "1"),
+                ("LOWER", "true"),
+                ("UPPER", "TRUE"),
+                ("LINES", "ab12c\n  de34f  "),
+            ]),
+        );
+        let cases = [
+            ("pin 861204.", "pin [redacted]."),
+            ("pre861204post", "pre861204post"),
+            ("wxyz xwxyz", "[redacted] xwxyz"),
+            ("xxsk-live-9fyy", "xx[redacted]yy"),
+            ("count 1 or a1b", "count 1 or a1b"),
+            ("DEBUG=true or TRUE", "DEBUG=true or TRUE"),
+            ("ab12c xab12c de34f", "[redacted] xab12c [redacted]"),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(redact(input).as_ref(), expected, "input: {input}");
+        }
         set(id, AgentLaunch::default());
     }
 
@@ -363,12 +395,12 @@ mod tests {
         let id = HarnessId::Muse;
         let first = "multiline-first-12345";
         let second = "multiline-second-12345";
-        let value = format!("{first}\n  {second}  \nshort");
+        let value = format!("{first}\n  {second}  \nabc");
         set(id, env_only(&[("TOKEN", &value)]));
-        let text = format!("{first} then {second} then short");
+        let text = format!("{first} then {second} then abc");
         assert_eq!(
             redact(&text).as_ref(),
-            "[redacted] then [redacted] then short"
+            "[redacted] then [redacted] then abc"
         );
         set(id, AgentLaunch::default());
     }
