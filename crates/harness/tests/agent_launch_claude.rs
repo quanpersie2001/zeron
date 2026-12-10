@@ -361,6 +361,7 @@ async fn a_chat_run_gets_the_configured_args_last_and_the_configured_env() {
             binary: Some(binary),
             args: vec!["--configured-alpha".into(), "configured-beta".into()],
             env: BTreeMap::from([("ZERON_TEST_SETTING_ENV".into(), "from-settings".into())]),
+            secrets: Default::default(),
         },
     );
 
@@ -454,6 +455,7 @@ async fn discovery_gets_the_configured_env_but_not_the_configured_args() {
             binary: Some(binary),
             args: vec!["--configured-alpha".into(), "configured-beta".into()],
             env: BTreeMap::from([("ZERON_TEST_SETTING_ENV".into(), "from-settings".into())]),
+            secrets: Default::default(),
         },
     );
 
@@ -520,6 +522,7 @@ async fn stderr_in_a_turn_error_hides_the_configured_env_value() {
                 "AGENT_LAUNCH_TEST_SECRET".into(),
                 secret.into(),
             )]),
+            secrets: std::collections::BTreeSet::from(["AGENT_LAUNCH_TEST_SECRET".into()]),
             ..Default::default()
         },
     );

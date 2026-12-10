@@ -703,6 +703,7 @@ impl StderrTail {
     const KEEP_BYTES: usize = 700;
 
     pub(crate) fn push(&self, line: &str) {
+        let line = crate::agent_launch::redact(line);
         let line = line.trim();
         if line.is_empty() {
             return;
@@ -1198,6 +1199,26 @@ mod path_tests {
 
 #[cfg(test)]
 mod stderr_tests {
+    #[test]
+    fn stderr_tail_redacts_before_truncating() {
+        let secret = format!("truncation-secret-{}", "x".repeat(720));
+        crate::agent_launch::set(
+            zeron_proto::HarnessId::Pi,
+            crate::agent_launch::AgentLaunch {
+                env: std::collections::BTreeMap::from([(
+                    "TRUNCATION_SECRET".into(),
+                    secret.clone(),
+                )]),
+                secrets: std::collections::BTreeSet::from(["TRUNCATION_SECRET".into()]),
+                ..Default::default()
+            },
+        );
+        let tail = super::StderrTail::default();
+        tail.push(&secret);
+        assert_eq!(tail.snapshot().as_deref(), Some("[redacted]"));
+        crate::agent_launch::set(zeron_proto::HarnessId::Pi, Default::default());
+    }
+
     #[test]
     fn stderr_tail_truncates_at_utf8_boundaries() {
         let tail = super::StderrTail::default();

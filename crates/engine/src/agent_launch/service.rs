@@ -240,6 +240,9 @@ fn table_launch(id: HarnessId, stored: &StoredLaunch, log: bool) -> AgentLaunch 
             continue;
         }
         launch.env.insert(var.name.clone(), var.value.clone());
+        if var.secret {
+            launch.secrets.insert(var.name.clone());
+        }
     }
     launch
 }
@@ -516,6 +519,8 @@ mod tests {
         assert_eq!(table.args, ["--append-system-prompt", "be brief"]);
         assert_eq!(table.env.get("PLAIN").map(String::as_str), Some(plain));
         assert_eq!(table.env.get("TOKEN").map(String::as_str), Some(secret));
+        assert!(!table.secrets.contains("PLAIN"));
+        assert!(table.secrets.contains("TOKEN"));
 
         let disk = file_json(tmp.path());
         let stored = &disk["agents"]["pi"];
