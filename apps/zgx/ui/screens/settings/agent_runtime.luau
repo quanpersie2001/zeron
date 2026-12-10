@@ -6,6 +6,7 @@ local toast = require("@ds/toast")
 local control = require("@ds/control")
 local field = require("@ds/field")
 local agent_env = require("@app/screens/settings/agent_env")
+local search = require("@app/screens/settings/search")
 
 local M = {}
 
@@ -35,6 +36,14 @@ local function loaded_device(id: string): State<string>
 	return ui.state(`settings_agent_runtime_device_{id}`, "")
 end
 
+local function reload_ticket(id: string): State<number>
+	return ui.state(`settings_agent_runtime_reload_{id}`, 0)
+end
+
+local function reload_seen(id: string): State<number>
+	return ui.state(`settings_agent_runtime_reload_seen_{id}`, 0)
+end
+
 local function binary(id: string): State<string>
 	return ui.state(`settings_agent_runtime_binary_{id}`, "")
 end
@@ -45,6 +54,14 @@ end
 
 local function binary_error(id: string): State<string>
 	return ui.state(`settings_agent_runtime_binary_error_{id}`, "")
+end
+
+local function binary_problem(id: string): State<string>
+	return ui.state(`settings_agent_runtime_binary_problem_{id}`, "")
+end
+
+local function binary_problem_for(id: string): State<string>
+	return ui.state(`settings_agent_runtime_binary_problem_for_{id}`, "")
 end
 
 local function binary_warning(id: string): State<boolean>
@@ -81,6 +98,8 @@ local function reset(id: string)
 	binary(id):set("")
 	binary_saved(id):set("")
 	binary_error(id):set("")
+	binary_problem(id):set("")
+	binary_problem_for(id):set("")
 	binary_warning(id):set(false)
 	binary_ticket(id):set(0)
 	args(id):set("")
@@ -261,15 +280,31 @@ local function states_for(id: string, name: string): (State<string>, State<strin
 	return args(id), args_saved(id), args_error(id), args_warning(id), args_ticket(id)
 end
 
-local function apply_view(id: string, name: string, v: any)
+local function launch_problem(v: any): string
+	local code = if type(v) == "table" then v.problem else nil
+	if code == "not_found" or code == "not_executable" then
+		return ui.t(`settings.providers.runtime.errors.{code}`):get()
+	end
+	return ""
+end
+
+local function set_launch_problem(id: string, v: any, text: string)
+	binary_problem_for(id):set(text)
+	binary_problem(id):set(launch_problem(v))
+end
+
+local function apply_view(id: string, name: string, v: any, sent: string)
 	local value, saved, problem, warning, _ticket = states_for(id, name)
 	local next = if type(v) == "table" and type(v.view) == "table" then v.view else v
 	launch(id):set(next)
 	local text = if type(next) == "table" and type(next[name]) == "string" then next[name] else ""
-	value:set(text)
+	if value:peek() == sent then
+		value:set(text)
+	end
 	saved:set(text)
 	problem:set("")
 	warning:set(type(v) == "table" and has_warning(v.warnings, name))
+	set_launch_problem(id, next, if type(next) == "table" and type(next.binary) == "string" then next.binary else "")
 end
 
 local function save(id: string, c: Context, name: string, text: string)
@@ -289,7 +324,7 @@ local function save(id: string, c: Context, name: string, text: string)
 		if type(v) == "table" and v.ok == false then
 			problem:set(error_text(error_for(v.errors, name)))
 		else
-			apply_view(id, name, v)
+			apply_view(id, name, v, text)
 		end
 	end, function(err: any)
 		if not fresh(id, c, device) or ticket:peek() ~= mine then
@@ -383,8 +418,10 @@ local function env_section(id: string, c: Context): Node
 	}
 end
 
-local function load(id: string, c: Context, device: string)
-	status(id):set("loading")
+local function load(id: string, c: Context, device: string, quiet: boolean?)
+	if not quiet then
+		status(id):set("loading")
+	end
 	host.call("settings.engine", { method = "GetAgentLaunch", params = c.engine_params({ harness = id }) }):after(function(v: any)
 		if not fresh(id, c, device) then
 			return
@@ -393,13 +430,16 @@ local function load(id: string, c: Context, device: string)
 			status(id):set("failed")
 			return
 		end
+		local binary_text = if type(v.binary) == "string" then v.binary else ""
+		local args_text = if type(v.args) == "string" then v.args else ""
 		launch(id):set(v)
-		binary(id):set(if type(v.binary) == "string" then v.binary else "")
-		binary_saved(id):set(if type(v.binary) == "string" then v.binary else "")
+		binary(id):set(binary_text)
+		binary_saved(id):set(binary_text)
 		binary_error(id):set("")
 		binary_warning(id):set(false)
-		args(id):set(if type(v.args) == "string" then v.args else "")
-		args_saved(id):set(if type(v.args) == "string" then v.args else "")
+		set_launch_problem(id, v, binary_text)
+		args(id):set(args_text)
+		args_saved(id):set(args_text)
 		args_error(id):set("")
 		args_warning(id):set(false)
 		status(id):set("ready")
@@ -413,6 +453,9 @@ end
 
 local function using(id: string): string
 	local v = launch(id):get()
+	if type(v) == "table" and (v.problem == "not_found" or v.problem == "not_executable") then
+		return ""
+	end
 	local r = if type(v) == "table" then v.resolved else nil
 	if type(r) ~= "table" then
 		return ""
@@ -439,6 +482,13 @@ local function quiet(text: any): Node
 end
 
 local function binary_row(id: string, c: Context): Node
+	ui.effect(function()
+		local text = binary(id):get()
+		local message = binary_problem(id):get()
+		if message ~= "" and text ~= binary_problem_for(id):get() then
+			binary_problem(id):set("")
+		end
+	end)
 	return ds.Settings.Row {
 		label = ui.t("settings.providers.runtime.binary"),
 		stacked = true,
@@ -451,7 +501,11 @@ local function binary_row(id: string, c: Context): Node
 				placeholder = ui.t("settings.providers.runtime.binary_placeholder"),
 				error = function(): string?
 					local e = binary_error(id):get()
-					return if e == "" then nil else e
+					if e ~= "" then
+						return e
+					end
+					local problem = binary_problem(id):get()
+					return if problem == "" then nil else problem
 				end,
 				on_commit = function(text: string)
 					save(id, c, "binary", text)
@@ -541,22 +595,31 @@ local function ready(id: string, c: Context): Node
 		w_full = true,
 		gap = "$space.3",
 		ds.Settings.Group {
-			binary_row(id, c),
-			args_row(id, c),
+			search.anchor("binary_path", binary_row(id, c)),
+			search.anchor("launch_args", args_row(id, c)),
 		},
-		env_section(id, c),
+		search.anchor("env_vars", env_section(id, c)),
 		notes(id, c),
 	}
+end
+
+function M.reload(id: string)
+	reload_ticket(id):set(reload_ticket(id):peek() + 1)
 end
 
 function M.view(id: string, c: Context): Node
 	ui.effect(function()
 		local device = device_key(c.shown_device())
+		local ticket = reload_ticket(id):get()
 		if loaded_device(id):peek() ~= device then
 			env_epoch(id):add(1)
 			reset(id)
 			loaded_device(id):set(device)
+			reload_seen(id):set(ticket)
 			load(id, c, device)
+		elseif reload_seen(id):peek() ~= ticket then
+			reload_seen(id):set(ticket)
+			load(id, c, device, true)
 		end
 	end)
 	local function body(kind: string): Node
