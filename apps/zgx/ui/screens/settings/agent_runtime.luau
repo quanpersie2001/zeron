@@ -3,8 +3,6 @@
 local host = require("@app/screens/settings/host")
 local ds = require("@ds")
 local toast = require("@ds/toast")
-local control = require("@ds/control")
-local field = require("@ds/field")
 local agent_env = require("@app/screens/settings/agent_env")
 local search = require("@app/screens/settings/search")
 
@@ -17,8 +15,6 @@ type Context = {
 	current: (id: string) -> boolean,
 	remote: (() -> boolean)?,
 }
-
-local PAD_Y = 6
 
 local function device_key(device: string?): string
 	return device or "<here>"
@@ -131,111 +127,6 @@ end
 
 local function save_failed()
 	toast.show { title = ui.t("settings.engine.couldnt_save"):get(), tone = "danger" }
-end
-
-local function mono_input(props: any): Node
-	local size = "md"
-	local focused = ui.use_state(false)
-	local hovered = ui.use_state(false)
-	local input_ref = ui.ref()
-	local input = ui.input(field.input({
-		ref = input_ref,
-		value = props.value,
-		label = props.name,
-		placeholder = props.placeholder,
-		font = "$font.mono",
-		error = props.error,
-		on_commit = props.on_commit,
-		on_blur = props.on_blur,
-	}, size, focused))
-	local box = field.frame {
-		size = size,
-		focused = focused,
-		hovered = hovered,
-		error = props.error,
-		w_full = true,
-		on_click = function()
-			local el = input_ref:peek()
-			if el then
-				el:focus()
-			end
-		end,
-		input,
-	}
-	return field.wrap {
-		error = props.error,
-		size = size,
-		box = box,
-		w_full = true,
-	}
-end
-
-local function mono_area(props: any): Node
-	local size = "md"
-	local value = props.value
-	local focused = ui.use_state(false)
-	local hovered = ui.use_state(false)
-	local measure = ui.ref()
-	local input_ref = ui.ref()
-	local line = ui.theme.get("zeron.field.line") :: number? or 20
-	local rows, max_rows = props.rows or 1, props.max_rows or 4
-	local height = ui.computed(function(): number
-		local h = measure.height or line
-		return math.clamp(h, line * rows, line * max_rows) + PAD_Y * 2 + 2
-	end)
-	local area = ui.textarea(field.input({
-		ref = input_ref,
-		value = value,
-		label = props.name,
-		placeholder = props.placeholder,
-		error = props.error,
-		wrap = true,
-		font = "$font.mono",
-		line_height = line,
-		on_blur = props.on_blur,
-	}, size, focused))
-	local box = field.frame {
-		size = size,
-		focused = focused,
-		hovered = hovered,
-		error = props.error,
-		h = ui.tween(height, { duration = 160, ease = "out(3)" }),
-		py = "$zeron.space.tight",
-		items = "stretch",
-		relative = true,
-		overflow = "hidden",
-		w_full = true,
-		on_click = function()
-			local el = input_ref:peek()
-			if el then
-				el:focus()
-			end
-		end,
-		area,
-		ui.text {
-			ref = measure,
-			absolute = true,
-			left = control.PAD_PT[size],
-			right = control.PAD_PT[size],
-			top = 0,
-			opacity = 0,
-			pointer_events = "none",
-			aria_hidden = true,
-			wrap = true,
-			font = "$font.mono",
-			text_size = control.TEXT[size],
-			line_height = line,
-			function()
-				return value:get() .. "\u{200B}"
-			end,
-		},
-	}
-	return field.wrap {
-		error = props.error,
-		size = size,
-		box = box,
-		w_full = true,
-	}
 end
 
 local function error_text(e: any): string
@@ -608,10 +499,13 @@ local function binary_row(id: string, c: Context): Node
 		control = ui.column {
 			w_full = true,
 			gap = "$zeron.space.tight",
-			mono_input {
+			ds.TextField {
 				value = binary(id),
 				name = ui.t("settings.providers.runtime.binary"),
 				placeholder = ui.t("settings.providers.runtime.binary_placeholder"),
+				mono = true,
+				clearable = true,
+				w_full = true,
 				error = function(): string?
 					local e = binary_error(id):get()
 					if e ~= "" then
@@ -622,6 +516,9 @@ local function binary_row(id: string, c: Context): Node
 				end,
 				on_commit = function(text: string)
 					save(id, c, "binary", text)
+				end,
+				on_clear = function()
+					save(id, c, "binary", "")
 				end,
 				on_blur = function()
 					save_changed(id, c, "binary")
@@ -660,12 +557,14 @@ local function args_row(id: string, c: Context): Node
 		control = ui.column {
 			w_full = true,
 			gap = "$zeron.space.tight",
-			mono_area {
+			ds.TextArea {
 				value = args(id),
 				name = ui.t("settings.providers.runtime.args"),
 				placeholder = args_placeholder(id),
+				mono = true,
 				rows = 1,
 				max_rows = 4,
+				w_full = true,
 				error = function(): string?
 					local e = args_error(id):get()
 					return if e == "" then nil else e
