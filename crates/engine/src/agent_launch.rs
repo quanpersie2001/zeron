@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -184,12 +184,21 @@ pub enum UpdateError<E> {
     Io(#[from] std::io::Error),
 }
 
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum LaunchFileState {
+    Newer,
+    Unreadable,
+    Reset,
+}
+
 #[derive(Default)]
 struct LaunchState {
     agents: BTreeMap<String, StoredLaunch>,
     extra: Extra,
     write_blocked: bool,
-    bad_entries: bool,
+    file: Option<LaunchFileState>,
+    bad_entries: BTreeSet<String>,
 }
 
 #[derive(Deserialize)]
@@ -208,7 +217,7 @@ struct LaunchFile {
 struct ParsedLaunchFile {
     agents: BTreeMap<String, StoredLaunch>,
     extra: Extra,
-    bad_entries: bool,
+    bad_entries: BTreeSet<String>,
 }
 
 enum LaunchFileParse {
@@ -239,34 +248,37 @@ impl LaunchStore {
                     agents: file.agents,
                     extra: file.extra,
                     write_blocked: false,
+                    file: None,
                     bad_entries: file.bad_entries,
                 },
                 LaunchFileParse::Newer => {
                     tracing::warn!("agent launch settings were saved by a newer Zeron");
                     LaunchState {
                         write_blocked: true,
+                        file: Some(LaunchFileState::Newer),
                         ..Default::default()
                     }
                 }
                 LaunchFileParse::Corrupt => {
                     let bad = bad_path(&path);
-                    let write_blocked = match std::fs::rename(&path, &bad) {
+                    let (write_blocked, file) = match std::fs::rename(&path, &bad) {
                         Ok(()) => {
                             tracing::warn!(
                                 "agent launch settings did not parse and were moved aside"
                             );
-                            false
+                            (false, Some(LaunchFileState::Reset))
                         }
                         Err(error) => {
                             tracing::warn!(
                                 %error,
                                 "agent launch settings did not parse and could not be moved aside"
                             );
-                            true
+                            (true, Some(LaunchFileState::Unreadable))
                         }
                     };
                     LaunchState {
                         write_blocked,
+                        file,
                         ..Default::default()
                     }
                 }
@@ -276,6 +288,7 @@ impl LaunchStore {
                 tracing::warn!(%error, "agent launch settings could not be read");
                 LaunchState {
                     write_blocked: true,
+                    file: Some(LaunchFileState::Unreadable),
                     ..Default::default()
                 }
             }
@@ -292,6 +305,17 @@ impl LaunchStore {
             .get(id.as_str())
             .cloned()
             .unwrap_or_default()
+    }
+
+    pub fn file(&self, id: HarnessId) -> Option<LaunchFileState> {
+        let state = lock(&self.state);
+        if state.write_blocked {
+            state.file
+        } else if state.file.is_some() || state.bad_entries.contains(id.as_str()) {
+            Some(LaunchFileState::Reset)
+        } else {
+            None
+        }
     }
 
     pub fn update<E>(
@@ -316,9 +340,11 @@ impl LaunchStore {
             check(&next).map_err(UpdateError::Check)?;
             let mut agents = state.agents.clone();
             insert_or_remove(&mut agents, id, next);
-            preserve_bad_entries(&self.path, &mut state)?;
+            preserve_bad_entries(&self.path, &state)?;
             write_file(&self.path, &agents, &state.extra)?;
             state.agents = agents;
+            state.file = None;
+            state.bad_entries.clear();
             Ok(())
         })();
         UpdateOutcome { result, recovered }
@@ -346,7 +372,7 @@ fn parse_launch_bytes(bytes: &[u8]) -> LaunchFileParse {
     } = file;
     extra.remove("version");
     let mut agents = BTreeMap::new();
-    let mut bad_entries = false;
+    let mut bad_entries = BTreeSet::new();
     for (agent, raw) in raw_agents {
         match serde_json::from_value::<StoredLaunch>(raw) {
             Ok(launch) => {
@@ -358,7 +384,7 @@ fn parse_launch_bytes(bytes: &[u8]) -> LaunchFileParse {
                     %error,
                     "an agent launch settings entry was left out"
                 );
-                bad_entries = true;
+                bad_entries.insert(agent);
             }
         }
     }
@@ -381,21 +407,27 @@ fn retry_read(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             state.agents.clear();
             state.extra.clear();
-            state.bad_entries = false;
+            state.bad_entries.clear();
             state.write_blocked = false;
+            state.file = None;
             return Ok(None);
         }
-        Err(error) => return Err(error),
+        Err(error) => {
+            state.file = Some(LaunchFileState::Unreadable);
+            return Err(error);
+        }
     };
     let file = match parse_launch_bytes(&bytes) {
         LaunchFileParse::Current(file) => file,
         LaunchFileParse::Newer => {
+            state.file = Some(LaunchFileState::Newer);
             return Err(std::io::Error::new(
                 std::io::ErrorKind::Unsupported,
                 "agent launch settings were saved by a newer Zeron",
             ));
         }
         LaunchFileParse::Corrupt => {
+            state.file = Some(LaunchFileState::Unreadable);
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 "agent launch settings could not be parsed",
@@ -406,6 +438,7 @@ fn retry_read(
     state.extra = file.extra;
     state.bad_entries = file.bad_entries;
     state.write_blocked = false;
+    state.file = None;
     Ok(Some(state.agents.clone()))
 }
 
@@ -424,20 +457,14 @@ fn bad_path(path: &Path) -> PathBuf {
     unreachable!()
 }
 
-fn preserve_bad_entries(path: &Path, state: &mut LaunchState) -> std::io::Result<()> {
-    if !state.bad_entries {
+fn preserve_bad_entries(path: &Path, state: &LaunchState) -> std::io::Result<()> {
+    if state.bad_entries.is_empty() {
         return Ok(());
     }
     let bad = bad_path(path);
     match std::fs::copy(path, bad) {
-        Ok(_) => {
-            state.bad_entries = false;
-            Ok(())
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            state.bad_entries = false;
-            Ok(())
-        }
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error),
     }
 }
