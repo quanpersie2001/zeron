@@ -30,6 +30,7 @@ const ENGINE_METHODS: &[&str] = &[
     "GetBackgroundSettings",
     "SetBackgroundSettings",
     "SetViewportFocus",
+    "ListModels",
 ];
 
 pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
@@ -901,6 +902,11 @@ mod tests {
         for method in ["GetCommitCredit", "SetWorktreeSettings", "GetNativeSubagents", "SetCodeMode", "", "getagentlaunch"] {
             assert!(!agent_launch_method(method), "{method}");
         }
+    }
+
+    #[test]
+    fn model_lists_are_settings_reads() {
+        assert!(ENGINE_METHODS.contains(&"ListModels"));
     }
 
     #[test]

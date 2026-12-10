@@ -11,7 +11,6 @@ local visits = require("@app/screens/settings/visits")
 local registry = require("@account/registry")
 local add_agent = require("@app/screens/settings/add_agent")
 local agent_settings = require("@app/screens/settings/agent_settings")
-local agent_models = require("@app/screens/settings/agent_models")
 local sign_in_terminal = require("@app/screens/settings/sign_in_terminal")
 local cloud = require("@account/cloud")
 
@@ -181,15 +180,8 @@ end
 
 local function search_agent(key: string): string?
 	if key == "models" then
-		if on_cloud() or not agent_models.on_device(now().target or here()) then
-			return nil
-		end
-		for _, a in installed() do
-			if agent_models.has_models(a.id) then
-				return a.id
-			end
-		end
-		return nil
+		local first = installed()[1]
+		return if first and not on_cloud() then first.id else nil
 	end
 	if runtime_search(key) and on_cloud() then
 		return nil
