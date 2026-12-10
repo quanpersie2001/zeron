@@ -45,6 +45,10 @@ local launch_get_wait = ui.state("settings_stub_launch_get_wait", false)
 local launch_save_wait = ui.state("settings_stub_launch_save_wait", false)
 local pending_launch_get: any = nil
 local pending_launch_saves: { any } = {}
+local model_lists = ui.state("settings_stub_models", {} :: { [string]: { any } })
+local models_mode = ui.state("settings_stub_models_mode", "ok")
+local models_wait = ui.state("settings_stub_models_wait", false)
+local pending_models: any = nil
 local last_crop = ui.state("settings_stub_last_crop", {} :: any)
 local photo_n = 0
 
@@ -543,6 +547,37 @@ local function answer_launch_save_at(at: number)
 	end
 end
 
+local function copy_models(list: { any }?): { any }
+	local out = {}
+	for _, m in list or {} do
+		table.insert(out, table.clone(m))
+	end
+	return out
+end
+
+local function answer_models_now(params: any): any
+	local mode = models_mode:peek()
+	if mode ~= "ok" then
+		return settled(nil, mode)
+	end
+	local key = `{params.targetDeviceId or ""}|{params.harness or ""}`
+	return settled(copy_models(model_lists:peek()[key]))
+end
+
+local function answer_models(params: any): any
+	log(`settings.engine:ListModels:{params.harness or ""}:{params.targetDeviceId or "here"}`)
+	if models_wait:peek() then
+		models_wait:set(false)
+		local answer = answer_models_now(params)
+		local p = { done = false }
+		function p.after(_self: any, ok: ((any) -> ())?, bad: ((any) -> ())?)
+			pending_models = { answer = answer, ok = ok, bad = bad }
+		end
+		return p
+	end
+	return answer_models_now(params)
+end
+
 local function find(list: { any }, id: string): number?
 	for i, item in list do
 		if item.id == id then
@@ -704,6 +739,9 @@ local answers: { [string]: (arg: any) -> any } = {
 	end,
 	["settings.engine"] = function(arg: any)
 		local m = arg.method
+		if m == "ListModels" then
+			return answer_models(arg.params or {})
+		end
 		if m == "GetAgentLaunch" or m == "SetAgentLaunch" then
 			log_launch(m, arg.params or {})
 			return if m == "GetAgentLaunch" then answer_launch(arg.params or {}) else save_launch(arg.params or {})
@@ -1044,6 +1082,17 @@ ui.command {
 	title = "Answer the newest waiting launch save",
 	run = function()
 		answer_launch_save_at(#pending_launch_saves)
+	end,
+}
+ui.command {
+	id = "settings_stub.answer_models",
+	title = "Answer the waiting model list",
+	run = function()
+		local pending = pending_models
+		pending_models = nil
+		if pending then
+			answer_pending(pending, pending.answer)
+		end
 	end,
 }
 

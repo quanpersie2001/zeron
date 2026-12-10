@@ -595,7 +595,7 @@ local function settings_page(id: string, nav: add_agent.Nav): Node
 		return agents.runtime_agent(id) and not cx().on_cloud()
 	end
 	local function models_available(): boolean
-		return not cx().on_cloud() and agent_models.on_device(cx().shown_device()) and agent_models.has_models(id)
+		return not cx().on_cloud()
 	end
 	ui.effect(function()
 		local now = tab(id):get()
@@ -634,7 +634,7 @@ local function settings_page(id: string, nav: add_agent.Nav): Node
 		if kind == "runtime" then
 			return agent_runtime.view(id, cx())
 		elseif kind == "models" then
-			return search.anchor("models", agent_models.view(id))
+			return search.anchor("models", agent_models.view(id, cx()))
 		end
 		return rows(id, nav, c, env, env_error)
 	end

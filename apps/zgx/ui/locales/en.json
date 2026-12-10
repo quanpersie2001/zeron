@@ -1784,7 +1784,8 @@
         "no_match": "No models match.",
         "last_stays": "At least one model stays in the picker.",
         "note": "Hidden on this computer. Chats already using a model keep it.",
-        "empty": "This agent lists no models."
+        "empty": "This agent lists no models.",
+        "couldnt_load": "Couldn't load the models."
       }
     },
     "devices": {
