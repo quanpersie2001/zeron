@@ -24,6 +24,14 @@ local function asked(app: any, entry: string): boolean
 	return false
 end
 
+local function call_count(app: any, entry: string): number
+	local n = 0
+	for _, c in calls(app) do
+		n += if c == entry then 1 else 0
+	end
+	return n
+end
+
 local PAGE = "#settings-page"
 local NAV = "#settings-nav"
 
@@ -523,38 +531,71 @@ test("updating the engine says so, then that it runs the new version; the app's 
 	expect(shows(app, PAGE, "The engine couldn't reach the release feed")).to_be(true)
 end)
 
-test("an agent's settings dialog leaves as it was: its rows still its agent's while it fades", function()
+test("an agent's settings page shows that agent's rows", function()
 	local app = open("Providers")
 	app:click(`{PAGE} >> role:button "Claude Code settings"`)
 	app:frames(30)
-	local dialog = 'role:dialog "Agent settings"'
-	local said = "Hide Claude Code's own MCP servers"
-	expect(shows(app, dialog, said)).to_be(true)
-	app:click('role:button "Done"')
-	app:frames(2)
-	expect((app:tree(dialog):match("^[^\n]*"))).never.to_contain("hidden")
-	expect(shows(app, dialog, said)).to_be(true)
-	app:wait('"never shown, only waited past"', { timeout_ms = 400 })
-	app:frames(4)
-	expect((app:tree(dialog):match("^[^\n]*"))).to_contain("hidden")
+	expect(app:has(`{PAGE} >> role:heading "Claude Code"`)).to_be(true)
+	expect(shows(app, PAGE, "On this computer. Changes apply as you make them.")).to_be(true)
+	expect(shows(app, PAGE, "Hide Claude Code's own MCP servers")).to_be(true)
+	expect(shows(app, PAGE, "Hide Codex's own MCP servers")).to_be(false)
+end)
+
+test("the gear opens the agent's page, and Back returns to Providers", function()
+	local app = open("Providers")
+	app:click(`{PAGE} >> role:button "Claude Code settings"`)
+	app:frames(30)
+	expect(app:has(`{PAGE} >> role:heading "Claude Code"`)).to_be(true)
+	app:click(`{PAGE} >> "Providers"`)
+	app:frames(30)
+	expect(app:has(`{PAGE} >> role:heading "Providers"`)).to_be(true)
+	expect(shows(app, PAGE, "Claude Code")).to_be(true)
+end)
+
+test("opening an agent's settings again asks its engine again", function()
+	local app = open("Providers")
+	app:click(`{PAGE} >> role:button "Claude Code settings"`)
+	app:frames(30)
+	local before = call_count(app, "settings.engine:GetNativeSubagents")
+	app:click(`{PAGE} >> "Providers"`)
+	app:frames(30)
+	app:click(`{PAGE} >> role:button "Claude Code settings"`)
+	app:frames(30)
+	expect(call_count(app, "settings.engine:GetNativeSubagents")).to_be(before + 1)
+end)
+
+test("switching device stays on the agent's settings page and reloads it", function()
+	local app = open("Providers")
+	app:click(`{PAGE} >> role:button "Claude Code settings"`)
+	app:frames(30)
+	local before = call_count(app, "settings.engine:GetNativeSubagents")
+	app:click(`{PAGE} >> role:button "Device"`)
+	app:frames(10)
+	app:click('role:menuitem "devbox"')
+	app:frames(30)
+	expect(asked(app, "agents.target:box")).to_be(true)
+	expect(call_count(app, "settings.engine:GetNativeSubagents")).to_be(before + 1)
+	expect(shows(app, PAGE, "This agent isn't on devbox")).to_be(true)
+	expect(app:has(`{PAGE} >> "Providers"`)).to_be(true)
+	expect(app:error()).to_be_nil()
 end)
 
 test("an agent's settings turn its $ skills and / commands on and off, kept for the composer by agent", function()
 	local app = open("Providers")
 	app:click(`{PAGE} >> role:button "Claude Code settings"`)
 	app:frames(10)
-	expect(app:has('role:switch "Use $ for skills"')).to_be(true)
-	expect(app:tree('role:switch "Use $ for skills"')).never.to_contain("unchecked")
-	app:click('role:switch "Use $ for skills"')
+	expect(app:has(`{PAGE} >> role:switch "Use $ for skills"`)).to_be(true)
+	expect(app:tree(`{PAGE} >> role:switch "Use $ for skills"`)).never.to_contain("unchecked")
+	app:click(`{PAGE} >> role:switch "Use $ for skills"`)
 	app:frames(6)
-	expect(app:tree('role:switch "Use $ for skills"')).to_contain("unchecked")
-	app:click('role:switch "Separate / commands"')
+	expect(app:tree(`{PAGE} >> role:switch "Use $ for skills"`)).to_contain("unchecked")
+	app:click(`{PAGE} >> role:switch "Separate / commands"`)
 	app:frames(6)
 	local kept = (app:state("settings_skill_completion") :: any)["claude-code"]
 	expect(kept.dollar).to_be(false)
 	expect(kept.separate).to_be(false)
-	app:click('role:switch "Use $ for skills"')
-	app:click('role:switch "Separate / commands"')
+	app:click(`{PAGE} >> role:switch "Use $ for skills"`)
+	app:click(`{PAGE} >> role:switch "Separate / commands"`)
 	app:frames(6)
 	expect((app:state("settings_skill_completion") :: any)["claude-code"]).to_be_nil()
 end)
