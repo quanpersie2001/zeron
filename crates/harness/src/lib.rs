@@ -473,6 +473,7 @@ pub trait Harness: Send + Sync {
 
 pub mod acp;
 pub mod acp_registry;
+pub mod agent_launch;
 pub(crate) mod adapter_install;
 pub mod approval;
 pub mod archive_install;
