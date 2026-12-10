@@ -8,6 +8,10 @@ use crate::plugins::{json_value, value_json};
 
 type Outcome = &'static str;
 
+fn agent_launch_method(method: &str) -> bool {
+    matches!(method, "GetAgentLaunch" | "SetAgentLaunch")
+}
+
 const ENGINE_METHODS: &[&str] = &[
     "GetCommitCredit",
     "SetCommitCredit",
@@ -249,7 +253,13 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     host.async_action("settings.engine", |args| {
         let method = args.field("method").map(text).unwrap_or_default();
         let params = args.field("params").map(value_json).unwrap_or(json!({}));
+        let allowed = if agent_launch_method(&method) {
+            crate::plugins::preview::refuse("settings.agent_launch")
+        } else {
+            Ok(())
+        };
         async move {
+            allowed?;
             if !ENGINE_METHODS.contains(&method.as_str()) {
                 return Err("refused".into());
             }
@@ -877,6 +887,16 @@ mod tests {
         std::fs::write(dir.join(format!("{kept}.img")), b"x").unwrap();
         assert_eq!(photo_file(&dir, kept_url), Ok(dir.join(format!("{kept}.img"))));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_agent_launch_methods_are_launch_settings() {
+        for method in ["GetAgentLaunch", "SetAgentLaunch"] {
+            assert!(agent_launch_method(method), "{method}");
+        }
+        for method in ["GetCommitCredit", "SetWorktreeSettings", "GetNativeSubagents", "SetCodeMode", "", "getagentlaunch"] {
+            assert!(!agent_launch_method(method), "{method}");
+        }
     }
 
     #[test]
