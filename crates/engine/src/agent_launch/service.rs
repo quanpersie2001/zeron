@@ -36,8 +36,13 @@ impl AgentLaunches {
 
     pub fn view(&self, id: HarnessId, found: Option<PathBuf>) -> LaunchView {
         let stored = self.store.get(id);
-        let resolved = resolve(id, &agent_launch::get(id), found);
+        let mut resolved = resolve(id, &agent_launch::get(id), found);
         let problem = custom_problem(&stored, resolved.as_ref());
+        if problem.is_none()
+            && let Some(resolved) = &mut resolved
+        {
+            resolved.version = zeron_harness::binary_version(&resolved.path);
+        }
         LaunchView {
             supported: agent_launch::supports(id),
             binary: stored.binary,
@@ -77,6 +82,7 @@ impl AgentLaunches {
             Ok(()) => {
                 let launch = publish.unwrap_or_default();
                 agent_launch::set(id, launch.clone());
+                drop(_update);
                 let mut warnings = Vec::new();
                 if patch.binary.is_some()
                     && let Some(binary) = &launch.binary
@@ -106,10 +112,9 @@ fn resolve(id: HarnessId, launch: &AgentLaunch, found: Option<PathBuf>) -> Optio
     } else {
         (found?, LaunchSource::Found)
     };
-    let version = zeron_harness::binary_version(&path);
     Some(ResolvedLaunch {
         path,
-        version,
+        version: None,
         source,
     })
 }
@@ -708,6 +713,32 @@ mod tests {
         assert_eq!(view["problem"], json!("not_executable"));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn the_view_does_not_run_a_custom_binary_rejected_as_a_lazy_installer() {
+        let _test = table_guard();
+        let tmp = tempfile::tempdir().unwrap();
+        let marker = tmp.path().join("ran-marker");
+        let marker_text = marker.to_string_lossy().replace('\'', "'\\''");
+        let binary = executable(
+            tmp.path(),
+            &format!("#!/bin/sh\n# ascii-lazy-harness pi\ntouch '{marker_text}'\necho 1.2.3\n"),
+        );
+        write_launch_file(
+            tmp.path(),
+            json!({
+                "version": 1,
+                "agents": {"pi": {"binary": binary.to_string_lossy()}}
+            }),
+        );
+        let service = AgentLaunches::open(tmp.path());
+        let view = serde_json::to_value(service.view(HarnessId::Pi, None)).unwrap();
+        assert_eq!(view["problem"], json!("not_executable"));
+        assert_eq!(view["resolved"]["path"], json!(binary.to_string_lossy()));
+        assert_eq!(view["resolved"]["version"], serde_json::Value::Null);
+        assert!(!marker.exists());
+    }
+
     #[test]
     fn an_unsupported_agent_is_rejected_and_views_as_unsupported() {
         let _test = table_guard();
@@ -1004,6 +1035,41 @@ mod tests {
             agent_launch::get(HarnessId::Pi).binary.as_deref(),
             Some(binary.as_path())
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_slow_version_probe_does_not_block_another_agents_set() {
+        use std::time::{Duration, Instant};
+
+        let _test = table_guard();
+        let tmp = tempfile::tempdir().unwrap();
+        let service = AgentLaunches::open(tmp.path());
+        let marker = tmp.path().join("probe-started");
+        let marker_text = marker.to_string_lossy().replace('\'', "'\\''");
+        let binary = executable(
+            tmp.path(),
+            &format!("#!/bin/sh\ntouch '{marker_text}'\nsleep 2\necho 1.2.3\n"),
+        );
+        let change = patch(json!({"binary": binary.to_string_lossy()}));
+        std::thread::scope(|scope| {
+            let first = scope.spawn(|| service.set(HarnessId::Pi, &change));
+            for _ in 0..200 {
+                if marker.exists() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(marker.exists());
+            let started = Instant::now();
+            service.set(HarnessId::Codex, &patch(json!({}))).unwrap();
+            assert!(
+                started.elapsed() < Duration::from_secs(1),
+                "another agent's set waited {:?}",
+                started.elapsed()
+            );
+            first.join().unwrap().unwrap();
+        });
     }
 
     #[test]
