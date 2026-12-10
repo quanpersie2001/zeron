@@ -7,7 +7,7 @@ use futures::stream::BoxStream;
 use tokio::sync::mpsc;
 
 use zeron_engine::{EngineCore, HarnessRegistry};
-use zeron_harness::{Harness, HarnessError, RunControls};
+use zeron_harness::{Harness, HarnessError, RunControls, TurnControl};
 use zeron_proto::{
     AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SandboxLevel,
     SteeringMode,
@@ -45,6 +45,7 @@ struct Seen {
     runs: Vec<(String, RunRequest)>,
     steers: Vec<String>,
     interruptions: usize,
+    turns: Vec<TurnControl>,
 }
 
 struct Agent {
@@ -86,6 +87,8 @@ impl Agent {
         let seen = self.seen.clone();
         let mut released = self.release.subscribe();
         let (tx, rx) = mpsc::channel::<Result<AgentEvent, HarnessError>>(64);
+        let turn = controls.turn.clone();
+        seen.lock().unwrap().turns.push(turn.clone());
         tokio::spawn(async move {
             let send = |event: AgentEvent| {
                 let tx = tx.clone();
@@ -138,6 +141,9 @@ impl Agent {
                         }
                     }
                 }
+            }
+            if request.prompt.contains("bgwork") {
+                turn.set_background(1);
             }
             if !send(done()).await {
                 return;
@@ -513,6 +519,55 @@ async fn a_change_during_a_turn_waits_and_applies_on_the_message_after() {
     assert_eq!(seen.runs[1].1.prompt, "after the turn");
     assert_eq!(seen.runs[1].1.resume.as_deref(), Some("provider-session"));
     assert!(!seen.steers.iter().any(|prompt| prompt == "after the turn"));
+}
+
+#[tokio::test]
+async fn background_work_defers_replacement_until_the_message_after_it_ends() {
+    let _serial = SERIAL.lock().await;
+    let _reset = ResetLaunch;
+    let rig = rig();
+    rig.send(CHAT, "bgwork first").await;
+    rig.wait_parked(CHAT).await;
+    assert!(rig.core.sessions.holds_background_work(CHAT));
+    set_args(HarnessId::Codex, &["--launch-change"]);
+    rig.queue(CHAT, {
+        let mut request = ask(&rig.cwd());
+        request.prompt = "while the work runs".into();
+        request
+    })
+    .await;
+    rig.wait_parked(CHAT).await;
+    {
+        let seen = rig.seen.lock().unwrap();
+        assert_eq!(
+            seen.runs.len(),
+            1,
+            "the process holding background work stays"
+        );
+        assert_eq!(seen.steers, vec!["while the work runs".to_string()]);
+        assert_eq!(
+            seen.interruptions, 0,
+            "the parked process is not interrupted"
+        );
+    }
+    let turn = rig.seen.lock().unwrap().turns[0].clone();
+    turn.set_background(0);
+    rig.queue(CHAT, {
+        let mut request = ask(&rig.cwd());
+        request.prompt = "after the work ends".into();
+        request
+    })
+    .await;
+    let seen = rig.seen.lock().unwrap();
+    assert_eq!(seen.runs.len(), 2, "the message after starts a new process");
+    assert_eq!(seen.runs[1].1.prompt, "after the work ends");
+    assert_eq!(seen.runs[1].1.resume.as_deref(), Some("provider-session"));
+    assert!(
+        !seen
+            .steers
+            .iter()
+            .any(|prompt| prompt == "after the work ends")
+    );
 }
 
 #[tokio::test]
