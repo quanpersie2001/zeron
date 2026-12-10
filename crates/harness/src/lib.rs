@@ -725,7 +725,8 @@ impl StderrTail {
         if tail.is_empty() {
             return None;
         }
-        let mut joined = tail.iter().cloned().collect::<Vec<_>>().join("\n");
+        let joined = tail.iter().cloned().collect::<Vec<_>>().join("\n");
+        let mut joined = crate::agent_launch::redact(&joined).into_owned();
         let mut start = joined.len().saturating_sub(Self::KEEP_BYTES * 2);
         while !joined.is_char_boundary(start) {
             start += 1;
@@ -753,6 +754,8 @@ pub(crate) fn describe_exit(status: Option<std::process::ExitStatus>) -> String 
 }
 
 pub(crate) fn redact_secrets(text: &str) -> String {
+    let text = crate::agent_launch::redact(text);
+    let text = text.as_ref();
     let lower = text.to_ascii_lowercase();
     let markers = ["bearer ", "basic ", "sk-", "ghp_", "xox", "api_key="];
     let mut result = String::new();

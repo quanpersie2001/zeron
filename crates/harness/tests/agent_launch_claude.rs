@@ -116,6 +116,10 @@ case "$first" in
   ;;
 esac
 printf '%s\n' '{"type":"system","subtype":"init","model":"launch-test-model","tools":[],"cwd":"/tmp","session_id":"sess-launch"}'
+if [ -n "${AGENT_LAUNCH_TEST_SECRET-}" ]; then
+  printf 'fatal: %s\n' "$AGENT_LAUNCH_TEST_SECRET" >&2
+  exit 1
+fi
 printf '%s\n' '{"type":"result","subtype":"success","result":"ok","errors":[],"usage":{"input_tokens":1,"output_tokens":1},"session_id":"sess-launch"}'
 "#
     .replace("__RECORD__", &shell_quote(&record));
@@ -428,4 +432,39 @@ async fn titles_do_not_get_the_configured_args() {
     assert_eq!(titles.len(), 1);
     assert_eq!(titles[0].alpha, 0);
     assert_eq!(titles[0].beta, 0);
+}
+
+#[tokio::test]
+async fn stderr_in_a_turn_error_hides_the_configured_env_value() {
+    let _lock = LAUNCH_LOCK.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let _cleanup = isolate(dir.path());
+    let (binary, _records) = fake_claude(dir.path(), "configured");
+    let secret = "stderr-launch-secret-12345";
+    agent_launch::set(
+        HarnessId::ClaudeCode,
+        agent_launch::AgentLaunch {
+            binary: Some(binary),
+            env: BTreeMap::from([(
+                "AGENT_LAUNCH_TEST_SECRET".into(),
+                secret.into(),
+            )]),
+            ..Default::default()
+        },
+    );
+
+    let events = run_to_end(&ClaudeHarness::new(), request("hi")).await;
+    let error = events
+        .iter()
+        .find_map(|event| match event {
+            AgentEvent::Done {
+                status: DoneStatus::Errored,
+                error: Some(error),
+                ..
+            } => Some(error.as_str()),
+            _ => None,
+        })
+        .expect("errored done");
+    assert!(error.contains("[redacted]"), "{error}");
+    assert!(!error.contains(secret), "{error}");
 }
