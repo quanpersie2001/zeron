@@ -1586,6 +1586,10 @@
         "terms": "install add new",
         "description": "Install one and it appears above, ready to sign in."
       },
+      "custom_binary": {
+        "message": "Its custom binary is missing or can't be run.",
+        "action": "Runtime settings"
+      },
       "this_mac": "this computer",
       "couldnt_update": "Couldn't update {name}",
       "cant_reach": "Zeron can't reach {device}.",

@@ -183,6 +183,9 @@ export type CardProps = {
 	key_request: (() -> string?)?,
 	key_request_seen: (() -> ())?,
 	note: (() -> string?)?,
+	problem: (() -> string?)?,
+	problem_action: (() -> string?)?,
+	on_problem_action: (() -> ())?,
 	can_add: (() -> boolean)?,
 }
 
@@ -1262,6 +1265,13 @@ function M.Card(c: CardProps): Node
 	local function latest(): string?
 		return if c.latest then c.latest() else provider.latest
 	end
+	local function problem(): string?
+		return if c.problem then c.problem() else nil
+	end
+	local function troubled(): boolean
+		local p = problem()
+		return p ~= nil and p ~= ""
+	end
 	local head = Settings.Row {
 		label = provider.name,
 		description = function()
@@ -1276,7 +1286,7 @@ function M.Card(c: CardProps): Node
 			gap = "$space.3",
 			items = "center",
 			ui.show(function()
-				return not c.fixed and (latest() ~= nil or (c.updating ~= nil and c.updating()))
+				return not c.fixed and not troubled() and (latest() ~= nil or (c.updating ~= nil and c.updating()))
 			end, Button {
 				locale.t("ds.provider_card.update"),
 				tone = "secondary",
@@ -1328,6 +1338,31 @@ function M.Card(c: CardProps): Node
 		else function()
 			return (given :: string?) or "idle"
 		end
+	local trouble_row = if c.problem
+		then ui.show(troubled, function(): Node
+			return ui.column {
+				w_full = true,
+				rule(),
+				Settings.Row {
+					label = function(): string
+						return problem() or ""
+					end,
+					danger = true,
+					lead = M.disc(Icon { name = "danger-triangle", size = 16 }, "danger"),
+					control = if c.problem_action and c.on_problem_action
+						then Button {
+							function(): string
+								return (c.problem_action :: any)() or ""
+							end,
+							tone = "secondary",
+							size = "sm",
+							on_click = c.on_problem_action,
+						}
+						else nil,
+				},
+			}
+		end)
+		else nil
 	local note = if c.note
 		then ui.show(function(): boolean
 			return (c.note :: any)() ~= nil
@@ -1345,14 +1380,14 @@ function M.Card(c: CardProps): Node
 		else nil
 	if c.groups then
 		return Settings.Group {
-			ui.column { w_full = true, head, note, grouped(c, kind) },
+			ui.column { w_full = true, head, trouble_row, note, grouped(c, kind) },
 		}
 	end
 	local function adds(): boolean
 		return c.can_add == nil or c.can_add()
 	end
 	return Settings.Group {
-		ui.column { w_full = true, head, note, list },
+		ui.column { w_full = true, head, trouble_row, note, list },
 		ui.show(adds, ui.presence(kind, foot, { w_full = true })),
 	}
 end

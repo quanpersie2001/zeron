@@ -542,6 +542,52 @@ agent_stub.complete = function(id: string, code: string)
 	set_login(id, "idle", { id = "acc_1", email = "ada@example.net", plan = "Max", session = 0.2, week = 0.4, active = true })
 end
 
+local function patch_agent(id: string, change: (any) -> ())
+	local current = table.clone(agents.now:peek())
+	local list = {}
+	for _, a in current.list do
+		local one = table.clone(a)
+		if one.id == id then
+			change(one)
+		end
+		table.insert(list, one)
+	end
+	current.list = list
+	agents.now:set(current)
+end
+
+ui.command {
+	id = "settings_stub.custom_binary",
+	title = "An agent's custom binary is missing",
+	run = function()
+		patch_agent("claude-code", function(one: any)
+			one.installed = false
+			one.enabled = false
+			one.problem = "custom_binary"
+			one.version = "1.0.0"
+			one.latest = "1.1.0"
+		end)
+	end,
+}
+ui.command {
+	id = "settings_stub.empty_problem",
+	title = "An agent has no problem",
+	run = function()
+		patch_agent("claude-code", function(one: any)
+			one.problem = ""
+		end)
+	end,
+}
+ui.command {
+	id = "settings_stub.no_problem_field",
+	title = "An agent's record has no problem field",
+	run = function()
+		patch_agent("claude-code", function(one: any)
+			one.problem = nil
+		end)
+	end,
+}
+
 local sessions_stub = require("@account/sessions") :: any
 sessions_stub.rename_device = function(id: string, name: string): any
 	log(`sessions.rename_device:{id}:{name}`)

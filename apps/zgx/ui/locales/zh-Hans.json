@@ -1586,6 +1586,10 @@
         "terms": "安装 添加 新建 install add new",
         "description": "安装后会显示在上方，可随时登录。"
       },
+      "custom_binary": {
+        "message": "它的自定义二进制文件缺失或无法运行。",
+        "action": "运行时设置"
+      },
       "this_mac": "此电脑",
       "couldnt_update": "无法更新 {name}",
       "cant_reach": "Zeron 无法连接到 {device}。",

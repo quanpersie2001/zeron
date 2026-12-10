@@ -88,10 +88,18 @@ local function shown(): { agents.Agent }
 	return out
 end
 
+local function custom_binary(a: agents.Agent): boolean
+	return a.problem == "custom_binary"
+end
+
+local function listed(a: agents.Agent): boolean
+	return a.installed or custom_binary(a)
+end
+
 local function installed(): { agents.Agent }
 	local out = {}
 	for _, a in shown() do
-		if a.installed then
+		if listed(a) then
 			table.insert(out, a)
 		end
 	end
@@ -101,7 +109,7 @@ end
 local function missing(): { agents.Agent }
 	local out = {}
 	for _, a in shown() do
-		if not a.installed then
+		if not listed(a) then
 			table.insert(out, a)
 		end
 	end
@@ -408,6 +416,15 @@ local function card(row: State<agents.Agent>): Node
 		end,
 		note = function(): string?
 			return (row:get() :: any).cloud_note
+		end,
+		problem = function(): string?
+			return if custom_binary(row:get()) then ui.t("settings.providers.custom_binary.message"):get() else nil
+		end,
+		problem_action = function(): string?
+			return ui.t("settings.providers.custom_binary.action"):get()
+		end,
+		on_problem_action = function()
+			go("settings:" .. id)
 		end,
 		groups = if first.groups
 			then function()
