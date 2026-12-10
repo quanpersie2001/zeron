@@ -1,4 +1,5 @@
-use std::collections::{BTreeMap, HashMap};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
@@ -83,13 +84,85 @@ fn table() -> &'static RwLock<HashMap<HarnessId, Arc<AgentLaunch>>> {
     TABLE.get_or_init(Default::default)
 }
 
+const MIN_REDACTED_BYTES: usize = 8;
+const REMEMBERED_VALUES: usize = 256;
+const REDACTED: &str = "[redacted]";
+
+struct RememberedValues {
+    order: VecDeque<String>,
+    values: HashSet<String>,
+}
+
+impl RememberedValues {
+    fn remember(&mut self, value: &str) {
+        if value.len() < MIN_REDACTED_BYTES || self.values.contains(value) {
+            return;
+        }
+        let value = value.to_owned();
+        self.values.insert(value.clone());
+        self.order.push_back(value);
+        while self.order.len() > REMEMBERED_VALUES {
+            if let Some(oldest) = self.order.pop_front() {
+                self.values.remove(&oldest);
+            }
+        }
+    }
+}
+
+fn remembered_values() -> &'static RwLock<RememberedValues> {
+    static VALUES: OnceLock<RwLock<RememberedValues>> = OnceLock::new();
+    VALUES.get_or_init(|| {
+        RwLock::new(RememberedValues {
+            order: VecDeque::new(),
+            values: HashSet::new(),
+        })
+    })
+}
+
 pub fn set(id: HarnessId, launch: AgentLaunch) {
+    if !launch.env.is_empty() {
+        let mut remembered = remembered_values()
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        for value in launch.env.values() {
+            remembered.remember(value);
+        }
+    }
     let mut table = table().write().unwrap_or_else(PoisonError::into_inner);
     if launch.is_empty() {
         table.remove(&id);
     } else {
         table.insert(id, Arc::new(launch));
     }
+}
+
+pub fn redact(text: &str) -> Cow<'_, str> {
+    let mut values: Vec<String> = {
+        let table = table().read().unwrap_or_else(PoisonError::into_inner);
+        table
+            .values()
+            .flat_map(|launch| launch.env.values())
+            .filter(|value| value.len() >= MIN_REDACTED_BYTES)
+            .cloned()
+            .collect()
+    };
+    values.extend(
+        remembered_values()
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values
+            .iter()
+            .cloned(),
+    );
+    values.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    values.dedup();
+    let mut redacted = Cow::Borrowed(text);
+    for value in values {
+        if redacted.contains(&value) {
+            redacted = Cow::Owned(redacted.as_ref().replace(&value, REDACTED));
+        }
+    }
+    redacted
 }
 
 pub fn get(id: HarnessId) -> Arc<AgentLaunch> {
@@ -148,6 +221,64 @@ mod tests {
             args: list.iter().map(|s| s.to_string()).collect(),
             ..Default::default()
         }
+    }
+
+    fn env_only(entries: &[(&str, &str)]) -> AgentLaunch {
+        AgentLaunch {
+            env: entries
+                .iter()
+                .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn redact_hides_values_inside_a_longer_line() {
+        let id = HarnessId::Grok;
+        let value = "inside-line-value-12345";
+        set(id, env_only(&[("TOKEN", value)]));
+        let text = format!("command failed with prefix {value} suffix");
+        assert_eq!(
+            redact(&text).as_ref(),
+            "command failed with prefix [redacted] suffix"
+        );
+        set(id, AgentLaunch::default());
+    }
+
+    #[test]
+    fn redact_replaces_containing_values_before_their_parts() {
+        let id = HarnessId::Devin;
+        let containing = "nested-launch-value-123456789";
+        let part = "launch-value-123";
+        set(
+            id,
+            env_only(&[("CONTAINING", containing), ("PART", part)]),
+        );
+        let text = format!("{containing} then {part}");
+        assert_eq!(redact(&text).as_ref(), "[redacted] then [redacted]");
+        set(id, AgentLaunch::default());
+    }
+
+    #[test]
+    fn redact_leaves_short_values_alone() {
+        let id = HarnessId::Hermes;
+        let value = "seven77";
+        set(id, env_only(&[("SHORT", value)]));
+        assert_eq!(redact(value).as_ref(), value);
+        set(id, AgentLaunch::default());
+    }
+
+    #[test]
+    fn redact_still_hides_values_since_replaced() {
+        let id = HarnessId::Fx;
+        let replaced = "replaced-launch-value-12345";
+        let current = "current-launch-value-12345";
+        set(id, env_only(&[("TOKEN", replaced)]));
+        set(id, env_only(&[("TOKEN", current)]));
+        let text = format!("{replaced} and {current}");
+        assert_eq!(redact(&text).as_ref(), "[redacted] and [redacted]");
+        set(id, AgentLaunch::default());
     }
 
     #[test]
