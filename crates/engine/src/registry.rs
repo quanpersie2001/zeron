@@ -1412,38 +1412,6 @@ mod tests {
         );
     }
 
-    struct TableGuard<'a> {
-        _guard: std::sync::MutexGuard<'a, ()>,
-    }
-
-    impl Drop for TableGuard<'_> {
-        fn drop(&mut self) {
-            for id in HarnessId::ALL {
-                if zeron_harness::agent_launch::supports(id) {
-                    zeron_harness::agent_launch::set(
-                        id,
-                        zeron_harness::agent_launch::AgentLaunch::default(),
-                    );
-                }
-            }
-        }
-    }
-
-    fn agent_launch_table_guard() -> TableGuard<'static> {
-        let guard = crate::AgentLaunches::table_lock()
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        for id in HarnessId::ALL {
-            if zeron_harness::agent_launch::supports(id) {
-                zeron_harness::agent_launch::set(
-                    id,
-                    zeron_harness::agent_launch::AgentLaunch::default(),
-                );
-            }
-        }
-        TableGuard { _guard: guard }
-    }
-
     #[cfg(unix)]
     fn binary_file(dir: &Path, name: &str, executable: bool) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
@@ -1465,7 +1433,7 @@ mod tests {
 
     #[test]
     fn a_table_binary_problem_follows_the_file_itself() {
-        let _test = agent_launch_table_guard();
+        let _test = crate::agent_launch::test_table();
         let tmp = tempfile::tempdir().unwrap();
         let registry = HarnessRegistry::new();
         test_slot(&registry, HarnessId::Pi, true);
@@ -1509,7 +1477,7 @@ mod tests {
 
     #[test]
     fn a_table_binary_marks_an_uninstalled_supported_descriptor_until_cleared() {
-        let _test = agent_launch_table_guard();
+        let _test = crate::agent_launch::test_table();
         let tmp = tempfile::tempdir().unwrap();
         let missing = tmp.path().join("missing-agent");
         let registry = HarnessRegistry::new();

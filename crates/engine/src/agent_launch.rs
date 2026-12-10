@@ -573,6 +573,35 @@ fn apply_var(env: &mut Vec<StoredVar>, patch: &VarPatch) -> Result<(), PatchErro
 }
 
 #[cfg(test)]
+pub(crate) struct TestTable {
+    _guard: std::sync::MutexGuard<'static, ()>,
+}
+
+#[cfg(test)]
+pub(crate) fn test_table() -> TestTable {
+    static LOCK: Mutex<()> = Mutex::new(());
+    let guard = LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    clear_table();
+    TestTable { _guard: guard }
+}
+
+#[cfg(test)]
+fn clear_table() {
+    for id in HarnessId::ALL {
+        if zeron_harness::agent_launch::supports(id) {
+            zeron_harness::agent_launch::set(id, Default::default());
+        }
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestTable {
+    fn drop(&mut self) {
+        clear_table();
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;

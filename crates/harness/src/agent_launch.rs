@@ -285,10 +285,6 @@ pub fn fingerprint(id: HarnessId) -> [u8; 32] {
     get(id).fingerprint()
 }
 
-pub fn apply_env(cmd: &mut crate::process::Command, id: HarnessId) {
-    get(id).apply_env(cmd);
-}
-
 pub(crate) fn hash_into(hash: &mut Sha256, id: HarnessId) {
     get(id).hash_into(hash);
 }

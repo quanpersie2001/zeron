@@ -7993,41 +7993,9 @@ mod tests {
     }
     use super::*;
 
-    struct LaunchTableGuard<'a> {
-        _guard: std::sync::MutexGuard<'a, ()>,
-    }
-
-    impl Drop for LaunchTableGuard<'_> {
-        fn drop(&mut self) {
-            for id in HarnessId::ALL {
-                if zeron_harness::agent_launch::supports(id) {
-                    zeron_harness::agent_launch::set(
-                        id,
-                        zeron_harness::agent_launch::AgentLaunch::default(),
-                    );
-                }
-            }
-        }
-    }
-
-    fn launch_table_guard() -> LaunchTableGuard<'static> {
-        let guard = crate::AgentLaunches::table_lock()
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        for id in HarnessId::ALL {
-            if zeron_harness::agent_launch::supports(id) {
-                zeron_harness::agent_launch::set(
-                    id,
-                    zeron_harness::agent_launch::AgentLaunch::default(),
-                );
-            }
-        }
-        LaunchTableGuard { _guard: guard }
-    }
-
     #[test]
     fn login_child_failure_redacts_configured_launch_values() {
-        let _launch = launch_table_guard();
+        let _launch = crate::agent_launch::test_table();
         let secret = "login-secret-83d1ac72";
         zeron_harness::agent_launch::set(
             HarnessId::Codex,
@@ -8036,6 +8004,7 @@ mod tests {
                     "ZERON_TEST_LOGIN_SECRET".into(),
                     secret.into(),
                 )]),
+                secrets: std::collections::BTreeSet::from(["ZERON_TEST_LOGIN_SECRET".into()]),
                 ..Default::default()
             },
         );
@@ -8046,7 +8015,7 @@ mod tests {
 
     #[tokio::test]
     async fn codex_custom_binary_sign_in_problem_shows_only_the_settings_hint() {
-        let _launch = launch_table_guard();
+        let _launch = crate::agent_launch::test_table();
         let tmp = tempfile::tempdir().unwrap();
         let missing = tmp.path().join("missing-codex-binary");
         zeron_harness::agent_launch::set(
