@@ -233,6 +233,7 @@ struct RunHandle {
     binary: Option<String>,
     side_chats_only: bool,
     code_mode: bool,
+    launch_key: [u8; 32],
     zeron_mcp_only: bool,
     delegation: zeron_mcp::Delegation,
     extra_mcp_key: [u8; 32],
@@ -1390,6 +1391,7 @@ impl SessionsEngine {
                 h.runtime_config.harness.clone(),
                 h.side_chats_only,
                 h.code_mode,
+                h.launch_key,
                 h.zeron_mcp_only,
                 h.delegation,
                 h.extra_mcp_key.clone(),
@@ -1411,6 +1413,7 @@ impl SessionsEngine {
             live_harness,
             side_chats_only,
             code_mode,
+            launch_key,
             zeron_mcp_only,
             delegation,
             extra_mcp_key,
@@ -1432,6 +1435,7 @@ impl SessionsEngine {
                     .await
                 || self.native_subagents_changed(chat_id, harness_id, side_chats_only)
                 || self.code_mode_changed(chat_id, harness_id, code_mode)
+                || self.launch_changed(chat_id, harness_id, &launch_key)
                 || self.zeron_mcp_only_changed(chat_id, harness_id, zeron_mcp_only)
                 || self.delegation_changed(chat_id, delegation)
                 || self.extra_mcp_changed(chat_id, harness_id, &request, &extra_mcp_key)
@@ -1572,6 +1576,7 @@ impl SessionsEngine {
         };
         let side_chats_only = self.inner.side_chats_only(chat_id, harness_id);
         let code_mode = self.inner.registry.code_mode(harness_id);
+        let launch_key = zeron_harness::agent_launch::fingerprint(harness_id);
         let zeron_mcp_only = self.inner.zeron_mcp_only(harness_id);
         let delegation = self.inner.delegation(chat_id);
 
@@ -1733,6 +1738,7 @@ impl SessionsEngine {
                 binary,
                 side_chats_only,
                 code_mode,
+                launch_key,
                 zeron_mcp_only,
                 delegation,
                 extra_mcp_key: self.inner.expected_extra_mcp_key(harness_id, &request),
@@ -1791,6 +1797,7 @@ impl SessionsEngine {
             turn,
             side_chats_only,
             code_mode,
+            launch_key,
             zeron_mcp_only,
             title,
         ));
@@ -1887,6 +1894,24 @@ impl SessionsEngine {
         }
         tracing::info!(chat = %chat_id, harness = ?harness_id,
             "code mode switched; replacing the parked session");
+        true
+    }
+
+    fn launch_changed(
+        &self,
+        chat_id: &str,
+        harness_id: HarnessId,
+        started: &[u8; 32],
+    ) -> bool {
+        let current = zeron_harness::agent_launch::fingerprint(harness_id);
+        if &current == started
+            || self.turn_in_flight(chat_id)
+            || self.holds_background_work(chat_id)
+        {
+            return false;
+        }
+        tracing::info!(chat = %chat_id, harness = ?harness_id,
+            "agent launch settings changed; replacing the parked session");
         true
     }
 
@@ -5941,6 +5966,7 @@ async fn drive_run(
     turn: TurnControl,
     side_chats_only: bool,
     code_mode: bool,
+    launch_key: [u8; 32],
     zeron_mcp_only: bool,
     mut title: Option<crate::titles::TitleAfterFirstOutput>,
 ) {
@@ -5988,6 +6014,8 @@ async fn drive_run(
             Some("background delegation switched")
         } else if taken.parked.code_mode != code_mode {
             Some("code mode switched")
+        } else if taken.parked.launch_key != launch_key {
+            Some("agent launch settings changed")
         } else if taken.parked.zeron_mcp_only != zeron_mcp_only {
             Some("MCP servers switched")
         } else if taken.parked.extra_mcp_key != expected_extra_mcp_key {
@@ -10963,6 +10991,7 @@ mod tests {
                 binary: None,
                 side_chats_only: false,
                 code_mode: false,
+                launch_key: zeron_harness::agent_launch::fingerprint(HarnessId::Mock),
                 zeron_mcp_only: false,
                 delegation: zeron_mcp::Delegation::Off,
                 extra_mcp_key: [0u8; 32],
