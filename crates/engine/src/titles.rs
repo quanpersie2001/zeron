@@ -298,6 +298,17 @@ fn clean_title(raw: &str) -> String {
         .collect()
 }
 
+fn redact_error_text(text: &str) -> String {
+    zeron_harness::agent_launch::redact(text).into_owned()
+}
+
+fn redacted_harness_error(error: &zeron_harness::HarnessError) -> EngineError {
+    EngineError::Other(format!(
+        "harness: {}",
+        redact_error_text(&error.to_string())
+    ))
+}
+
 async fn collect_text(
     harness: &dyn zeron_harness::Harness,
     request: RunRequest,
@@ -318,11 +329,15 @@ async fn collect_text(
         interrupt: interrupt.clone(),
         turn: Default::default(),
     };
-    let mut stream = harness.run_title(request, controls).await?;
+    let mut stream = harness
+        .run_title(request, controls)
+        .await
+        .map_err(|err| redacted_harness_error(&err))?;
     let mut text = String::new();
     let mut completed = false;
     while let Some(event) = stream.next().await {
-        match event? {
+        let event = event.map_err(|err| redacted_harness_error(&err))?;
+        match event {
             AgentEvent::TextDelta { text: delta } => text.push_str(&delta),
             AgentEvent::ToolCall { .. } => {
                 return Err(EngineError::Other(
@@ -330,7 +345,10 @@ async fn collect_text(
                 ));
             }
             AgentEvent::Error { message } => {
-                return Err(EngineError::Other(format!("titling run error: {message}")));
+                return Err(EngineError::Other(format!(
+                    "titling run error: {}",
+                    redact_error_text(&message)
+                )));
             }
             AgentEvent::Done { status, error, .. } => {
                 if status == DoneStatus::Completed {
@@ -339,7 +357,7 @@ async fn collect_text(
                 }
                 return Err(EngineError::Other(format!(
                     "titling run ended {status:?}: {}",
-                    error.unwrap_or_default()
+                    error.map(|error| redact_error_text(&error)).unwrap_or_default()
                 )));
             }
             _ => {}
@@ -359,6 +377,38 @@ async fn collect_text(
 mod tests {
     use super::*;
     use zeron_proto::Model;
+
+    struct LaunchTableGuard<'a> {
+        _guard: std::sync::MutexGuard<'a, ()>,
+    }
+
+    impl Drop for LaunchTableGuard<'_> {
+        fn drop(&mut self) {
+            for id in HarnessId::ALL {
+                if zeron_harness::agent_launch::supports(id) {
+                    zeron_harness::agent_launch::set(
+                        id,
+                        zeron_harness::agent_launch::AgentLaunch::default(),
+                    );
+                }
+            }
+        }
+    }
+
+    fn launch_table_guard() -> LaunchTableGuard<'static> {
+        let guard = crate::AgentLaunches::table_lock()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        for id in HarnessId::ALL {
+            if zeron_harness::agent_launch::supports(id) {
+                zeron_harness::agent_launch::set(
+                    id,
+                    zeron_harness::agent_launch::AgentLaunch::default(),
+                );
+            }
+        }
+        LaunchTableGuard { _guard: guard }
+    }
 
     fn model(id: &str, label: &str) -> Model {
         Model {
@@ -430,6 +480,54 @@ mod tests {
                 .to_string()
                 .contains("attempted to use a tool")
         );
+    }
+
+    #[tokio::test]
+    async fn title_error_text_redacts_configured_launch_values() {
+        let _launch = launch_table_guard();
+        let secret = "title-secret-61bf29e8";
+        zeron_harness::agent_launch::set(
+            HarnessId::Codex,
+            zeron_harness::agent_launch::AgentLaunch {
+                env: std::collections::BTreeMap::from([(
+                    "ZERON_TEST_TITLE_SECRET".into(),
+                    secret.into(),
+                )]),
+                ..Default::default()
+            },
+        );
+        let harness = zeron_harness::mock::MockHarness {
+            script: vec![AgentEvent::Error {
+                message: format!("provider failed with {secret}"),
+            }],
+        };
+        let request = RunRequest {
+            mcp: None,
+            prompt: "Title only".into(),
+            harness: None,
+            model: None,
+            reasoning: None,
+            model_options: Default::default(),
+            cwd: String::new(),
+            sandbox: SandboxLevel::ReadOnly,
+            auto_approve: false,
+            access: Default::default(),
+            plan: false,
+            code_mode: false,
+            zeron_mcp_only: false,
+            resume: None,
+            attachments: vec![],
+            worktree: None,
+            env: Default::default(),
+            extra_mcp: Vec::new(),
+            system_instructions: None,
+            disable_native_subagents: false,
+        };
+        let error = collect_text(&harness, request, None)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert_eq!(error, "titling run error: provider failed with [redacted]");
     }
 
     struct RecordingTitleHarness(std::sync::Mutex<Vec<RunRequest>>);
