@@ -93,6 +93,7 @@ pub mod workspace_search;
 mod worktree_settings;
 
 pub use agent_accounts::{AgentAccounts, AgentAccountsConfig};
+pub use agent_launch::{AgentLaunches, FieldError, LaunchPatch, LaunchView, Warning};
 pub use auth::{
     Auth, AuthConfig, AuthState, AuthUser, OrgMembership, ScreenHint, SignInOptions,
 };
