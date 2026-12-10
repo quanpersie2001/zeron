@@ -96,6 +96,7 @@ impl PiHarness {
         if let Some(path) = self
             .executable
             .clone()
+            .or_else(|| crate::agent_launch::get(HarnessId::Pi).binary.clone())
             .or_else(|| std::env::var_os("PI_EXECUTABLE").map(PathBuf::from))
         {
             return crate::executable::validate_native_override(&path);
@@ -159,6 +160,7 @@ impl PiHarness {
             }
         }
         let mut all = vec!["--mode".into(), "rpc".into(), "--no-themes".into()];
+        all.extend(crate::agent_launch::get(HarnessId::Pi).args.iter().cloned());
         all.extend_from_slice(args);
         spawn(Launch {
             label: "Pi",
@@ -170,6 +172,7 @@ impl PiHarness {
             mcp,
             extra_mcp,
             run_env,
+            launch_harness: Some(HarnessId::Pi),
         })
     }
 }
@@ -183,11 +186,15 @@ pub(crate) struct Launch<'a> {
     pub mcp: Option<&'a zeron_proto::McpServer>,
     pub extra_mcp: &'a [zeron_proto::McpServer],
     pub run_env: &'a std::collections::BTreeMap<String, String>,
+    pub launch_harness: Option<HarnessId>,
 }
 pub(crate) fn spawn(launch: Launch<'_>) -> Result<Process, HarnessError> {
     let mut cmd = Command::new(launch.exe);
     crate::process::owned::configure(&mut cmd);
     crate::compose_child_path(&mut cmd, launch.exe);
+    if let Some(harness) = launch.launch_harness {
+        crate::agent_launch::apply_env(&mut cmd, harness);
+    }
     if let Some(dir) = &launch.agent_dir {
         cmd.env("PI_CODING_AGENT_DIR", dir);
         for key in launch.unset {
@@ -392,9 +399,11 @@ impl Harness for PiHarness {
         cwd: &Path,
     ) -> Result<Vec<zeron_proto::SlashCommand>, HarnessError> {
         self.workspace_commands
-            .get(cwd, async {
-                Ok(catalog::commands(&self.probe(cwd, false).await?))
-            })
+            .get_with_fingerprint(
+                cwd,
+                crate::agent_launch::fingerprint(HarnessId::Pi),
+                async { Ok(catalog::commands(&self.probe(cwd, false).await?)) },
+            )
             .await
     }
     async fn skills(

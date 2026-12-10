@@ -132,6 +132,7 @@ impl OmpHarness {
             mcp,
             extra_mcp,
             run_env,
+            launch_harness: None,
         })
     }
     async fn probe_commands(&self, cwd: &Path) -> Result<Value, HarnessError> {
