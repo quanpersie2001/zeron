@@ -403,6 +403,10 @@ impl ClaudeHarness {
         if let Some(p) = override_path {
             return crate::executable::validate_native_override(p);
         }
+        let configured = crate::agent_launch::get(HarnessId::ClaudeCode);
+        if let Some(path) = &configured.binary {
+            return crate::executable::validate_native_override(path);
+        }
         if let Some(p) = std::env::var_os("CLAUDE_CODE_EXECUTABLE")
             && !p.is_empty()
         {
@@ -483,6 +487,7 @@ impl ClaudeHarness {
         let mut cmd = Command::new(exe);
         crate::process::owned::configure(&mut cmd);
         crate::compose_child_path(&mut cmd, exe);
+        crate::agent_launch::apply_env(&mut cmd, HarnessId::ClaudeCode);
         cmd.env("CLAUDE_CODE_FORWARD_SUBAGENT_TEXT", "1");
         cmd.env("CLAUDE_CODE_DISABLE_TERMINAL_TITLE", "1");
         if caps_context_at_200k(request) {
@@ -548,6 +553,7 @@ impl ClaudeHarness {
             {
                 cmd.arg("--disallowedTools=Agent,Task,Workflow");
             }
+            cmd.args(&crate::agent_launch::get(HarnessId::ClaudeCode).args);
         }
         if !request.cwd.is_empty() {
             cmd.current_dir(&request.cwd);
@@ -689,6 +695,7 @@ impl ClaudeHarness {
         }
         crate::process::owned::configure(&mut cmd);
         crate::compose_child_path(&mut cmd, &exe);
+        crate::agent_launch::apply_env(&mut cmd, HarnessId::ClaudeCode);
         cmd.args([
             "--print",
             "--input-format",
