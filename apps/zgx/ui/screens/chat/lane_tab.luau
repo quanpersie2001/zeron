@@ -678,7 +678,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			return store.catalog:get().complete ~= true
 		end,
 		models = function(): { any }
-			return store.catalog:get().models
+			return Hidden.visible(store.catalog:get().models, model:get())
 		end,
 		accounts = accounts.accounts,
 		account_group = accounts.account_group,
