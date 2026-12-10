@@ -71,6 +71,24 @@ search.index(M.ID, ui.t("settings.providers.title"), ui.t("settings.providers.te
 		section = ui.t("settings.providers.agent_settings"),
 		terms = ui.t("settings.providers.skills_separate.terms"),
 	},
+	{
+		key = "binary_path",
+		title = ui.t("settings.providers.runtime.binary"),
+		section = ui.t("settings.providers.agent_settings"),
+		terms = ui.t("settings.providers.runtime.binary_terms"),
+	},
+	{
+		key = "launch_args",
+		title = ui.t("settings.providers.runtime.args"),
+		section = ui.t("settings.providers.agent_settings"),
+		terms = ui.t("settings.providers.runtime.args_terms"),
+	},
+	{
+		key = "env_vars",
+		title = ui.t("settings.providers.env_vars.label"),
+		section = ui.t("settings.providers.agent_settings"),
+		terms = ui.t("settings.providers.env_vars.terms"),
+	},
 	{ key = "more", title = ui.t("settings.providers.more.label"), terms = ui.t("settings.providers.more.terms") },
 })
 
@@ -132,18 +150,26 @@ local function on_cloud(): boolean
 	return now().target == CLOUD
 end
 
+local RUNTIME_AGENTS = { "claude-code", "codex", "pi" }
 local SEARCH_AGENTS: { [string]: { string } } = {
 	native_subagents = { "claude-code" },
 	code_mode = { "codex", "muse" },
-	zeron_mcp_only = { "claude-code", "codex", "pi" },
+	zeron_mcp_only = RUNTIME_AGENTS,
 	update_policy = {},
 	skills_dollar = {},
 	skills_separate = {},
+	binary_path = RUNTIME_AGENTS,
+	launch_args = RUNTIME_AGENTS,
+	env_vars = RUNTIME_AGENTS,
 }
+
+local function runtime_search(key: string?): boolean
+	return key == "binary_path" or key == "launch_args" or key == "env_vars"
+end
 
 local function search_agent(key: string): string?
 	local preferred = SEARCH_AGENTS[key]
-	if not preferred or (key == "update_policy" and on_cloud()) then
+	if not preferred or ((key == "update_policy" or runtime_search(key)) and on_cloud()) then
 		return nil
 	end
 	local list = installed()
@@ -203,14 +229,14 @@ local function choose_device(id: string)
 end
 
 local view = ui.state("settings_providers_view", "agents")
-local function go(v: string)
+local function go(v: string, open_tab: string?)
 	local id = string.match(v, "^agent:(.+)$")
 	if id then
 		add_agent.visit(id)
 	end
 	local settings_id = string.match(v, "^settings:(.+)$")
 	if settings_id then
-		agent_settings.visit(settings_id)
+		agent_settings.visit(settings_id, open_tab)
 	end
 	view:set(v)
 	if v ~= "agents" then
@@ -427,7 +453,7 @@ local function card(row: State<agents.Agent>): Node
 			return ui.t("settings.providers.custom_binary.action"):get()
 		end,
 		on_problem_action = function()
-			go("settings:" .. id)
+			go("settings:" .. id, "runtime")
 		end,
 		groups = if first.groups
 			then function()
@@ -636,7 +662,7 @@ function M.view(): Node
 		local key = search.lit:get()
 		local id = if key then search_agent(key) else nil
 		if id then
-			go("settings:" .. id)
+			go("settings:" .. id, if runtime_search(key) then "runtime" else nil)
 		end
 	end)
 	return ui.column {

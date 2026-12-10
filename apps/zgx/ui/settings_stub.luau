@@ -41,6 +41,10 @@ local function signed_in_again(word: string?)
 end
 local photo_word = ui.state("settings_stub_photo_word", "ok")
 local launch_mode = ui.state("settings_stub_launch_mode", "ok")
+local launch_get_wait = ui.state("settings_stub_launch_get_wait", false)
+local launch_save_wait = ui.state("settings_stub_launch_save_wait", false)
+local pending_launch_get: any = nil
+local pending_launch_save: any = nil
 local last_crop = ui.state("settings_stub_last_crop", {} :: any)
 local photo_n = 0
 
@@ -396,6 +400,14 @@ local function save_env_launch(params: any, view: any, patch: any): any
 end
 
 local function answer_launch(params: any): any
+	if launch_get_wait:peek() then
+		launch_get_wait:set(false)
+		local p = { done = false }
+		function p.after(_self: any, ok: ((any) -> ())?, bad: ((any) -> ())?)
+			pending_launch_get = { params = params, ok = ok, bad = bad }
+		end
+		return p
+	end
 	local mode = launch_mode:peek()
 	if mode ~= "ok" then
 		if mode == "fail_once" then
@@ -424,7 +436,18 @@ local function answer_launch(params: any): any
 	}
 end
 
-local function save_launch(params: any): any
+local function answer_launch_now(params: any): any
+	local mode = launch_mode:peek()
+	if mode ~= "ok" then
+		if mode == "fail_once" then
+			launch_mode:set("ok")
+		end
+		return settled(nil, if mode == "outdated" then "outdated" else "offline")
+	end
+	return settled(copy_launch(launch_view(params)))
+end
+
+local function save_launch_now(params: any): any
 	local mode = launch_mode:peek()
 	if mode ~= "ok" then
 		if mode == "fail_once" then
@@ -455,6 +478,7 @@ local function save_launch(params: any): any
 	view[name] = text
 	local warnings = {}
 	if name == "binary" then
+		view.problem = nil
 		if text == "" then
 			view.resolved = automatic_launch(params.harness or "pi").resolved
 		else
@@ -465,6 +489,31 @@ local function save_launch(params: any): any
 		end
 	end
 	return settled({ ok = true, view = copy_launch(view), warnings = warnings })
+end
+
+local function save_launch(params: any): any
+	if launch_save_wait:peek() then
+		launch_save_wait:set(false)
+		local p = { done = false }
+		function p.after(_self: any, ok: ((any) -> ())?, bad: ((any) -> ())?)
+			pending_launch_save = { params = params, ok = ok, bad = bad }
+		end
+		return p
+	end
+	return save_launch_now(params)
+end
+
+local function answer_pending(pending: any, answer: any)
+	if not pending then
+		return
+	end
+	if answer.error then
+		if pending.bad then
+			pending.bad(answer.error)
+		end
+	elseif pending.ok then
+		pending.ok(answer.value)
+	end
 end
 
 local function find(list: { any }, id: string): number?
@@ -931,6 +980,66 @@ ui.command {
 		for i = 1, 64 do
 			table.insert(view.env, { name = `VAR{i}`, value = "x", secret = false })
 		end
+	end,
+}
+ui.command {
+	id = "settings_stub.answer_launch_get",
+	title = "Answer the waiting launch load",
+	run = function()
+		local pending = pending_launch_get
+		pending_launch_get = nil
+		if pending then
+			answer_pending(pending, answer_launch_now(pending.params))
+		end
+	end,
+}
+ui.command {
+	id = "settings_stub.answer_launch_save",
+	title = "Answer the waiting launch save",
+	run = function()
+		local pending = pending_launch_save
+		pending_launch_save = nil
+		if pending then
+			answer_pending(pending, save_launch_now(pending.params))
+		end
+	end,
+}
+
+local function claude_launch(): any
+	return launch_view({ harness = "claude-code" })
+end
+
+ui.command {
+	id = "settings_stub.launch_elsewhere",
+	title = "Change Claude's launch elsewhere",
+	run = function()
+		local view = claude_launch()
+		view.binary = "/elsewhere/claude"
+		view.args = "--elsewhere"
+		view.problem = nil
+		view.resolved = { path = "/elsewhere/claude", version = "3.0.0", source = "custom" }
+	end,
+}
+
+local function launch_problem(kind: string, path: string)
+	local view = claude_launch()
+	view.binary = path
+	view.problem = kind
+	view.resolved = { path = path, source = "custom" }
+end
+
+ui.command {
+	id = "settings_stub.launch_not_found",
+	title = "Claude's saved binary is missing",
+	run = function()
+		launch_problem("not_found", "/missing/claude")
+	end,
+}
+ui.command {
+	id = "settings_stub.launch_not_executable",
+	title = "Claude's saved binary cannot run",
+	run = function()
+		launch_problem("not_executable", "/noexec/claude")
 	end,
 }
 
