@@ -21,7 +21,7 @@ local function query(id: string): State<string>
 end
 
 local function own(id: string): State<any>
-	return ui.state(`settings_agent_models_catalog_{id}`, { state = "idle", device = "", models = {} })
+	return ui.state(`settings_agent_models_catalog_{id}`, { state = "idle", device = "", models = {} } :: any)
 end
 
 local function device_id(device: string?): string
@@ -104,7 +104,7 @@ local function model_id(value: string): string
 	return string.match(value, "^[^/]+/(.+)$") or value
 end
 
-local ACCENTS = {
+local ACCENTS: { [string]: string } = {
 	a = "àáâãäåāăąǎÀÁÂÃÄÅĀĂĄǍ",
 	c = "çćĉċčÇĆĈĊČ",
 	d = "ďđðĎĐÐ",
@@ -125,7 +125,7 @@ local ACCENTS = {
 	y = "ýÿŷÝŶ",
 	z = "źżžŹŻŽ",
 }
-local FOLD = {}
+local FOLD: { [string]: string } = {}
 for ascii, chars in ACCENTS do
 	for ch in string.gmatch(chars, utf8.charpattern) do
 		FOLD[ch] = ascii
