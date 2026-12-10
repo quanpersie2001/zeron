@@ -124,6 +124,46 @@ test("settings search opens the runtime rows", function()
 	expect(app:state("settings_search_lit")).to_be("env_vars")
 end)
 
+test("settings search prefers an installed agent for runtime rows", function()
+	local app = open()
+	providers(app)
+	app:set_state("agents", {
+		state = "ready",
+		list = {
+			{
+				id = "claude-code",
+				name = "Claude Code",
+				mark = "claude",
+				installed = false,
+				can_install = true,
+				enabled = false,
+				version = nil,
+				installing = false,
+				login = "idle",
+				accounts = {},
+			},
+			{
+				id = "codex",
+				name = "Codex",
+				mark = "openai",
+				installed = true,
+				can_install = true,
+				enabled = true,
+				version = "1.0.0",
+				installing = false,
+				login = "idle",
+				accounts = {},
+			},
+		},
+	})
+	app:frames(20)
+	choose(app, "binary path")
+	expect(page(app)).to_contain('heading "Codex"')
+	expect(app:has(`{PAGE} >> role:textbox "Binary path"`)).to_be(true)
+	expect(app:has(`{PAGE} >> #setting-binary_path`)).to_be(true)
+	expect(app:state("settings_search_lit")).to_be("binary_path")
+end)
+
 test("settings search runtime entries do not open on Cloud", function()
 	local app = open(true)
 	providers(app)
