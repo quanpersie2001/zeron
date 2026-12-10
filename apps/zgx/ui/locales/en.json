@@ -1758,7 +1758,16 @@
         "remove": "Remove {name}",
         "remove_title": "Remove {name}?",
         "remove_body": "New launches won't see it. Anything already running keeps its environment.",
-        "masked": "••••••••"
+        "masked": "••••••••",
+        "errors": {
+          "bad_name": "“{name}” isn't a variable name.",
+          "reserved_name": "Zeron sets {name} itself.",
+          "use_accounts": "Add {name} in Accounts instead.",
+          "duplicate": "There's already a {name}.",
+          "bad_value": "That value can't be used.",
+          "value_needed": "Enter the value again to show it.",
+          "too_many": "That's as many as an agent takes."
+        }
       },
       "couldnt_switch": "Couldn't switch accounts",
       "cloud": "Cloud",

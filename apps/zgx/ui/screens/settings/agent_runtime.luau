@@ -5,6 +5,7 @@ local ds = require("@ds")
 local toast = require("@ds/toast")
 local control = require("@ds/control")
 local field = require("@ds/field")
+local agent_env = require("@app/screens/settings/agent_env")
 
 local M = {}
 
@@ -307,6 +308,81 @@ local function save_changed(id: string, c: Context, name: string)
 	save(id, c, name, value:peek())
 end
 
+local function env_epoch(id: string): State<number>
+	return ui.state(`settings_agent_runtime_env_epoch_{id}`, 0)
+end
+
+local function env_vars(id: string): { any }
+	local v = launch(id):get()
+	return if type(v) == "table" and type(v.env) == "table" then v.env else {}
+end
+
+local function env_error_text(e: any): string
+	local code = if type(e) == "table" then e.code or "" else ""
+	local name = if type(e) == "table" then (e.name or e.detail or "") else ""
+	local known = {
+		bad_name = true,
+		reserved_name = true,
+		use_accounts = true,
+		duplicate = true,
+		bad_value = true,
+		value_needed = true,
+		too_many = true,
+	}
+	if not known[code] then
+		return ui.t("settings.engine.couldnt_save"):get()
+	end
+	return ui.t(`settings.providers.env_vars.errors.{code}`, { name = name }):get()
+end
+
+local function save_env(id: string, c: Context, patch: agent_env.Patch): any
+	local device = device_key(c.shown_device())
+	local reply = host.call("settings.engine", { method = "SetAgentLaunch", params = c.engine_params({ harness = id, patch = { env = patch } }) })
+	local p = {}
+	function p.after(_self: any, ok: ((any) -> ())?, fail: ((any) -> ())?)
+		reply:after(function(v: any)
+			if not fresh(id, c, device) then
+				return
+			end
+			if type(v) == "table" and v.ok == false then
+				if ok then
+					ok({ text = env_error_text(error_for(v.errors, "env")) })
+				end
+			elseif type(v) == "table" and v.ok == true and type(v.view) == "table" then
+				launch(id):set(v.view)
+				if ok then
+					ok(nil)
+				end
+			elseif fail then
+				fail({ message = "bad_reply" })
+			end
+		end, function(err: any)
+			if not fresh(id, c, device) then
+				return
+			end
+			if failure_word(err) == "outdated" then
+				status(id):set("outdated")
+			end
+			if fail then
+				fail(err)
+			end
+		end)
+	end
+	return p
+end
+
+local function env_section(id: string, c: Context): Node
+	return agent_env.Section {
+		key = `{id}|{device_key(c.shown_device())}|{env_epoch(id):peek()}`,
+		vars = function(): { any }
+			return env_vars(id)
+		end,
+		save = function(patch: agent_env.Patch): any
+			return save_env(id, c, patch)
+		end,
+	}
+end
+
 local function load(id: string, c: Context, device: string)
 	status(id):set("loading")
 	host.call("settings.engine", { method = "GetAgentLaunch", params = c.engine_params({ harness = id }) }):after(function(v: any)
@@ -468,6 +544,7 @@ local function ready(id: string, c: Context): Node
 			binary_row(id, c),
 			args_row(id, c),
 		},
+		env_section(id, c),
 		notes(id, c),
 	}
 end
@@ -476,6 +553,7 @@ function M.view(id: string, c: Context): Node
 	ui.effect(function()
 		local device = device_key(c.shown_device())
 		if loaded_device(id):peek() ~= device then
+			env_epoch(id):add(1)
 			reset(id)
 			loaded_device(id):set(device)
 			load(id, c, device)

@@ -22,7 +22,13 @@ local function shows(app: any, scope: string, text: string): boolean
 end
 
 local function dialog_open(app: any, title: string): boolean
-	for line in app:tree():gmatch("[^\n]+") do
+	local found, tree = pcall(function(): string
+		return app:tree(`role:dialog "{title}"`)
+	end)
+	if not found then
+		return false
+	end
+	for line in tree:gmatch("[^\n]+") do
 		if line:find(`dialog "{title}"`, 1, true) then
 			return line:find(" hidden", 1, true) == nil
 		end
@@ -172,5 +178,287 @@ test("a secret variable's row shows only fixed dots", function()
 	expect(shows(app, PAGE, "••••••••")).to_be(true)
 	expect(shows(app, PAGE, "•••••••••")).to_be(false)
 	expect(string.find(app:tree(), "abcdefghijklmnopqrst", 1, true)).to_be(nil)
+	expect(app:error()).to_be_nil()
+end)
+
+local SETTINGS_PAGE = "#settings-page"
+local SETTINGS_NAV = "#settings-nav"
+
+local function shell_agent(id: string, name: string, mark: string): any
+	return {
+		id = id,
+		name = name,
+		mark = mark,
+		installed = true,
+		can_install = true,
+		enabled = true,
+		version = "1.0.0",
+		installing = false,
+		login = "idle",
+		accounts = {},
+	}
+end
+
+local function open_settings(): any
+	local app = mount("shell_fixture.luau")
+	app:resize(1200, 900)
+	app:frames(30)
+	app:command("settings_stub.sign_in")
+	app:command("shell.settings")
+	app:frames(20)
+	app:click(`{SETTINGS_NAV} >> role:tab "Providers"`)
+	app:frames(30)
+	return app
+end
+
+local function open_runtime(app: any, name: string)
+	app:click(`{SETTINGS_PAGE} >> role:button "{name} settings"`)
+	app:frames(30)
+	app:click(`{SETTINGS_PAGE} >> role:tab "Runtime"`)
+	app:frames(30)
+end
+
+local function put_shell_agents(app: any, list: { any })
+	app:set_state("agents", { state = "ready", list = list })
+	app:frames(20)
+end
+
+local function env_calls(app: any): { string }
+	local out = {}
+	for _, c in (app:state("settings_stub_calls") :: any) or {} do
+		if string.find(c, ":env:", 1, true) then
+			table.insert(out, c)
+		end
+	end
+	return out
+end
+
+local function env_call_count(app: any): number
+	return #env_calls(app)
+end
+
+local function has_env_call(app: any, tail: string): boolean
+	for _, c in env_calls(app) do
+		if string.find(c, tail, 1, true) then
+			return true
+		end
+	end
+	return false
+end
+
+local function open_runtime_add(app: any): string
+	app:click(`{SETTINGS_PAGE} >> role:button "Add variable"`)
+	settle(app)
+	return 'role:dialog "Add variable"'
+end
+
+local function fill_add(app: any, dialog: string, name: string, value: string)
+	app:fill(`{dialog} >> role:textbox "Name"`, name)
+	app:fill(`{dialog} >> role:textbox "Value"`, value)
+	save(app, dialog)
+end
+
+test("runtime variable add sends the environment patch", function()
+	local app = open_settings()
+	open_runtime(app, "Claude Code")
+	expect(shows(app, SETTINGS_PAGE, "PLAIN")).to_be(true)
+	expect(shows(app, SETTINGS_PAGE, "TOKEN")).to_be(true)
+	local dialog = open_runtime_add(app)
+	fill_add(app, dialog, "NEW_KEY", "new-value")
+	expect(has_env_call(app, "settings.engine:SetAgentLaunch:claude-code:env:put:>NEW_KEY:set:true:here")).to_be(true)
+	expect(dialog_open(app, "Add variable")).to_be(false)
+	expect(shows(app, SETTINGS_PAGE, "NEW_KEY")).to_be(true)
+	expect(string.find(app:tree(), "new-value", 1, true)).to_be(nil)
+	expect(app:error()).to_be_nil()
+end)
+
+test("runtime variable edit sends the environment patch", function()
+	local app = open_settings()
+	open_runtime(app, "Claude Code")
+	app:click(`{SETTINGS_PAGE} >> role:button "Edit PLAIN"`)
+	settle(app)
+	local dialog = 'role:dialog "Edit variable"'
+	app:fill(`{dialog} >> role:textbox "Value"`, "plain-new")
+	save(app, dialog)
+	expect(has_env_call(app, "settings.engine:SetAgentLaunch:claude-code:env:put:>PLAIN:set:false:here")).to_be(true)
+	expect(dialog_open(app, "Edit variable")).to_be(false)
+	expect(shows(app, SETTINGS_PAGE, "plain-new")).to_be(true)
+	expect(app:error()).to_be_nil()
+end)
+
+test("runtime variable rename sends the old name", function()
+	local app = open_settings()
+	open_runtime(app, "Claude Code")
+	app:click(`{SETTINGS_PAGE} >> role:button "Edit TOKEN"`)
+	settle(app)
+	local dialog = 'role:dialog "Edit variable"'
+	app:fill(`{dialog} >> role:textbox "Name"`, "NEW_TOKEN")
+	save(app, dialog)
+	expect(has_env_call(app, "settings.engine:SetAgentLaunch:claude-code:env:put:TOKEN>NEW_TOKEN:keep:true:here")).to_be(true)
+	expect(dialog_open(app, "Edit variable")).to_be(false)
+	expect(shows(app, SETTINGS_PAGE, "NEW_TOKEN")).to_be(true)
+	expect(app:has(`{SETTINGS_PAGE} >> role:button "Edit NEW_TOKEN"`)).to_be(true)
+	expect(app:error()).to_be_nil()
+end)
+
+test("runtime variable remove sends the environment patch", function()
+	local app = open_settings()
+	open_runtime(app, "Claude Code")
+	app:click(`{SETTINGS_PAGE} >> role:button "Remove PLAIN"`)
+	settle(app)
+	local dialog = 'role:dialog "Remove PLAIN?"'
+	app:click(`{dialog} >> role:button "Remove"`)
+	settle(app)
+	expect(has_env_call(app, "settings.engine:SetAgentLaunch:claude-code:env:remove:PLAIN:here")).to_be(true)
+	expect(app:has(`{SETTINGS_PAGE} >> role:button "Edit PLAIN"`)).to_be(false)
+	expect(shows(app, SETTINGS_PAGE, "TOKEN")).to_be(true)
+	expect(app:error()).to_be_nil()
+end)
+
+local function expect_add_refusal(name: string, value: string, message: string)
+	local app = open_settings()
+	open_runtime(app, "Claude Code")
+	local before = env_call_count(app)
+	local dialog = open_runtime_add(app)
+	fill_add(app, dialog, name, value)
+	expect(dialog_open(app, "Add variable")).to_be(true)
+	expect(shows(app, dialog, message)).to_be(true)
+	expect(env_call_count(app)).to_be(before + 1)
+	expect(app:error()).to_be_nil()
+end
+
+test("runtime variable bad name refusal uses the variable's name", function()
+	expect_add_refusal("1BAD", "x", "“1BAD” isn't a variable name.")
+end)
+
+test("runtime variable reserved name refusal uses the variable's name", function()
+	expect_add_refusal("PATH", "x", "Zeron sets PATH itself.")
+end)
+
+test("runtime variable sign-in name refusal uses the variable's name", function()
+	expect_add_refusal("ANTHROPIC_API_KEY", "x", "Add ANTHROPIC_API_KEY in Accounts instead.")
+end)
+
+test("runtime variable bad value refusal uses its text", function()
+	expect_add_refusal("LONG_VALUE", string.rep("x", 8200), "That value can't be used.")
+end)
+
+test("runtime variable unknown refusal uses the existing save failure", function()
+	expect_add_refusal("IO_ERROR", "couldnt", "Couldn't save that")
+end)
+
+test("runtime variable too many refusal uses its text", function()
+	local app = open_settings()
+	app:command("settings_stub.many_env")
+	open_runtime(app, "Claude Code")
+	local dialog = open_runtime_add(app)
+	fill_add(app, dialog, "ONE_TOO_MANY", "x")
+	expect(dialog_open(app, "Add variable")).to_be(true)
+	expect(shows(app, dialog, "That's as many as an agent takes.")).to_be(true)
+	expect(app:error()).to_be_nil()
+end)
+
+test("runtime variable duplicate refusal on rename uses the variable's name", function()
+	local app = open_settings()
+	open_runtime(app, "Claude Code")
+	app:click(`{SETTINGS_PAGE} >> role:button "Edit PLAIN"`)
+	settle(app)
+	local dialog = 'role:dialog "Edit variable"'
+	app:fill(`{dialog} >> role:textbox "Name"`, "TOKEN")
+	save(app, dialog)
+	expect(dialog_open(app, "Edit variable")).to_be(true)
+	expect(shows(app, dialog, "There's already a TOKEN.")).to_be(true)
+	expect(app:error()).to_be_nil()
+end)
+
+test("runtime variable needing a value uses its text", function()
+	local app = open_settings()
+	open_runtime(app, "Claude Code")
+	app:click(`{SETTINGS_PAGE} >> role:button "Edit TOKEN"`)
+	settle(app)
+	local dialog = 'role:dialog "Edit variable"'
+	app:click(`{dialog} >> role:switch "Secret"`)
+	settle(app)
+	save(app, dialog)
+	expect(dialog_open(app, "Edit variable")).to_be(true)
+	expect(shows(app, dialog, "Enter the value again to show it.")).to_be(true)
+	expect(app:error()).to_be_nil()
+end)
+
+test("runtime variable adding a duplicate is refused inline and sends nothing", function()
+	local app = open_settings()
+	open_runtime(app, "Claude Code")
+	local before = env_call_count(app)
+	local dialog = open_runtime_add(app)
+	fill_add(app, dialog, "PLAIN", "another-value")
+	expect(dialog_open(app, "Add variable")).to_be(true)
+	expect(shows(app, dialog, "There's already a PLAIN.")).to_be(true)
+	expect(env_call_count(app)).to_be(before)
+	expect(app:error()).to_be_nil()
+end)
+
+test("runtime variable save does not disturb a half-typed binary path", function()
+	local app = open_settings()
+	open_runtime(app, "Claude Code")
+	local binary = `{SETTINGS_PAGE} >> role:textbox "Binary path"`
+	app:command("settings_stub.refuse_next")
+	app:fill(binary, "/typed/claude")
+	local dialog = open_runtime_add(app)
+	fill_add(app, dialog, "TYPED_KEY", "typed-value")
+	expect(has_env_call(app, "put:>TYPED_KEY:set:true")).to_be(true)
+	expect(app:text(binary)).to_be("/typed/claude")
+	expect(app:error()).to_be_nil()
+end)
+
+test("runtime variable list follows the device and an open dialog closes", function()
+	local app = open_settings()
+	put_shell_agents(app, { shell_agent("codex", "Codex", "openai") })
+	open_runtime(app, "Codex")
+	local dialog = open_runtime_add(app)
+	expect(dialog_open(app, "Add variable")).to_be(true)
+	app:fill(`{dialog} >> role:textbox "Name"`, "LOCAL_TYPED")
+	app:set_state("agents", { state = "ready", target = "box", list = { shell_agent("codex", "Codex", "openai") } })
+	app:frames(40)
+	expect(dialog_open(app, "Add variable")).to_be(false)
+	expect(shows(app, SETTINGS_PAGE, "BOX_VAR")).to_be(true)
+	expect(shows(app, SETTINGS_PAGE, "box-value")).to_be(true)
+	local box_dialog = open_runtime_add(app)
+	expect(field_value(app, box_dialog, "Name")).to_be("")
+	app:set_state("agents", { state = "ready", list = { shell_agent("codex", "Codex", "openai") } })
+	app:frames(40)
+	expect(dialog_open(app, "Add variable")).to_be(false)
+	expect(shows(app, SETTINGS_PAGE, "BOX_VAR")).to_be(false)
+	expect(app:error()).to_be_nil()
+end)
+
+test("runtime variable list follows the agent", function()
+	local app = open_settings()
+	put_shell_agents(app, { shell_agent("claude-code", "Claude Code", "claude"), shell_agent("pi", "Pi", "pi") })
+	open_runtime(app, "Claude Code")
+	expect(shows(app, SETTINGS_PAGE, "PLAIN")).to_be(true)
+	app:click(`{SETTINGS_PAGE} >> "Providers"`)
+	app:frames(30)
+	open_runtime(app, "Pi")
+	expect(shows(app, SETTINGS_PAGE, "PI_TOKEN")).to_be(true)
+	expect(shows(app, SETTINGS_PAGE, "PLAIN")).to_be(false)
+	expect(app:error()).to_be_nil()
+end)
+
+test("runtime variable outdated shows the device update and one save toast", function()
+	local app = open_settings()
+	open_runtime(app, "Claude Code")
+	app:set_state("settings_stub_launch_mode", "outdated")
+	local dialog = open_runtime_add(app)
+	fill_add(app, dialog, "OUTDATED_KEY", "x")
+	app:frames(30)
+	expect(shows(app, SETTINGS_PAGE, "Update Zeron on this computer to change this.")).to_be(true)
+	expect(app:has(`{SETTINGS_PAGE} >> role:textbox "Binary path"`)).to_be(false)
+	local toasts = 0
+	for _, t in (app:state("ds_toasts") :: any) or {} do
+		if type(t.title) == "string" and string.find(t.title, "Couldn't save that", 1, true) then
+			toasts += 1
+		end
+	end
+	expect(toasts).to_be(1)
 	expect(app:error()).to_be_nil()
 end)
