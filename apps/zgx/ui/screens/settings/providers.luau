@@ -244,6 +244,9 @@ agent_settings.setup {
 	device_name = device_name,
 	on_cloud = on_cloud,
 	engine_params = engine_params,
+	remote = function(): boolean
+		return now().target ~= nil and now().target ~= CLOUD
+	end,
 	picker = function(): Node
 		return devices_page.picker(shown_device, choose_device, cloud_choice)
 	end,

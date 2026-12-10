@@ -19,6 +19,8 @@ const ENGINE_METHODS: &[&str] = &[
     "SetNativeSubagents",
     "GetCodeMode",
     "SetCodeMode",
+    "GetAgentLaunch",
+    "SetAgentLaunch",
     "GetZeronMcpOnly",
     "SetZeronMcpOnly",
     "GetBackgroundSettings",

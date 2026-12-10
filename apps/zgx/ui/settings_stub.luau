@@ -40,6 +40,7 @@ local function signed_in_again(word: string?)
 	end
 end
 local photo_word = ui.state("settings_stub_photo_word", "ok")
+local launch_mode = ui.state("settings_stub_launch_mode", "ok")
 local last_crop = ui.state("settings_stub_last_crop", {} :: any)
 local photo_n = 0
 
@@ -104,6 +105,153 @@ local engine: { [string]: any } = {
 }
 local banners = { desktop = true, background_only = true, agent_updates = true }
 local error_reporting = { enabled = true, envDisabled = false }
+
+local function copy_launch(v: any): any
+	local out = table.clone(v)
+	if type(v.resolved) == "table" then
+		out.resolved = table.clone(v.resolved)
+	end
+	return out
+end
+
+local function automatic_launch(harness: string): any
+	local program = if harness == "claude-code" then "claude" elseif harness == "codex" then "codex" else "pi"
+	return {
+		supported = true,
+		binary = "",
+		args = "",
+		resolved = { path = `/usr/local/bin/{program}`, version = "2.1.0", source = "found" },
+	}
+end
+
+local launch_views: { [string]: any } = {
+	["|claude-code"] = automatic_launch("claude-code"),
+	["|codex"] = automatic_launch("codex"),
+	["box|codex"] = {
+		supported = true,
+		binary = "/opt/codex/bin/codex",
+		args = "--remote",
+		resolved = { path = "/opt/codex/bin/codex", version = "9.0.0", source = "custom" },
+	},
+	["|pi"] = {
+		supported = true,
+		binary = "",
+		args = "--no-skills",
+		resolved = { path = "/usr/local/bin/pi", version = "0.4.0", source = "environment" },
+	},
+}
+
+local function launch_key(params: any): string
+	return `{params.targetDeviceId or ""}|{params.harness or ""}`
+end
+
+local function launch_view(params: any): any
+	local key = launch_key(params)
+	if not launch_views[key] then
+		launch_views[key] = automatic_launch(params.harness or "pi")
+	end
+	return launch_views[key]
+end
+
+local function log_launch(method: string, params: any)
+	local target = params.targetDeviceId or "here"
+	if method == "GetAgentLaunch" then
+		log(`settings.engine:GetAgentLaunch:{params.harness}:{target}`)
+		return
+	end
+	local patch = params.patch or {}
+	local name = if patch.binary ~= nil then "binary" else "args"
+	log(`settings.engine:SetAgentLaunch:{params.harness}:{name}:{patch[name] or ""}:{target}`)
+end
+
+local function binary_problem(text: string): (string?, string?)
+	if text == "" then
+		return nil, nil
+	elseif #text > 500 then
+		return "too_long", nil
+	elseif string.sub(text, 1, 1) ~= "/" then
+		return "not_absolute", nil
+	elseif string.find(text, "missing", 1, true) then
+		return "not_found", nil
+	elseif string.find(text, "noexec", 1, true) then
+		return "not_executable", nil
+	elseif string.find(text, "couldnt", 1, true) then
+		return "couldnt_save", nil
+	end
+	return nil, nil
+end
+
+local function quote_open(text: string): boolean
+	local _, double = string.gsub(text, '"', "")
+	local _, single = string.gsub(text, "'", "")
+	return double % 2 == 1 or single % 2 == 1
+end
+
+local function args_problem(text: string): (string?, string?)
+	if quote_open(text) then
+		return "unclosed_quote", nil
+	elseif string.find(text, "[|><$`&;]") then
+		return "shell_syntax", nil
+	elseif #text > 500 then
+		return "too_long", nil
+	elseif string.find(text, "couldnt", 1, true) then
+		return "couldnt_save", nil
+	end
+	local first = string.match(text, "^%s*(%S+)")
+	if first and string.sub(first, 1, 1) ~= "-" then
+		return "not_a_flag", first
+	end
+	for word in string.gmatch(text, "%S+") do
+		if word == "--resume" or word == "--print" or word == "-p" then
+			return "reserved_flag", word
+		end
+	end
+	return nil, nil
+end
+
+local function answer_launch(params: any): any
+	local mode = launch_mode:peek()
+	if mode ~= "ok" then
+		if mode == "fail_once" then
+			launch_mode:set("ok")
+		end
+		return settled(nil, if mode == "outdated" then "outdated" else "offline")
+	end
+	return settled(copy_launch(launch_view(params)))
+end
+
+local function save_launch(params: any): any
+	local refused = change(nil)
+	if refused.error then
+		return refused
+	end
+	local view = launch_view(params)
+	local patch = params.patch or {}
+	local name = if patch.binary ~= nil then "binary" else "args"
+	local text = patch[name] or ""
+	local code: string?, detail: string? = nil, nil
+	if name == "binary" then
+		code, detail = binary_problem(text)
+	else
+		code, detail = args_problem(text)
+	end
+	if code then
+		return settled({ ok = false, errors = { { field = name, code = code, detail = detail } } })
+	end
+	view[name] = text
+	local warnings = {}
+	if name == "binary" then
+		if text == "" then
+			view.resolved = automatic_launch(params.harness or "pi").resolved
+		else
+			view.resolved = { path = text, version = if string.find(text, "noversion", 1, true) then nil else "9.9.9", source = "custom" }
+		end
+		if string.find(text, "noversion", 1, true) then
+			table.insert(warnings, { field = "binary", code = "version_unknown" })
+		end
+	end
+	return settled({ ok = true, view = copy_launch(view), warnings = warnings })
+end
 
 local function find(list: { any }, id: string): number?
 	for i, item in list do
@@ -266,6 +414,10 @@ local answers: { [string]: (arg: any) -> any } = {
 	end,
 	["settings.engine"] = function(arg: any)
 		local m = arg.method
+		if m == "GetAgentLaunch" or m == "SetAgentLaunch" then
+			log_launch(m, arg.params or {})
+			return if m == "GetAgentLaunch" then answer_launch(arg.params or {}) else save_launch(arg.params or {})
+		end
 		if string.sub(m, 1, 3) == "Set" then
 			local r = change(nil)
 			if r.error then
