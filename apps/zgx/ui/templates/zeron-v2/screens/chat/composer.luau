@@ -12,6 +12,7 @@ local art = require("@app/screens/shell/art")
 local shared = require("@app/screens/chat/shared")
 local sessions = require("@account/sessions")
 local cloud = require("@account/cloud")
+local Hidden = require("@account/hidden_models")
 local LinkNotice = require("@app/screens/chat/link_notice")
 local CloudTray = require("@app/screens/chat/cloud_tray")
 local Held = require("@app/screens/chat/held")
@@ -63,6 +64,28 @@ local function default_of(models: { any }, harness: string?): any
 		end
 	end
 	return first
+end
+local function replacement_default(models: { any }, picked: string?): any
+	local found: any = nil
+	for _, m in models do
+		if m.value == picked then
+			found = m
+			break
+		end
+	end
+	local visible = Hidden.visible(models)
+	if not found then
+		return default_of(visible)
+	end
+	if not Hidden.is(picked) then
+		return nil
+	end
+	for _, m in visible do
+		if m.value == picked then
+			return nil
+		end
+	end
+	return default_of(visible, found.harness)
 end
 local function equal(a: any, b: any): boolean
 	if type(a) == "table" or type(b) == "table" then
@@ -377,12 +400,7 @@ local function Composer(): Node
 			return
 		end
 		local picked = model:peek()
-		for _, m in cat.models do
-			if m.value == picked then
-				return
-			end
-		end
-		local first = default_of(cat.models)
+		local first = replacement_default(cat.models, picked)
 		if first then
 			model:set(first.value)
 			if first.effort then
@@ -651,7 +669,7 @@ local function Composer(): Node
 	ui.effect(function()
 		local c = store.catalog:get()
 		if session_id:get() == nil and c.state == "ready" and model:get() == nil and #c.models > 0 then
-			local first = default_of(c.models)
+			local first = default_of(Hidden.visible(c.models))
 			model:set(first.value)
 			effort:set(first.effort)
 		end
@@ -1114,7 +1132,7 @@ local function Composer(): Node
 				return m and m.value
 			end,
 			models = function(): { ds.Model }
-				return store.catalog:get().models
+				return Hidden.visible(store.catalog:get().models, model:get())
 			end,
 			accounts = accounts.accounts,
 			account_group = accounts.account_group,
