@@ -27,6 +27,7 @@ export type Props = {
 	autofocus: boolean?,
 	on_submit: ((text: string) -> ())?,
 	submitter: Submitter?,
+	on_blur: (() -> ())?,
 	on_key: ((e: any) -> boolean?)?,
 	highlight: any?,
 	mono: boolean?,
@@ -249,7 +250,14 @@ return ui.component(function(props: Props): Node
 			end
 			else nil,
 		on_focus = if spoken then spoken.on_focus else nil,
-		on_blur = if spoken then spoken.on_blur else nil,
+		on_blur = if spoken
+			then function()
+				spoken.on_blur()
+				if props.on_blur then
+					props.on_blur()
+				end
+			end
+			else props.on_blur,
 		on_change = if spoken then spoken.on_change else nil,
 		on_caret = if spoken
 			then function()
