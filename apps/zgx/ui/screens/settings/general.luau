@@ -7,6 +7,7 @@ local prefs = require("@app/screens/settings/prefs")
 local search = require("@app/screens/settings/search")
 local visits = require("@app/screens/settings/visits")
 local chat = require("@app/screens/chat/store")
+local Hidden = require("@account/hidden_models")
 local language = require("@app/screens/language")
 
 local M = {}
@@ -170,7 +171,7 @@ local function naming(): Node
 		for _, h in catalog.harnesses do
 			names[h.id] = h.label
 		end
-		for _, m in catalog.models do
+		for _, m in Hidden.visible(catalog.models, title_value()) do
 			table.insert(out, { value = m.value, label = m.label, description = names[m.harness] })
 		end
 		return out
