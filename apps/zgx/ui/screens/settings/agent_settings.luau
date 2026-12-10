@@ -7,6 +7,7 @@ local toast = require("@ds/toast")
 local prefs = require("@app/screens/settings/prefs")
 local registry = require("@account/registry")
 local add_agent = require("@app/screens/settings/add_agent")
+local search = require("@app/screens/settings/search")
 
 local M = {}
 
@@ -517,27 +518,27 @@ local function rows(id: string, nav: add_agent.Nav, c: Controls, env: State<stri
 	return ds.Settings.Group {
 		ui.column {
 			w_full = true,
-			native_row(id, c.native),
+			search.anchor("native_subagents", native_row(id, c.native)),
 			later(function()
 				return supports_code_mode(id)
-			end, code_mode_row(id, c.code_mode)),
+			end, search.anchor("code_mode", code_mode_row(id, c.code_mode))),
 		},
-		mcp_only_row(id, c.mcp_only),
-		ds.Settings.Row {
+		search.anchor("zeron_mcp_only", mcp_only_row(id, c.mcp_only)),
+		search.anchor("skills_dollar", ds.Settings.Row {
 			label = ui.t("settings.providers.skills_dollar.label"),
 			description = ui.t("settings.providers.skills_dollar.description"),
 			control = ds.Switch { value = c.dollar, label = ui.t("settings.providers.skills_dollar.label"), on_change = completion(id, "dollar") },
-		},
+		}),
 		ui.column {
 			w_full = true,
-			ds.Settings.Row {
+			search.anchor("skills_separate", ds.Settings.Row {
 				label = ui.t("settings.providers.skills_separate.label"),
 				description = ui.t("settings.providers.skills_separate.description"),
 				control = ds.Switch { value = c.separate, label = ui.t("settings.providers.skills_separate.label"), on_change = completion(id, "separate") },
-			},
+			}),
 			later(function()
 				return not own(id) and not cx().on_cloud()
-			end, updates_row(id, c.policy)),
+			end, search.anchor("update_policy", updates_row(id, c.policy))),
 			later(function()
 				return from_registry(id)
 			end, env_row(env, env_error)),
