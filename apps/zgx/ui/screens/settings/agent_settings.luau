@@ -571,7 +571,7 @@ local function settings_page(id: string, nav: add_agent.Nav): Node
 		return runtime_agent(id) and not cx().on_cloud()
 	end
 	local function models_available(): boolean
-		return not cx().on_cloud() and agent_models.has_models(id)
+		return not cx().on_cloud() and agent_models.on_device(cx().shown_device()) and agent_models.has_models(id)
 	end
 	ui.effect(function()
 		local now = tab(id):get()
