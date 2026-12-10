@@ -161,6 +161,7 @@ impl PiHarness {
         });
         rx.await
             .map_err(|_| HarnessError::Protocol("Pi discovery task failed".into()))?
+            .map_err(crate::redacted_error)
     }
     fn spawn(
         &self,
