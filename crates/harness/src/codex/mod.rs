@@ -1034,8 +1034,9 @@ fn spawn_app_server(exe: &Path, request: &RunRequest) -> Result<AppServer, Harne
         tokio::spawn(async move {
             let mut lines = crate::lossy_lines::lossy_lines(stderr);
             while let Ok(Some(line)) = lines.next_line().await {
+                let line = crate::agent_launch::redact(&line);
                 tracing::debug!(target: "zeron_harness::codex", "stderr: {line}");
-                tail.push(&line);
+                tail.push(line.as_ref());
             }
             tail.close();
         });

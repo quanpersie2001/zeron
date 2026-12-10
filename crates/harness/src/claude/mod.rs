@@ -1279,8 +1279,9 @@ impl ClaudeHarness {
 async fn read_stderr(stderr: impl tokio::io::AsyncRead + Unpin, tail: crate::StderrTail) {
     let mut lines = crate::lossy_lines::lossy_lines(stderr);
     while let Ok(Some(line)) = lines.next_line().await {
+        let line = crate::agent_launch::redact(&line);
         tracing::debug!(target: "zeron_harness::claude", "stderr: {line}");
-        tail.push(&line);
+        tail.push(line.as_ref());
     }
     tail.close();
 }
