@@ -1773,15 +1773,10 @@ impl EngineRpc {
         method: &str,
         params: serde_json::Value,
     ) -> Result<RpcReply, RpcError> {
-        if method == methods::SET_AGENT_LAUNCH && !zeron_rpc::caller().is_local() {
+        if !zeron_rpc::caller().is_local() {
             return Err(RpcError::Failed(
-                "An agent's launch settings are changed on another device only from this computer's own Zeron.".into(),
+                "An agent's launch settings are read or changed on another device only from this computer's own Zeron.".into(),
             ));
-        }
-        if target.starts_with(zeron_proto::CLOUD_DEVICE_PREFIX)
-            || crate::cloud_accounts::is_cloud_accounts_target(target)
-        {
-            return Err(no_cloud_launch_settings());
         }
         self.forward(target, method, params).await
     }
@@ -3351,7 +3346,7 @@ impl RpcService for EngineRpc {
         if method == methods::DEVICE_STATS {
             return self.device_stats(params).await;
         }
-        if matches!(method, methods::GET_AGENT_LAUNCH | methods::SET_AGENT_LAUNCH)
+        if agent_launch
             && let Some(target) = params.get("targetDeviceId").and_then(|v| v.as_str())
             && (target.starts_with(zeron_proto::CLOUD_DEVICE_PREFIX)
                 || crate::cloud_accounts::is_cloud_accounts_target(target))
@@ -3383,7 +3378,7 @@ impl RpcService for EngineRpc {
             if method == methods::ADD_AGENT_API_KEY {
                 return self.forward_api_key(&target, params).await;
             }
-            if matches!(method, methods::GET_AGENT_LAUNCH | methods::SET_AGENT_LAUNCH) {
+            if agent_launch {
                 return self.forward_agent_launch(&target, method, params).await;
             }
             if crate::cloud_accounts::handles(method)

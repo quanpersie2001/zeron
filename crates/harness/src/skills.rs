@@ -7,16 +7,16 @@ use zeron_proto::{HarnessId, invocation::Skill};
 
 const MAX_DISCOVERY_ENTRIES: usize = 4096;
 
+type LatestCommands = Option<(
+    PathBuf,
+    std::time::Instant,
+    [u8; 32],
+    Vec<zeron_proto::SlashCommand>,
+)>;
+
 #[derive(Default)]
 pub(crate) struct CommandDiscovery {
-    latest: tokio::sync::Mutex<
-        Option<(
-            PathBuf,
-            std::time::Instant,
-            [u8; 32],
-            Vec<zeron_proto::SlashCommand>,
-        )>,
-    >,
+    latest: tokio::sync::Mutex<LatestCommands>,
 }
 
 impl CommandDiscovery {
@@ -874,7 +874,7 @@ mod tests {
             home.join(".agents/skills/private"),
         ] {
             std::fs::create_dir_all(&denied).unwrap();
-            std::fs::set_permissions(&denied, std::fs::Permissions::from_mode(0)).unwrap();
+            std::fs::set_permissions(&denied, std::fs::Permissions::from_mode(0o0)).unwrap();
             let result = discover_at(HarnessId::Cursor, &repo, &home);
             std::fs::set_permissions(&denied, std::fs::Permissions::from_mode(0o700)).unwrap();
             let skills = result.unwrap();
@@ -911,7 +911,7 @@ mod tests {
         symlink("SKILL.md", cycle.join("SKILL.md")).unwrap();
 
         let denied = write(&repo, ".agents/skills/denied/SKILL.md", "Private");
-        std::fs::set_permissions(&denied, std::fs::Permissions::from_mode(0)).unwrap();
+        std::fs::set_permissions(&denied, std::fs::Permissions::from_mode(0o0)).unwrap();
         let denied_is_readable = std::fs::File::open(&denied).is_ok();
         let result = discover_at(HarnessId::Cursor, &repo, &home);
         std::fs::set_permissions(&denied, std::fs::Permissions::from_mode(0o600)).unwrap();

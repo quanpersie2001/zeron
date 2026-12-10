@@ -205,7 +205,7 @@ fn invocations(records: &Path) -> Vec<Invocation> {
             let text = std::fs::read_to_string(path).unwrap();
             let mut mode = String::new();
             let mut args = BTreeMap::new();
-            let mut foo = String::new();
+            let mut foo_value = String::new();
             let mut shared = String::new();
             for line in text.lines() {
                 let Some((key, value)) = line.split_once('=') else {
@@ -214,7 +214,7 @@ fn invocations(records: &Path) -> Vec<Invocation> {
                 if key == "mode" {
                     mode = value.to_owned();
                 } else if key == "foo" {
-                    foo = value.to_owned();
+                    foo_value = value.to_owned();
                 } else if key == "shared" {
                     shared = value.to_owned();
                 } else if let Some(index) = key
@@ -227,7 +227,7 @@ fn invocations(records: &Path) -> Vec<Invocation> {
             Invocation {
                 mode,
                 args: args.into_values().collect(),
-                foo,
+                foo: foo_value,
                 shared,
             }
         })
@@ -572,6 +572,43 @@ async fn the_account_environment_wins_over_settings_env() {
     let runs = chat_runs(&rig.records);
     assert_eq!(runs.len(), 1, "{runs:?}");
     assert_eq!(runs[0].shared, "account");
+    rig.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_saved_custom_binary_that_disappears_does_not_fall_back() {
+    let mut test = table_guard();
+    let rig = rig();
+    let chat = "e2e-launch-missing-custom";
+    rig.create_chat(chat, "missing custom").await;
+    let fallback_dir = rig.project.parent().unwrap().join("fallback-bin");
+    std::fs::create_dir_all(&fallback_dir).unwrap();
+    fake_claude(&fallback_dir.join("claude"), &rig.records);
+    let path = std::env::var_os("PATH");
+    let paths = [fallback_dir, PathBuf::from("/usr/bin"), PathBuf::from("/bin")];
+    unsafe { std::env::set_var("PATH", std::env::join_paths(paths).unwrap()) };
+    test.env.push(("PATH", path));
+    let set = rig
+        .set_launch(launch_patch(&rig.binary, "--chrome", json!({})))
+        .await;
+    assert_eq!(set["ok"], json!(true), "{set}");
+
+    std::fs::remove_file(&rig.binary).unwrap();
+    let messages = rig.send_error(chat, "after the binary disappeared").await;
+    let missing = rig.binary.to_string_lossy();
+    assert!(
+        messages.iter().any(|message| {
+            message.contains(missing.as_ref())
+                && message.contains("Settings › Providers › Claude Code")
+        }),
+        "{messages:?}"
+    );
+    assert!(chat_runs(&rig.records).is_empty());
+
+    let cleared = rig.set_launch(json!({"binary": null})).await;
+    assert_eq!(cleared["ok"], json!(true), "{cleared}");
+    rig.send(chat, "with the found binary").await;
+    assert_eq!(chat_runs(&rig.records).len(), 1);
     rig.shutdown().await;
 }
 
