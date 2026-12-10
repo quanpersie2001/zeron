@@ -2,15 +2,22 @@ use std::path::{Path, PathBuf};
 
 use super::LaunchError;
 
-pub fn check_binary(text: &str) -> Result<Option<PathBuf>, LaunchError> {
+pub fn binary_path(text: &str) -> Option<PathBuf> {
     let text = text.trim();
     if text.is_empty() {
-        return Ok(None);
+        return None;
     }
     let path = crate::executable::expand_home(text);
-    if !path.is_absolute() {
-        return Err(LaunchError::new("not_absolute"));
+    path.is_absolute().then_some(path)
+}
+
+pub fn check_binary(text: &str) -> Result<Option<PathBuf>, LaunchError> {
+    if text.trim().is_empty() {
+        return Ok(None);
     }
+    let Some(path) = binary_path(text) else {
+        return Err(LaunchError::new("not_absolute"));
+    };
     if !path.is_file() {
         return Err(LaunchError::new("not_found"));
     }
@@ -47,6 +54,48 @@ mod tests {
         std::fs::write(&path, body).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         path
+    }
+
+    #[test]
+    fn binary_path_trims_and_requires_an_absolute_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let absolute = temp.path().join("agent");
+        assert_eq!(
+            binary_path(&format!("  {}  ", absolute.display())),
+            Some(absolute)
+        );
+        for text in ["", " \t\n", "agent", "bin/agent", "./agent"] {
+            assert_eq!(binary_path(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn binary_path_expands_home() {
+        const MARKER: &str = "ZERON_AGENT_LAUNCH_HOME_TEST";
+        if std::env::var_os(MARKER).is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "agent_launch::binary::tests::binary_path_expands_home",
+                    "--nocapture",
+                ])
+                .env(MARKER, "1")
+                .env("HOME", home.path())
+                .env("USERPROFILE", home.path())
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{} {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        assert_eq!(binary_path("  ~/agent  "), Some(home.join("agent")));
+        assert_eq!(binary_path("~"), Some(home));
     }
 
     #[test]
