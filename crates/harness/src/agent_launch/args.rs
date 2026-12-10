@@ -226,7 +226,7 @@ fn codex_config_is_reserved(words: &[String], index: usize) -> bool {
     let Some((key, _)) = value.split_once('=') else {
         return false;
     };
-    matches!(key, "approval_policy" | "sandbox_mode")
+    matches!(key.trim().trim_matches('"'), "approval_policy" | "sandbox_mode")
 }
 
 #[cfg(test)]
@@ -343,6 +343,17 @@ mod tests {
             "-c approval_policy",
         ] {
             assert!(check_args(HarnessId::Codex, text).is_ok(), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_reserved_configuration_key_is_found_however_it_is_spaced() {
+        for text in [
+            "-c 'approval_policy = \"never\"'",
+            "--config 'sandbox_mode =x'",
+            "-c '\"sandbox_mode\"=x'",
+        ] {
+            assert_eq!(error(HarnessId::Codex, text).code, "reserved_flag", "{text}");
         }
     }
 
