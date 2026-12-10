@@ -381,7 +381,8 @@ fn parse_launch_bytes(bytes: &[u8]) -> LaunchFileParse {
             Err(error) => {
                 tracing::warn!(
                     agent,
-                    %error,
+                    class = ?error.classify(),
+                    line = error.line(),
                     "an agent launch settings entry was left out"
                 );
                 bad_entries.insert(agent);
@@ -671,6 +672,54 @@ mod tests {
         let mut bytes = serde_json::to_vec_pretty(&value).unwrap();
         bytes.push(b'\n');
         std::fs::write(root.join(FILE_NAME), bytes).unwrap();
+    }
+
+    fn logged<T>(run: impl FnOnce() -> T) -> (T, String) {
+        #[derive(Clone, Default)]
+        struct Sink(std::sync::Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Sink {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                lock(&self.0).extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let sink = Sink::default();
+        let writer = sink.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        let guard = tracing::subscriber::set_default(subscriber);
+        let out = run();
+        drop(guard);
+        let text = String::from_utf8_lossy(&lock(&sink.0)).into_owned();
+        (out, text)
+    }
+
+    #[test]
+    fn a_bad_agent_entry_log_omits_the_deserialize_message() {
+        let secret_pin = 90210;
+        let bytes = serde_json::to_vec(&json!({
+            "version": 1,
+            "agents": {"claude-code": {"binary": secret_pin}}
+        }))
+        .unwrap();
+        let (parsed, log) = logged(|| parse_launch_bytes(&bytes));
+        assert!(matches!(
+            parsed,
+            LaunchFileParse::Current(ParsedLaunchFile {
+                bad_entries: true,
+                ..
+            })
+        ));
+        assert!(log.contains("claude-code"), "{log}");
+        assert!(log.contains("an agent launch settings entry was left out"), "{log}");
+        assert!(!log.contains("invalid type"), "{log}");
+        assert!(!log.contains(&secret_pin.to_string()), "{log}");
     }
 
     #[test]

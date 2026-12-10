@@ -3,7 +3,7 @@ use futures::StreamExt;
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 use zeron_harness::{CancellationToken, Harness, PiHarness, RunControls, SteerMessage};
-use zeron_proto::{AgentEvent, DoneStatus, RunRequest, SandboxLevel};
+use zeron_proto::{AgentEvent, DoneStatus, HarnessId, RunRequest, SandboxLevel};
 fn harness() -> PiHarness {
     PiHarness::new()
         .with_executable(env!("CARGO_BIN_EXE_harness-pi-fixture"))
@@ -54,6 +54,34 @@ fn controls() -> (RunControls, mpsc::Sender<SteerMessage>, CancellationToken) {
         token,
     )
 }
+#[tokio::test]
+async fn model_discovery_redacts_configured_secrets_refused_by_pi() {
+    let secret = "pi-discovery-secret-6f30ac91";
+    let before = zeron_harness::agent_launch::get(HarnessId::Pi);
+    zeron_harness::agent_launch::set(
+        HarnessId::Pi,
+        zeron_harness::agent_launch::AgentLaunch {
+            env: std::collections::BTreeMap::from([(
+                "PI_FIXTURE_REFUSE_SECRET".into(),
+                secret.into(),
+            )]),
+            secrets: std::collections::BTreeSet::from(["PI_FIXTURE_REFUSE_SECRET".into()]),
+            ..Default::default()
+        },
+    );
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        harness().model_catalog(true),
+    )
+    .await
+    .expect("Pi model discovery timed out");
+    zeron_harness::agent_launch::set(HarnessId::Pi, (*before).clone());
+    let error = result.expect_err("every listed model is refused");
+    let text = error.to_string();
+    assert!(text.contains("[redacted]"), "{text}");
+    assert!(!text.contains(secret), "{text}");
+}
+
 async fn collect(prompt: &str) -> Vec<AgentEvent> {
     let dir = tempfile::tempdir().unwrap();
     let (c, tx, _) = controls();

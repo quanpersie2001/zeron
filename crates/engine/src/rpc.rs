@@ -3659,7 +3659,9 @@ impl RpcService for EngineRpc {
                     Some(lease),
                 )
                 .await
-                .map_err(|e| RpcError::Failed(e.to_string()))?;
+                .map_err(|e| {
+                    RpcError::Failed(crate::sessions::redact_error_text(&e.to_string()))
+                })?;
                 if let Some(plugins) = &self.plugins {
                     plugins.agents().observe_models(p.harness, &models);
                 }
@@ -3718,7 +3720,9 @@ impl RpcService for EngineRpc {
                     .registry
                     .discover_commands(p.harness, &root)
                     .await
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                    .map_err(|e| {
+                        RpcError::Failed(crate::sessions::redact_error_text(&e.to_string()))
+                    })?;
                 RpcReply::value(&commands)
             }
             methods::QUEUE_COMMAND => {
@@ -6909,6 +6913,96 @@ mod tests {
         assert_eq!(harness.calls.load(SeqCst), 2);
         assert_eq!(models.len(), 1);
         assert_eq!(models[0].id, "claude-attempt-1");
+    }
+
+    #[tokio::test]
+    async fn list_models_reply_redacts_a_secret_leaked_by_discovery() {
+        struct SecretHarness {
+            secret: String,
+        }
+        #[async_trait::async_trait]
+        impl zeron_harness::Harness for SecretHarness {
+            fn id(&self) -> HarnessId {
+                HarnessId::Mock
+            }
+            fn display_name(&self) -> &str {
+                "Mock"
+            }
+            fn supports_steering(&self) -> bool {
+                false
+            }
+            fn steering_mode(&self) -> zeron_proto::SteeringMode {
+                zeron_proto::SteeringMode::TurnBoundary
+            }
+            fn reasoning_levels(&self) -> &[zeron_proto::ReasoningLevel] {
+                &[]
+            }
+            async fn models(&self) -> Result<Vec<zeron_proto::Model>, zeron_harness::HarnessError> {
+                unreachable!("model_catalog is overridden")
+            }
+            async fn model_catalog(
+                &self,
+                _force: bool,
+            ) -> Result<zeron_harness::ModelCatalog, zeron_harness::HarnessError> {
+                Err(zeron_harness::HarnessError::Protocol(format!(
+                    "authentication failed while using {}",
+                    self.secret
+                )))
+            }
+            async fn run(
+                &self,
+                _: zeron_proto::RunRequest,
+                _: zeron_harness::RunControls,
+            ) -> Result<
+                futures::stream::BoxStream<
+                    'static,
+                    Result<zeron_proto::AgentEvent, zeron_harness::HarnessError>,
+                >,
+                zeron_harness::HarnessError,
+            > {
+                unreachable!()
+            }
+        }
+
+        let _launch = crate::agent_launch::test_table();
+        let secret = "list-models-secret-f4a91823";
+        zeron_harness::agent_launch::set(
+            HarnessId::Pi,
+            zeron_harness::agent_launch::AgentLaunch {
+                env: std::collections::BTreeMap::from([(
+                    "LIST_MODELS_TEST_SECRET".into(),
+                    secret.into(),
+                )]),
+                secrets: std::collections::BTreeSet::from(["LIST_MODELS_TEST_SECRET".into()]),
+                ..Default::default()
+            },
+        );
+        let temp = tempfile::tempdir().unwrap();
+        let registry = std::sync::Arc::new(HarnessRegistry::new());
+        registry.register(std::sync::Arc::new(SecretHarness {
+            secret: secret.into(),
+        }));
+        let core = crate::EngineCore::assemble_with_profile(
+            crate::EngineProfile::local(temp.path()).unwrap(),
+            registry,
+            HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let result = core
+            .rpc_service()
+            .handle(
+                methods::LIST_MODELS,
+                serde_json::json!({"harness": "mock", "force": true}),
+            )
+            .await;
+        core.shutdown().await;
+        let Err(RpcError::Failed(message)) = result else {
+            panic!("the discovery failure reaches the RPC caller")
+        };
+        assert!(message.contains("authentication failed"), "{message}");
+        assert!(message.contains("[redacted]"), "{message}");
+        assert!(!message.contains(secret), "{message}");
     }
 
     #[test]

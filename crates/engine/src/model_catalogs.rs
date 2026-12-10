@@ -387,7 +387,8 @@ async fn list_inner_with_claude_config(
                 let retire = match &result {
                     Err(error) => {
                         let code = CatalogFailure::classify(error);
-                        tracing::warn!(%code, %error, "Model discovery failed");
+                        let error_text = crate::sessions::redact_error_text(&error.to_string());
+                        tracing::warn!(%code, error = %error_text, "Model discovery failed");
                         !code.allows_stale()
                     }
                     Ok(_) => false,

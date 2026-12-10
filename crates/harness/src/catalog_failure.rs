@@ -91,12 +91,13 @@ impl CatalogFailure {
 }
 impl From<HarnessError> for CatalogFailure {
     fn from(error: HarnessError) -> Self {
-        if let HarnessError::Discovery(failure) = error {
+        if let HarnessError::Discovery(mut failure) = error {
+            failure.message = crate::redacted_log_text(&failure.message);
             return failure;
         }
         Self {
             code: Self::classify(&error),
-            message: error.to_string(),
+            message: crate::redacted_log_text(&error.to_string()),
         }
     }
 }
@@ -151,5 +152,29 @@ mod tests {
             CatalogFailure::from(HarnessError::from(failure)).code,
             CatalogFailureCode::Timeout
         );
+    }
+
+    #[test]
+    fn conversion_classifies_before_masking_configured_values() {
+        let secret = "catalog-secret-91f20c54";
+        crate::agent_launch::set(
+            zeron_proto::HarnessId::Pi,
+            crate::agent_launch::AgentLaunch {
+                env: std::collections::BTreeMap::from([(
+                    "CATALOG_TEST_SECRET".into(),
+                    secret.into(),
+                )]),
+                secrets: std::collections::BTreeSet::from(["CATALOG_TEST_SECRET".into()]),
+                ..Default::default()
+            },
+        );
+        let failure = CatalogFailure::from(HarnessError::Protocol(format!(
+            "authentication failed while using {secret}"
+        )));
+        crate::agent_launch::set(zeron_proto::HarnessId::Pi, Default::default());
+        assert_eq!(failure.code, CatalogFailureCode::AuthRequired);
+        assert!(failure.message.contains("authentication failed"));
+        assert!(failure.message.contains("[redacted]"));
+        assert!(!failure.message.contains(secret));
     }
 }

@@ -754,6 +754,32 @@ pub(crate) fn describe_exit(status: Option<std::process::ExitStatus>) -> String 
     "unknown exit".into()
 }
 
+pub(crate) fn redacted_log_text(text: &str) -> String {
+    crate::agent_launch::redact(text).into_owned()
+}
+
+pub(crate) fn redacted_error(error: HarnessError) -> HarnessError {
+    match error {
+        HarnessError::NotInstalled(message) => {
+            HarnessError::NotInstalled(redacted_log_text(&message))
+        }
+        HarnessError::Protocol(message) => HarnessError::Protocol(redacted_log_text(&message)),
+        HarnessError::Install(message) => HarnessError::Install(redacted_log_text(&message)),
+        HarnessError::NotSignedIn(message) => {
+            HarnessError::NotSignedIn(redacted_log_text(&message))
+        }
+        HarnessError::Discovery(mut failure) => {
+            failure.message = redacted_log_text(&failure.message);
+            failure.into()
+        }
+        HarnessError::Io(error) => std::io::Error::new(
+            error.kind(),
+            redacted_log_text(&error.to_string()),
+        )
+        .into(),
+    }
+}
+
 pub(crate) fn redact_secrets(text: &str) -> String {
     let text = crate::agent_launch::redact(text);
     let text = text.as_ref();

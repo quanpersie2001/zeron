@@ -811,7 +811,7 @@ impl ClaudeHarness {
             drop(stdin);
             child.shutdown(kill_grace).await;
         });
-        result
+        result.map_err(crate::redacted_error)
     }
 }
 
@@ -826,6 +826,10 @@ fn probe_timeout_message(stderr: Option<String>) -> String {
         Some(tail) => format!("{timed_out}: {}", crate::redact_secrets(&tail)),
         None => timed_out,
     }
+}
+
+fn stdout_log_prefix(line: &str) -> String {
+    crate::redacted_log_text(line).chars().take(60).collect()
 }
 
 fn parse_initialize_commands(response: &Value) -> Vec<SlashCommand> {
@@ -1011,6 +1015,7 @@ impl Harness for ClaudeHarness {
         match self.model_catalog(false).await {
             Ok(catalog) => Ok(catalog.models),
             Err(error) => {
+                let error = crate::redacted_error(error);
                 tracing::warn!(%error, source = "static", "Claude model discovery failed");
                 Ok(self.fallback_models())
             }
@@ -1608,7 +1613,7 @@ async fn run_session(session: Session) {
                     last_frame_at = tokio::time::Instant::now();
                     if first_lines < 16 {
                         first_lines += 1;
-                        tracing::debug!(target: "first_word", title_only, frame = %line.chars().take(60).collect::<String>(), "claude stdout");
+                        tracing::debug!(target: "first_word", title_only, frame = %stdout_log_prefix(line), "claude stdout");
                     }
                     let frame = match wire::parse_frame(line) {
                         Ok(frame) => frame,
@@ -1654,6 +1659,7 @@ async fn run_session(session: Session) {
                                 refused.remove(what);
                             }
                         } else if let Some(error) = error {
+                            let error = crate::redacted_log_text(&error);
                             tracing::warn!(
                                 target: "zeron_harness::claude",
                                 request = %response.request_id,
@@ -2295,6 +2301,27 @@ mod tests {
                 PROBE_TIMEOUT.as_secs()
             )
         );
+    }
+
+    #[test]
+    fn stdout_log_prefix_redacts_before_truncating() {
+        let secret = "claude-stdout-secret-0123456789abcdef";
+        crate::agent_launch::set(
+            HarnessId::ClaudeCode,
+            crate::agent_launch::AgentLaunch {
+                env: std::collections::BTreeMap::from([(
+                    "CLAUDE_STDOUT_TEST_SECRET".into(),
+                    secret.into(),
+                )]),
+                secrets: std::collections::BTreeSet::from(["CLAUDE_STDOUT_TEST_SECRET".into()]),
+                ..Default::default()
+            },
+        );
+        let line = format!("{}{secret}", "x".repeat(50));
+        let logged = stdout_log_prefix(&line);
+        crate::agent_launch::set(HarnessId::ClaudeCode, Default::default());
+        assert_eq!(logged, format!("{}[redacted]", "x".repeat(50)));
+        assert!(!logged.contains(&secret[..10]));
     }
 
     #[test]
