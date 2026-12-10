@@ -145,18 +145,26 @@ M.hits = ui.computed(function(): { Hit }
 end)
 
 local lit_timer: (() -> ())? = nil
-function M.open(hit: Hit)
-	route.settings(hit.page)
+local function light(key: string?)
 	if lit_timer then
 		lit_timer()
 		lit_timer = nil
 	end
-	M.lit:set(hit.key)
-	if hit.key then
+	M.lit:set(key)
+	if key then
 		lit_timer = ui.after(1600, function()
 			M.lit:set(nil)
 		end)
 	end
+end
+
+function M.relight()
+	light(M.lit:peek())
+end
+
+function M.open(hit: Hit)
+	route.settings(hit.page)
+	light(hit.key)
 end
 
 local VIEW_TOP = 38
@@ -167,19 +175,32 @@ end
 
 function M.anchor(key: string, row: Node, fit: boolean?): Node
 	local here = ui.ref()
-	ui.effect(function()
-		local el = here:get()
-		if not el or M.lit:get() ~= key then
+	local function show(el: any?)
+		if not el or M.lit:peek() ~= key then
 			return
 		end
+		M.relight()
 		local scroll = scroll_state()
 		if scroll and el.y then
 			scroll:set(math.max(0, scroll:peek() + el.y - VIEW_TOP - 48))
+		end
+	end
+	ui.effect(function()
+		local el = here:get()
+		if M.lit:get() == key then
+			show(el)
 		end
 	end)
 	return ui.div {
 		ref = here,
 		id = `setting-{key}`,
+		on_resize = function(_size: Size, el: Element)
+			if M.lit:peek() == key then
+				ui.after(0, function()
+					show(el)
+				end)
+			end
+		end,
 		w_full = not fit,
 		relative = true,
 		row,
