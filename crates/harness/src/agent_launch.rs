@@ -25,6 +25,43 @@ impl AgentLaunch {
     pub fn is_empty(&self) -> bool {
         self.binary.is_none() && self.args.is_empty() && self.env.is_empty()
     }
+
+    pub fn apply_env(&self, cmd: &mut crate::process::Command) {
+        for (key, value) in &self.env {
+            cmd.env(key, value);
+        }
+    }
+
+    pub fn fingerprint(&self) -> [u8; 32] {
+        let mut hash = Sha256::new();
+        self.hash_into(&mut hash);
+        hash.finalize().into()
+    }
+
+    pub(crate) fn hash_into(&self, hash: &mut Sha256) {
+        if self.is_empty() {
+            return;
+        }
+        let mut field = |bytes: &[u8]| {
+            hash.update((bytes.len() as u64).to_le_bytes());
+            hash.update(bytes);
+        };
+        match &self.binary {
+            Some(binary) => {
+                field(b"binary");
+                field(binary.as_os_str().as_encoded_bytes());
+            }
+            None => field(b"found"),
+        }
+        field(&(self.args.len() as u64).to_le_bytes());
+        for arg in &self.args {
+            field(arg.as_bytes());
+        }
+        for (key, value) in &self.env {
+            field(key.as_bytes());
+            field(value.as_bytes());
+        }
+    }
 }
 
 impl std::fmt::Debug for AgentLaunch {
@@ -175,41 +212,15 @@ pub fn get(id: HarnessId) -> Arc<AgentLaunch> {
 }
 
 pub fn fingerprint(id: HarnessId) -> [u8; 32] {
-    let mut hash = Sha256::new();
-    hash_into(&mut hash, id);
-    hash.finalize().into()
+    get(id).fingerprint()
 }
 
 pub fn apply_env(cmd: &mut crate::process::Command, id: HarnessId) {
-    for (key, value) in &get(id).env {
-        cmd.env(key, value);
-    }
+    get(id).apply_env(cmd);
 }
 
 pub(crate) fn hash_into(hash: &mut Sha256, id: HarnessId) {
-    let launch = get(id);
-    if launch.is_empty() {
-        return;
-    }
-    let mut field = |bytes: &[u8]| {
-        hash.update((bytes.len() as u64).to_le_bytes());
-        hash.update(bytes);
-    };
-    match &launch.binary {
-        Some(binary) => {
-            field(b"binary");
-            field(binary.as_os_str().as_encoded_bytes());
-        }
-        None => field(b"found"),
-    }
-    field(&(launch.args.len() as u64).to_le_bytes());
-    for arg in &launch.args {
-        field(arg.as_bytes());
-    }
-    for (key, value) in &launch.env {
-        field(key.as_bytes());
-        field(value.as_bytes());
-    }
+    get(id).hash_into(hash);
 }
 
 #[cfg(test)]

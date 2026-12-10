@@ -423,6 +423,67 @@ async fn login_command_has_the_env_not_the_args_and_the_passed_codex_home() {
 }
 
 #[tokio::test]
+async fn startup_retry_keeps_the_launch_snapshot_from_the_first_attempt() {
+    let _lock = lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let record = temp.path().join("old.log");
+    let state = temp.path().join("attempts");
+    let script = format!(
+        r#"#!/bin/sh
+if [ "$1" = "--version" ]; then
+  printf '%s\n' 'codex-cli 0.146.0'
+  exit 0
+fi
+count=0
+if [ -f {state} ]; then
+  count=$(cat {state})
+fi
+count=$((count + 1))
+printf '%s\n' "$count" > {state}
+printf 'attempt=%s secret=%s\n' "$count" "${{ZERON_AGENT_SECRET-}}" >> {record}
+if [ "$count" -eq 1 ]; then
+  exit 1
+fi
+exec {fixture} "$@"
+"#,
+        state = sh_quote_path(&state),
+        record = sh_quote_path(&record),
+        fixture = sh_quote_path(&fixture_path()),
+    );
+    let old = write_executable(temp.path(), "old-codex", &script);
+    let new_record = temp.path().join("new.log");
+    let new = recording_codex(temp.path(), "new-codex", &new_record, "0.146.0");
+    let old_secret = "old-launch-secret-12345";
+    let new_secret = "new-launch-secret-12345";
+
+    agent_launch::set(
+        HarnessId::Codex,
+        launch(&old, &[], &[("ZERON_AGENT_SECRET", old_secret)]),
+    );
+    let (run, _steer, _token) = controls("Yes");
+    let stream = harness()
+        .run(request("scenario:happy"), run)
+        .await
+        .expect("run starts");
+    agent_launch::set(
+        HarnessId::Codex,
+        launch(&new, &[], &[("ZERON_AGENT_SECRET", new_secret)]),
+    );
+    drain(stream).await;
+
+    let recorded = recorded(&record);
+    assert!(
+        has_line(&recorded, &format!("attempt=2 secret={old_secret}")),
+        "retry did not keep the first launch snapshot: {recorded}"
+    );
+    assert!(
+        !recorded.contains(new_secret),
+        "the changed secret reached the old binary: {recorded}"
+    );
+    assert_eq!(launch_count(&new_record), 0);
+}
+
+#[tokio::test]
 async fn warm_start_is_not_reused_after_args_change() {
     let _lock = lock().await;
     let temp = tempfile::tempdir().unwrap();
