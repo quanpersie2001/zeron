@@ -150,6 +150,14 @@ function M.Section(props: Props): Node
 			return
 		end
 		local old = editing:peek()
+		if not old then
+			for _, v in props.vars() do
+				if v.name == name then
+					name_error:set(ui.t("settings.providers.env_vars.errors.duplicate", { name = name }):get())
+					return
+				end
+			end
+		end
 		local was_secret = editing_secret:peek()
 		local secret = form_secret:peek()
 		local typed = form_value:peek()
