@@ -4,7 +4,7 @@ local toast = require("@ds/toast")
 local M = {}
 
 export type Variable = { name: string, secret: boolean, value: string? }
-export type Put = { name: string, was: string?, value: string?, secret: boolean }
+export type Put = { name: string, was: string?, value: string?, secret: boolean, add: boolean? }
 export type Patch = { put: { Put }?, remove: { string }? }
 export type Props = {
 	key: string,
@@ -171,8 +171,12 @@ function M.Section(props: Props): Node
 			return
 		end
 		local put: Put = { name = name, secret = secret }
-		if old and name ~= old then
-			put.was = old
+		if old then
+			if name ~= old then
+				put.was = old
+			end
+		else
+			put.add = true
 		end
 		if not (was_secret and secret and typed == "") then
 			put.value = typed
