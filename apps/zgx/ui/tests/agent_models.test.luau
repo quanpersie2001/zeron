@@ -325,6 +325,68 @@ test("models tab stays on a device switch and loads that device's models", funct
 	clear(app)
 end)
 
+test("models tab asks this computer when the agent is off", function()
+	local app = open(false)
+	app:command("settings_stub.agent_off")
+	app:frames(10)
+	catalog(app, { { value = "codex/gpt-5.5", label = "GPT", harness = "codex" } })
+	app:set_state("settings_stub_models", {
+		["|claude-code"] = {
+			{ id = "opus", label = "Own Opus" },
+		},
+	})
+	models_tab(app, "Claude Code")
+	expect(asked(app, "settings.engine:ListModels:claude-code:here")).to_be(true)
+	expect(shows(app, PAGE, "Own Opus")).to_be(true)
+	expect(shows(app, PAGE, "This agent lists no models.")).to_be(false)
+	expect(app:error()).to_be(nil)
+	clear(app)
+end)
+
+test("models tab loads its own list when the shared catalog is incomplete", function()
+	local app = open(false)
+	catalog(app, { { value = "codex/gpt-5.5", label = "GPT", harness = "codex" } })
+	app:set_state("settings_stub_models", {
+		["|claude-code"] = {
+			{ id = "opus-own", label = "Own Opus" },
+		},
+	})
+	models_tab(app, "Claude Code")
+	expect(call_count(app, "settings.engine:ListModels:claude-code:here")).to_be(1)
+	expect(shows(app, PAGE, "Own Opus")).to_be(true)
+	catalog(app, claude_models())
+	app:frames(20)
+	expect(shows(app, PAGE, "Opus")).to_be(true)
+	expect(shows(app, PAGE, "Own Opus")).to_be(false)
+	expect(call_count(app, "settings.engine:ListModels:claude-code:here")).to_be(1)
+	local composer = app:state("chat.catalog") :: any
+	expect(composer.models[1].value).to_be("claude-code/opus")
+	expect(app:error()).to_be(nil)
+	clear(app)
+end)
+
+test("models tab retries its own list on this computer", function()
+	local app = open(false)
+	catalog(app, { { value = "codex/gpt-5.5", label = "GPT", harness = "codex" } })
+	app:set_state("settings_stub_models_mode", "offline")
+	models_tab(app, "Claude Code")
+	expect(asked(app, "settings.engine:ListModels:claude-code:here")).to_be(true)
+	expect(shows(app, PAGE, "Couldn't load the models.")).to_be(true)
+	app:set_state("settings_stub_models_mode", "ok")
+	app:set_state("settings_stub_models", {
+		["|claude-code"] = {
+			{ id = "opus", label = "Own Opus" },
+		},
+	})
+	app:click(`{PAGE} >> role:button "Try again"`)
+	app:frames(30)
+	expect(call_count(app, "settings.engine:ListModels:claude-code:here")).to_be(2)
+	expect(shows(app, PAGE, "Own Opus")).to_be(true)
+	expect(shows(app, PAGE, "Couldn't load the models.")).to_be(false)
+	expect(app:error()).to_be(nil)
+	clear(app)
+end)
+
 test("models tab says when a device catalog couldn't load and retries", function()
 	local app = open(false)
 	app:set_state("settings_stub_models_mode", "offline")
@@ -394,6 +456,7 @@ test("models tab stays when a reload empties the list", function()
 	catalog(app, claude_models())
 	models_tab(app, "Claude Code")
 	expect(app:state("settings_agent_tab_claude-code")).to_be("models")
+	app:set_state("settings_stub_models", { ["|claude-code"] = {} })
 	catalog(app, {})
 	app:frames(20)
 	expect(app:state("settings_agent_tab_claude-code")).to_be("models")

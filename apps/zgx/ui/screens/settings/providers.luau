@@ -191,8 +191,11 @@ local function search_agent(key: string): string?
 	if key == "zeron_mcp_only" then
 		preferred = runtime_ids(list)
 	elseif runtime_search(key) then
-		list = shown()
 		preferred = runtime_ids(list)
+		if #preferred == 0 then
+			list = shown()
+			preferred = runtime_ids(list)
+		end
 	end
 	if not preferred or (key == "update_policy" and on_cloud()) then
 		return nil
