@@ -31,6 +31,8 @@ pub struct HarnessDescriptor {
     pub probe_inconclusive: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub probe_retry_after_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
 }
 
 impl HarnessDescriptor {
@@ -68,6 +70,7 @@ fn describe(harness: &dyn Harness) -> HarnessDescriptor {
         icon: None,
         probe_inconclusive: false,
         probe_retry_after_ms: None,
+        problem: None,
     }
 }
 
@@ -854,6 +857,10 @@ impl HarnessRegistry {
                 descriptor.probe_retry_after_ms =
                     descriptor.probe_inconclusive.then_some(probe_retry_after_ms).flatten();
                 descriptor.can_install = zeron_harness::install::can_install(*id);
+                descriptor.problem = (zeron_harness::agent_launch::supports(*id)
+                    && zeron_harness::agent_launch::get(*id).binary.is_some()
+                    && !descriptor.installed)
+                    .then(|| "custom_binary".to_string());
                 if descriptor.icon.is_none()
                     && let Some(agent) = id.registry()
                 {
@@ -935,6 +942,7 @@ fn full_registry() -> HarnessRegistry {
             icon: None,
             probe_inconclusive: false,
         probe_retry_after_ms: None,
+        problem: None,
             id: HarnessId::ClaudeCode,
             name: "Claude Code".into(),
             supports_steering: true,
@@ -960,6 +968,7 @@ fn full_registry() -> HarnessRegistry {
             icon: None,
             probe_inconclusive: false,
         probe_retry_after_ms: None,
+        problem: None,
             id: HarnessId::Codex,
             name: "Codex".into(),
             supports_steering: true,
@@ -988,6 +997,7 @@ fn full_registry() -> HarnessRegistry {
             icon: None,
             probe_inconclusive: false,
         probe_retry_after_ms: None,
+        problem: None,
             id: HarnessId::Cursor,
             name: "Cursor".into(),
             supports_steering: true,
@@ -1007,6 +1017,7 @@ fn full_registry() -> HarnessRegistry {
             icon: None,
             probe_inconclusive: false,
         probe_retry_after_ms: None,
+        problem: None,
             id: HarnessId::Devin,
             name: "Devin".into(),
             supports_steering: true,
@@ -1026,6 +1037,7 @@ fn full_registry() -> HarnessRegistry {
             icon: None,
             probe_inconclusive: false,
         probe_retry_after_ms: None,
+        problem: None,
             id: HarnessId::Grok,
             name: "Grok".into(),
             supports_steering: true,
@@ -1049,6 +1061,7 @@ fn full_registry() -> HarnessRegistry {
             icon: None,
             probe_inconclusive: false,
         probe_retry_after_ms: None,
+        problem: None,
             id: HarnessId::Hermes,
             name: "Hermes".into(),
             supports_steering: true,
@@ -1068,6 +1081,7 @@ fn full_registry() -> HarnessRegistry {
             icon: None,
             probe_inconclusive: false,
         probe_retry_after_ms: None,
+        problem: None,
             id: HarnessId::Fx,
             name: "fx".into(),
             supports_steering: true,
@@ -1087,6 +1101,7 @@ fn full_registry() -> HarnessRegistry {
             icon: None,
             probe_inconclusive: false,
         probe_retry_after_ms: None,
+        problem: None,
             id: HarnessId::Pi,
             name: "Pi".into(),
             supports_steering: true,
@@ -1106,6 +1121,7 @@ fn full_registry() -> HarnessRegistry {
             icon: None,
             probe_inconclusive: false,
         probe_retry_after_ms: None,
+        problem: None,
             id: HarnessId::Opencode,
             name: "OpenCode".into(),
             supports_steering: true,
@@ -1131,6 +1147,7 @@ fn full_registry() -> HarnessRegistry {
             icon: None,
             probe_inconclusive: false,
         probe_retry_after_ms: None,
+        problem: None,
             id: HarnessId::Antigravity,
             name: "Antigravity".into(),
             supports_steering: true,
@@ -1150,6 +1167,7 @@ fn full_registry() -> HarnessRegistry {
             icon: None,
             probe_inconclusive: false,
         probe_retry_after_ms: None,
+        problem: None,
             id: HarnessId::Muse,
             name: "Muse Code".into(),
             supports_steering: true,
@@ -1177,6 +1195,7 @@ mod tests {
             icon: None,
             probe_inconclusive: false,
         probe_retry_after_ms: None,
+        problem: None,
             id: HarnessId::Mock,
             name: "Mock".into(),
             supports_steering: true,
@@ -1209,6 +1228,7 @@ mod tests {
                 icon: None,
                 probe_inconclusive: false,
         probe_retry_after_ms: None,
+        problem: None,
                 id: HarnessId::Mock,
                 name: "Lazy Mock".into(),
                 supports_steering: true,
@@ -1353,6 +1373,7 @@ mod tests {
         assert!(claude.installed);
         assert!(!claude.can_install);
         assert_eq!(claude.enabled, None);
+        assert_eq!(claude.problem, None);
         assert!(descriptor_enabled(&claude));
         let missing = HarnessDescriptor {
             installed: false,
@@ -1368,6 +1389,7 @@ mod tests {
                 icon: None,
                 probe_inconclusive: false,
         probe_retry_after_ms: None,
+        problem: None,
                 id,
                 name: format!("{id:?}"),
                 supports_steering: true,
@@ -1381,6 +1403,82 @@ mod tests {
             },
             Box::new(move || installed),
             Box::new(|| Err(HarnessError::NotInstalled("test slot".into()))),
+        );
+    }
+
+    struct TableGuard<'a> {
+        _guard: std::sync::MutexGuard<'a, ()>,
+    }
+
+    impl Drop for TableGuard<'_> {
+        fn drop(&mut self) {
+            for id in HarnessId::ALL {
+                if zeron_harness::agent_launch::supports(id) {
+                    zeron_harness::agent_launch::set(
+                        id,
+                        zeron_harness::agent_launch::AgentLaunch::default(),
+                    );
+                }
+            }
+        }
+    }
+
+    fn agent_launch_table_guard() -> TableGuard<'static> {
+        let guard = crate::AgentLaunches::table_lock()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        for id in HarnessId::ALL {
+            if zeron_harness::agent_launch::supports(id) {
+                zeron_harness::agent_launch::set(
+                    id,
+                    zeron_harness::agent_launch::AgentLaunch::default(),
+                );
+            }
+        }
+        TableGuard { _guard: guard }
+    }
+
+    #[test]
+    fn a_table_binary_marks_an_uninstalled_supported_descriptor_until_cleared() {
+        let _test = agent_launch_table_guard();
+        let tmp = tempfile::tempdir().unwrap();
+        let missing = tmp.path().join("missing-agent");
+        let registry = HarnessRegistry::new();
+        test_slot(&registry, HarnessId::Pi, false);
+        zeron_harness::agent_launch::set(
+            HarnessId::Pi,
+            zeron_harness::agent_launch::AgentLaunch {
+                binary: Some(missing),
+                ..Default::default()
+            },
+        );
+        let described = registry
+            .descriptors()
+            .into_iter()
+            .find(|descriptor| descriptor.id == HarnessId::Pi)
+            .unwrap();
+        assert_eq!(described.problem.as_deref(), Some("custom_binary"));
+        assert_eq!(
+            serde_json::to_value(&described).unwrap()["problem"],
+            serde_json::json!("custom_binary")
+        );
+
+        zeron_harness::agent_launch::set(
+            HarnessId::Pi,
+            zeron_harness::agent_launch::AgentLaunch::default(),
+        );
+        let described = registry
+            .descriptors()
+            .into_iter()
+            .find(|descriptor| descriptor.id == HarnessId::Pi)
+            .unwrap();
+        assert_eq!(described.problem, None);
+        assert!(
+            !serde_json::to_value(&described)
+                .unwrap()
+                .as_object()
+                .unwrap()
+                .contains_key("problem")
         );
     }
 
@@ -1442,6 +1540,7 @@ mod tests {
                 icon: None,
                 probe_inconclusive: false,
         probe_retry_after_ms: None,
+        problem: None,
                 id: HarnessId::Grok,
                 name: "Grok".into(),
                 supports_steering: true,
@@ -2135,6 +2234,7 @@ mod gate_tests {
                 icon: None,
                 probe_inconclusive: false,
         probe_retry_after_ms: None,
+        problem: None,
                 id: HarnessId::ClaudeCode,
                 name: "Claude Code".into(),
                 supports_steering: true,
