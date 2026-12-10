@@ -120,7 +120,7 @@ if [ -n "${AGENT_LAUNCH_TEST_SECRET-}" ]; then
   printf 'fatal: %s\n' "$AGENT_LAUNCH_TEST_SECRET" >&2
   exit 1
 fi
-printf '%s\n' '{"type":"result","subtype":"success","result":"ok","errors":[],"usage":{"input_tokens":1,"output_tokens":1},"session_id":"sess-launch"}'
+printf '%s\n' "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"ok-alpha-$alpha-beta-$beta\",\"errors\":[],\"usage\":{\"input_tokens\":1,\"output_tokens\":1},\"session_id\":\"sess-launch\"}"
 "#
     .replace("__RECORD__", &shell_quote(&record));
     std::fs::write(&script, contents).unwrap();
@@ -242,6 +242,33 @@ async fn run_to_end(harness: &ClaudeHarness, req: RunRequest) -> Vec<AgentEvent>
     .expect("run finished in time")
 }
 
+async fn run_warm_to_end(harness: &ClaudeHarness, key: &str, req: RunRequest) -> Vec<AgentEvent> {
+    let (controls, _steer, _token) = controls();
+    let stream = harness
+        .run_warm(key, req, controls)
+        .await
+        .expect("warm run starts");
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        stream.map(|r| r.expect("stream event")).collect::<Vec<_>>(),
+    )
+    .await
+    .expect("warm run finished in time")
+}
+
+fn done_result(events: &[AgentEvent]) -> &str {
+    events
+        .iter()
+        .find_map(|event| match event {
+            AgentEvent::Done {
+                result: Some(result),
+                ..
+            } => Some(result.as_str()),
+            _ => None,
+        })
+        .expect("done result")
+}
+
 fn assert_completed(events: &[AgentEvent]) {
     assert!(
         events.iter().any(|event| matches!(
@@ -344,6 +371,50 @@ async fn a_chat_run_gets_the_configured_args_last_and_the_configured_env() {
     assert_eq!(invocation.alpha, invocation.argc - 1);
     assert_eq!(invocation.beta, invocation.argc);
     assert!(invocation.setting_env == "from-settings");
+}
+
+#[tokio::test]
+async fn warm_start_is_not_reused_after_the_configured_args_change() {
+    let _lock = LAUNCH_LOCK.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let _cleanup = isolate(dir.path());
+    let (binary, _records) = fake_claude(dir.path(), "configured");
+    let mut configured = agent_launch::AgentLaunch {
+        binary: Some(binary),
+        args: vec!["--configured-alpha".into()],
+        ..Default::default()
+    };
+    agent_launch::set(HarnessId::ClaudeCode, configured.clone());
+    let harness = ClaudeHarness::new().with_graces(
+        Duration::from_millis(20),
+        Duration::from_millis(100),
+    );
+
+    harness
+        .prewarm("same", request("hi"))
+        .await
+        .expect("prewarm");
+    let events = run_warm_to_end(&harness, "same", request("hi")).await;
+    assert_completed(&events);
+    assert!(
+        done_result(&events).contains("-beta-0"),
+        "{}",
+        done_result(&events)
+    );
+
+    harness
+        .prewarm("changed", request("hi"))
+        .await
+        .expect("prewarm");
+    configured.args = vec!["--configured-alpha".into(), "configured-beta".into()];
+    agent_launch::set(HarnessId::ClaudeCode, configured);
+    let events = run_warm_to_end(&harness, "changed", request("hi")).await;
+    assert_completed(&events);
+    assert!(
+        !done_result(&events).contains("-beta-0"),
+        "{}",
+        done_result(&events)
+    );
 }
 
 #[tokio::test]
