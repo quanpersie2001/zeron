@@ -8,6 +8,10 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use serde::{Deserialize, Serialize};
 use zeron_proto::HarnessId;
 
+mod service;
+
+pub use service::{AgentLaunches, FieldError, LaunchView, Warning};
+
 const FILE_NAME: &str = "agent-launch.json";
 const VERSION: u32 = 1;
 
