@@ -159,7 +159,6 @@ impl PiHarness {
         }
         crate::apply_run_env(&mut cmd, run_env);
         cmd.args(["--mode", "rpc", "--no-themes"])
-            .args(&crate::agent_launch::get(HarnessId::Pi).args)
             .args(args)
             .current_dir(cwd)
             .stdin(Stdio::piped())
@@ -167,6 +166,7 @@ impl PiHarness {
             .stderr(Stdio::piped())
             .kill_on_drop(true);
         let scratch = self::mcp::configure_all(&mut cmd, mcp, extra_mcp)?;
+        cmd.args(&crate::agent_launch::get(HarnessId::Pi).args);
         let child = crate::process::spawn_agent(&mut cmd).map_err(|e| {
             crate::executable::spawn_error(e, Some(cwd), || crate::executable::binary_hint(&exe))
         })?;

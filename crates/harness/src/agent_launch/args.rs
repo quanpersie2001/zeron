@@ -34,6 +34,8 @@ const CLAUDE_CODE_RESERVED: &[&str] = &[
     "--teleport",
     "--desktop",
     "--remote-control",
+    "--rc",
+    "--sdk-url",
     "--tmux",
     "-w",
     "--worktree",
@@ -294,6 +296,16 @@ mod tests {
                     "{text}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn claude_remote_control_alias_and_sdk_url_are_reserved() {
+        for flag in ["--rc", "--sdk-url"] {
+            assert_eq!(
+                error(HarnessId::ClaudeCode, flag),
+                LaunchError::about("reserved_flag", flag)
+            );
         }
     }
 
