@@ -13,7 +13,7 @@ use zeron_harness::{
     CancellationToken, Harness, PiHarness, RunControls, SteerMessage,
     agent_launch::{self, AgentLaunch},
 };
-use zeron_proto::{AgentEvent, HarnessId, RunRequest, SandboxLevel};
+use zeron_proto::{AgentEvent, HarnessId, McpServer, RunRequest, SandboxLevel};
 
 static LOCK: Mutex<()> = Mutex::const_new(());
 
@@ -177,27 +177,36 @@ async fn configured_binary_is_used_and_clearing_returns_to_the_environment_overr
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn configured_args_follow_the_rpc_mode_flags() {
+async fn configured_args_follow_zeron_arguments() {
     let _guard = launch_guard().await;
     let dir = tempfile::tempdir().unwrap();
     let wrapper = write_wrapper(dir.path());
     let mut launch = configured(&wrapper);
     launch.args = vec!["--probe-flag".into(), "probe-value".into()];
     agent_launch::set(HarnessId::Pi, launch);
-    collect(&harness(dir.path()), request(dir.path(), "hello")).await;
+    let mut run = request(dir.path(), "hello");
+    run.system_instructions = Some("zeron instructions".into());
+    run.mcp = Some(McpServer {
+        name: "zeron".into(),
+        command: "zeron".into(),
+        args: vec![],
+        env: Default::default(),
+        http: None,
+    });
+    collect(&harness(dir.path()), run).await;
     let invocations = invocations(dir.path());
     assert_eq!(invocations.len(), 1);
     let argv: Vec<String> = serde_json::from_value(invocations[0]["argv"].clone()).unwrap();
-    assert_eq!(
-        argv,
-        [
-            "--mode",
-            "rpc",
-            "--no-themes",
-            "--probe-flag",
-            "probe-value"
-        ]
-    );
+    assert_eq!(argv[..3], ["--mode", "rpc", "--no-themes"]);
+    let system = argv
+        .iter()
+        .position(|arg| arg == "--append-system-prompt")
+        .unwrap();
+    let extension = argv.iter().position(|arg| arg == "--extension").unwrap();
+    let probe = argv.iter().position(|arg| arg == "--probe-flag").unwrap();
+    assert!(system < extension);
+    assert!(extension < probe);
+    assert_eq!(argv[probe + 1], "probe-value");
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -240,9 +249,9 @@ async fn discovery_receives_configured_args_and_env() {
             "--mode",
             "rpc",
             "--no-themes",
+            "--no-session",
             "--probe-flag",
-            "probe-value",
-            "--no-session"
+            "probe-value"
         ]
     );
     assert!(invocations[0]["env_state"] == "configured");
