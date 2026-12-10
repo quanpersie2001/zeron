@@ -264,9 +264,13 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
                 return Err("refused".into());
             }
             let params = if params.is_object() { params } else { json!({}) };
-            engine::get()
-                .call(&method, params)
-                .await
+            let target = params["targetDeviceId"].as_str().map(str::to_owned);
+            let answer = engine::get().call(&method, params).await;
+            if method == "SetAgentLaunch" && answer.as_ref().ok().is_some_and(|answer| answer["ok"].as_bool() == Some(true)) {
+                crate::chat::harnesses_changed(target.as_deref());
+                crate::agents::reload();
+            }
+            answer
                 .map(|answer| json_value(&answer))
                 .map_err(|error| {
                     if error.to_ascii_lowercase().contains("unknown method") {
