@@ -5952,6 +5952,37 @@ async fn next_wake(
     rx.wait_for(|&seq| seq > seen).await.map(|_| ())
 }
 
+fn redact_error_text(text: &str) -> String {
+    zeron_harness::agent_launch::redact(text).into_owned()
+}
+
+fn redact_agent_event_errors(event: AgentEvent) -> AgentEvent {
+    match event {
+        AgentEvent::Error { message } => AgentEvent::Error {
+            message: redact_error_text(&message),
+        },
+        AgentEvent::Done {
+            status,
+            result,
+            error,
+            session_id,
+        } => AgentEvent::Done {
+            status,
+            result,
+            error: error.map(|error| redact_error_text(&error)),
+            session_id,
+        },
+        AgentEvent::Subagent {
+            parent_tool_use_id,
+            event,
+        } => AgentEvent::Subagent {
+            parent_tool_use_id,
+            event: Box::new(redact_agent_event_errors(*event)),
+        },
+        other => other,
+    }
+}
+
 async fn drive_run(
     inner: Arc<Inner>,
     chat_id: String,
@@ -6432,10 +6463,11 @@ async fn drive_run(
                 && transient_start_failure(&err, cli_just_replaced) =>
         {
             let delay = SPAWN_RETRY_DELAYS[usize::from(resume_state.spawn_attempt)];
+            let error = redact_error_text(&err.to_string());
             tracing::warn!(
                 chat = %chat_id,
                 harness = ?harness_id,
-                error = %err,
+                error = %error,
                 attempt = resume_state.spawn_attempt + 1,
                 delay_ms = delay.as_millis() as u64,
                 "run failed to start; retrying (transient)"
@@ -6528,7 +6560,7 @@ async fn drive_run(
             return;
         }
         Err(err) => {
-            let message = err.to_string();
+            let message = redact_error_text(&err.to_string());
             tracing::warn!(chat = %chat_id, harness = ?harness_id, error = %message, "run failed to start");
             let mut parts = std::mem::take(&mut folded);
             parts.push(MessagePart::Error {
@@ -6897,7 +6929,8 @@ async fn drive_run(
                         event
                     }
                     Some(Err(err)) if idle_since.is_some() => {
-                        tracing::warn!(chat = %chat_id, error = %err, "parked session child died; ending clean");
+                        let error = redact_error_text(&err.to_string());
+                        tracing::warn!(chat = %chat_id, error = %error, "parked session child died; ending clean");
                         break SessionStatus::Idle;
                     }
                     Some(Err(err)) => AgentEvent::Done {
@@ -7130,6 +7163,7 @@ async fn drive_run(
             };
             event
         };
+        let event = redact_agent_event_errors(event);
         self_scheduled.observe(&event, tokio::time::Instant::now());
 
         if let AgentEvent::Subagent {
@@ -8552,6 +8586,38 @@ async fn drive_run(
 mod tests {
     use super::*;
 
+    struct LaunchTableGuard<'a> {
+        _guard: std::sync::MutexGuard<'a, ()>,
+    }
+
+    impl Drop for LaunchTableGuard<'_> {
+        fn drop(&mut self) {
+            for id in HarnessId::ALL {
+                if zeron_harness::agent_launch::supports(id) {
+                    zeron_harness::agent_launch::set(
+                        id,
+                        zeron_harness::agent_launch::AgentLaunch::default(),
+                    );
+                }
+            }
+        }
+    }
+
+    fn launch_table_guard() -> LaunchTableGuard<'static> {
+        let guard = crate::AgentLaunches::table_lock()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        for id in HarnessId::ALL {
+            if zeron_harness::agent_launch::supports(id) {
+                zeron_harness::agent_launch::set(
+                    id,
+                    zeron_harness::agent_launch::AgentLaunch::default(),
+                );
+            }
+        }
+        LaunchTableGuard { _guard: guard }
+    }
+
     fn session_at(status: SessionStatus, updated_at: chrono::DateTime<Utc>) -> Session {
         Session {
             chat_id: "c".into(),
@@ -9469,6 +9535,82 @@ mod tests {
                 .expect("FeedHarness serves one run per test");
             Ok(futures::stream::poll_fn(move |cx| feed.poll_recv(cx).map(|e| e.map(Ok))).boxed())
         }
+    }
+
+    #[tokio::test]
+    async fn harness_done_errors_redact_configured_launch_values_before_journaling() {
+        use super::*;
+        let _launch = launch_table_guard();
+        let secret = "session-secret-9c4d27f1";
+        zeron_harness::agent_launch::set(
+            HarnessId::Codex,
+            zeron_harness::agent_launch::AgentLaunch {
+                env: std::collections::BTreeMap::from([(
+                    "ZERON_TEST_SESSION_SECRET".into(),
+                    secret.into(),
+                )]),
+                ..Default::default()
+            },
+        );
+        let (feed, rx) = mpsc::unbounded_channel();
+        let registry = HarnessRegistry::new();
+        registry.register(Arc::new(FeedHarness {
+            feed: Mutex::new(Some(rx)),
+        }));
+        let dir = tempfile::tempdir().unwrap();
+        let core =
+            crate::EngineCore::assemble(dir.path(), Arc::new(registry), HarnessId::Mock, None)
+                .unwrap();
+        let chat = "chat-redact-harness-error";
+        core.sessions
+            .dispatch(chat, HarnessId::Mock, request(), None)
+            .await
+            .unwrap();
+        feed.send(started()).unwrap();
+        feed.send(AgentEvent::Done {
+            status: DoneStatus::Errored,
+            result: None,
+            error: Some(format!("provider failed with {secret}")),
+            session_id: None,
+        })
+        .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if core
+                    .sessions
+                    .session_status(chat)
+                    .is_some_and(|s| s.status == SessionStatus::Errored)
+                {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+
+        let events = core.sessions.inner.journal.replay(chat, 0).unwrap();
+        let journaled = events.iter().find_map(|(_, event)| match event {
+            AgentEvent::Done { error: Some(error), .. } => Some(error.as_str()),
+            _ => None,
+        });
+        assert_eq!(journaled, Some("provider failed with [redacted]"));
+        let entries = core
+            .doc_host
+            .open(chat)
+            .unwrap()
+            .doc()
+            .read_entries()
+            .unwrap();
+        let documented = entries
+            .iter()
+            .flat_map(|entry| &entry.parts)
+            .find_map(|part| match part {
+                MessagePart::Error { message, .. } => Some(message.as_str()),
+                _ => None,
+            });
+        assert_eq!(documented, Some("provider failed with [redacted]"));
+        core.sessions.shutdown().await;
     }
 
     #[tokio::test]

@@ -1847,7 +1847,7 @@ impl AgentAccounts {
                 &format!(
                     "<!doctype html><title>Sign-in failed</title><p>{}</p>\
                      <p>Return to Zeron to try again.</p>",
-                    html_escape(&zeron_harness::redact::redact_output(&error.to_string()))
+                    html_escape(&redact_login_output(&error.to_string()))
                 ),
             ),
         };
@@ -2087,14 +2087,7 @@ impl AgentAccounts {
             Ok(command) => command,
             Err(err) => {
                 let _ = std::fs::remove_dir_all(&home);
-                return Err(EngineError::Other(match err {
-                    zeron_harness::HarnessError::NotInstalled(hint) => {
-                        format!(
-                            "The `codex` CLI was not found on this device — install it first. ({hint})"
-                        )
-                    }
-                    other => format!("Could not resolve the codex CLI for login: {other}"),
-                }));
+                return Err(EngineError::Other(codex_login_command_error(err)));
             }
         };
         command
@@ -2191,14 +2184,8 @@ impl AgentAccounts {
                 command.arg("login").env("CODEX_HOME", &home);
                 command
             }
-            None => zeron_harness::codex::login_command(&home).map_err(|err| {
-                EngineError::Other(match err {
-                    zeron_harness::HarnessError::NotInstalled(hint) => format!(
-                        "The `codex` CLI was not found on this device — install it first. ({hint})"
-                    ),
-                    other => format!("Could not resolve the codex CLI for login: {other}"),
-                })
-            })?,
+            None => zeron_harness::codex::login_command(&home)
+                .map_err(|err| EngineError::Other(codex_login_command_error(err)))?,
         };
         command
             .stdin(zeron_harness::process::Stdio::null())
@@ -3410,7 +3397,7 @@ impl AgentAccounts {
             return Ok(AgentLoginPoll {
                 code: None,
                 status: AgentLoginStatus::Error,
-                message: Some(zeron_harness::redact::redact_output(&message)),
+                message: Some(redact_login_output(&message)),
                 url: None,
                 callback_port: None,
             });
@@ -3476,7 +3463,7 @@ impl AgentAccounts {
                 Some(Err(message)) => AgentLoginPoll {
                 code: None,
                     status: AgentLoginStatus::Error,
-                    message: Some(zeron_harness::redact::redact_output(message)),
+                    message: Some(redact_login_output(message)),
                     url: None,
                     callback_port: None,
                 },
@@ -7348,6 +7335,29 @@ fn wire_login_child(mut child: zeron_harness::process::Child) -> LoginChildHandl
     (child, output, exit)
 }
 
+fn redact_login_output(text: &str) -> String {
+    let text = zeron_harness::agent_launch::redact(text);
+    zeron_harness::redact::redact_output(text.as_ref())
+}
+
+fn codex_login_command_error(error: zeron_harness::HarnessError) -> String {
+    match error {
+        zeron_harness::HarnessError::NotInstalled(hint) => {
+            if zeron_harness::agent_launch::get(HarnessId::Codex)
+                .binary
+                .is_some()
+            {
+                hint
+            } else {
+                format!(
+                    "The `codex` CLI was not found on this device — install it first. ({hint})"
+                )
+            }
+        }
+        other => format!("Could not resolve the codex CLI for login: {other}"),
+    }
+}
+
 fn login_child_failure(code: Option<i32>, output: &Mutex<String>) -> String {
     if code == Some(0) {
         return "The sign-in finished without credentials.".into();
@@ -7359,7 +7369,7 @@ fn login_child_failure(code: Option<i32>, output: &Mutex<String>) -> String {
         .last()
         .unwrap_or("sign-in failed")
         .to_string();
-    zeron_harness::redact::redact_output(&last)
+    redact_login_output(&last)
 }
 
 async fn await_codex_capture(
@@ -7982,6 +7992,88 @@ mod tests {
         assert!(rx.try_recv().is_err(), "nothing else was published");
     }
     use super::*;
+
+    struct LaunchTableGuard<'a> {
+        _guard: std::sync::MutexGuard<'a, ()>,
+    }
+
+    impl Drop for LaunchTableGuard<'_> {
+        fn drop(&mut self) {
+            for id in HarnessId::ALL {
+                if zeron_harness::agent_launch::supports(id) {
+                    zeron_harness::agent_launch::set(
+                        id,
+                        zeron_harness::agent_launch::AgentLaunch::default(),
+                    );
+                }
+            }
+        }
+    }
+
+    fn launch_table_guard() -> LaunchTableGuard<'static> {
+        let guard = crate::AgentLaunches::table_lock()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        for id in HarnessId::ALL {
+            if zeron_harness::agent_launch::supports(id) {
+                zeron_harness::agent_launch::set(
+                    id,
+                    zeron_harness::agent_launch::AgentLaunch::default(),
+                );
+            }
+        }
+        LaunchTableGuard { _guard: guard }
+    }
+
+    #[test]
+    fn login_child_failure_redacts_configured_launch_values() {
+        let _launch = launch_table_guard();
+        let secret = "login-secret-83d1ac72";
+        zeron_harness::agent_launch::set(
+            HarnessId::Codex,
+            zeron_harness::agent_launch::AgentLaunch {
+                env: std::collections::BTreeMap::from([(
+                    "ZERON_TEST_LOGIN_SECRET".into(),
+                    secret.into(),
+                )]),
+                ..Default::default()
+            },
+        );
+        let output = Mutex::new(format!("first line\nsign-in failed with {secret}\n"));
+        let failure = login_child_failure(Some(1), &output);
+        assert_eq!(failure, "sign-in failed with [redacted]");
+    }
+
+    #[tokio::test]
+    async fn codex_custom_binary_sign_in_problem_shows_only_the_settings_hint() {
+        let _launch = launch_table_guard();
+        let tmp = tempfile::tempdir().unwrap();
+        let missing = tmp.path().join("missing-codex-binary");
+        zeron_harness::agent_launch::set(
+            HarnessId::Codex,
+            zeron_harness::agent_launch::AgentLaunch {
+                binary: Some(missing.clone()),
+                ..Default::default()
+            },
+        );
+        let accounts = AgentAccounts::new(AgentAccountsConfig::isolated(tmp.path()));
+        let sink: CaptureSink = Arc::new(|_| Box::pin(async { Ok(()) }));
+        let direct = accounts
+            .start_codex_login(None)
+            .await
+            .unwrap_err()
+            .to_string();
+        let capture = accounts
+            .start_capture_login(HarnessId::Codex, None, sink)
+            .await
+            .unwrap_err()
+            .to_string();
+        for error in [direct, capture] {
+            assert!(error.contains(&format!("{} can't be run", missing.display())));
+            assert!(error.contains("Settings › Providers › Codex"));
+            assert!(!error.contains("was not found on this device"));
+        }
+    }
 
     #[tokio::test]
     async fn antigravity_paste_login_single_commit_and_retry_on_upload_failure() {
