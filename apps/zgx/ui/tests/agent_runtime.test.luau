@@ -26,9 +26,27 @@ local function call_count(app: any, entry: string): number
 	return n
 end
 
+local function call_place(app: any, entry: string): number
+	for i, c in calls(app) do
+		if c == entry then
+			return i
+		end
+	end
+	return 0
+end
+
 local function toast_has(app: any, text: string): boolean
 	for _, t in (app:state("ds_toasts") :: any) or {} do
 		if type(t.title) == "string" and string.find(t.title, text, 1, true) then
+			return true
+		end
+	end
+	return false
+end
+
+local function visible(app: any, scope: string, text: string): boolean
+	for line in app:tree(scope):gmatch("[^\n]+") do
+		if line:find(text, 1, true) and not line:find(" hidden", 1, true) then
 			return true
 		end
 	end
@@ -409,4 +427,156 @@ test("runtime shows a saved binary problem until the path is edited", function()
 	app:frames(5)
 	expect(shows(app, PAGE, "There's no file there.")).to_be(false)
 	expect(shows(app, PAGE, "Using /missing/claude")).to_be(false)
+end)
+
+test("runtime commits while a save is in flight are sent in order", function()
+	local app = open(false)
+	runtime(app, "Claude Code")
+	local args = `{PAGE} >> role:textbox "Launch arguments"`
+	local binary = `{PAGE} >> role:textbox "Binary path"`
+	app:set_state("settings_stub_launch_save_wait", true)
+	app:fill(args, "--chrome")
+	app:click(binary)
+	app:frames(5)
+	expect(call_count(app, "settings.engine:SetAgentLaunch:claude-code:args:--chrome:here")).to_be(1)
+	app:fill(args, "")
+	app:click(binary)
+	app:frames(5)
+	expect(call_count(app, "settings.engine:SetAgentLaunch:claude-code:args::here")).to_be(0)
+	app:command("settings_stub.answer_launch_save")
+	app:frames(20)
+	expect(call_count(app, "settings.engine:SetAgentLaunch:claude-code:args:--chrome:here")).to_be(1)
+	expect(call_count(app, "settings.engine:SetAgentLaunch:claude-code:args::here")).to_be(1)
+	expect(call_place(app, "settings.engine:SetAgentLaunch:claude-code:args:--chrome:here") < call_place(app, "settings.engine:SetAgentLaunch:claude-code:args::here")).to_be(true)
+	expect(app:state("settings_agent_runtime_args_saved_claude-code")).to_be("")
+	expect(app:text(args)).to_be("")
+end)
+
+test("runtime typing the saved value back clears a refusal", function()
+	local app = open(false)
+	runtime(app, "Claude Code")
+	local args = `{PAGE} >> role:textbox "Launch arguments"`
+	app:fill(args, "--resume")
+	app:click(`{PAGE} >> role:textbox "Binary path"`)
+	app:frames(15)
+	expect(shows(app, PAGE, "Zeron sets --resume itself.")).to_be(true)
+	app:fill(args, "")
+	app:frames(5)
+	expect(shows(app, PAGE, "Zeron sets --resume itself.")).to_be(false)
+end)
+
+test("runtime a late refusal is only a toast after switching devices", function()
+	local app = open(false)
+	put_agents(app, { agent("codex", "Codex", "openai") })
+	runtime(app, "Codex")
+	local args = `{PAGE} >> role:textbox "Launch arguments"`
+	local binary = `{PAGE} >> role:textbox "Binary path"`
+	app:set_state("settings_stub_launch_save_wait", true)
+	app:fill(args, "--resume")
+	app:click(binary)
+	app:frames(5)
+	expect(asked(app, "settings.engine:SetAgentLaunch:codex:args:--resume:here")).to_be(true)
+	app:click(`{PAGE} >> role:button "Device"`)
+	app:frames(10)
+	app:click('role:menuitem "devbox"')
+	app:frames(40)
+	expect(app:text(args)).to_be("--remote")
+	app:fill(args, "--box")
+	app:click(binary)
+	app:frames(15)
+	expect(app:text(args)).to_be("--box")
+	app:command("settings_stub.answer_launch_save")
+	app:frames(20)
+	expect(toast_has(app, "Launch arguments: Zeron sets --resume itself.")).to_be(true)
+	expect(shows(app, PAGE, "Zeron sets --resume itself.")).to_be(false)
+	expect(app:text(args)).to_be("--box")
+end)
+
+test("runtime a queued commit keeps its own device", function()
+	local app = open(false)
+	put_agents(app, { agent("codex", "Codex", "openai") })
+	runtime(app, "Codex")
+	local args = `{PAGE} >> role:textbox "Launch arguments"`
+	local binary = `{PAGE} >> role:textbox "Binary path"`
+	app:set_state("settings_stub_launch_save_wait", true)
+	app:fill(args, "--chrome")
+	app:click(binary)
+	app:frames(5)
+	app:fill(args, "--queued")
+	app:click(binary)
+	app:frames(5)
+	expect(call_count(app, "settings.engine:SetAgentLaunch:codex:args:--queued:here")).to_be(0)
+	app:click(`{PAGE} >> role:button "Device"`)
+	app:frames(10)
+	app:click('role:menuitem "devbox"')
+	app:frames(40)
+	app:command("settings_stub.answer_launch_save")
+	app:frames(20)
+	expect(asked(app, "settings.engine:SetAgentLaunch:codex:args:--queued:here")).to_be(true)
+	expect(asked(app, "settings.engine:SetAgentLaunch:codex:args:--queued:box")).to_be(false)
+	expect(app:text(args)).to_be("--remote")
+end)
+
+test("runtime a field save reply does not bring back a removed variable", function()
+	local app = open(false)
+	runtime(app, "Claude Code")
+	app:set_state("settings_stub_launch_save_wait", true)
+	app:fill(`{PAGE} >> role:textbox "Launch arguments"`, "--chrome")
+	app:click(`{PAGE} >> role:textbox "Binary path"`)
+	app:frames(5)
+	app:click(`{PAGE} >> role:button "Remove PLAIN"`)
+	app:frames(10)
+	app:click('role:dialog "Remove PLAIN?" >> role:button "Remove"')
+	app:frames(15)
+	expect(app:has(`{PAGE} >> role:button "Edit PLAIN"`)).to_be(false)
+	app:command("settings_stub.answer_launch_save")
+	app:frames(20)
+	expect(app:text(`{PAGE} >> role:textbox "Launch arguments"`)).to_be("--chrome")
+	expect(app:has(`{PAGE} >> role:button "Edit PLAIN"`)).to_be(false)
+end)
+
+test("runtime an older variable save reply does not replace a newer one", function()
+	local app = open(false)
+	runtime(app, "Claude Code")
+	app:set_state("settings_stub_launch_save_wait", true)
+	app:click(`{PAGE} >> role:button "Remove TOKEN"`)
+	app:frames(10)
+	app:click('role:dialog "Remove TOKEN?" >> role:button "Remove"')
+	app:frames(10)
+	app:set_state("settings_stub_launch_save_wait", true)
+	app:click(`{PAGE} >> role:button "Edit PLAIN"`)
+	app:frames(10)
+	local dialog = 'role:dialog "Edit variable"'
+	app:fill(`{dialog} >> role:textbox "Value"`, "plain-new")
+	app:click(`{dialog} >> role:button "Save"`)
+	app:frames(10)
+	app:command("settings_stub.answer_last_launch_save")
+	app:frames(15)
+	expect(visible(app, `{PAGE} >> #setting-env_vars`, "plain-new")).to_be(true)
+	app:command("settings_stub.answer_launch_save")
+	app:frames(15)
+	expect(visible(app, `{PAGE} >> #setting-env_vars`, "plain-new")).to_be(true)
+	expect(visible(app, `{PAGE} >> #setting-env_vars`, "plain-old")).to_be(false)
+end)
+
+test("runtime the arguments placeholder follows the language", function()
+	local app = open(false)
+	runtime(app, "Claude Code")
+	expect(shows(app, PAGE, "e.g. --chrome")).to_be(true)
+	app:set_state("settings_language", "zh-Hans")
+	app:frames(20)
+	expect(shows(app, PAGE, "例如 --chrome")).to_be(true)
+	expect(shows(app, PAGE, "e.g. --chrome")).to_be(false)
+end)
+
+test("runtime launch arguments carry no version warning state", function()
+	local app = open(false)
+	runtime(app, "Claude Code")
+	app:fill(`{PAGE} >> role:textbox "Launch arguments"`, "--chrome")
+	app:click(`{PAGE} >> role:textbox "Binary path"`)
+	app:frames(15)
+	local exists = pcall(function()
+		app:state("settings_agent_runtime_args_warning_claude-code")
+	end)
+	expect(exists).to_be(false)
 end)

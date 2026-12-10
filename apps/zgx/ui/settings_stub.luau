@@ -44,7 +44,7 @@ local launch_mode = ui.state("settings_stub_launch_mode", "ok")
 local launch_get_wait = ui.state("settings_stub_launch_get_wait", false)
 local launch_save_wait = ui.state("settings_stub_launch_save_wait", false)
 local pending_launch_get: any = nil
-local pending_launch_save: any = nil
+local pending_launch_saves: { any } = {}
 local last_crop = ui.state("settings_stub_last_crop", {} :: any)
 local photo_n = 0
 
@@ -510,9 +510,10 @@ end
 local function save_launch(params: any): any
 	if launch_save_wait:peek() then
 		launch_save_wait:set(false)
+		local answer = save_launch_now(params)
 		local p = { done = false }
 		function p.after(_self: any, ok: ((any) -> ())?, bad: ((any) -> ())?)
-			pending_launch_save = { params = params, ok = ok, bad = bad }
+			table.insert(pending_launch_saves, { answer = answer, ok = ok, bad = bad })
 		end
 		return p
 	end
@@ -529,6 +530,16 @@ local function answer_pending(pending: any, answer: any)
 		end
 	elseif pending.ok then
 		pending.ok(answer.value)
+	end
+end
+
+local function answer_launch_save_at(at: number)
+	if #pending_launch_saves == 0 then
+		return
+	end
+	local pending = table.remove(pending_launch_saves, at)
+	if pending then
+		answer_pending(pending, pending.answer)
 	end
 end
 
@@ -1013,11 +1024,14 @@ ui.command {
 	id = "settings_stub.answer_launch_save",
 	title = "Answer the waiting launch save",
 	run = function()
-		local pending = pending_launch_save
-		pending_launch_save = nil
-		if pending then
-			answer_pending(pending, save_launch_now(pending.params))
-		end
+		answer_launch_save_at(1)
+	end,
+}
+ui.command {
+	id = "settings_stub.answer_last_launch_save",
+	title = "Answer the newest waiting launch save",
+	run = function()
+		answer_launch_save_at(#pending_launch_saves)
 	end,
 }
 
