@@ -10,7 +10,7 @@ mod binary;
 mod env;
 
 pub use args::check_args;
-pub use binary::check_binary;
+pub use binary::{binary_path, check_binary};
 pub use env::{check_env_name, check_env_value};
 
 #[derive(Clone, Default, PartialEq, Eq)]
