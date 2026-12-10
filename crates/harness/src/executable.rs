@@ -29,6 +29,21 @@ pub(crate) fn home_or_current_dir() -> PathBuf {
     )
 }
 
+pub(crate) fn expand_home(text: &str) -> PathBuf {
+    match home_dir() {
+        Some(home) => expand_home_with(text, &home),
+        None => PathBuf::from(text),
+    }
+}
+
+fn expand_home_with(text: &str, home: &Path) -> PathBuf {
+    if text == "~" {
+        return home.to_path_buf();
+    }
+    text.strip_prefix("~/")
+        .map_or_else(|| PathBuf::from(text), |rest| home.join(rest))
+}
+
 fn home_or_current_dir_with(
     env: &impl Fn(&str) -> Option<OsString>,
     current_dir: &impl Fn() -> std::io::Result<PathBuf>,
@@ -119,7 +134,7 @@ pub(crate) fn spawn_error(
     }
 }
 
-fn runnable(path: &Path) -> bool {
+pub(crate) fn runnable(path: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -601,7 +616,7 @@ fn env_path(env: &impl Fn(&str) -> Option<OsString>, key: &str) -> Option<PathBu
         .map(PathBuf::from)
 }
 
-const LAUNCHABLE_WINDOWS_EXTENSIONS: [&str; 4] = ["com", "exe", "bat", "cmd"];
+pub(crate) const LAUNCHABLE_WINDOWS_EXTENSIONS: [&str; 4] = ["com", "exe", "bat", "cmd"];
 
 fn candidate_names(
     exe: &str,
@@ -754,6 +769,19 @@ pub(crate) fn find_on_paths_matching_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tilde_expansion_rewrites_only_home_itself_or_a_child() {
+        let home = PathBuf::from(if cfg!(windows) {
+            r"C:\home\ada"
+        } else {
+            "/home/ada"
+        });
+        assert_eq!(expand_home_with("~", &home), home);
+        assert_eq!(expand_home_with("~/x", &home), home.join("x"));
+        assert_eq!(expand_home_with("~x", &home), PathBuf::from("~x"));
+        assert_eq!(expand_home_with("/x", &home), PathBuf::from("/x"));
+    }
 
     #[cfg(unix)]
     #[test]
