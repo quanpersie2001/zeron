@@ -129,6 +129,20 @@ async fn shutdown(core: EngineCore) {
     drop(core);
 }
 
+async fn peer_call(
+    core: &EngineCore,
+    device: Option<&str>,
+    method: &str,
+    params: Value,
+) -> Result<zeron_rpc::RpcReply, RpcError> {
+    let service = core.rpc_service();
+    zeron_rpc::with_caller(
+        zeron_rpc::Caller::Peer { device: device.map(str::to_owned) },
+        service.handle(method, params),
+    )
+    .await
+}
+
 fn patch_secret(secret: &str) -> Value {
     json!({
         "harness": "pi",
@@ -332,6 +346,90 @@ async fn agents_peers_and_cloud_targets_may_not_change_launch_settings() {
             assert_eq!(error.to_string(), "Agents on Cloud have no launch settings.", "{target} {method}");
         }
     }
+    shutdown(core).await;
+}
+
+#[tokio::test]
+async fn cloud_peers_may_not_use_launch_settings_but_other_peers_may() {
+    let _test = table_guard();
+    let dir = tempfile::tempdir().unwrap();
+    let found = executable(dir.path(), "found-pi");
+    let core = assemble(dir.path(), found);
+
+    for (method, params) in [
+        (methods::GET_AGENT_LAUNCH, json!({"harness": "pi"})),
+        (
+            methods::SET_AGENT_LAUNCH,
+            json!({"harness": "pi", "patch": {"args": "--extension test"}}),
+        ),
+    ] {
+        let error = match peer_call(&core, Some("cloud-runner-1"), method, params).await {
+            Err(error) => error,
+            Ok(_) => panic!("a Cloud peer used {method}"),
+        };
+        assert_eq!(error.to_string(), "Agents on Cloud have no launch settings.", "{method}");
+    }
+
+    for device in [Some("device-b"), None] {
+        for (method, params) in [
+            (methods::GET_AGENT_LAUNCH, json!({"harness": "pi"})),
+            (
+                methods::SET_AGENT_LAUNCH,
+                json!({"harness": "pi", "patch": {"args": "--extension test"}}),
+            ),
+        ] {
+            match peer_call(&core, device, method, params).await {
+                Ok(zeron_rpc::RpcReply::Value(_)) => {}
+                Ok(_) => panic!("{method} replied with a stream"),
+                Err(error) => panic!("{method} refused peer {device:?}: {error}"),
+            }
+        }
+    }
+    shutdown(core).await;
+}
+
+#[tokio::test]
+async fn non_string_targets_are_refused_and_empty_targets_are_absent() {
+    let _test = table_guard();
+    let dir = tempfile::tempdir().unwrap();
+    let found = executable(dir.path(), "found-pi");
+    let core = assemble(dir.path(), found);
+    let store = dir.path().join("agent-launch.json");
+    let before = std::fs::read(&store).ok();
+    let service = core.rpc_service();
+
+    for (method, params) in [
+        (methods::GET_AGENT_LAUNCH, json!({"targetDeviceId": 7, "harness": "pi"})),
+        (
+            methods::SET_AGENT_LAUNCH,
+            json!({"targetDeviceId": 7, "harness": "pi", "patch": {"args": "--extension bad"}}),
+        ),
+    ] {
+        let error = match service.handle(method, params).await {
+            Err(error) => error,
+            Ok(_) => panic!("a non-string target reached {method}"),
+        };
+        assert!(
+            matches!(&error, RpcError::BadParams(message) if message == "targetDeviceId must be a device id"),
+            "{method}: {error}"
+        );
+    }
+    assert_eq!(std::fs::read(&store).ok(), before);
+    assert!(zeron_harness::agent_launch::get(HarnessId::Pi).is_empty());
+
+    for (method, params) in [
+        (methods::GET_AGENT_LAUNCH, json!({"targetDeviceId": "", "harness": "pi"})),
+        (
+            methods::SET_AGENT_LAUNCH,
+            json!({"targetDeviceId": "", "harness": "pi", "patch": {"args": "--extension local"}}),
+        ),
+    ] {
+        service
+            .handle(method, params)
+            .await
+            .unwrap_or_else(|error| panic!("{method} with an empty target did not apply here: {error}"));
+    }
+    assert_eq!(zeron_harness::agent_launch::get(HarnessId::Pi).args, ["--extension", "local"]);
     shutdown(core).await;
 }
 
