@@ -501,23 +501,54 @@ pub fn own_id(name: &str) -> Option<String> {
     (slug.len() > 0 && RegistryAgent::new(&id).is_some()).then_some(id)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SplitMode {
+    Unix,
+    Windows,
+}
+
 pub fn split_command(command: &str) -> Result<Vec<String>, String> {
+    split_command_with_mode(command, SplitMode::Unix)
+}
+
+pub(crate) fn split_command_with_mode(
+    command: &str,
+    mode: SplitMode,
+) -> Result<Vec<String>, String> {
     let mut words = Vec::new();
     let mut word = String::new();
     let mut started = false;
-    let mut chars = command.chars();
+    let mut chars = command.chars().peekable();
     let mut quote: Option<char> = None;
     while let Some(c) = chars.next() {
         match (quote, c) {
             (Some(q), c) if c == q => quote = None,
-            (Some('"'), '\\') => word.push(chars.next().ok_or("the command ends in \\")?),
+            (Some('"'), '\\') => {
+                if mode == SplitMode::Windows {
+                    if matches!(chars.peek(), Some('\'' | '"')) {
+                        word.push(chars.next().expect("peeked"));
+                    } else {
+                        word.push('\\');
+                    }
+                } else {
+                    word.push(chars.next().ok_or("the command ends in \\")?);
+                }
+            }
             (Some(_), c) => word.push(c),
             (None, '\'' | '"') => {
                 quote = Some(c);
                 started = true;
             }
             (None, '\\') => {
-                word.push(chars.next().ok_or("the command ends in \\")?);
+                if mode == SplitMode::Windows {
+                    if matches!(chars.peek(), Some('\'' | '"')) {
+                        word.push(chars.next().expect("peeked"));
+                    } else {
+                        word.push('\\');
+                    }
+                } else {
+                    word.push(chars.next().ok_or("the command ends in \\")?);
+                }
                 started = true;
             }
             (None, c) if c.is_whitespace() => {
