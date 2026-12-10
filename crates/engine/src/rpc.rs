@@ -555,6 +555,18 @@ fn no_cloud_launch_settings() -> RpcError {
     RpcError::Failed("Agents on Cloud have no launch settings.".into())
 }
 
+fn ensure_agent_launch_not_on_cloud() -> Result<(), RpcError> {
+    if crate::runner::is_cloud_platform() {
+        return Err(no_cloud_launch_settings());
+    }
+    if let zeron_rpc::Caller::Peer { device: Some(sender) } = zeron_rpc::caller()
+        && sender.starts_with(zeron_proto::CLOUD_DEVICE_PREFIX)
+    {
+        return Err(no_cloud_launch_settings());
+    }
+    Ok(())
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct AddAgentApiKeyParams {
@@ -3338,7 +3350,11 @@ impl EngineRpc {
 impl RpcService for EngineRpc {
     async fn handle(&self, method: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
         let mut params = self.agent_gate(method, params)?;
-        if method == methods::ADD_AGENT_API_KEY {
+        let agent_launch = matches!(method, methods::GET_AGENT_LAUNCH | methods::SET_AGENT_LAUNCH);
+        if agent_launch {
+            ensure_agent_launch_not_on_cloud()?;
+        }
+        if agent_launch || method == methods::ADD_AGENT_API_KEY {
             match params.get("targetDeviceId") {
                 None | Some(serde_json::Value::Null) => {}
                 Some(serde_json::Value::String(target)) if target.is_empty() => {
