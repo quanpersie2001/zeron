@@ -1616,6 +1616,8 @@
       "dialog_body_cloud": "适用于所有云端对话，无论由哪台机器运行。更改立即生效。",
       "done": "完成",
       "updates": "更新",
+      "settings_gone_title": "{device}上没有该智能体",
+      "settings_gone_body": "它可能已被移除。返回查看那里的智能体。",
       "description": "设备上的编码智能体及其登录账户。",
       "device": "设备",
       "add": {
