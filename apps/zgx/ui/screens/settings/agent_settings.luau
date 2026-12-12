@@ -497,6 +497,17 @@ type EnvWriter = {
 
 local env_writers: { [string]: EnvWriter } = {}
 
+local function mask_saved_secrets(text: string, draft: string): string
+	local replacements = {}
+	for _, line in string.split(text, "\n") do
+		local name = line:match("^%s*secret %s*([%w_]+)%s*=")
+		if name then
+			replacements[line] = `secret {name}`
+		end
+	end
+	return (draft:gsub("[^\n]+", replacements))
+end
+
 local function env_states(id: string): (State<string>, State<string>, () -> ())
 	local env = ui.state(`settings_agent_env_{id}`, "")
 	local env_error = ui.state(`settings_agent_env_error_{id}`, "")
@@ -516,10 +527,17 @@ local function env_states(id: string): (State<string>, State<string>, () -> ())
 		p.in_flight = true
 		local function settled(err: any)
 			p.in_flight = false
+			local draft = p.wanted
 			if err then
 				p.sent = nil
+			elseif text:find("secret ", 1, true) then
+				p.sent = mask_saved_secrets(text, text)
+				p.wanted = mask_saved_secrets(text, draft)
+				if env:peek() == draft and env_loaded(id):peek() == `{p.device}|{p.rid}` then
+					env:set(p.wanted)
+				end
 			end
-			if env:peek() == text and registry_id() == p.rid and current(id, p.device) then
+			if draft == text and registry_id() == p.rid and current(id, p.device) then
 				env_error:set(if not err then "" elseif type(err) == "table" and err.message ~= "offline" then err.message else ui.t("settings.engine.couldnt_save"):get())
 			end
 			flush(p)

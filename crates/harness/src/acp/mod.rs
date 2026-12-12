@@ -1958,12 +1958,12 @@ async fn report_lines(
         tracing::debug!(
             target: "zeron_harness::acp",
             "sign-in output: {}",
-            crate::redact::redact_output(&line)
+            crate::redact::redact_output(&crate::agent_launch::redact(&line))
         );
         if let Some(url) = sign_in_url(&line) {
             on_progress(SignInProgress::OpenBrowser(url));
         }
-        on_progress(SignInProgress::Output(line));
+        on_progress(SignInProgress::Output(crate::redacted_log_text(&line)));
     }
 }
 
@@ -2198,6 +2198,7 @@ impl AcpHarness {
     }
 
     pub fn registry(agent: zeron_proto::RegistryAgent, name: &str) -> Self {
+        let _ = crate::acp_registry::load_env(agent);
         Self::with_spec(registry_spec(agent, name))
     }
 
@@ -2554,7 +2555,7 @@ impl AcpHarness {
                     tracing::debug!(
                         target: "zeron_harness::acp",
                         "sign-in stderr: {}",
-                        crate::redact::redact_output(&line)
+                        crate::redact::redact_output(&crate::agent_launch::redact(&line))
                     );
                     if let Some(url) = sign_in_url(&line).filter(|url| accept_url(url))
                         && !announced.swap(true, std::sync::atomic::Ordering::AcqRel)
@@ -2653,7 +2654,7 @@ impl AcpHarness {
             .kill_on_drop(true);
         let mut child = crate::process::spawn_agent(&mut cmd).map_err(|e| {
             crate::executable::spawn_error(e, None, || crate::executable::binary_hint(&exe))
-        })?;
+        }).map_err(crate::redacted_error)?;
         if let Some(stderr) = child.stderr.take() {
             tokio::spawn(report_lines(stderr, on_progress.clone()));
         }
@@ -2815,7 +2816,7 @@ impl AcpHarness {
                         }
                         None if signs_in_in_terminal => {
                             let line = own_cli().iter().map(|a| shell_quote(a)).collect::<Vec<_>>().join(" ");
-                            Err(HarnessError::Protocol(format!("{NEEDS_TERMINAL}{line}")))
+                            Err(HarnessError::Protocol(format!("{NEEDS_TERMINAL}{}", crate::redacted_log_text(&line))))
                         }
                         None => Err(HarnessError::Protocol(format!(
                             "{display_name} still isn't signed in: {error}"
@@ -2903,7 +2904,7 @@ impl AcpHarness {
             .kill_on_drop(true);
         let mut child = crate::process::spawn_agent(&mut cmd).map_err(|e| {
             crate::executable::spawn_error(e, None, || crate::executable::binary_hint(&exe))
-        })?;
+        }).map_err(crate::redacted_error)?;
         let (client, incoming) = match (child.stdin.take(), child.stdout.take()) {
             (Some(stdin), Some(stdout)) => RpcClient::new(stdin, stdout),
             _ => {
@@ -2984,7 +2985,7 @@ impl AcpHarness {
             .kill_on_drop(true);
         let mut login = crate::process::spawn_agent(&mut cmd).map_err(|e| {
             crate::executable::spawn_error(e, None, || crate::executable::binary_hint(exe))
-        })?;
+        }).map_err(crate::redacted_error)?;
         let mut readers = Vec::new();
         if let Some(out) = login.stdout.take() {
             readers.push(tokio::spawn(report_lines(out, on_progress.clone())));
@@ -3009,7 +3010,7 @@ impl AcpHarness {
             return Ok(());
         }
         let line = line.iter().map(|a| shell_quote(a)).collect::<Vec<_>>().join(" ");
-        Err(HarnessError::Protocol(format!("{NEEDS_TERMINAL}{line}")))
+        Err(HarnessError::Protocol(format!("{NEEDS_TERMINAL}{}", crate::redacted_log_text(&line))))
     }
 
     pub fn with_executable(mut self, path: impl Into<PathBuf>) -> Self {
@@ -3097,7 +3098,7 @@ impl AcpHarness {
     fn resolve_launch(&self) -> Result<Launch, HarnessError> {
         let spec_args: Vec<String> = self.spec.args.iter().map(|a| a.to_string()).collect();
         if let (HarnessId::Registry(agent), None) = (self.spec.id, &self.executable) {
-            let (program, args, _env) = crate::acp_registry::launch(agent)?;
+            let (program, args, _env) = crate::acp_registry::launch(agent).map_err(crate::redacted_error)?;
             return Ok(Launch::Program(program, args));
         }
         if let Some(p) = &self.executable {
@@ -3360,7 +3361,7 @@ impl AcpHarness {
         let child = crate::process::spawn_agent(&mut cmd).map_err(|e| {
             let cwd = cwd.filter(|c| !c.is_empty()).map(std::path::Path::new);
             crate::executable::spawn_error(e, cwd, || crate::executable::binary_hint(&exe))
-        })?;
+        }).map_err(crate::redacted_error)?;
         let mut child = Child::new(child);
         if !exits_on_stdin_eof(self.spec.id) {
             crate::process::ignores_stdin_eof(&mut child);
@@ -3374,7 +3375,7 @@ impl AcpHarness {
             tokio::spawn(async move {
                 let mut lines = crate::lossy_lines::lossy_lines(stderr);
                 while let Ok(Some(line)) = lines.next_line().await {
-                    tracing::debug!(target: "zeron_harness::acp", "stderr: {line}");
+                    tracing::debug!(target: "zeron_harness::acp", "stderr: {}", crate::redacted_log_text(&line));
                     tail.push(&line);
                     if is_sign_in_prompt(harness, &line) {
                         prompted.cancel();
@@ -5019,7 +5020,7 @@ fn handle_server_request(
             Vec::new()
         }
         _ => {
-            tracing::debug!(target: "zeron_harness::acp", "unhandled server request: {method}");
+            tracing::debug!(target: "zeron_harness::acp", "unhandled server request: {}", crate::redacted_log_text(method));
             client.respond_error(&id, -32601, &format!("unsupported method: {method}"));
             Vec::new()
         }
@@ -6181,7 +6182,8 @@ async fn select_session_config(
                     }
                     tracing::debug!(
                         target: "zeron_harness::acp",
-                        "session/set_config_option {config_id}={payload} rejected (agent default runs): {e}"
+                        "session/set_config_option {} rejected (agent default runs): {e}",
+                        crate::redacted_log_text(&format!("{config_id}={payload}"))
                     );
                 }
             }
@@ -6416,6 +6418,7 @@ async fn run_session(session: Session) {
                     None => e.to_string(),
                 },
             };
+            let error = crate::redacted_log_text(&error);
             tracing::warn!(target: "zeron_harness::acp", %error, "agent setup failed");
             let _ = event_tx
                 .send(Ok(AgentEvent::Done {

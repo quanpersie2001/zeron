@@ -1743,7 +1743,7 @@
         "env": {
           "failed": "Couldn't load the environment.",
           "label": "Environment",
-          "description": "Variables it starts with, one a line. Kept on {device}, never synced."
+          "description": "Enter KEY=VALUE or secret KEY=VALUE, one per line. Saved secrets show only secret KEY. Kept on {device}, never synced."
         },
         "terminal": {
           "title": "Sign in to {name}",
