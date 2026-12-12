@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -84,9 +84,15 @@ struct Member {
     fast: bool,
 }
 
+type Key = (PathBuf, [u8; 32]);
+
 #[derive(Default)]
 pub(super) struct Catalog {
-    latest: Mutex<Option<(Instant, Vec<Model>, Vec<Group>)>>,
+    latest: Mutex<Option<(Key, Instant, Vec<Model>, Vec<Group>)>>,
+}
+
+fn key(exe: &Path, launch: &crate::agent_launch::AgentLaunch) -> Key {
+    (exe.to_path_buf(), launch.fingerprint())
 }
 
 impl Catalog {
@@ -97,8 +103,10 @@ impl Catalog {
         timeout: Duration,
     ) -> Result<Vec<Model>, HarnessError> {
         let requested_at = Instant::now();
+        let wanted = key(exe, launch);
         let mut latest = self.latest.lock().await;
-        if let Some((completed_at, models, _)) = &*latest
+        if let Some((done_for, completed_at, models, _)) = &*latest
+            && *done_for == wanted
             && *completed_at >= requested_at
         {
             return Ok(models.clone());
@@ -136,7 +144,7 @@ impl Catalog {
             )));
         }
         let (models, groups) = parse_catalog(&out)?;
-        *latest = Some((Instant::now(), models.clone(), groups));
+        *latest = Some((wanted, Instant::now(), models.clone(), groups));
         Ok(models)
     }
 
@@ -148,12 +156,18 @@ impl Catalog {
         model: &str,
         options: &serde_json::Map<String, serde_json::Value>,
     ) -> Option<Selection> {
-        let known = self.latest.lock().await.is_some();
+        let wanted = key(exe, launch);
+        let known = self
+            .latest
+            .lock()
+            .await
+            .as_ref()
+            .is_some_and(|(done_for, ..)| *done_for == wanted);
         if !known {
             self.refresh(exe, launch, timeout).await.ok()?;
         }
         let latest = self.latest.lock().await;
-        let (_, _, groups) = latest.as_ref()?;
+        let (_, _, _, groups) = latest.as_ref().filter(|(done_for, ..)| *done_for == wanted)?;
         if model == FUSION {
             let (default_lead, default_sidekick) = groups.iter().find_map(|g| g.pair.clone())?;
             let pick = |key: &str, default: String| {
@@ -598,8 +612,13 @@ mod tests {
     async fn fusion_resolves_the_chosen_lead_and_sidekick_pair() {
         let catalog = Catalog::default();
         let (models, groups) = parse_catalog(LIVE_SHAPES.as_bytes()).unwrap();
-        *catalog.latest.lock().await = Some((Instant::now(), models, groups));
         let exe = Path::new("/nonexistent/devin");
+        *catalog.latest.lock().await = Some((
+            key(exe, &crate::agent_launch::AgentLaunch::default()),
+            Instant::now(),
+            models,
+            groups,
+        ));
         let options = |lead: &str, sidekick: &str| {
             let mut map = serde_json::Map::new();
             map.insert("lead".into(), lead.into());
@@ -634,8 +653,13 @@ mod tests {
     async fn saved_variant_ids_resolve_to_their_group_with_effort_and_speed() {
         let catalog = Catalog::default();
         let (models, groups) = parse_catalog(LIVE_SHAPES.as_bytes()).unwrap();
-        *catalog.latest.lock().await = Some((Instant::now(), models, groups));
         let exe = Path::new("/nonexistent/devin");
+        *catalog.latest.lock().await = Some((
+            key(exe, &crate::agent_launch::AgentLaunch::default()),
+            Instant::now(),
+            models,
+            groups,
+        ));
         let swe = catalog
             .selection(
                 exe,
