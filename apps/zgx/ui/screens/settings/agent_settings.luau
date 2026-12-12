@@ -466,90 +466,106 @@ local function controls(id: string): Controls
 	return c
 end
 
+type EnvWriter = {
+	rid: string,
+	device: string,
+	target: string?,
+	wanted: string,
+	sent: string?,
+	pending: boolean,
+	in_flight: boolean,
+	edits: number,
+}
+
+local env_writers: { [string]: EnvWriter } = {}
+
 local function env_states(id: string): (State<string>, State<string>, () -> ())
 	local env = ui.state(`settings_agent_env_{id}`, "")
 	local env_error = ui.state(`settings_agent_env_error_{id}`, "")
-	local sent = ui.state(`settings_agent_env_sent_{id}`, "")
-	local typed = ui.state(`settings_agent_env_typed_{id}`, 0)
-	local pending: any = nil
-	local in_flight = false
+	local active: EnvWriter? = nil
 	local function registry_id(): string?
 		local a = find_agent(id)
 		local l = if a and (a :: any).registry then registry.of_harness(a.id) else nil
 		return if l then l.id else nil
 	end
+	local function flush(p: EnvWriter)
+		if p.in_flight or not p.pending then
+			return
+		end
+		local text = p.wanted
+		p.sent = text
+		p.pending = false
+		p.in_flight = true
+		local function settled(err: any)
+			p.in_flight = false
+			if err then
+				p.sent = nil
+			end
+			if env:peek() == text and registry_id() == p.rid and current(id, p.device) then
+				env_error:set(if not err then "" elseif type(err) == "table" and err.message ~= "offline" then err.message else ui.t("settings.engine.couldnt_save"):get())
+			end
+			flush(p)
+		end
+		registry.env_set(p.rid, text, p.target or ""):after(function()
+			settled(nil)
+		end, settled)
+	end
 	local function flush_pending()
-		if in_flight then
-			return
+		if active then
+			flush(active)
 		end
-		local p = pending
-		if not p then
-			return
-		end
-		pending = nil
-		in_flight = true
-		sent:set(p.text)
-		registry.env_set(p.rid, p.text, p.target or ""):after(function(saved: string)
-			in_flight = false
-			if typed:peek() == p.mine and registry_id() == p.rid and current(id, p.device) then
-				env_error:set("")
-			end
-			local _ = saved
-			flush_pending()
-		end, function(err: any)
-			in_flight = false
-			if sent:peek() == p.text then
-				sent:set("\0unsaved")
-			end
-			if typed:peek() == p.mine and registry_id() == p.rid and current(id, p.device) then
-				env_error:set(if type(err) == "table" and err.message ~= "offline" then err.message else ui.t("settings.engine.couldnt_save"):get())
-			end
-			flush_pending()
-		end)
 	end
 	ui.on_cleanup(flush_pending)
 	ui.effect(function()
-		local device = device_key(cx().shown_device())
+		local target = cx().shown_device()
+		local device = device_key(target)
 		local rid = registry_id()
+		if active and (active.device ~= device or active.rid ~= rid) then
+			flush_pending()
+			active = nil
+		end
 		if not rid then
 			return
 		end
 		local key = `{device}|{rid}`
+		local p = env_writers[key]
+		active = p
 		if env_loaded(id):peek() == key then
 			return
 		end
-		flush_pending()
 		env_loaded(id):set(key)
-		sent:set("")
-		env:set("")
 		env_error:set("")
+		if p and (p.in_flight or p.pending) then
+			env:set(p.wanted)
+			return
+		end
+		local fresh: EnvWriter = { rid = rid, target = target, device = device, wanted = "", sent = "", pending = false, in_flight = false, edits = 0 }
+		env_writers[key] = fresh
+		active = fresh
+		env:set("")
 		registry.env_get(rid):after(function(text: string)
-			if not current(id, device) or registry_id() ~= rid then
+			if not current(id, device) or registry_id() ~= rid or env_writers[key] ~= fresh or fresh.edits ~= 0 then
 				return
 			end
-			sent:set(text)
+			fresh.sent = text
+			fresh.wanted = text
 			env:set(text)
 		end, function() end)
 	end)
 	ui.effect(function()
 		local text = env:get()
-		local rid = registry_id()
-		local target = cx().shown_device()
-		local device = device_key(target)
-		if not rid or text == sent:peek() then
-			if pending and pending.rid == rid and pending.device == device then
-				pending = nil
-			end
+		local p = active
+		if not p or text == p.wanted or env_writers[`{p.device}|{p.rid}`] ~= p or not current(id, p.device) then
 			return
 		end
-		typed:add(1)
-		local mine = typed:peek()
-		pending = { text = text, rid = rid, device = device, target = target, mine = mine }
+		p.wanted = text
+		p.pending = text ~= p.sent
+		p.edits += 1
+		local mine = p.edits
 		ui.after(700, function()
-			if typed:peek() ~= mine or env:peek() ~= text or registry_id() ~= rid or device_key(cx().shown_device()) ~= device then
-				return
+			if p.edits == mine then
+				flush(p)
 			end
-			flush_pending()
 		end)
 	end)
 	return env, env_error, flush_pending
