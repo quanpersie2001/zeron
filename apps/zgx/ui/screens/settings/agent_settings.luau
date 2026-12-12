@@ -377,26 +377,44 @@ local function updates_row(id: string, policy: State<string>): Node
 	}
 end
 
-local function env_row(env: State<string>, env_error: State<string>, flush: () -> ()): Node
+local function env_ready(id: string): State<boolean>
+	return ui.state(`settings_agent_env_ready_{id}`, false)
+end
+
+local function env_row(id: string, env: State<string>, env_error: State<string>, flush: () -> ()): Node
 	return ds.Settings.Row {
 		label = ui.t("settings.providers.add.env.label"),
 		description = function(): string
 			return ui.t("settings.providers.add.env.description", { device = cx().device_name() }):get()
 		end,
 		stacked = true,
-		control = ds.TextArea {
-			value = env,
-			name = ui.t("settings.providers.add.env.label"),
-			placeholder = "OPENAI_API_KEY=sk-…",
-			mono = true,
-			rows = 2,
-			max_rows = 6,
+		control = ui.column {
 			w_full = true,
-			on_blur = flush,
-			error = function(): string?
-				local e = env_error:get()
-				return if e == "" then nil else e
-			end,
+			ui.show(function()
+				return env_ready(id):get()
+			end, ds.TextArea {
+				value = env,
+				name = ui.t("settings.providers.add.env.label"),
+				placeholder = "OPENAI_API_KEY=sk-…",
+				mono = true,
+				rows = 2,
+				max_rows = 6,
+				w_full = true,
+				on_blur = flush,
+				error = function(): string?
+					local e = env_error:get()
+					return if e == "" then nil else e
+				end,
+			}),
+			ui.show(function()
+				return not env_ready(id):get() and env_error:get() ~= ""
+			end, ui.row {
+				gap = "$space.2",
+				ui.text { env_error, color = "$danger" },
+				ds.Button { ui.t("common.retry"), tone = "secondary", on_click = function()
+					env_loaded(id):set("")
+				end },
+			}),
 		},
 	}
 end
@@ -530,18 +548,20 @@ local function env_states(id: string): (State<string>, State<string>, () -> ())
 		local key = `{device}|{rid}`
 		local p = env_writers[key]
 		active = p
-		if env_loaded(id):peek() == key then
+		if env_loaded(id):get() == key then
 			return
 		end
 		env_loaded(id):set(key)
 		env_error:set("")
 		if p and (p.in_flight or p.pending) then
+			env_ready(id):set(true)
 			env:set(p.wanted)
 			return
 		end
 		local fresh: EnvWriter = { rid = rid, target = target, device = device, wanted = "", sent = "", pending = false, in_flight = false, edits = 0 }
 		env_writers[key] = fresh
 		active = fresh
+		env_ready(id):set(false)
 		env:set("")
 		registry.env_get(rid):after(function(text: string)
 			if not current(id, device) or registry_id() ~= rid or env_writers[key] ~= fresh or fresh.edits ~= 0 then
@@ -550,12 +570,17 @@ local function env_states(id: string): (State<string>, State<string>, () -> ())
 			fresh.sent = text
 			fresh.wanted = text
 			env:set(text)
-		end, function() end)
+			env_ready(id):set(true)
+		end, function(err: any)
+			if current(id, device) and registry_id() == rid and env_writers[key] == fresh then
+				env_error:set(if type(err) == "table" and err.message ~= "offline" then err.message else ui.t("settings.providers.add.env.failed"):get())
+			end
+		end)
 	end)
 	ui.effect(function()
 		local text = env:get()
 		local p = active
-		if not p or text == p.wanted or env_writers[`{p.device}|{p.rid}`] ~= p or not current(id, p.device) then
+		if not p or not env_ready(id):peek() or text == p.wanted or env_writers[`{p.device}|{p.rid}`] ~= p or not current(id, p.device) then
 			return
 		end
 		p.wanted = text
@@ -592,7 +617,7 @@ local function rows(id: string, nav: add_agent.Nav, c: Controls, env: State<stri
 			end, search.anchor("update_policy", updates_row(id, c.policy))),
 			later(function()
 				return from_registry(id)
-			end, env_row(env, env_error, flush_env)),
+			end, env_row(id, env, env_error, flush_env)),
 			later(function()
 				return from_registry(id)
 			end, remove_row(id, nav)),

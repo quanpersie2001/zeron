@@ -136,12 +136,36 @@ stub.add = function(id: string): any
 	list_agent(a, true)
 	return settled(nil)
 end
+local env_read = ui.state("registry_stub_env_read", "")
+local answer_read: (() -> ())? = nil
+ui.command {
+	id = "registry_stub.answer_env_read",
+	title = "Answer the waiting environment read",
+	run = function()
+		if answer_read then
+			answer_read()
+			answer_read = nil
+		end
+	end,
+}
 local envs: { [string]: string } = {}
 stub.env_get = function(id: string): any
 	calls:push(`registry.env_get:{id}`)
+	local mode = env_read:peek()
+	if mode ~= "" then
+		envs[id] = "MODE=stored"
+		env_read:set("")
+		if mode == "fail" then
+			return settled("offline")
+		end
+	end
 	local p = {}
 	function p.after(_self: any, ok: ((any) -> ())?)
-		if ok then
+		if ok and mode == "wait" then
+			answer_read = function()
+				ok(envs[id])
+			end
+		elseif ok then
 			ok(envs[id] or "")
 		end
 	end
