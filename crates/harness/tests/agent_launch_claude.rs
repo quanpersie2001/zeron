@@ -104,6 +104,9 @@ if [ "$mode" = "version" ]; then
   echo "claude 2.1.400"
   exit 0
 fi
+if [ "$mode" = "probe" ] && [ -n "${ZERON_TEST_PROBE_DELAY-}" ]; then
+  sleep "$ZERON_TEST_PROBE_DELAY"
+fi
 read -r first || exit 1
 case "$first" in
 *'"request_id":"zeron_initialize"'*)
@@ -178,6 +181,13 @@ fn runs(record: &Path) -> Vec<Invocation> {
     invocations(record)
         .into_iter()
         .filter(|invocation| invocation.mode == "run")
+        .collect()
+}
+
+fn probes(record: &Path) -> Vec<Invocation> {
+    invocations(record)
+        .into_iter()
+        .filter(|invocation| invocation.mode == "probe")
         .collect()
 }
 
@@ -541,4 +551,57 @@ async fn stderr_in_a_turn_error_hides_the_configured_env_value() {
         .expect("errored done");
     assert!(error.contains("[redacted]"), "{error}");
     assert!(!error.contains(secret), "{error}");
+}
+
+#[tokio::test]
+async fn overlapping_command_discovery_is_shared_only_until_the_launch_changes() {
+    let _lock = LAUNCH_LOCK.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let _cleanup = isolate(dir.path());
+    let (binary, records) = fake_claude(dir.path(), "configured");
+    agent_launch::set(HarnessId::ClaudeCode, launch(binary.clone()));
+    let harness = ClaudeHarness::new();
+
+    let (first, second) = tokio::join!(
+        harness.commands_for(dir.path()),
+        harness.commands_for(dir.path())
+    );
+    first.unwrap();
+    second.unwrap();
+    assert_eq!(probes(&records).len(), 1);
+
+    agent_launch::set(
+        HarnessId::ClaudeCode,
+        agent_launch::AgentLaunch {
+            binary: Some(binary.clone()),
+            env: BTreeMap::from([
+                ("ZERON_TEST_PROBE_DELAY".into(), "3".into()),
+                ("ZERON_TEST_SETTING_ENV".into(), "from-settings".into()),
+            ]),
+            ..Default::default()
+        },
+    );
+    let overlapping = async {
+        for _ in 0..150 {
+            if probes(&records).len() >= 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(probes(&records).len(), 2);
+        agent_launch::set(HarnessId::ClaudeCode, launch(binary.clone()));
+        harness.commands_for(dir.path()).await
+    };
+    let (first, second) = tokio::join!(harness.commands_for(dir.path()), overlapping);
+    first.unwrap();
+    second.unwrap();
+    let probes = probes(&records);
+    assert_eq!(probes.len(), 3);
+    assert_eq!(
+        probes
+            .iter()
+            .filter(|probe| probe.setting_env == "from-settings")
+            .count(),
+        1
+    );
 }
