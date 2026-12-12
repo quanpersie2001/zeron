@@ -20,6 +20,7 @@ pub(crate) struct CommandDiscovery {
 }
 
 impl CommandDiscovery {
+    #[cfg(test)]
     pub(crate) async fn get(
         &self,
         cwd: &Path,

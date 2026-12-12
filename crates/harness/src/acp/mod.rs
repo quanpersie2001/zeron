@@ -2059,6 +2059,7 @@ struct WarmAgent {
     mcp: Option<zeron_proto::McpServer>,
     env: std::collections::BTreeMap<String, String>,
     access: Option<AccessMode>,
+    launch: [u8; 32],
     spawned: Spawned,
 }
 
@@ -2489,7 +2490,8 @@ impl AcpHarness {
             )));
         };
         let accept_url = move |url: &str| url_filter.is_none_or(|accept| accept(url));
-        let (exe, args) = self.resolve_program(false).await?;
+        let launch = self.launch_settings();
+        let (exe, args) = self.resolve_program_with(false, &launch).await?;
         let gemini_home = (self.spec.id == HarnessId::Antigravity)
             .then(antigravity_paths::home)
             .transpose()?;
@@ -2506,6 +2508,7 @@ impl AcpHarness {
         let mut cmd = Command::new(&exe);
         cmd.args(args);
         crate::compose_child_path(&mut cmd, &exe);
+        launch.apply_env(&mut cmd);
         self.configure_adapter_environment(&mut cmd, &exe);
         let user_home = crate::executable::home_dir();
         if let Some(home) = &user_home {
@@ -3095,7 +3098,22 @@ impl AcpHarness {
         }
     }
 
+    fn launch_settings(&self) -> std::sync::Arc<crate::agent_launch::AgentLaunch> {
+        if crate::agent_launch::supports(self.spec.id) {
+            crate::agent_launch::get(self.spec.id)
+        } else {
+            Default::default()
+        }
+    }
+
     fn resolve_launch(&self) -> Result<Launch, HarnessError> {
+        self.resolve_launch_with(&self.launch_settings())
+    }
+
+    fn resolve_launch_with(
+        &self,
+        launch: &crate::agent_launch::AgentLaunch,
+    ) -> Result<Launch, HarnessError> {
         let spec_args: Vec<String> = self.spec.args.iter().map(|a| a.to_string()).collect();
         if let (HarnessId::Registry(agent), None) = (self.spec.id, &self.executable) {
             let (program, args, _env) = crate::acp_registry::launch(agent).map_err(crate::redacted_error)?;
@@ -3106,6 +3124,10 @@ impl AcpHarness {
                 let args = self.antigravity_launch_args(&program, &spec_args);
                 Launch::Program(program, args)
             });
+        }
+        if let Some(path) = &launch.binary {
+            return crate::agent_launch::validate_configured_binary(self.spec.id, path)
+                .map(|program| Launch::Program(program, spec_args));
         }
         if let Some(p) = std::env::var_os(self.spec.env_override)
             && !p.is_empty()
@@ -3158,7 +3180,16 @@ impl AcpHarness {
         &self,
         block_on_install: bool,
     ) -> Result<(PathBuf, Vec<String>), HarnessError> {
-        match self.resolve_launch()? {
+        self.resolve_program_with(block_on_install, &self.launch_settings())
+            .await
+    }
+
+    async fn resolve_program_with(
+        &self,
+        block_on_install: bool,
+        launch: &crate::agent_launch::AgentLaunch,
+    ) -> Result<(PathBuf, Vec<String>), HarnessError> {
+        match self.resolve_launch_with(launch)? {
             Launch::Program(program, args) => Ok((program, args)),
             Launch::Managed {
                 pin,
@@ -3206,7 +3237,8 @@ impl AcpHarness {
     }
 
     pub async fn cli_command(&self, args: &[&str]) -> Result<Command, HarnessError> {
-        let (exe, mut launch_args) = self.resolve_program(false).await?;
+        let launch = self.launch_settings();
+        let (exe, mut launch_args) = self.resolve_program_with(false, &launch).await?;
         let spec_args: Vec<String> = self.spec.args.iter().map(|a| a.to_string()).collect();
         let server_args = self.antigravity_launch_args(&exe, &spec_args);
         if launch_args.ends_with(&server_args) {
@@ -3218,6 +3250,7 @@ impl AcpHarness {
         let mut cmd = Command::new(&exe);
         cmd.args(launch_args).args(args);
         crate::compose_child_path(&mut cmd, &exe);
+        launch.apply_env(&mut cmd);
         Ok(cmd)
     }
 
@@ -3302,12 +3335,14 @@ impl AcpHarness {
         enable_thoughts_proxy: bool,
         access: Option<AccessMode>,
     ) -> Result<Spawned, HarnessError> {
-        let (exe, args) = self.resolve_program(block_on_install).await?;
+        let launch = self.launch_settings();
+        let (exe, args) = self.resolve_program_with(block_on_install, &launch).await?;
         let mut cmd = Command::new(&exe);
         cmd.args(args);
         cmd.args(extra_args);
         child::configure(&mut cmd);
         crate::compose_child_path(&mut cmd, &exe);
+        launch.apply_env(&mut cmd);
         self.configure_adapter_environment(&mut cmd, &exe);
         if let Some(cwd) = cwd.filter(|c| !c.is_empty()) {
             cmd.current_dir(cwd);
@@ -3906,6 +3941,9 @@ impl Harness for AcpHarness {
         if let HarnessId::Registry(agent) = self.spec.id {
             return crate::acp_registry::installed(agent);
         }
+        if let Some(path) = &self.launch_settings().binary {
+            return crate::agent_launch::validate_configured_binary(self.spec.id, path).is_ok();
+        }
         if let Some(p) = std::env::var_os(self.spec.env_override)
             && !p.is_empty()
         {
@@ -3924,6 +3962,11 @@ impl Harness for AcpHarness {
     fn executable_path(&self) -> Option<PathBuf> {
         if let (HarnessId::Registry(agent), None) = (self.spec.id, &self.executable) {
             return crate::acp_registry::record(agent).map(|r| r.program);
+        }
+        if self.executable.is_none()
+            && let Some(path) = &self.launch_settings().binary
+        {
+            return crate::agent_launch::validate_configured_binary(self.spec.id, path).ok();
         }
         if self.spec.id == HarnessId::Antigravity {
             return match self.resolve_launch().ok()? {
@@ -4021,8 +4064,11 @@ impl Harness for AcpHarness {
         }
         let (skills, commands) = tokio::join!(
             crate::skills::discover(self.id(), cwd),
-            self.workspace_commands
-                .get(cwd, self.discover_commands(Some(cwd))),
+            self.workspace_commands.get_with_fingerprint(
+                cwd,
+                crate::agent_launch::fingerprint(self.id()),
+                self.discover_commands(Some(cwd)),
+            ),
         );
         let mut skills = skills?;
         match commands {
@@ -4065,7 +4111,11 @@ impl Harness for AcpHarness {
     async fn commands_for(&self, cwd: &std::path::Path) -> Result<Vec<SlashCommand>, HarnessError> {
         let discovered = self
             .workspace_commands
-            .get(cwd, self.discover_commands(Some(cwd)))
+            .get_with_fingerprint(
+                cwd,
+                crate::agent_launch::fingerprint(self.id()),
+                self.discover_commands(Some(cwd)),
+            )
             .await;
         let skills = skill_commands(&(self.spec.skill_dirs)());
         let mut commands = match discovered {
@@ -4097,6 +4147,7 @@ impl Harness for AcpHarness {
     async fn prewarm(&self, key: &str, request: RunRequest) -> Result<(), HarnessError> {
         self.discard_warm(key).await;
         let access = self.access_for(&request);
+        let launch = crate::agent_launch::fingerprint(self.id());
         let spawned = self
             .spawn_agent(
                 Some(&request.cwd),
@@ -4113,6 +4164,7 @@ impl Harness for AcpHarness {
             mcp: request.mcp.clone(),
             env: request.env.clone(),
             access,
+            launch,
             spawned,
         };
         if let Some(old) = lock_warm(&self.warm).insert(key.to_owned(), warm) {
@@ -4138,7 +4190,8 @@ impl Harness for AcpHarness {
                     && w.cwd == request.cwd
                     && w.mcp == request.mcp
                     && w.env == request.env
-                    && w.access == access =>
+                    && w.access == access
+                    && w.launch == crate::agent_launch::fingerprint(self.id()) =>
             {
                 Some(w.spawned)
             }
