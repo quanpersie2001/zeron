@@ -33,6 +33,8 @@ pub struct HarnessDescriptor {
     pub probe_retry_after_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
+    #[serde(default)]
+    pub fields: Vec<String>,
 }
 
 impl HarnessDescriptor {
@@ -71,6 +73,7 @@ fn describe(harness: &dyn Harness) -> HarnessDescriptor {
         probe_inconclusive: false,
         probe_retry_after_ms: None,
         problem: None,
+        fields: Vec::new(),
     }
 }
 
@@ -867,6 +870,10 @@ impl HarnessRegistry {
                 descriptor.can_install = zeron_harness::install::can_install(*id);
                 descriptor.problem =
                     custom_binary_problem.then(|| "custom_binary".to_string());
+                descriptor.fields = zeron_harness::agent_launch::fields(*id)
+                    .iter()
+                    .map(|field| field.as_str().to_string())
+                    .collect();
                 if descriptor.icon.is_none()
                     && let Some(agent) = id.registry()
                 {
@@ -949,6 +956,7 @@ fn full_registry() -> HarnessRegistry {
             probe_inconclusive: false,
         probe_retry_after_ms: None,
         problem: None,
+        fields: Vec::new(),
             id: HarnessId::ClaudeCode,
             name: "Claude Code".into(),
             supports_steering: true,
@@ -975,6 +983,7 @@ fn full_registry() -> HarnessRegistry {
             probe_inconclusive: false,
         probe_retry_after_ms: None,
         problem: None,
+        fields: Vec::new(),
             id: HarnessId::Codex,
             name: "Codex".into(),
             supports_steering: true,
@@ -1004,6 +1013,7 @@ fn full_registry() -> HarnessRegistry {
             probe_inconclusive: false,
         probe_retry_after_ms: None,
         problem: None,
+        fields: Vec::new(),
             id: HarnessId::Cursor,
             name: "Cursor".into(),
             supports_steering: true,
@@ -1024,6 +1034,7 @@ fn full_registry() -> HarnessRegistry {
             probe_inconclusive: false,
         probe_retry_after_ms: None,
         problem: None,
+        fields: Vec::new(),
             id: HarnessId::Devin,
             name: "Devin".into(),
             supports_steering: true,
@@ -1044,6 +1055,7 @@ fn full_registry() -> HarnessRegistry {
             probe_inconclusive: false,
         probe_retry_after_ms: None,
         problem: None,
+        fields: Vec::new(),
             id: HarnessId::Grok,
             name: "Grok".into(),
             supports_steering: true,
@@ -1068,6 +1080,7 @@ fn full_registry() -> HarnessRegistry {
             probe_inconclusive: false,
         probe_retry_after_ms: None,
         problem: None,
+        fields: Vec::new(),
             id: HarnessId::Hermes,
             name: "Hermes".into(),
             supports_steering: true,
@@ -1088,6 +1101,7 @@ fn full_registry() -> HarnessRegistry {
             probe_inconclusive: false,
         probe_retry_after_ms: None,
         problem: None,
+        fields: Vec::new(),
             id: HarnessId::Fx,
             name: "fx".into(),
             supports_steering: true,
@@ -1108,6 +1122,7 @@ fn full_registry() -> HarnessRegistry {
             probe_inconclusive: false,
         probe_retry_after_ms: None,
         problem: None,
+        fields: Vec::new(),
             id: HarnessId::Pi,
             name: "Pi".into(),
             supports_steering: true,
@@ -1148,6 +1163,7 @@ fn full_registry() -> HarnessRegistry {
             probe_inconclusive: false,
         probe_retry_after_ms: None,
         problem: None,
+        fields: Vec::new(),
             id: HarnessId::Opencode,
             name: "OpenCode".into(),
             supports_steering: true,
@@ -1174,6 +1190,7 @@ fn full_registry() -> HarnessRegistry {
             probe_inconclusive: false,
         probe_retry_after_ms: None,
         problem: None,
+        fields: Vec::new(),
             id: HarnessId::Antigravity,
             name: "Antigravity".into(),
             supports_steering: true,
@@ -1194,6 +1211,7 @@ fn full_registry() -> HarnessRegistry {
             probe_inconclusive: false,
         probe_retry_after_ms: None,
         problem: None,
+        fields: Vec::new(),
             id: HarnessId::Muse,
             name: "Muse Code".into(),
             supports_steering: true,
@@ -1222,6 +1240,7 @@ mod tests {
             probe_inconclusive: false,
         probe_retry_after_ms: None,
         problem: None,
+        fields: Vec::new(),
             id: HarnessId::Mock,
             name: "Mock".into(),
             supports_steering: true,
@@ -1255,6 +1274,7 @@ mod tests {
                 probe_inconclusive: false,
         probe_retry_after_ms: None,
         problem: None,
+        fields: Vec::new(),
                 id: HarnessId::Mock,
                 name: "Lazy Mock".into(),
                 supports_steering: true,
@@ -1422,6 +1442,7 @@ mod tests {
                 probe_inconclusive: false,
         probe_retry_after_ms: None,
         problem: None,
+        fields: Vec::new(),
                 id,
                 name: format!("{id:?}"),
                 supports_steering: true,
@@ -1546,6 +1567,27 @@ mod tests {
     }
 
     #[test]
+    fn each_descriptor_lists_its_launch_fields() {
+        let registry = HarnessRegistry::new();
+        test_slot(&registry, HarnessId::ClaudeCode, true);
+        test_slot(&registry, HarnessId::Fx, false);
+        test_slot(&registry, HarnessId::Cursor, true);
+        let fields: Vec<(HarnessId, serde_json::Value)> = registry
+            .descriptors()
+            .into_iter()
+            .map(|d| (d.id, serde_json::to_value(&d).unwrap()["fields"].clone()))
+            .collect();
+        assert_eq!(
+            fields,
+            vec![
+                (HarnessId::ClaudeCode, serde_json::json!(["binary", "args", "env"])),
+                (HarnessId::Fx, serde_json::json!(["binary", "env"])),
+                (HarnessId::Cursor, serde_json::json!([])),
+            ]
+        );
+    }
+
+    #[test]
     fn enablement_stamps_guards_and_persists() {
         let dir = tempfile::tempdir().unwrap();
         let registry = HarnessRegistry::new();
@@ -1604,6 +1646,7 @@ mod tests {
                 probe_inconclusive: false,
         probe_retry_after_ms: None,
         problem: None,
+        fields: Vec::new(),
                 id: HarnessId::Grok,
                 name: "Grok".into(),
                 supports_steering: true,
@@ -2298,6 +2341,7 @@ mod gate_tests {
                 probe_inconclusive: false,
         probe_retry_after_ms: None,
         problem: None,
+        fields: Vec::new(),
                 id: HarnessId::ClaudeCode,
                 name: "Claude Code".into(),
                 supports_steering: true,
