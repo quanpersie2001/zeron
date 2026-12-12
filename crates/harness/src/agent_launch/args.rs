@@ -145,7 +145,7 @@ fn check_args_with_mode(
     text: &str,
     mode: crate::acp_registry::SplitMode,
 ) -> Result<Vec<String>, LaunchError> {
-    if !super::supports(id) {
+    if !super::fields(id).contains(&super::Field::Args) {
         return Err(LaunchError::new("unsupported"));
     }
     let text = text.trim();
@@ -632,5 +632,10 @@ mod tests {
             error(HarnessId::Mock, "--x"),
             LaunchError::new("unsupported")
         );
+        for id in HarnessId::ALL {
+            if !super::super::fields(id).contains(&super::super::Field::Args) {
+                assert_eq!(error(id, "--x"), LaunchError::new("unsupported"), "{id:?}");
+            }
+        }
     }
 }
