@@ -225,7 +225,8 @@ impl DeviceLogin {
                     Ok(Inbound::Notification { method, params })
                         if method == "account/loginCompleted" =>
                     {
-                        tracing::info!(target: "zeron_harness::muse", outcome = ?params.get("outcome"), message = ?params.get("message"), "Muse sign-in completed");
+                        let message = params.get("message").and_then(Value::as_str).map(crate::redacted_log_text);
+                        tracing::info!(target: "zeron_harness::muse", outcome = ?params.get("outcome"), ?message, "Muse sign-in completed");
                         return Ok(params);
                     }
                     Ok(Inbound::Notification { method, .. }) => {
@@ -256,7 +257,7 @@ impl DeviceLogin {
                     Err(params
                         .get("message")
                         .and_then(Value::as_str)
-                        .map(str::to_owned)
+                        .map(crate::redacted_log_text)
                         .unwrap_or_else(|| match outcome {
                             "denied" => "The sign-in was denied.".into(),
                             "expired" => "The sign-in code expired before it was approved.".into(),
