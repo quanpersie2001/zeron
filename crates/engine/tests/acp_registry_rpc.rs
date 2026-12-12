@@ -105,7 +105,7 @@ async fn registry_agents_are_listed_added_as_harnesses_and_removed() {
     assert_eq!(fake["host"], "127.0.0.1");
     assert!(fake["icon"].as_str().is_some_and(|i| i.contains("<svg")), "{fake}");
     assert!(fake.get("added").is_none());
-    assert_eq!(find(&listed["agents"], "id", "claude-acp").unwrap()["builtIn"], "claude-code");
+    assert!(find(&listed["agents"], "id", "claude-acp").is_none());
     assert!(client.call(methods::ADD_ACP_AGENT, json!({ "id": "claude-acp" })).await.is_err());
 
     let added = client.call(methods::ADD_ACP_AGENT, json!({ "id": "fake-agent" })).await.unwrap();

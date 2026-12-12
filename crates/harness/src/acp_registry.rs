@@ -95,6 +95,8 @@ pub const BUILT_IN: &[(&str, &str)] = &[
     ("opencode", "opencode"),
     ("pi-acp", "pi"),
     ("antigravity-acp", "antigravity"),
+    ("muse-code", "muse"),
+    ("opencode-v2", "opencode"),
 ];
 
 pub fn built_in(registry_id: &str) -> Option<&'static str> {
@@ -123,7 +125,7 @@ pub fn parse_index(bytes: &[u8]) -> Result<Vec<Entry>, String> {
         let Ok(entry) = serde_json::from_value::<Entry>(raw) else {
             continue;
         };
-        if valid(&entry) && !out.iter().any(|e| e.id == entry.id) {
+        if valid(&entry) && built_in(&entry.id).is_none() && !out.iter().any(|e| e.id == entry.id) {
             out.push(entry);
         }
     }
@@ -1398,6 +1400,27 @@ mod tests {
         assert_eq!(built_in("claude-acp"), Some("claude-code"));
         assert_eq!(built_in("grok-build"), Some("grok"));
         assert_eq!(built_in("gemini"), None);
+        assert_eq!(built_in("muse-code"), Some("muse"));
+        assert_eq!(built_in("opencode-v2"), Some("opencode"));
+    }
+
+    #[test]
+    fn the_index_leaves_out_agents_zeron_drives_itself() {
+        let package = |name: &str| serde_json::json!({ "npx": { "package": format!("{name}@1.0.0") } });
+        let index = serde_json::json!({ "agents": [
+            { "id": "claude-acp", "name": "Claude", "version": "1", "distribution": package("claude") },
+            { "id": "muse-code", "name": "Muse", "version": "1", "distribution": package("muse") },
+            { "id": "opencode-v2", "name": "OpenCode", "version": "1", "distribution": {
+                "binary": {
+                    "linux-x86_64-musl": { "archive": "https://x.dev/o.tar.gz", "cmd": "./opencode" },
+                    "darwin-aarch64": { "archive": "https://x.dev/o.tar.gz", "cmd": "./opencode" }
+                }
+            } },
+            { "id": "gemini", "name": "Gemini", "version": "1", "distribution": package("gemini") }
+        ] });
+        let entries = parse_index(&serde_json::to_vec(&index).unwrap()).unwrap();
+        let ids: Vec<&str> = entries.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["gemini"]);
     }
 
     #[test]
