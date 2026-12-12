@@ -2000,7 +2000,8 @@ pub fn prewarm_managed_adapters() {
             continue;
         };
         let pin = crate::adapter_install::NpmPin::parse(pkg);
-        if find_on_paths(spec.executable, (spec.extra_paths)()).is_some()
+        if crate::agent_launch::get(spec.id).binary.is_some()
+            || find_on_paths(spec.executable, (spec.extra_paths)()).is_some()
             || crate::adapter_install::installed_entry(&pin, spec.executable).is_some()
             || find_on_paths(spec.cli_executable, (spec.cli_extra_paths)()).is_none()
             || crate::adapter_install::find_npm().is_none()
