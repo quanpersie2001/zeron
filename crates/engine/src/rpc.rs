@@ -3417,7 +3417,10 @@ impl RpcService for EngineRpc {
             if agent_launch
                 || matches!(
                     method,
-                    methods::GET_ACP_AGENT_ENV | methods::SET_ACP_AGENT_ENV | methods::SET_ACP_AGENT_KEY
+                    methods::GET_ACP_AGENT_ENV
+                        | methods::SET_ACP_AGENT_ENV
+                        | methods::SET_ACP_AGENT_KEY
+                        | methods::ADD_OWN_AGENT
                 )
             {
                 return self.forward_agent_launch(&target, method, params).await;

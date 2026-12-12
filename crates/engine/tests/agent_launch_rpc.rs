@@ -175,6 +175,7 @@ impl RpcService for RecordingService {
                 | methods::GET_ACP_AGENT_ENV
                 | methods::SET_ACP_AGENT_ENV
                 | methods::SET_ACP_AGENT_KEY
+                | methods::ADD_OWN_AGENT
         ) {
             self.calls
                 .lock()
@@ -270,10 +271,18 @@ async fn local_get_and_set_are_forwarded_with_their_params() {
     let set_env = client.call(methods::SET_ACP_AGENT_ENV, env_params.clone()).await;
     let set_key = client.call(methods::SET_ACP_AGENT_KEY, key_params.clone()).await;
     let got_env = client.call(methods::GET_ACP_AGENT_ENV, get_env_params.clone()).await;
+    let add_own_params = json!({
+        "targetDeviceId": "device-b",
+        "name": "Remote added",
+        "command": format!("\"{}\"", custom.display()),
+        "env": "MODE=added"
+    });
+    let added = client.call(methods::ADD_OWN_AGENT, add_own_params.clone()).await;
     unsafe { std::env::remove_var("ZERON_AGENTS_DIR") };
     assert_eq!(set_env.unwrap()["env"], json!("MODE=remote\n"));
     assert_eq!(set_key.unwrap()["ok"], json!(true));
     assert_eq!(got_env.unwrap()["env"], json!("MODE=remote\nsecret REMOTE_KEY\n"));
+    assert_eq!(added.unwrap()["agent"]["name"], json!("Remote added"));
     assert_eq!(
         calls.lock().unwrap_or_else(|error| error.into_inner()).as_slice(),
         &[
@@ -282,6 +291,7 @@ async fn local_get_and_set_are_forwarded_with_their_params() {
             (methods::SET_ACP_AGENT_ENV.to_owned(), env_params),
             (methods::SET_ACP_AGENT_KEY.to_owned(), key_params),
             (methods::GET_ACP_AGENT_ENV.to_owned(), get_env_params),
+            (methods::ADD_OWN_AGENT.to_owned(), add_own_params),
         ]
     );
 
@@ -470,20 +480,31 @@ async fn agents_peers_and_cloud_targets_may_not_change_launch_settings() {
             methods::SET_ACP_AGENT_KEY,
             json!({"targetDeviceId": "device-b", "id": "own.remote", "var": "TOKEN", "value": "peer-test-value"}),
         ),
+        (
+            methods::ADD_OWN_AGENT,
+            json!({"targetDeviceId": "device-b", "name": "Peer agent", "command": "/tmp/x", "env": "PATH=/tmp/x"}),
+        ),
     ] {
-        let forwarded = zeron_rpc::with_caller(
+        for caller in [
             zeron_rpc::Caller::Peer { device: Some("device-b".into()) },
-            service.handle(method, params),
-        )
-        .await;
-        let error = match forwarded {
-            Err(error) => error,
-            Ok(_) => panic!("a peer forwarded launch settings with {method}"),
-        };
-        assert_eq!(
-            error.to_string(),
-            "An agent's launch settings are read or changed on another device only from this computer's own Zeron."
-        );
+            zeron_rpc::Caller::Peer { device: Some("cloud-runner-1".into()) },
+            zeron_rpc::Caller::Agent { chat: Some("chat-1".into()) },
+        ] {
+            let forwarded = zeron_rpc::with_caller(caller.clone(), service.handle(method, params.clone())).await;
+            let error = match forwarded {
+                Err(error) => error,
+                Ok(_) => panic!("{caller:?} forwarded launch settings with {method}"),
+            };
+            let refusal = match (&caller, method) {
+                (zeron_rpc::Caller::Peer { device: Some(device) }, methods::GET_AGENT_LAUNCH | methods::SET_AGENT_LAUNCH)
+                    if device.starts_with("cloud") =>
+                {
+                    "Agents on Cloud have no launch settings."
+                }
+                _ => "An agent's launch settings are read or changed on another device only from this computer's own Zeron.",
+            };
+            assert_eq!(error.to_string(), refusal, "{caller:?} {method}");
+        }
     }
 
     let client = zeron_rpc::memory_client(core.rpc_service());
