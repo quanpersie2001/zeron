@@ -1779,6 +1779,7 @@
           "bad_name": "“{name}”不是有效的变量名。",
           "reserved_name": "{name} 由 Zeron 自行设置。",
           "use_accounts": "请改为在账户中添加 {name}。",
+          "own_login": "Codex 使用自己的登录。无法在这里设置 {name}。",
           "duplicate": "已经存在 {name}。",
           "changed": "这个变量已在其他地方更改。重新加载即可查看。",
           "bad_value": "无法使用该值。",

@@ -1102,6 +1102,15 @@ ui.command {
 }
 
 ui.command {
+	id = "settings_stub.codex_sign_in_env",
+	title = "Codex has a stored sign-in variable",
+	run = function()
+		local view = launch_views["|codex"]
+		view.env = { { name = "OPENAI_API_KEY", secret = true, value = "sk-stored-value", problem = "use_accounts" } }
+	end,
+}
+
+ui.command {
 	id = "settings_stub.custom_binary",
 	title = "An agent's custom binary is missing",
 	run = function()
