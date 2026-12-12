@@ -925,6 +925,7 @@ local function agents_of(target: string?): any
 			installing = false,
 			login = "idle",
 			accounts = {},
+			fields = LAUNCH_FIELDS[agent_id] or {},
 		}
 	end
 	local list = { listed_agent(id, name, if target then "openai" else "claude") }

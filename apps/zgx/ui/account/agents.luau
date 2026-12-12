@@ -33,6 +33,7 @@ export type Agent = {
 	icon: string?,
 	installed: boolean,
 	problem: string?,
+	fields: { string }?,
 	can_install: boolean,
 	enabled: boolean,
 	version: string?,
@@ -148,31 +149,23 @@ function M.install(id: string)
 	ui.call("agents.install", id):after(function() end, quietly())
 end
 
-M.launch_fields = ui.state("agents_launch_fields", {} :: { [string]: { string } | false })
+local LEGACY_RUNTIME: { [string]: { string } } = {
+	["claude-code"] = { "binary", "args", "env" },
+	codex = { "binary", "args", "env" },
+	pi = { "binary", "args", "env" },
+}
 
-local function launch_key(id: string, device: string?): string
-	return `{device or "<here>"}|{id}`
-end
-
-function M.note_fields(device: string?, found: { [string]: { string } | false })
-	local all = table.clone(M.launch_fields:peek())
-	for id, fields in found do
-		all[launch_key(id, device)] = fields
+function M.runtime_fields(id: string): { string }
+	for _, a in (M.now:get() :: Now).list do
+		if a.id == id and type(a.fields) == "table" then
+			return a.fields
+		end
 	end
-	M.launch_fields:set(all)
+	return LEGACY_RUNTIME[id] or {}
 end
 
-function M.runtime_fields(id: string, device: string?): { string } | false | nil
-	return M.launch_fields:get()[launch_key(id, device)]
-end
-
-function M.known_fields(id: string, device: string?): { string } | false | nil
-	return M.launch_fields:peek()[launch_key(id, device)]
-end
-
-function M.runtime_agent(id: string, device: string?): boolean
-	local fields = M.runtime_fields(id, device)
-	return type(fields) == "table" and #fields > 0
+function M.runtime_agent(id: string): boolean
+	return #M.runtime_fields(id) > 0
 end
 
 function M.use_reset(account: string, credit: string)

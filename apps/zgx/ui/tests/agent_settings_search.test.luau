@@ -313,7 +313,7 @@ test("settings search opens runtime settings for an uninstalled agent", function
 	expect(app:state("settings_search_lit")).to_be("binary_path")
 end)
 
-local function listed(id: string, name: string, mark: string): any
+local function listed(id: string, name: string, mark: string, fields: { string }?): any
 	return {
 		id = id,
 		name = name,
@@ -325,13 +325,14 @@ local function listed(id: string, name: string, mark: string): any
 		installing = false,
 		login = "idle",
 		accounts = {},
+		fields = fields,
 	}
 end
 
 test("settings search for binary opens an agent that has it", function()
 	local app = open()
 	providers(app)
-	app:set_state("agents", { state = "ready", list = { listed("cursor", "Cursor", "cursor"), listed("fx", "Fx", "fx") } })
+	app:set_state("agents", { state = "ready", list = { listed("cursor", "Cursor", "cursor", {}), listed("fx", "Fx", "fx", { "binary", "env" }) } })
 	app:frames(20)
 	choose(app, "binary path")
 	expect(page(app)).to_contain('heading "Fx"')
@@ -343,9 +344,31 @@ end)
 test("settings search for arguments skips agents without them", function()
 	local app = open()
 	providers(app)
-	app:set_state("agents", { state = "ready", list = { listed("cursor", "Cursor", "cursor"), listed("fx", "Fx", "fx") } })
+	app:set_state("agents", { state = "ready", list = { listed("cursor", "Cursor", "cursor", {}), listed("fx", "Fx", "fx", { "binary", "env" }) } })
 	app:frames(20)
 	choose(app, "flags")
 	expect(page(app)).to_contain('heading "Providers"')
 	expect(app:has(`{PAGE} >> #setting-launch_args`)).to_be(false)
+end)
+
+local function launch_asks(app: any): number
+	local n = 0
+	for _, c in (app:state("settings_stub_calls") :: any) or {} do
+		n += if string.find(c, "GetAgentLaunch", 1, true) then 1 else 0
+	end
+	return n
+end
+
+test("settings search routes runtime rows without asking any engine for launch settings", function()
+	local app = open()
+	providers(app)
+	app:set_state("agents", { state = "ready", list = { listed("cursor", "Cursor", "cursor", {}), listed("fx", "Fx", "fx", { "binary", "env" }) } })
+	app:frames(20)
+	expect(launch_asks(app)).to_be(0)
+	choose(app, "flags")
+	expect(page(app)).to_contain('heading "Providers"')
+	expect(launch_asks(app)).to_be(0)
+	choose(app, "api key")
+	expect(page(app)).to_contain('heading "Fx"')
+	expect(app:state("settings_search_lit")).to_be("env_vars")
 end)
