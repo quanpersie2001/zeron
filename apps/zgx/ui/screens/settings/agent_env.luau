@@ -3,6 +3,8 @@ local toast = require("@ds/toast")
 
 local M = {}
 
+local save_serial = 0
+
 export type Variable = { name: string, secret: boolean, value: string? }
 export type Put = { name: string, was: string?, value: string?, secret: boolean, add: boolean? }
 export type Patch = { put: { Put }?, remove: { string }? }
@@ -108,6 +110,7 @@ function M.Section(props: Props): Node
 	local name_error = ui.state(`{props.key}_env_name_error`, "")
 	local value_error = ui.state(`{props.key}_env_value_error`, "")
 	local form_busy = ui.state(`{props.key}_env_form_busy`, false)
+	local form_save = ui.state(`{props.key}_env_form_save`, "")
 	local remove_open = ui.state(`{props.key}_env_remove_open`, false)
 	local remove_name = ui.state(`{props.key}_env_remove_name`, nil :: string?)
 
@@ -115,14 +118,27 @@ function M.Section(props: Props): Node
 		return props.vars()
 	end)
 
+	local function clear_draft()
+		editing:set(nil)
+		editing_secret:set(false)
+		form_name:set("")
+		form_value:set("")
+		form_secret:set(true)
+		name_error:set("")
+		value_error:set("")
+	end
+
 	ui.effect(function()
-		if not form_open:get() and form_value:peek() ~= "" then
-			form_value:set("")
+		if not form_open:get() then
+			form_save:set("")
+			clear_draft()
 		end
 	end)
 
 	ui.on_cleanup(function()
 		form_open:set(false)
+		form_save:set("")
+		clear_draft()
 		remove_open:set(false)
 	end)
 
@@ -135,6 +151,7 @@ function M.Section(props: Props): Node
 		name_error:set("")
 		value_error:set("")
 		form_busy:set(false)
+		form_save:set("")
 		form_open:set(true)
 	end
 
@@ -179,15 +196,28 @@ function M.Section(props: Props): Node
 		if not (was_secret and secret and typed == "") then
 			put.value = typed
 		end
+		save_serial += 1
+		local submission = tostring(save_serial)
+		form_save:set(submission)
 		form_busy:set(true)
 		props.save({ put = { put } }):after(function(reply: any)
+			if form_save:peek() ~= submission then
+				return
+			end
+			form_save:set("")
 			form_busy:set(false)
 			if reply == nil then
 				form_open:set(false)
+			elseif reply.code == "bad_value" or reply.code == "value_needed" or reply.code == "too_long" then
+				value_error:set(reply.text)
 			else
 				name_error:set(reply.text)
 			end
 		end, function()
+			if form_save:peek() ~= submission then
+				return
+			end
+			form_save:set("")
 			form_busy:set(false)
 			toast.show { title = ui.t("settings.engine.couldnt_save"):get(), tone = "danger" }
 		end)
@@ -202,6 +232,9 @@ function M.Section(props: Props): Node
 			end,
 			password = secure,
 			error = problem(value_error),
+			disabled = function(): boolean
+				return form_busy:get()
+			end,
 			w_full = true,
 		}
 	end
@@ -234,6 +267,9 @@ function M.Section(props: Props): Node
 				label = ui.t("settings.providers.env_vars.name"),
 				error = problem(name_error),
 				autofocus = true,
+				disabled = function(): boolean
+					return form_busy:get()
+				end,
 				w_full = true,
 			},
 			ui.show(function(): boolean
@@ -247,7 +283,13 @@ function M.Section(props: Props): Node
 				ds.Settings.Row {
 					label = ui.t("settings.providers.env_vars.secret"),
 					description = ui.t("settings.providers.env_vars.secret_hint"),
-					control = ds.Switch { value = form_secret, label = ui.t("settings.providers.env_vars.secret") },
+					control = ds.Switch {
+						value = form_secret,
+						label = ui.t("settings.providers.env_vars.secret"),
+						disabled = function(): boolean
+							return form_busy:get()
+						end,
+					},
 				},
 			},
 		}
