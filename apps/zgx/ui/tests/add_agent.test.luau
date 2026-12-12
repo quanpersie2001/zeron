@@ -249,6 +249,37 @@ test("Add an agent: an added agent's environment, in its settings, kept on the d
 	expect(said).to_be(true)
 end)
 
+local function read_environment(mode: string): (any, string)
+	local app = registry()
+	open(app, "Gemini CLI")
+	app:click(`{PAGE} >> role:button "Add to this computer"`)
+	app:frames(40)
+	app:click(`{PAGE} >> "Open Providers"`)
+	app:frames(40)
+	app:set_state("registry_stub_env_read", mode)
+	app:click(`{PAGE} >> role:button "Gemini CLI settings"`)
+	app:frames(30)
+	return app, `{PAGE} >> role:textbox "Environment"`
+end
+
+test("Add an agent: environment waits for stored values before editing", function()
+	local app, field = read_environment("wait")
+	expect(app:has(field)).to_be(false)
+	app:command("registry_stub.answer_env_read")
+	app:frames(20)
+	expect(app:text(field)).to_be("MODE=stored")
+	expect(calls(app):find("registry.env_set", 1, true) == nil).to_be(true)
+end)
+
+test("Add an agent: environment read failure offers retry before editing", function()
+	local app, field = read_environment("fail")
+	expect(app:has(field)).to_be(false)
+	expect(shows(app, "Couldn't load the environment.")).to_be(true)
+	app:click(`{PAGE} >> "Try again"`)
+	app:frames(20)
+	expect(app:text(field)).to_be("MODE=stored")
+end)
+
 test("Add an agent: leaving environment settings saves the typed edit once", function()
 	local app = registry()
 	open(app, "Gemini CLI")

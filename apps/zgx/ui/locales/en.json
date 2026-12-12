@@ -1741,6 +1741,7 @@
           "failed": "Couldn't add your agent"
         },
         "env": {
+          "failed": "Couldn't load the environment.",
           "label": "Environment",
           "description": "Variables it starts with, one a line. Kept on {device}, never synced."
         },
