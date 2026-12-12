@@ -3346,7 +3346,15 @@ impl RpcService for EngineRpc {
     async fn handle(&self, method: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
         let mut params = self.agent_gate(method, params)?;
         let agent_launch = matches!(method, methods::GET_AGENT_LAUNCH | methods::SET_AGENT_LAUNCH);
-        if agent_launch {
+        if agent_launch
+            || matches!(
+                method,
+                methods::GET_ACP_AGENT_ENV
+                    | methods::SET_ACP_AGENT_ENV
+                    | methods::SET_ACP_AGENT_KEY
+                    | methods::ADD_OWN_AGENT
+            )
+        {
             ensure_agent_launch_not_on_cloud()?;
         }
         if agent_launch || method == methods::ADD_AGENT_API_KEY {

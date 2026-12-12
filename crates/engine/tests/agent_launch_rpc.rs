@@ -496,8 +496,7 @@ async fn agents_peers_and_cloud_targets_may_not_change_launch_settings() {
                 Ok(_) => panic!("{caller:?} forwarded launch settings with {method}"),
             };
             let refusal = match (&caller, method) {
-                (zeron_rpc::Caller::Peer { device: Some(device) }, methods::GET_AGENT_LAUNCH | methods::SET_AGENT_LAUNCH)
-                    if device.starts_with("cloud") =>
+                (zeron_rpc::Caller::Peer { device: Some(device) }, _) if device.starts_with("cloud") =>
                 {
                     "Agents on Cloud have no launch settings."
                 }
@@ -535,6 +534,16 @@ async fn cloud_peers_may_not_use_launch_settings_but_other_peers_may() {
         (
             methods::SET_AGENT_LAUNCH,
             json!({"harness": "pi", "patch": {"args": "--extension test"}}),
+        ),
+        (methods::GET_ACP_AGENT_ENV, json!({"id": "own.remote"})),
+        (methods::SET_ACP_AGENT_ENV, json!({"id": "own.remote", "env": "PATH=/tmp/x"})),
+        (
+            methods::SET_ACP_AGENT_KEY,
+            json!({"id": "own.remote", "var": "TOKEN", "value": "peer-test-value"}),
+        ),
+        (
+            methods::ADD_OWN_AGENT,
+            json!({"name": "Peer agent", "command": "/tmp/x", "env": "PATH=/tmp/x"}),
         ),
     ] {
         let error = match peer_call(&core, Some("cloud-runner-1"), method, params).await {
