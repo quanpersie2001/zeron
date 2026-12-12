@@ -401,7 +401,7 @@ mod tests {
             zeron_proto::RegistryAgent::new("escaped-redaction").unwrap(),
         );
         let proxy = "http://user:pa\\ss@host:8080";
-        let quoted = "json-secret-\"quote\"\\slash\nline";
+        let quoted = "json-secret-\"quote\"\\slash\nsecond-line-9f3a";
         set(
             id,
             env_only(&[("HTTPS_PROXY", proxy), ("QUOTED", quoted)]),
