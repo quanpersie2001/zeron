@@ -201,6 +201,7 @@ impl SessionsEngine {
                 Ok(true) => Launch::Ready,
                 Ok(false) => Launch::Failed,
                 Err(message) => {
+                    let message = super::redact_error_text(message);
                     tracing::info!(chat = %chat, %message, "warm start failed");
                     if let Some(warm) = take_generation(&engine.inner, &chat, generation) {
                         end_warm(&engine.inner, &chat, warm).await;
@@ -512,5 +513,152 @@ async fn end_warm(inner: &Inner, chat_id: &str, warm: WarmStart) {
 fn remove_if_empty(folder: Option<&std::path::Path>) {
     if let Some(folder) = folder {
         let _ = std::fs::remove_dir(folder);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use super::*;
+    use crate::registry::HarnessRegistry;
+    use crate::run_journal::RunJournal;
+
+    struct FailingWarm(&'static str);
+
+    #[async_trait::async_trait]
+    impl zeron_harness::Harness for FailingWarm {
+        fn id(&self) -> HarnessId {
+            HarnessId::Codex
+        }
+
+        fn display_name(&self) -> &str {
+            "Codex"
+        }
+
+        fn supports_steering(&self) -> bool {
+            false
+        }
+
+        fn steering_mode(&self) -> zeron_proto::SteeringMode {
+            zeron_proto::SteeringMode::StepBoundary
+        }
+
+        fn reasoning_levels(&self) -> &[zeron_proto::ReasoningLevel] {
+            &[]
+        }
+
+        async fn models(&self) -> Result<Vec<zeron_proto::Model>, zeron_harness::HarnessError> {
+            Ok(Vec::new())
+        }
+
+        fn prewarms(&self) -> bool {
+            true
+        }
+
+        async fn prewarm(
+            &self,
+            _key: &str,
+            _request: RunRequest,
+        ) -> Result<(), zeron_harness::HarnessError> {
+            Err(zeron_harness::HarnessError::Protocol(format!(
+                "initialize failed: {}",
+                self.0
+            )))
+        }
+
+        async fn run(
+            &self,
+            _request: RunRequest,
+            _controls: zeron_harness::RunControls,
+        ) -> Result<
+            futures::stream::BoxStream<
+                'static,
+                Result<zeron_proto::AgentEvent, zeron_harness::HarnessError>,
+            >,
+            zeron_harness::HarnessError,
+        > {
+            Err(zeron_harness::HarnessError::Protocol(
+                "warm test harness does not run".into(),
+            ))
+        }
+    }
+
+    async fn logged<T>(run: impl std::future::Future<Output = T>) -> (T, String) {
+        #[derive(Clone, Default)]
+        struct Sink(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Sink {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                lock(&self.0).extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let sink = Sink::default();
+        let writer = sink.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let out = run.await;
+        let text = String::from_utf8_lossy(&lock(&sink.0)).to_string();
+        (out, text)
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn warm_start_log_redacts_configured_launch_values() {
+        let _launch = crate::agent_launch::test_table();
+        let secret = "warm-secret-83d1ac72";
+        zeron_harness::agent_launch::set(
+            HarnessId::Codex,
+            zeron_harness::agent_launch::AgentLaunch {
+                env: std::collections::BTreeMap::from([(
+                    "ZERON_TEST_WARM_SECRET".into(),
+                    secret.into(),
+                )]),
+                secrets: std::collections::BTreeSet::from(["ZERON_TEST_WARM_SECRET".into()]),
+                ..Default::default()
+            },
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let journal = Arc::new(RunJournal::open(dir.path().join("journals")).unwrap());
+        let registry = Arc::new(HarnessRegistry::new());
+        registry.register(Arc::new(FailingWarm(secret)));
+        let sessions = SessionsEngine::new("dev-test".into(), journal, registry);
+        sessions.set_scratch_root(dir.path().join("scratch"));
+        let request = RunRequest {
+            prompt: String::new(),
+            harness: Some(HarnessId::Codex),
+            model: None,
+            reasoning: None,
+            model_options: Default::default(),
+            cwd: dir.path().to_string_lossy().into_owned(),
+            sandbox: zeron_proto::SandboxLevel::DangerFullAccess,
+            auto_approve: true,
+            access: Default::default(),
+            plan: false,
+            code_mode: false,
+            zeron_mcp_only: false,
+            resume: None,
+            attachments: Vec::new(),
+            worktree: None,
+            mcp: None,
+            extra_mcp: Vec::new(),
+            env: Default::default(),
+            system_instructions: None,
+            disable_native_subagents: false,
+        };
+
+        let (outcome, log) =
+            logged(sessions.warm_start("chat-warm-redaction", HarnessId::Codex, request, false))
+                .await;
+        assert!(matches!(outcome, Ok(WarmOutcome::Unsupported)));
+        assert!(log.contains("warm start failed"), "{log}");
+        assert!(log.contains("initialize failed: [redacted]"), "{log}");
+        assert!(!log.contains(secret), "{log}");
     }
 }

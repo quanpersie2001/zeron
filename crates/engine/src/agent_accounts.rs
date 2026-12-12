@@ -1658,7 +1658,12 @@ impl AgentAccounts {
     ) -> Result<AgentLoginStart, EngineError> {
         self.sweep_flows();
         self.reap_installing_flows(harness);
-        if sign_in_runs_cli(harness) && !self.agent_installed(harness) {
+        let custom_binary_configured = zeron_harness::agent_launch::supports(harness)
+            && zeron_harness::agent_launch::get(harness).binary.is_some();
+        if sign_in_runs_cli(harness)
+            && !custom_binary_configured
+            && !self.agent_installed(harness)
+        {
             if harness == HarnessId::Antigravity {
                 if let Err(error) = self.install_agent(harness).await {
                     tracing::warn!(?harness, %error, "installing Antigravity for sign-in failed");
@@ -8026,6 +8031,22 @@ mod tests {
             },
         );
         let accounts = AgentAccounts::new(AgentAccountsConfig::isolated(tmp.path()));
+        let installs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let installing = installs.clone();
+        accounts.override_installer(SignInInstaller {
+            installed: Arc::new(|_| false),
+            install: Arc::new(move |_| {
+                let installing = installing.clone();
+                Box::pin(async move {
+                    installing.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Ok::<(), String>(())
+                })
+            }),
+        });
+        let Err(error) = accounts.start_login(HarnessId::Codex).await else {
+            panic!("a missing custom binary must not start an install");
+        };
+        let start = error.to_string();
         let sink: CaptureSink = Arc::new(|_| Box::pin(async { Ok(()) }));
         let direct = accounts
             .start_codex_login(None)
@@ -8037,11 +8058,12 @@ mod tests {
             .await
             .unwrap_err()
             .to_string();
-        for error in [direct, capture] {
+        for error in [start, direct, capture] {
             assert!(error.contains(&format!("{} can't be run", missing.display())));
             assert!(error.contains("Settings › Providers › Codex"));
             assert!(!error.contains("was not found on this device"));
         }
+        assert_eq!(installs.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 
     #[tokio::test]
