@@ -168,7 +168,14 @@ struct RecordingService {
 #[async_trait::async_trait]
 impl RpcService for RecordingService {
     async fn handle(&self, method: &str, params: Value) -> Result<zeron_rpc::RpcReply, RpcError> {
-        if matches!(method, methods::GET_AGENT_LAUNCH | methods::SET_AGENT_LAUNCH) {
+        if matches!(
+            method,
+            methods::GET_AGENT_LAUNCH
+                | methods::SET_AGENT_LAUNCH
+                | methods::GET_ACP_AGENT_ENV
+                | methods::SET_ACP_AGENT_ENV
+                | methods::SET_ACP_AGENT_KEY
+        ) {
             self.calls
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
@@ -248,11 +255,33 @@ async fn local_get_and_set_are_forwarded_with_their_params() {
     assert_eq!(saved["agents"]["pi"]["binary"], json!(custom.to_string_lossy()));
     assert_eq!(saved["agents"]["pi"]["args"], json!("--extension remote"));
     assert!(!viewer_dir.join("agent-launch.json").exists());
+
+    let agents = dirs.path().join("agents");
+    unsafe { std::env::set_var("ZERON_AGENTS_DIR", &agents) };
+    let own = zeron_harness::acp_registry::add_own(
+        "Remote env",
+        &format!("\"{}\"", custom.display()),
+        "",
+    )
+    .unwrap();
+    let env_params = json!({"targetDeviceId": "device-b", "id": own.id, "env": "MODE=remote"});
+    let key_params = json!({"targetDeviceId": "device-b", "id": own.id, "var": "REMOTE_KEY", "value": "remote-test-value"});
+    let get_env_params = json!({"targetDeviceId": "device-b", "id": own.id});
+    let set_env = client.call(methods::SET_ACP_AGENT_ENV, env_params.clone()).await;
+    let set_key = client.call(methods::SET_ACP_AGENT_KEY, key_params.clone()).await;
+    let got_env = client.call(methods::GET_ACP_AGENT_ENV, get_env_params.clone()).await;
+    unsafe { std::env::remove_var("ZERON_AGENTS_DIR") };
+    assert_eq!(set_env.unwrap()["env"], json!("MODE=remote\n"));
+    assert_eq!(set_key.unwrap()["ok"], json!(true));
+    assert_eq!(got_env.unwrap()["env"], json!("MODE=remote\nsecret REMOTE_KEY\n"));
     assert_eq!(
         calls.lock().unwrap_or_else(|error| error.into_inner()).as_slice(),
         &[
             (methods::GET_AGENT_LAUNCH.to_owned(), get_params),
             (methods::SET_AGENT_LAUNCH.to_owned(), set_params),
+            (methods::SET_ACP_AGENT_ENV.to_owned(), env_params),
+            (methods::SET_ACP_AGENT_KEY.to_owned(), key_params),
+            (methods::GET_ACP_AGENT_ENV.to_owned(), get_env_params),
         ]
     );
 
@@ -431,6 +460,15 @@ async fn agents_peers_and_cloud_targets_may_not_change_launch_settings() {
         (
             methods::SET_AGENT_LAUNCH,
             json!({"targetDeviceId": "device-b", "harness": "pi", "patch": {"args": "--extension test"}}),
+        ),
+        (methods::GET_ACP_AGENT_ENV, json!({"targetDeviceId": "device-b", "id": "own.remote"})),
+        (
+            methods::SET_ACP_AGENT_ENV,
+            json!({"targetDeviceId": "device-b", "id": "own.remote", "env": "PATH=/tmp/x"}),
+        ),
+        (
+            methods::SET_ACP_AGENT_KEY,
+            json!({"targetDeviceId": "device-b", "id": "own.remote", "var": "TOKEN", "value": "peer-test-value"}),
         ),
     ] {
         let forwarded = zeron_rpc::with_caller(
