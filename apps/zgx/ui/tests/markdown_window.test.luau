@@ -7,6 +7,8 @@ test("a run judged away before it hears its own size keeps the height it was lai
 	local app = mount("markdown_window_fixture.luau")
 	app:frames(30)
 	expect(app:error()).to_be_nil()
+	expect(app:has('#whole >> ~"The layout pass"')).to_be(true)
+	expect(app:has('#row >> ~"The layout pass"')).to_be(false)
 	local whole, row = height(app, "#whole"), height(app, "#row")
 	expect(row).to_be(whole)
 end)

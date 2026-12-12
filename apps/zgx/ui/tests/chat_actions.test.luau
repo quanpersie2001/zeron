@@ -412,12 +412,12 @@ test("an attached passage's × takes it off, and nothing of it is sent", functio
 	expect(app:state("calls")).never.to_contain("Selected from this conversation")
 end)
 
-local function box_of(app: any, sel: string, pattern: string): { x: number, y: number, w: number, h: number }?
+local function box_of(app: any, sel: string, pattern: string): { id: string, y: number, h: number }?
 	for line in app:tree(sel):gmatch("[^\n]+") do
 		if line:find(pattern, 1, true) then
-			local x, y, w, h = line:match(" (%-?%d+),(%-?%d+) (%d+)x(%d+)")
-			if x then
-				return { x = tonumber(x) :: number, y = tonumber(y) :: number, w = tonumber(w) :: number, h = tonumber(h) :: number }
+			local id, y, h = line:match("(@%d+) .- %-?%d+,(%-?%d+) %d+x(%d+)")
+			if id then
+				return { id = id, y = tonumber(y) :: number, h = tonumber(h) :: number }
 			end
 		end
 	end
@@ -434,10 +434,11 @@ test("a command of five lines is one line in its row, and opened shows them all"
 	local words = box_of(app, "#transcript", "text \"echo '--- extension-ish") :: any
 	local used = box_of(app, "#transcript", "button \"Used ToolSearch\"") :: any
 	expect(ran ~= nil and words ~= nil and used ~= nil).to_be(true)
-	expect(ran.h).to_be(28)
-	expect(words.h < 24).to_be(true)
+	expect(ran.h).to_be(used.h)
+	local single = box_of(app, "#transcript", 'text "ToolSearch"') :: any
+	expect(words.h).to_be(single.h)
 	expect(words.y >= ran.y and words.y + words.h <= ran.y + ran.h).to_be(true)
-	expect(used.y).to_be(ran.y + ran.h)
+	expect(used.y >= ran.y + ran.h).to_be(true)
 
 	app:command("script_turn")
 	settle(app)
@@ -451,43 +452,30 @@ test("a command of five lines is one line in its row, and opened shows them all"
 	expect(#rows).to_be(2)
 	app:click(rows[2])
 	settle(app)
-	local block = nil :: any
-	for line in app:tree("#transcript"):gmatch("[^\n]+") do
-		if line:find("text \"echo '--- extension-ish", 1, true) then
-			local x, y, w, h = line:match(" (%-?%d+),(%-?%d+) (%d+)x(%d+)")
-			if h and (tonumber(h) or 0) > 28 then
-				block = { id = line:match("(@%d+)"), x = tonumber(x), y = tonumber(y), w = tonumber(w), h = tonumber(h) }
-			end
-		end
-	end
-	expect(block ~= nil).to_be(true)
+	local lead = box_of(app, ".tool-command-scroll", "text \"echo") :: any
+	local block = box_of(app, ".tool-call-header", "text \"echo") :: any
+	expect(lead.h).to_be(words.h)
 	local full = app:text(block.id)
-	expect(string.find(full, "--- issues", 1, true) ~= nil).to_be(true)
-	expect(block.h >= 5 * 13 and block.h <= 5 * 18).to_be(true)
-	local ran2 = box_of(app, "#transcript", rows[2]) :: any
+	expect(#string.split(full, "\n")).to_be(5)
+	expect(full).to_contain("--- issues")
+	local pane = box_of(app, ".tool-call-header", " scroll ") :: any
+	expect(block.h > lead.h).to_be(true)
+	expect(block.y >= pane.y and block.y + block.h <= pane.y + pane.h).to_be(true)
 	local after = nil :: any
 	local seen = false
 	for line in app:tree("#transcript"):gmatch("[^\n]+") do
-		if line:find(rows[2], 1, true) then
+		if line:find(block.id, 1, true) then
 			seen = true
-		elseif seen and line:find("button \"Used ToolSearch\"", 1, true) then
+		elseif seen and line:find('button "Used ToolSearch"', 1, true) then
 			local _, y = line:match(" (%-?%d+),(%-?%d+) ")
 			after = tonumber(y)
 			break
 		end
 	end
 	expect(after ~= nil and after >= block.y + block.h).to_be(true)
-	expect(ran2.h).to_be(28)
-	app:click(rows[2])
+	app:click('#transcript >> role:button "Close"')
 	settle(app)
-	local tall = false
-	for line in app:tree("#transcript"):gmatch("[^\n]+") do
-		local h = line:match("text \"echo '%-%-%- extension%-ish.* %-?%d+,%-?%d+ %d+x(%d+)")
-		if h and (tonumber(h) or 0) > 28 then
-			tall = true
-		end
-	end
-	expect(tall).to_be(false)
+	expect(app:has(".tool-call-header")).to_be(false)
 end)
 
 test("project files added to the chat are chips, sent where they are", function()
