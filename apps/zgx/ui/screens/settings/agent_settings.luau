@@ -498,6 +498,9 @@ local function env_states(id: string): (State<string>, State<string>, () -> ())
 			flush_pending()
 		end, function(err: any)
 			in_flight = false
+			if sent:peek() == p.text then
+				sent:set("\0unsaved")
+			end
 			if typed:peek() == p.mine and registry_id() == p.rid and current(id, p.device) then
 				env_error:set(if type(err) == "table" and err.message ~= "offline" then err.message else ui.t("settings.engine.couldnt_save"):get())
 			end
