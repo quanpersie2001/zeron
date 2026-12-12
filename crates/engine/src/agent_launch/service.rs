@@ -976,6 +976,7 @@ mod tests {
         for (args, code) in [
             (long, "too_long"),
             ("--x \"unclosed".to_string(), "unclosed_quote"),
+            ("--x\0".to_string(), "bad_value"),
             ("--x | more".to_string(), "shell_syntax"),
             ("plain".to_string(), "not_a_flag"),
             ("--print".to_string(), "reserved_flag"),

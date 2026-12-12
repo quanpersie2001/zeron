@@ -511,6 +511,45 @@ pub fn split_command(command: &str) -> Result<Vec<String>, String> {
     split_command_with_mode(command, SplitMode::Unix)
 }
 
+fn windows_backslashes(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    word: &mut String,
+    quote: &mut Option<char>,
+) {
+    let mut slashes: usize = 1;
+    while chars.peek() == Some(&'\\') {
+        chars.next();
+        slashes += 1;
+    }
+    match chars.peek() {
+        Some('"') => {
+            chars.next();
+            for _ in 0..slashes / 2 {
+                word.push('\\');
+            }
+            if slashes % 2 == 1 {
+                word.push('"');
+            } else if *quote == Some('"') {
+                *quote = None;
+            } else if quote.is_none() {
+                *quote = Some('"');
+            }
+        }
+        Some('\'') => {
+            chars.next();
+            for _ in 0..slashes.saturating_sub(1) {
+                word.push('\\');
+            }
+            word.push('\'');
+        }
+        _ => {
+            for _ in 0..slashes {
+                word.push('\\');
+            }
+        }
+    }
+}
+
 pub(crate) fn split_command_with_mode(
     command: &str,
     mode: SplitMode,
@@ -525,11 +564,7 @@ pub(crate) fn split_command_with_mode(
             (Some(q), c) if c == q => quote = None,
             (Some('"'), '\\') => {
                 if mode == SplitMode::Windows {
-                    if matches!(chars.peek(), Some('\'' | '"')) {
-                        word.push(chars.next().expect("peeked"));
-                    } else {
-                        word.push('\\');
-                    }
+                    windows_backslashes(&mut chars, &mut word, &mut quote);
                 } else {
                     word.push(chars.next().ok_or("the command ends in \\")?);
                 }
@@ -541,11 +576,7 @@ pub(crate) fn split_command_with_mode(
             }
             (None, '\\') => {
                 if mode == SplitMode::Windows {
-                    if matches!(chars.peek(), Some('\'' | '"')) {
-                        word.push(chars.next().expect("peeked"));
-                    } else {
-                        word.push('\\');
-                    }
+                    windows_backslashes(&mut chars, &mut word, &mut quote);
                 } else {
                     word.push(chars.next().ok_or("the command ends in \\")?);
                 }
@@ -1192,6 +1223,50 @@ mod tests {
         assert!(split_command("agent 'open").is_err());
         assert_eq!(own_id("Halcyon agent").as_deref(), Some("own.halcyon-agent"));
         assert_eq!(own_id("  ").as_deref(), None);
+    }
+
+    #[test]
+    fn windows_double_quotes_follow_the_backslash_rule() {
+        for slashes in 0..=4 {
+            let text = format!("--x \"a{}\" z", "\\".repeat(slashes));
+            for mode in [SplitMode::Unix, SplitMode::Windows] {
+                let split = split_command_with_mode(&text, mode);
+                if slashes % 2 == 0 {
+                    assert_eq!(
+                        split,
+                        Ok(vec![
+                            "--x".to_owned(),
+                            format!("a{}", "\\".repeat(slashes / 2)),
+                            "z".to_owned()
+                        ]),
+                        "{mode:?} {text:?}"
+                    );
+                } else {
+                    assert_eq!(
+                        split,
+                        Err("a quote isn't closed".to_owned()),
+                        "{mode:?} {text:?}"
+                    );
+                }
+            }
+        }
+        for slashes in [1, 3] {
+            let text = format!("--x \"a{}\"b\"", "\\".repeat(slashes));
+            for mode in [SplitMode::Unix, SplitMode::Windows] {
+                assert_eq!(
+                    split_command_with_mode(&text, mode),
+                    Ok(vec![
+                        "--x".to_owned(),
+                        format!("a{}\"b", "\\".repeat(slashes / 2))
+                    ]),
+                    "{mode:?} {text:?}"
+                );
+            }
+        }
+        assert_eq!(
+            split_command_with_mode("--add-dir \"C:\\My Dir\\\\\"", SplitMode::Windows).unwrap(),
+            ["--add-dir", "C:\\My Dir\\"]
+        );
     }
 
     #[test]
