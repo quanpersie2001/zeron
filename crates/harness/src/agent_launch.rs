@@ -114,24 +114,15 @@ impl Field {
 
 const ALL_FIELDS: &[Field] = &[Field::Binary, Field::Args, Field::Env];
 const BINARY_AND_ENV: &[Field] = &[Field::Binary, Field::Env];
-const BINARY_AND_ENV_AGENTS_WIRED: bool = false;
 
 pub fn fields(id: HarnessId) -> &'static [Field] {
-    fields_when(id, BINARY_AND_ENV_AGENTS_WIRED)
-}
-
-fn fields_when(id: HarnessId, binary_and_env_agents_wired: bool) -> &'static [Field] {
     match id {
         HarnessId::ClaudeCode | HarnessId::Codex | HarnessId::Pi => ALL_FIELDS,
         HarnessId::Fx
         | HarnessId::Hermes
         | HarnessId::Devin
         | HarnessId::Grok
-        | HarnessId::Muse
-            if binary_and_env_agents_wired =>
-        {
-            BINARY_AND_ENV
-        }
+        | HarnessId::Muse => BINARY_AND_ENV,
         _ => &[],
     }
 }
@@ -157,6 +148,11 @@ pub fn validate_configured_binary(
         HarnessId::ClaudeCode => "Claude Code",
         HarnessId::Codex => "Codex",
         HarnessId::Pi => "Pi",
+        HarnessId::Fx => "fx",
+        HarnessId::Hermes => "Hermes",
+        HarnessId::Devin => "Devin",
+        HarnessId::Grok => "Grok",
+        HarnessId::Muse => "Muse Code",
         _ => id.as_str(),
     };
     Err(crate::HarnessError::NotInstalled(format!(
@@ -740,33 +736,50 @@ mod tests {
 
     #[test]
     fn fields_follow_each_agent() {
-        for wired in [false, true] {
-            for id in [HarnessId::ClaudeCode, HarnessId::Codex, HarnessId::Pi] {
-                assert_eq!(
-                    fields_when(id, wired),
-                    [Field::Binary, Field::Args, Field::Env]
-                );
-            }
-            for id in [
-                HarnessId::Fx,
-                HarnessId::Hermes,
-                HarnessId::Devin,
-                HarnessId::Grok,
-                HarnessId::Muse,
-            ] {
-                let expected: &[Field] = if wired {
-                    &[Field::Binary, Field::Env]
-                } else {
-                    &[]
-                };
-                assert_eq!(fields_when(id, wired), expected, "{id:?}");
-            }
-            for id in [HarnessId::Opencode, HarnessId::Cursor, HarnessId::Mock] {
-                assert!(fields_when(id, wired).is_empty(), "{id:?}");
-            }
+        for id in [HarnessId::ClaudeCode, HarnessId::Codex, HarnessId::Pi] {
+            assert_eq!(fields(id), [Field::Binary, Field::Args, Field::Env]);
+        }
+        for id in [
+            HarnessId::Fx,
+            HarnessId::Hermes,
+            HarnessId::Devin,
+            HarnessId::Grok,
+            HarnessId::Muse,
+        ] {
+            assert_eq!(fields(id), [Field::Binary, Field::Env], "{id:?}");
+        }
+        for id in [
+            HarnessId::Opencode,
+            HarnessId::Cursor,
+            HarnessId::Antigravity,
+            HarnessId::Mock,
+        ] {
+            assert!(fields(id).is_empty(), "{id:?}");
         }
         for id in HarnessId::ALL {
             assert_eq!(supports(id), !fields(id).is_empty(), "{id:?}");
+        }
+    }
+
+    #[test]
+    fn a_configured_binary_that_cant_run_names_the_agent_settings_page() {
+        let missing = Path::new("/nonexistent/zeron-agent");
+        for (id, name) in [
+            (HarnessId::Fx, "fx"),
+            (HarnessId::Hermes, "Hermes"),
+            (HarnessId::Devin, "Devin"),
+            (HarnessId::Grok, "Grok"),
+            (HarnessId::Muse, "Muse Code"),
+        ] {
+            let error = validate_configured_binary(id, missing).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                crate::HarnessError::NotInstalled(format!(
+                    "{} can't be run. Change it in Settings › Providers › {name}.",
+                    missing.display()
+                ))
+                .to_string()
+            );
         }
     }
 

@@ -145,15 +145,23 @@ fn stored_args_problem(id: HarnessId, stored: &StoredLaunch) -> Option<ArgsProbl
 }
 
 fn executable_override(id: HarnessId) -> Option<PathBuf> {
-    let name = match id {
+    std::env::var_os(executable_override_name(id)?)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+fn executable_override_name(id: HarnessId) -> Option<&'static str> {
+    Some(match id {
         HarnessId::ClaudeCode => "CLAUDE_CODE_EXECUTABLE",
         HarnessId::Codex => "CODEX_EXECUTABLE",
         HarnessId::Pi => "PI_EXECUTABLE",
+        HarnessId::Fx => "FX_EXECUTABLE",
+        HarnessId::Hermes => "HERMES_EXECUTABLE",
+        HarnessId::Devin => "DEVIN_EXECUTABLE",
+        HarnessId::Grok => "GROK_EXECUTABLE",
+        HarnessId::Muse => "MUSE_EXECUTABLE",
         _ => return None,
-    };
-    std::env::var_os(name)
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
+    })
 }
 
 fn unsupported_fields(fields: &[Field], patch: &LaunchPatch) -> Vec<FieldError> {
@@ -1700,5 +1708,28 @@ mod tests {
         unsafe { std::env::remove_var("PI_EXECUTABLE") };
         let view = serde_json::to_value(service.view(HarnessId::Pi, None)).unwrap();
         assert_eq!(view["resolved"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn each_agent_with_a_binary_field_reads_its_own_executable_variable() {
+        for (id, name) in [
+            (HarnessId::ClaudeCode, "CLAUDE_CODE_EXECUTABLE"),
+            (HarnessId::Codex, "CODEX_EXECUTABLE"),
+            (HarnessId::Pi, "PI_EXECUTABLE"),
+            (HarnessId::Fx, "FX_EXECUTABLE"),
+            (HarnessId::Hermes, "HERMES_EXECUTABLE"),
+            (HarnessId::Devin, "DEVIN_EXECUTABLE"),
+            (HarnessId::Grok, "GROK_EXECUTABLE"),
+            (HarnessId::Muse, "MUSE_EXECUTABLE"),
+        ] {
+            assert_eq!(executable_override_name(id), Some(name), "{id:?}");
+        }
+        for id in HarnessId::ALL {
+            assert_eq!(
+                executable_override_name(id).is_some(),
+                agent_launch::fields(id).contains(&Field::Binary),
+                "{id:?}"
+            );
+        }
     }
 }
