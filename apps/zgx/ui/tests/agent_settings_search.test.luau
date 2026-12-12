@@ -106,6 +106,58 @@ test("settings search scrolls to the row and lights it", function()
 	expect(app:state("settings_search_lit")).to_be("code_mode")
 end)
 
+test("settings search waits past its highlight for a slow agents list", function()
+	local app = open()
+	providers(app)
+	app:set_state("agents", { state = "looking", list = {} })
+	app:frames(5)
+	app:fill(FIELD, "binary path")
+	app:frames(10)
+	app:key("Enter")
+	app:frames(120)
+	expect(app:state("settings_search_lit")).to_be(nil)
+	app:set_state("agents", {
+		state = "ready",
+		list = {
+			{
+				id = "codex",
+				name = "Codex",
+				mark = "openai",
+				installed = true,
+				can_install = true,
+				enabled = true,
+				version = "1.0.0",
+				installing = false,
+				login = "idle",
+				accounts = {},
+			},
+		},
+	})
+	app:frames(30)
+	expect(page(app)).to_contain('heading "Codex"')
+	expect(app:has(`{PAGE} >> role:textbox "Binary path"`)).to_be(true)
+	expect(app:has(`{PAGE} >> #setting-binary_path`)).to_be(true)
+end)
+
+test("settings search follows the same result clicked again", function()
+	local app = open()
+	providers(app)
+	app:fill(FIELD, "binary path")
+	app:frames(10)
+	app:click(`#settings-search-results >> role:option "Binary path"`)
+	app:frames(20)
+	expect(page(app)).to_contain('heading "Claude Code"')
+	app:click(`{PAGE} >> role:button "Back to Providers"`)
+	app:frames(10)
+	expect(page(app)).to_contain('heading "Providers"')
+	app:fill(FIELD, "binary path")
+	app:frames(10)
+	app:click(`#settings-search-results >> role:option "Binary path"`)
+	app:frames(20)
+	expect(page(app)).to_contain('heading "Claude Code"')
+	expect(app:has(`{PAGE} >> #setting-binary_path`)).to_be(true)
+end)
+
 test("settings search opens the runtime rows", function()
 	local app = open()
 	providers(app)
