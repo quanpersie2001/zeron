@@ -610,7 +610,7 @@ mod tests {
             let catalog = &catalog;
             async move {
                 catalog
-                    .selection(exe, Duration::from_secs(1), FUSION, &opts)
+                    .selection(exe, &crate::agent_launch::AgentLaunch::default(), Duration::from_secs(1), FUSION, &opts)
                     .await
             }
         };
@@ -639,6 +639,7 @@ mod tests {
         let swe = catalog
             .selection(
                 exe,
+                &crate::agent_launch::AgentLaunch::default(),
                 Duration::from_secs(1),
                 "swe-2-medium",
                 &Default::default(),
@@ -653,6 +654,7 @@ mod tests {
         let fast = catalog
             .selection(
                 exe,
+                &crate::agent_launch::AgentLaunch::default(),
                 Duration::from_secs(1),
                 "gpt-6-sol-high-priority",
                 &Default::default(),
@@ -662,7 +664,7 @@ mod tests {
         assert_eq!((fast.effort, fast.fast), (Some(ReasoningLevel::High), true));
         assert!(
             catalog
-                .selection(exe, Duration::from_secs(1), "unknown", &Default::default())
+                .selection(exe, &crate::agent_launch::AgentLaunch::default(), Duration::from_secs(1), "unknown", &Default::default())
                 .await
                 .is_none()
         );
@@ -694,7 +696,11 @@ mod tests {
         .unwrap();
         std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
         let result = super::Catalog::default()
-            .refresh(&executable, std::time::Duration::from_millis(500))
+            .refresh(
+                &executable,
+                &crate::agent_launch::AgentLaunch::default(),
+                std::time::Duration::from_millis(500),
+            )
             .await;
         assert!(result.unwrap_err().to_string().contains("timed out"));
         let pid: i32 = std::fs::read_to_string(temp.path().join("pid"))
