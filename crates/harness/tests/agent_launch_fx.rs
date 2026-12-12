@@ -353,6 +353,27 @@ async fn overlapping_command_discovery_is_shared_only_until_the_launch_changes()
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn commands_without_a_folder_are_found_again_after_the_launch_changes() {
+    let _guard = launch_guard().await;
+    let dir = tempfile::tempdir().unwrap();
+    let wrapper = write_wrapper(dir.path());
+    let harness = harness();
+    agent_launch::set(HarnessId::Fx, configured(&wrapper));
+    harness.commands().await.unwrap();
+    harness.commands().await.unwrap();
+    assert_eq!(invocations(dir.path()).len(), 1);
+    agent_launch::set(
+        HarnessId::Fx,
+        with_env(&wrapper, &[("FX_LAUNCH_TEST", "configured-value")]),
+    );
+    harness.commands().await.unwrap();
+    let invocations = invocations(dir.path());
+    assert_eq!(invocations.len(), 2);
+    assert_eq!(invocations[0]["env_state"], "missing");
+    assert_eq!(invocations[1]["env_state"], "configured");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn login_commands_get_the_configured_binary_and_env() {
     let _guard = launch_guard().await;
     let dir = tempfile::tempdir().unwrap();
