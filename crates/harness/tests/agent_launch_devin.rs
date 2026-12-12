@@ -301,3 +301,25 @@ async fn a_secret_printed_by_models_list_is_redacted() {
     );
     assert!(!text.contains(secret), "{text}");
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_run_after_a_binary_change_maps_models_with_the_new_binary() {
+    let dir = tempfile::tempdir().unwrap();
+    let discovered = write_wrapper(dir.path(), "discovered");
+    let _guard = launch_guard(&discovered).await;
+    let first = write_wrapper(dir.path(), "first");
+    let second = write_wrapper(dir.path(), "second");
+    agent_launch::set(HarnessId::Devin, configured(&first));
+    let harness = harness();
+    assert_eq!(harness.models().await.unwrap()[0].id, "first-missing");
+    agent_launch::set(HarnessId::Devin, configured(&second));
+    let mut chosen = request(dir.path());
+    chosen.model = Some("grok-4.5".into());
+    let events = collect(harness.run(chosen, controls()).await).await;
+    assert!(completed(&events), "{events:?}");
+    let listed: Vec<_> = models_list(dir.path())
+        .into_iter()
+        .map(|call| call["binary"].clone())
+        .collect();
+    assert_eq!(listed, ["first", "second"]);
+}
