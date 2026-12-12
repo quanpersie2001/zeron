@@ -77,6 +77,10 @@ if '--version' not in sys.argv:
     state = 'run' if value == 'run-value' else 'configured' if value == 'configured-value' else 'missing'
     with open({log}, 'a', encoding='utf-8') as output:
         output.write(json.dumps({{'argv': sys.argv[1:], 'env_state': state}}) + '\n')
+    delay = os.environ.get('PI_PROBE_DELAY')
+    if delay:
+        import time
+        time.sleep(float(delay))
 os.execv(sys.executable, [sys.executable, {fixture}] + sys.argv[1:])
 "#
         ),
@@ -291,14 +295,29 @@ async fn overlapping_command_discovery_is_shared_only_until_the_launch_changes()
     first.unwrap();
     second.unwrap();
     assert_eq!(invocations(dir.path()).len(), 1);
-    let mut changed = configured(&wrapper);
-    changed.args = vec!["--changed".into()];
-    agent_launch::set(HarnessId::Pi, changed);
-    let (first, second) = tokio::join!(
-        harness.commands_for(dir.path()),
-        harness.commands_for(dir.path())
-    );
+
+    let mut slow = configured(&wrapper);
+    slow.env = BTreeMap::from([
+        ("PI_LAUNCH_TEST".into(), "configured-value".into()),
+        ("PI_PROBE_DELAY".into(), "3".into()),
+    ]);
+    agent_launch::set(HarnessId::Pi, slow);
+    let overlapping = async {
+        for _ in 0..150 {
+            if invocations(dir.path()).len() >= 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(invocations(dir.path()).len(), 2);
+        agent_launch::set(HarnessId::Pi, configured(&wrapper));
+        harness.commands_for(dir.path()).await
+    };
+    let (first, second) = tokio::join!(harness.commands_for(dir.path()), overlapping);
     first.unwrap();
     second.unwrap();
-    assert_eq!(invocations(dir.path()).len(), 2);
+    let invocations = invocations(dir.path());
+    assert_eq!(invocations.len(), 3);
+    assert!(invocations[1]["env_state"] == "configured");
+    assert!(invocations[2]["env_state"] == "missing");
 }

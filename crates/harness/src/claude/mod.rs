@@ -697,8 +697,17 @@ impl ClaudeHarness {
         &self,
         cwd: Option<&std::path::Path>,
     ) -> Result<Vec<SlashCommand>, HarnessError> {
+        let launch = crate::agent_launch::get(HarnessId::ClaudeCode);
+        self.discover_commands_with_launch(cwd, &launch).await
+    }
+
+    async fn discover_commands_with_launch(
+        &self,
+        cwd: Option<&std::path::Path>,
+        launch: &AgentLaunch,
+    ) -> Result<Vec<SlashCommand>, HarnessError> {
         let response = match cwd {
-            Some(cwd) => self.probe_initialize(Some(cwd)).await?,
+            Some(cwd) => self.probe_initialize_with_launch(Some(cwd), launch).await?,
             None => self.initialize().await?,
         };
         Ok(parse_initialize_commands(&response))
@@ -706,7 +715,15 @@ impl ClaudeHarness {
 
     async fn probe_initialize(&self, cwd: Option<&std::path::Path>) -> Result<Value, HarnessError> {
         let launch = crate::agent_launch::get(HarnessId::ClaudeCode);
-        let exe = self.resolve_executable_with_launch(&launch)?;
+        self.probe_initialize_with_launch(cwd, &launch).await
+    }
+
+    async fn probe_initialize_with_launch(
+        &self,
+        cwd: Option<&std::path::Path>,
+        launch: &AgentLaunch,
+    ) -> Result<Value, HarnessError> {
+        let exe = self.resolve_executable_with_launch(launch)?;
         let mut cmd = Command::new(&exe);
         if let Some(cwd) = cwd {
             cmd.current_dir(cwd);
@@ -1026,10 +1043,14 @@ impl Harness for ClaudeHarness {
         &self,
         cwd: &std::path::Path,
     ) -> Result<Option<Vec<zeron_proto::invocation::Skill>>, HarnessError> {
+        let launch = crate::agent_launch::get(HarnessId::ClaudeCode);
         let (skills, commands) = tokio::try_join!(
             crate::skills::discover(self.id(), cwd),
-            self.workspace_commands
-                .get(cwd, self.discover_commands(Some(cwd)))
+            self.workspace_commands.get_with_fingerprint(
+                cwd,
+                launch.fingerprint(),
+                self.discover_commands_with_launch(Some(cwd), &launch)
+            )
         )?;
         Ok(Some(
             skills
@@ -1058,8 +1079,13 @@ impl Harness for ClaudeHarness {
     }
 
     async fn commands_for(&self, cwd: &std::path::Path) -> Result<Vec<SlashCommand>, HarnessError> {
+        let launch = crate::agent_launch::get(HarnessId::ClaudeCode);
         self.workspace_commands
-            .get(cwd, self.discover_commands(Some(cwd)))
+            .get_with_fingerprint(
+                cwd,
+                launch.fingerprint(),
+                self.discover_commands_with_launch(Some(cwd), &launch),
+            )
             .await
     }
 
