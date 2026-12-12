@@ -12,6 +12,21 @@ local function calls(app: any): string
 	return if ok and list then table.concat(list, ",") else ""
 end
 
+local function env_set_count(app: any, entry: string): number
+	local ok, list = pcall(function()
+		return app:state("registry_stub_calls")
+	end)
+	local n = 0
+	if ok and list then
+		for _, c in list do
+			if c == entry then
+				n += 1
+			end
+		end
+	end
+	return n
+end
+
 local function registry(): any
 	local app = mount("shell_fixture.luau")
 	app:resize(1200, 900)
@@ -232,6 +247,42 @@ test("Add an agent: an added agent's environment, in its settings, kept on the d
 		app:wait('"never shown, only waited past"', { timeout_ms = 50 })
 	end
 	expect(said).to_be(true)
+end)
+
+test("Add an agent: leaving environment settings saves the typed edit once", function()
+	local app = registry()
+	open(app, "Gemini CLI")
+	app:click(`{PAGE} >> role:button "Add to this computer"`)
+	app:frames(40)
+	app:click(`{PAGE} >> "Open Providers"`)
+	app:frames(40)
+	app:click(`{PAGE} >> role:button "Gemini CLI settings"`)
+	app:frames(30)
+	app:fill(`{PAGE} >> role:textbox "Environment"`, "GEMINI_API_KEY=sk-1")
+	app:click(`{PAGE} >> "Providers"`)
+	app:frames(20)
+	local saved = "registry.env_set:gemini:GEMINI_API_KEY=sk-1:mac"
+	expect(env_set_count(app, saved)).to_be(1)
+	app:frames(60)
+	expect(env_set_count(app, saved)).to_be(1)
+end)
+
+test("Add an agent: switching away from General saves the typed environment once", function()
+	local app = registry()
+	open(app, "Gemini CLI")
+	app:click(`{PAGE} >> role:button "Add to this computer"`)
+	app:frames(40)
+	app:click(`{PAGE} >> "Open Providers"`)
+	app:frames(40)
+	app:click(`{PAGE} >> role:button "Gemini CLI settings"`)
+	app:frames(30)
+	app:fill(`{PAGE} >> role:textbox "Environment"`, "GEMINI_API_KEY=sk-1")
+	app:click(`{PAGE} >> role:tab "Models"`)
+	app:frames(20)
+	local saved = "registry.env_set:gemini:GEMINI_API_KEY=sk-1:mac"
+	expect(env_set_count(app, saved)).to_be(1)
+	app:frames(60)
+	expect(env_set_count(app, saved)).to_be(1)
 end)
 
 test("Add an agent: removing one from its settings returns to Providers", function()

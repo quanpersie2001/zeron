@@ -377,7 +377,7 @@ local function updates_row(id: string, policy: State<string>): Node
 	}
 end
 
-local function env_row(env: State<string>, env_error: State<string>): Node
+local function env_row(env: State<string>, env_error: State<string>, flush: () -> ()): Node
 	return ds.Settings.Row {
 		label = ui.t("settings.providers.add.env.label"),
 		description = function(): string
@@ -392,6 +392,7 @@ local function env_row(env: State<string>, env_error: State<string>): Node
 			rows = 2,
 			max_rows = 6,
 			w_full = true,
+			on_blur = flush,
 			error = function(): string?
 				local e = env_error:get()
 				return if e == "" then nil else e
@@ -465,16 +466,38 @@ local function controls(id: string): Controls
 	return c
 end
 
-local function env_states(id: string): (State<string>, State<string>)
+local function env_states(id: string): (State<string>, State<string>, () -> ())
 	local env = ui.state(`settings_agent_env_{id}`, "")
 	local env_error = ui.state(`settings_agent_env_error_{id}`, "")
 	local kept = ui.state(`settings_agent_env_kept_{id}`, "")
 	local typed = ui.state(`settings_agent_env_typed_{id}`, 0)
+	local pending: any = nil
 	local function registry_id(): string?
 		local a = find_agent(id)
 		local l = if a and (a :: any).registry then registry.of_harness(a.id) else nil
 		return if l then l.id else nil
 	end
+	local function flush_pending()
+		local p = pending
+		if not p then
+			return
+		end
+		pending = nil
+		registry.env_set(p.rid, p.text, p.target):after(function(saved: string)
+			if typed:peek() ~= p.mine or registry_id() ~= p.rid or not current(id, p.device) then
+				return
+			end
+			kept:set(p.text)
+			env_error:set("")
+			local _ = saved
+		end, function(err: any)
+			if typed:peek() ~= p.mine or registry_id() ~= p.rid or not current(id, p.device) then
+				return
+			end
+			env_error:set(if type(err) == "table" and err.message ~= "offline" then err.message else ui.t("settings.engine.couldnt_save"):get())
+		end)
+	end
+	ui.on_cleanup(flush_pending)
 	ui.effect(function()
 		local device = device_key(cx().shown_device())
 		local rid = registry_id()
@@ -485,6 +508,7 @@ local function env_states(id: string): (State<string>, State<string>)
 		if env_loaded(id):peek() == key then
 			return
 		end
+		flush_pending()
 		env_loaded(id):set(key)
 		kept:set("")
 		env:set("")
@@ -500,35 +524,28 @@ local function env_states(id: string): (State<string>, State<string>)
 	ui.effect(function()
 		local text = env:get()
 		local rid = registry_id()
-		local device = device_key(cx().shown_device())
+		local target = cx().shown_device()
+		local device = device_key(target)
 		if not rid or text == kept:peek() then
+			if pending and pending.rid == rid and pending.device == device then
+				pending = nil
+			end
 			return
 		end
 		typed:add(1)
 		local mine = typed:peek()
+		pending = { text = text, rid = rid, device = device, target = target, mine = mine }
 		ui.after(700, function()
 			if typed:peek() ~= mine or env:peek() ~= text or registry_id() ~= rid or device_key(cx().shown_device()) ~= device then
 				return
 			end
-			registry.env_set(rid, text):after(function(saved: string)
-				if typed:peek() ~= mine or registry_id() ~= rid or not current(id, device) then
-					return
-				end
-				kept:set(text)
-				env_error:set("")
-				local _ = saved
-			end, function(err: any)
-				if typed:peek() ~= mine or registry_id() ~= rid or not current(id, device) then
-					return
-				end
-				env_error:set(if type(err) == "table" and err.message ~= "offline" then err.message else ui.t("settings.engine.couldnt_save"):get())
-			end)
+			flush_pending()
 		end)
 	end)
-	return env, env_error
+	return env, env_error, flush_pending
 end
 
-local function rows(id: string, nav: add_agent.Nav, c: Controls, env: State<string>, env_error: State<string>): Node
+local function rows(id: string, nav: add_agent.Nav, c: Controls, env: State<string>, env_error: State<string>, flush_env: () -> ()): Node
 	local function dollar_row(): Node
 		return search.anchor("skills_dollar", ds.Settings.Row {
 			label = ui.t("settings.providers.skills_dollar.label"),
@@ -549,7 +566,7 @@ local function rows(id: string, nav: add_agent.Nav, c: Controls, env: State<stri
 			end, search.anchor("update_policy", updates_row(id, c.policy))),
 			later(function()
 				return from_registry(id)
-			end, env_row(env, env_error)),
+			end, env_row(env, env_error, flush_env)),
 			later(function()
 				return from_registry(id)
 			end, remove_row(id, nav)),
@@ -590,7 +607,7 @@ local function settings_page(id: string, nav: add_agent.Nav): Node
 	local first = find_agent(id)
 	local fallback = if first then first.name else id
 	local c = controls(id)
-	local env, env_error = env_states(id)
+	local env, env_error, flush_env = env_states(id)
 	local function runtime_available(): boolean
 		return agents.runtime_agent(id) and not cx().on_cloud()
 	end
@@ -628,6 +645,9 @@ local function settings_page(id: string, nav: add_agent.Nav): Node
 			value = tab(id),
 			label = ui.t("settings.providers.runtime.tabs"),
 			options = options,
+			on_change = function(_: any)
+				flush_env()
+			end,
 		}
 	end
 	local function body(kind: string): Node
@@ -636,7 +656,7 @@ local function settings_page(id: string, nav: add_agent.Nav): Node
 		elseif kind == "models" then
 			return search.anchor("models", agent_models.view(id, cx()))
 		end
-		return rows(id, nav, c, env, env_error)
+		return rows(id, nav, c, env, env_error, flush_env)
 	end
 	return ds.Settings.Page {
 		title = function(): string

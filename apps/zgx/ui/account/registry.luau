@@ -42,8 +42,8 @@ function M.env_get(id: string): any
 	return ui.call("acp_registry.env_get", id)
 end
 
-function M.env_set(id: string, env: string): any
-	return ui.call("acp_registry.env_set", { id = id, env = env })
+function M.env_set(id: string, env: string, device: string?): any
+	return ui.call("acp_registry.env_set", { id = id, env = env, targetDeviceId = device })
 end
 
 function M.add_own(name: string, command: string, env: string): any
