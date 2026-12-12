@@ -418,6 +418,20 @@ impl Rig {
         .await;
     }
 
+    async fn steer(&self, chat: &str, prompt: &str) {
+        self.rpc(
+            "QueueCommand",
+            serde_json::json!({ "chatId": chat, "command": { "kind": "steer", "prompt": prompt, "messageId": format!("steer-{}", prompt.len()) } }),
+        )
+        .await;
+        wait_for(&format!("the provider saw {prompt:?}"), || {
+            let seen = self.seen.lock().unwrap();
+            seen.runs.iter().any(|(_, r)| r.prompt == prompt)
+                || seen.steers.iter().any(|p| p == prompt)
+        })
+        .await;
+    }
+
     async fn send_with(&self, chat: &str, request: RunRequest) {
         let device = self.core.device_id.clone();
         self.rpc(
@@ -477,6 +491,27 @@ async fn an_idle_chat_starts_a_new_process_that_resumes_the_same_session() {
         request
     })
     .await;
+    let seen = rig.seen.lock().unwrap();
+    assert_eq!(seen.runs.len(), 2, "a new process starts");
+    assert_eq!(seen.runs[1].1.prompt, "after the launch change");
+    assert_eq!(seen.runs[1].1.resume.as_deref(), Some("provider-session"));
+    assert!(
+        !seen
+            .steers
+            .iter()
+            .any(|prompt| prompt == "after the launch change")
+    );
+}
+
+#[tokio::test]
+async fn a_steer_after_a_change_starts_a_new_process_that_resumes_the_same_session() {
+    let _serial = SERIAL.lock().await;
+    let _reset = ResetLaunch;
+    let rig = rig();
+    rig.send(CHAT, "first").await;
+    rig.wait_parked(CHAT).await;
+    set_args(HarnessId::Codex, &["--launch-change"]);
+    rig.steer(CHAT, "after the launch change").await;
     let seen = rig.seen.lock().unwrap();
     assert_eq!(seen.runs.len(), 2, "a new process starts");
     assert_eq!(seen.runs[1].1.prompt, "after the launch change");
