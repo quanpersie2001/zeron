@@ -6,7 +6,6 @@ local toast = require("@ds/toast")
 local agent_env = require("@app/screens/settings/agent_env")
 local agent_fields = require("@app/screens/settings/agent_fields")
 local search = require("@app/screens/settings/search")
-local agents = require("@account/agents")
 
 local M = {}
 
@@ -17,11 +16,6 @@ type Context = {
 	current: (id: string) -> boolean,
 	remote: (() -> boolean)?,
 	on_cloud: (() -> boolean)?,
-}
-
-type Probe = {
-	shown_device: () -> string?,
-	engine_params: (params: { [string]: any }) -> { [string]: any },
 }
 
 local function device_key(device: string?): string
@@ -552,7 +546,6 @@ local function load(id: string, c: Context, device: string, quiet: boolean?)
 		if load_generations[id] ~= generation or not fresh(id, c, device) then
 			return
 		end
-		agents.note_fields(device, { [id] = agent_fields.of_view(v) or false })
 		if type(v) ~= "table" or v.supported == false then
 			status(id):set("failed")
 			return
@@ -803,34 +796,7 @@ function M.reload(id: string)
 	reload_ticket(id):set(reload_ticket(id):peek() + 1)
 end
 
-function M.probe(ids: { string }, c: Probe)
-	local device = device_key(c.shown_device())
-	local found: { [string]: { string } | false } = {}
-	local waiting = 1
-	local function settle()
-		waiting -= 1
-		if waiting == 0 and next(found) ~= nil then
-			agents.note_fields(device, found)
-		end
-	end
-	local function answer(id: string, fields: { string } | false)
-		found[id] = fields
-		settle()
-	end
-	for _, id in ids do
-		if agents.known_fields(id, device) == nil then
-			waiting += 1
-			host.call("settings.engine", { method = "GetAgentLaunch", params = c.engine_params({ harness = id }) }):after(function(v: any)
-				answer(id, agent_fields.of_view(v) or false)
-			end, function()
-				answer(id, false)
-			end)
-		end
-	end
-	settle()
-end
-
-function M.watch(id: string, c: Context)
+local function watch(id: string, c: Context)
 	ui.effect(function()
 		if c.on_cloud and c.on_cloud() then
 			return
@@ -853,6 +819,7 @@ function M.watch(id: string, c: Context)
 end
 
 function M.view(id: string, c: Context): Node
+	watch(id, c)
 	local function body(kind: string): Node
 		if kind == "ready" then
 			return ready(id, c)

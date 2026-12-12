@@ -53,7 +53,7 @@ local function visible(app: any, scope: string, text: string): boolean
 	return false
 end
 
-local function agent(id: string, name: string, mark: string): any
+local function agent(id: string, name: string, mark: string, fields: { string }?): any
 	return {
 		id = id,
 		name = name,
@@ -65,6 +65,7 @@ local function agent(id: string, name: string, mark: string): any
 		installing = false,
 		login = "idle",
 		accounts = {},
+		fields = fields,
 	}
 end
 
@@ -112,15 +113,15 @@ test("runtime tabs show for Claude on General first, and not for an unsupported 
 	expect(app:has(`{PAGE} >> role:tab "General"`)).to_be(true)
 	expect(app:has(`{PAGE} >> role:tab "Runtime"`)).to_be(true)
 	expect(shows(app, PAGE, "Native subagents")).to_be(true)
-	expect(call_count(app, "settings.engine:GetAgentLaunch:claude-code:here")).to_be(1)
+	expect(call_count(app, "settings.engine:GetAgentLaunch:claude-code:here")).to_be(0)
 	app:click(`{PAGE} >> "Providers"`)
 	app:frames(30)
-	put_agents(app, { agent("cursor", "Cursor", "cursor") })
+	put_agents(app, { agent("cursor", "Cursor", "cursor", {}) })
 	settings(app, "Cursor")
 	expect(app:has(`{PAGE} >> role:tab "Runtime"`)).to_be(false)
 	expect(app:has(`{PAGE} >> role:tab "General"`)).to_be(true)
 	expect(app:has(`{PAGE} >> role:tab "Models"`)).to_be(true)
-	expect(call_count(app, "settings.engine:GetAgentLaunch:cursor:here")).to_be(1)
+	expect(call_count(app, "settings.engine:GetAgentLaunch:cursor:here")).to_be(0)
 	app:click(`{PAGE} >> "Providers"`)
 	app:frames(30)
 	cloud(app)
@@ -132,7 +133,7 @@ end)
 
 test("runtime shows binary and variables for Fx and no arguments row", function()
 	local app = open(false)
-	put_agents(app, { agent("fx", "Fx", "fx") })
+	put_agents(app, { agent("fx", "Fx", "fx", { "binary", "env" }) })
 	runtime(app, "Fx")
 	expect(asked(app, "settings.engine:GetAgentLaunch:fx:here")).to_be(true)
 	expect(app:has(`{PAGE} >> role:textbox "Binary path"`)).to_be(true)
@@ -170,7 +171,55 @@ test("runtime an older engine without fields still shows all three for a support
 	app:frames(30)
 	put_agents(app, { agent("cursor", "Cursor", "cursor") })
 	settings(app, "Cursor")
-	expect(asked(app, "settings.engine:GetAgentLaunch:cursor:here")).to_be(true)
+	expect(asked(app, "settings.engine:GetAgentLaunch:cursor:here")).to_be(false)
+	expect(app:has(`{PAGE} >> role:tab "Runtime"`)).to_be(false)
+end)
+
+local function cursor_without_runtime(app: any)
+	put_agents(app, { agent("cursor", "Cursor", "cursor", {}) })
+	settings(app, "Cursor")
+	expect(app:has(`{PAGE} >> role:tab "Runtime"`)).to_be(false)
+	expect(app:has(`{PAGE} >> role:tab "Models"`)).to_be(true)
+	expect(asked(app, "settings.engine:GetAgentLaunch:cursor:here")).to_be(false)
+end
+
+test("runtime tab does not show for Cursor while a launch view would be pending", function()
+	local app = open(false)
+	app:set_state("settings_stub_launch_get_wait", true)
+	cursor_without_runtime(app)
+end)
+
+test("runtime tab does not show for Cursor when the device is offline", function()
+	local app = open(false)
+	app:set_state("settings_stub_launch_mode", "offline")
+	cursor_without_runtime(app)
+end)
+
+test("runtime tab does not show for Cursor when the device is outdated", function()
+	local app = open(false)
+	app:set_state("settings_stub_launch_mode", "outdated")
+	cursor_without_runtime(app)
+end)
+
+test("runtime tab shows for Fx from its descriptor and loads only when opened", function()
+	local app = open(false)
+	put_agents(app, { agent("fx", "Fx", "fx", { "binary", "env" }) })
+	settings(app, "Fx")
+	expect(app:has(`{PAGE} >> role:tab "Runtime"`)).to_be(true)
+	expect(asked(app, "settings.engine:GetAgentLaunch:fx:here")).to_be(false)
+	app:click(`{PAGE} >> role:tab "Runtime"`)
+	app:frames(30)
+	expect(asked(app, "settings.engine:GetAgentLaunch:fx:here")).to_be(true)
+end)
+
+test("runtime tab follows the old agent list when an older engine sends no fields", function()
+	local app = open(false)
+	put_agents(app, { agent("codex", "Codex", "openai"), agent("fx", "Fx", "fx") })
+	settings(app, "Codex")
+	expect(app:has(`{PAGE} >> role:tab "Runtime"`)).to_be(true)
+	app:click(`{PAGE} >> "Providers"`)
+	app:frames(30)
+	settings(app, "Fx")
 	expect(app:has(`{PAGE} >> role:tab "Runtime"`)).to_be(false)
 end)
 

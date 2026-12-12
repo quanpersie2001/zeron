@@ -11,7 +11,6 @@ local visits = require("@app/screens/settings/visits")
 local registry = require("@account/registry")
 local add_agent = require("@app/screens/settings/add_agent")
 local agent_settings = require("@app/screens/settings/agent_settings")
-local agent_runtime = require("@app/screens/settings/agent_runtime")
 local agent_fields = require("@app/screens/settings/agent_fields")
 local sign_in_terminal = require("@app/screens/settings/sign_in_terminal")
 local cloud = require("@account/cloud")
@@ -154,34 +153,27 @@ local SEARCH_AGENTS: { [string]: { string } } = {
 
 local ZERON_MCP_ONLY = { "claude-code", "codex", "pi" }
 
-local function runtime_ids(list: { agents.Agent }, field: string, device: string?, probe: (ids: { string }) -> ()): ({ string }, boolean)
+local function runtime_ids(list: { agents.Agent }, field: string): { string }
 	local out = {}
-	local unknown = {}
 	for _, a in list do
-		local fields = agents.runtime_fields(a.id, device)
-		if fields == nil then
-			table.insert(unknown, a.id)
-		elseif fields and table.find(fields, field) then
+		if table.find(agents.runtime_fields(a.id), field) then
 			table.insert(out, a.id)
 		end
 	end
-	if #unknown > 0 then
-		probe(unknown)
-	end
-	return out, #unknown > 0
+	return out
 end
 
 local function runtime_search(key: string?): boolean
 	return agent_fields.keyed(key) ~= nil
 end
 
-local function search_agent(key: string, device: string?, probe: (ids: { string }) -> ()): (string?, boolean)
+local function search_agent(key: string): string?
 	if key == "models" then
 		local first = installed()[1]
-		return if first and not on_cloud() then first.id else nil, false
+		return if first and not on_cloud() then first.id else nil
 	end
 	if runtime_search(key) and on_cloud() then
-		return nil, false
+		return nil
 	end
 	local list = installed()
 	local preferred = SEARCH_AGENTS[key]
@@ -194,37 +186,34 @@ local function search_agent(key: string, device: string?, probe: (ids: { string 
 			end
 		end
 	elseif field then
-		local waiting
-		preferred, waiting = runtime_ids(list, field.name, device, probe)
-		if #preferred == 0 and not waiting then
+		preferred = runtime_ids(list, field.name)
+		if #preferred == 0 then
 			list = shown()
-			preferred, waiting = runtime_ids(list, field.name, device, probe)
+			preferred = runtime_ids(list, field.name)
 		end
-		if waiting then
-			return nil, true
-		elseif #preferred == 0 then
-			return nil, false
+		if #preferred == 0 then
+			return nil
 		end
 	end
 	if not preferred or (key == "update_policy" and on_cloud()) then
-		return nil, false
+		return nil
 	end
 	if #preferred == 0 then
 		for _, a in list do
 			if key ~= "update_policy" or string.sub(a.id, 1, 8) ~= "acp.own." then
-				return a.id, false
+				return a.id
 			end
 		end
-		return nil, false
+		return nil
 	end
 	for _, id in preferred do
 		for _, a in list do
 			if a.id == id then
-				return id, false
+				return id
 			end
 		end
 	end
-	return nil, false
+	return nil
 end
 
 local function search_tab(key: string): string?
@@ -310,8 +299,6 @@ local function engine_params(params: { [string]: any }): { [string]: any }
 	end
 	return params
 end
-
-local runtime_probe = { shown_device = shown_device, engine_params = engine_params }
 
 agent_settings.setup {
 	shown_device = shown_device,
@@ -627,11 +614,6 @@ local function more(): Node
 					w_full = true,
 					ui.each(list, function(_a: agents.Agent, _i: number, row: State<agents.Agent>): Node
 						local a = row:peek()
-						ui.effect(function()
-							if not on_cloud() then
-								agent_runtime.probe({ a.id }, runtime_probe)
-							end
-						end)
 						return ui.column {
 							w_full = true,
 							ui.show(function()
@@ -644,8 +626,7 @@ local function more(): Node
 								icon = a.icon,
 								manual = not a.can_install,
 								action = ui.show(function()
-									local fields = agents.runtime_fields(a.id, shown_device())
-									return not on_cloud() and type(fields) == "table" and table.find(fields, "binary") ~= nil
+									return not on_cloud() and table.find(agents.runtime_fields(a.id), "binary") ~= nil
 								end, function(): Node
 									return ds.Button {
 										ui.t("settings.providers.choose_binary"),
@@ -746,16 +727,13 @@ function M.view(): Node
 			return
 		end
 		local id: string? = nil
-		local waiting = false
 		if opened.page == M.ID and opened.key then
-			id, waiting = search_agent(opened.key, shown_device(), function(ids: { string })
-				agent_runtime.probe(ids, runtime_probe)
-			end)
+			id = search_agent(opened.key)
 		end
 		if id then
 			search.opened:set(nil)
 			go("settings:" .. id, search_tab(opened.key))
-		elseif now().state ~= "looking" and not waiting then
+		elseif now().state ~= "looking" then
 			search.opened:set(nil)
 		end
 	end)

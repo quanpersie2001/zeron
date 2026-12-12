@@ -659,6 +659,7 @@ impl Agents {
                     ("icon", h["icon"].as_str().map_or(Value::Nil, Value::from)),
                     ("installed", Value::Bool(h["installed"].as_bool().unwrap_or(true))),
                     ("problem", Value::from(h["problem"].as_str().unwrap_or(""))),
+                    ("fields", launch_fields(h)),
                     ("can_install", Value::Bool(h["canInstall"].as_bool().unwrap_or(false))),
                     ("enabled", Value::Bool(h["enabled"].as_bool().unwrap_or(true))),
                     ("version", versions.get(id).map_or(Value::Nil, |v| Value::from(v.as_str()))),
@@ -2133,9 +2134,22 @@ fn epoch_secs(s: &str) -> Option<i64> {
     Some(days * 86_400 + h * 3600 + mi * 60 + sec - offset)
 }
 
+fn launch_fields(h: &Json) -> Value {
+    h["fields"].as_array().map_or(Value::Nil, |fields| {
+        Value::List(fields.iter().filter_map(|f| f.as_str().map(Value::from)).collect::<Vec<_>>().into())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launch_fields_come_from_the_descriptor_and_stay_unknown_on_older_engines() {
+        assert_eq!(launch_fields(&json!({ "id": "fx", "fields": ["binary", "env"] })), Value::List(vec![Value::from("binary"), Value::from("env")].into()));
+        assert_eq!(launch_fields(&json!({ "id": "cursor", "fields": [] })), Value::List(Vec::<Value>::new().into()));
+        assert_eq!(launch_fields(&json!({ "id": "cursor" })), Value::Nil);
+    }
 
     #[test]
     fn cloud_groups_follow_what_cloud_runs() {
