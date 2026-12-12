@@ -1587,6 +1587,7 @@
         "args_placeholder_pi": "e.g. --no-skills",
         "applies": "Applies from each chat's next message, once its background tasks are done.",
         "claude_settings": "Values in Claude's own settings.json win over environment variables set here.",
+        "precedence": "Accounts and Zeron's own variables win over the ones set here.",
         "sent": "Sent to {device} through Zeron's servers.",
         "outdated": "Update Zeron on {device} to change this.",
         "file_newer": "These settings were saved by a newer Zeron, so this one isn't using them. Update Zeron to change them.",

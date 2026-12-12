@@ -148,8 +148,31 @@ function M.install(id: string)
 	ui.call("agents.install", id):after(function() end, quietly())
 end
 
-function M.runtime_agent(id: string): boolean
-	return id == "claude-code" or id == "codex" or id == "pi"
+M.launch_fields = ui.state("agents_launch_fields", {} :: { [string]: { string } | false })
+
+local function launch_key(id: string, device: string?): string
+	return `{device or "<here>"}|{id}`
+end
+
+function M.note_fields(device: string?, found: { [string]: { string } | false })
+	local all = table.clone(M.launch_fields:peek())
+	for id, fields in found do
+		all[launch_key(id, device)] = fields
+	end
+	M.launch_fields:set(all)
+end
+
+function M.runtime_fields(id: string, device: string?): { string } | false | nil
+	return M.launch_fields:get()[launch_key(id, device)]
+end
+
+function M.known_fields(id: string, device: string?): { string } | false | nil
+	return M.launch_fields:peek()[launch_key(id, device)]
+end
+
+function M.runtime_agent(id: string, device: string?): boolean
+	local fields = M.runtime_fields(id, device)
+	return type(fields) == "table" and #fields > 0
 end
 
 function M.use_reset(account: string, credit: string)

@@ -1587,6 +1587,7 @@
         "args_placeholder_pi": "例如 --no-skills",
         "applies": "从每个对话的下一条消息开始生效，并等待其后台任务完成。",
         "claude_settings": "Claude 自己的 settings.json 中的值优先于此处设置的环境变量。",
+        "precedence": "账户和 Zeron 自己的变量优先于此处设置的变量。",
         "sent": "通过 Zeron 的服务器发送到 {device}。",
         "outdated": "更新 {device} 上的 Zeron 后才能更改此项。",
         "file_newer": "这些设置由较新版本的 Zeron 保存，因此当前版本不会使用它们。更新 Zeron 后才能更改。",
