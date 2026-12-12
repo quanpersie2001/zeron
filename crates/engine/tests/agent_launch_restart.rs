@@ -24,6 +24,7 @@ impl Drop for ResetLaunch {
             HarnessId::Codex,
             HarnessId::Pi,
             HarnessId::Fx,
+            HarnessId::Devin,
         ] {
             zeron_harness::agent_launch::set(
                 id,
@@ -347,6 +348,7 @@ fn assemble(
         HarnessId::ClaudeCode,
         HarnessId::Codex,
         HarnessId::Fx,
+        HarnessId::Devin,
     ] {
         registry.register(Arc::new(Agent {
             id,
@@ -687,5 +689,33 @@ async fn an_idle_fx_chat_starts_a_new_process_after_its_env_changes() {
     let seen = rig.seen.lock().unwrap();
     assert_eq!(seen.runs.len(), 2, "a new process starts");
     assert_eq!(seen.runs[1].1.harness, Some(HarnessId::Fx));
+    assert_eq!(seen.runs[1].1.resume.as_deref(), Some("provider-session"));
+}
+
+#[tokio::test]
+async fn an_idle_devin_chat_starts_a_new_process_after_its_env_changes() {
+    let _serial = SERIAL.lock().await;
+    let _reset = ResetLaunch;
+    let rig = rig();
+    let devin = |prompt: &str| {
+        let mut request = ask(&rig.cwd());
+        request.harness = Some(HarnessId::Devin);
+        request.model = None;
+        request.prompt = prompt.into();
+        request
+    };
+    rig.send_with(CHAT, devin("first")).await;
+    rig.wait_parked(CHAT).await;
+    zeron_harness::agent_launch::set(
+        HarnessId::Devin,
+        zeron_harness::agent_launch::AgentLaunch {
+            env: std::collections::BTreeMap::from([("DEVIN_TEST".into(), "changed".into())]),
+            ..Default::default()
+        },
+    );
+    rig.queue(CHAT, devin("after the env change")).await;
+    let seen = rig.seen.lock().unwrap();
+    assert_eq!(seen.runs.len(), 2, "a new process starts");
+    assert_eq!(seen.runs[1].1.harness, Some(HarnessId::Devin));
     assert_eq!(seen.runs[1].1.resume.as_deref(), Some("provider-session"));
 }
