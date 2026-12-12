@@ -44,6 +44,15 @@ local function field_value(app: any, scope: string, label: string): string?
 	return line:match('="([^"]*)"')
 end
 
+local function control_disabled(app: any, scope: string, text: string): boolean
+	for line in app:tree(scope):gmatch("[^\n]+") do
+		if line:find(text, 1, true) then
+			return line:find("disabled", 1, true) ~= nil
+		end
+	end
+	return false
+end
+
 local function open_add(app: any): string
 	app:click(`{PAGE} >> role:button "Add variable"`)
 	settle(app)
@@ -164,6 +173,22 @@ test("a lost connection saving a variable keeps the dialog and toasts", function
 	expect(app:error()).to_be_nil()
 end)
 
+test("a variable form locks while its save is pending", function()
+	local app = open()
+	app:command("agent_env.pending")
+	local dialog = open_add(app)
+	app:fill(`{dialog} >> role:textbox "Name"`, "PENDING_KEY")
+	app:fill(`{dialog} >> role:textbox "Value"`, "pending-value")
+	app:click(`{dialog} >> role:button "Save"`)
+	app:frames(5)
+	expect(control_disabled(app, dialog, 'textbox "Name"')).to_be(true)
+	expect(control_disabled(app, dialog, 'textbox "Value"')).to_be(true)
+	expect(control_disabled(app, dialog, 'switch "Secret"')).to_be(true)
+	expect(control_disabled(app, dialog, 'button "Cancel"')).to_be(true)
+	expect(control_disabled(app, dialog, 'button "Save"')).to_be(true)
+	expect(app:error()).to_be_nil()
+end)
+
 test("a variable can be removed after confirming", function()
 	local app = open()
 	app:click(`{PAGE} >> role:button "Remove PLAIN"`)
@@ -278,6 +303,13 @@ local function fill_add(app: any, dialog: string, name: string, value: string)
 	save(app, dialog)
 end
 
+local function env_form_key(app: any): string
+	return "claude-code|"
+		.. app:state("settings_agent_runtime_device_claude-code")
+		.. "|"
+		.. tostring(app:state("settings_agent_runtime_env_epoch_claude-code"))
+end
+
 test("runtime variable add sends the environment patch", function()
 	local app = open_settings()
 	open_runtime(app, "Claude Code")
@@ -361,6 +393,18 @@ end)
 
 test("runtime variable bad value refusal uses its text", function()
 	expect_add_refusal("LONG_VALUE", "bad_value", "That value can't be used.")
+end)
+
+test("runtime variable bad value refusal belongs to the value field", function()
+	local app = open_settings()
+	open_runtime(app, "Claude Code")
+	local key = env_form_key(app)
+	local dialog = open_runtime_add(app)
+	fill_add(app, dialog, "LONG_VALUE", string.rep("x", 8200))
+	expect(dialog_open(app, "Add variable")).to_be(true)
+	expect(app:state(`{key}_env_name_error`)).to_be("")
+	expect(app:state(`{key}_env_value_error`)).to_be("That value can't be used.")
+	expect(app:error()).to_be_nil()
 end)
 
 test("runtime variable unknown refusal uses the existing save failure", function()
@@ -466,6 +510,22 @@ test("runtime variable list follows the device and an open dialog closes", funct
 	expect(app:error()).to_be_nil()
 end)
 
+test("runtime variable draft is cleared when the page closes", function()
+	local app = open_settings()
+	open_runtime(app, "Claude Code")
+	local key = env_form_key(app)
+	local dialog = open_runtime_add(app)
+	app:fill(`{dialog} >> role:textbox "Name"`, "DRAFT_KEY")
+	app:fill(`{dialog} >> role:textbox "Value"`, "draft-only-secret")
+	expect(app:state(`{key}_env_form_value`)).to_be("draft-only-secret")
+	app:set_state("settings_providers_view", "agents")
+	app:frames(40)
+	expect(dialog_open(app, "Add variable")).to_be(false)
+	expect(app:state(`{key}_env_form_name`)).to_be("")
+	expect(app:state(`{key}_env_form_value`)).to_be("")
+	expect(app:error()).to_be_nil()
+end)
+
 test("runtime variable list follows the agent", function()
 	local app = open_settings()
 	put_shell_agents(app, { shell_agent("claude-code", "Claude Code", "claude"), shell_agent("pi", "Pi", "pi") })
@@ -497,6 +557,30 @@ test("runtime variable leaving mid save does not leave the dialog stuck", functi
 	open_runtime(app, "Claude Code")
 	expect(dialog_open(app, "Add variable")).to_be(false)
 	expect(shows(app, SETTINGS_PAGE, "AWAY_KEY")).to_be(true)
+	expect(app:error()).to_be_nil()
+end)
+
+test("runtime variable an old save reply does not close a new draft", function()
+	local app = open_settings()
+	open_runtime(app, "Claude Code")
+	local dialog = open_runtime_add(app)
+	app:fill(`{dialog} >> role:textbox "Name"`, "FIRST_KEY")
+	app:fill(`{dialog} >> role:textbox "Value"`, "first-value")
+	app:set_state("settings_stub_launch_save_wait", true)
+	app:click(`{dialog} >> role:button "Save"`)
+	app:frames(5)
+	app:set_state("settings_providers_view", "agents")
+	app:frames(40)
+	open_runtime(app, "Claude Code")
+	dialog = open_runtime_add(app)
+	app:fill(`{dialog} >> role:textbox "Name"`, "SECOND_KEY")
+	app:fill(`{dialog} >> role:textbox "Value"`, "second-value")
+	app:command("settings_stub.answer_launch_save")
+	app:frames(30)
+	expect(dialog_open(app, "Add variable")).to_be(true)
+	expect(field_value(app, dialog, "Name")).to_be("SECOND_KEY")
+	expect(field_value(app, dialog, "Value")).to_be("second-value")
+	expect(shows(app, SETTINGS_PAGE, "FIRST_KEY")).to_be(true)
 	expect(app:error()).to_be_nil()
 end)
 
