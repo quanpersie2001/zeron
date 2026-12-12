@@ -1,5 +1,5 @@
 use zeron_proto::HarnessId;
-use zeron_proto::providers::{CloudDelivery, cloud_credentials};
+use zeron_proto::providers::{CloudDelivery, api_key_options, cloud_credentials};
 
 use super::LaunchError;
 use crate::process::owned::INHERITED_SESSION_MARKERS;
@@ -36,6 +36,7 @@ const MUSE_RESERVED: &[&str] = &[
     "MUSE_AUTH_PATH",
     "XDG_CONFIG_HOME",
     "TBH_CREDENTIAL_BACKEND",
+    "META_API_KEY",
 ];
 
 const CLAUDE_SIGN_IN: &[&str] = &[
@@ -84,8 +85,14 @@ fn delivered_by_accounts(id: HarnessId, upper: &str) -> bool {
     ) {
         return false;
     }
+    let options = api_key_options(id);
     cloud_credentials(id)
         .iter()
+        .filter(|credential| {
+            options
+                .iter()
+                .any(|option| option.provider == credential.group)
+        })
         .any(|credential| match credential.delivery {
             CloudDelivery::Env(names) => names.contains(&upper),
             _ => false,
@@ -283,6 +290,7 @@ mod tests {
                     "MUSE_AUTH_PATH",
                     "XDG_CONFIG_HOME",
                     "TBH_CREDENTIAL_BACKEND",
+                    "META_API_KEY",
                 ],
             ),
         ];
@@ -299,10 +307,7 @@ mod tests {
     #[test]
     fn names_accounts_deliver_are_refused_only_for_that_agent() {
         let delivered: [(HarnessId, &[&str]); 5] = [
-            (
-                HarnessId::Fx,
-                &["AI_GATEWAY_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"],
-            ),
+            (HarnessId::Fx, &[]),
             (
                 HarnessId::Hermes,
                 &[
@@ -316,8 +321,8 @@ mod tests {
                 ],
             ),
             (HarnessId::Devin, &[]),
-            (HarnessId::Grok, &["XAI_API_KEY"]),
-            (HarnessId::Muse, &["META_API_KEY"]),
+            (HarnessId::Grok, &[]),
+            (HarnessId::Muse, &[]),
         ];
         let every_name = [
             "AI_GATEWAY_API_KEY",
@@ -328,7 +333,6 @@ mod tests {
             "GOOGLE_API_KEY",
             "XAI_API_KEY",
             "DEEPSEEK_API_KEY",
-            "META_API_KEY",
         ];
         for (id, names) in delivered {
             assert_rejected_in_both_cases(id, names, "use_accounts");
