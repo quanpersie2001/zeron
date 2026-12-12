@@ -483,7 +483,7 @@ local function env_states(id: string): (State<string>, State<string>, () -> ())
 			return
 		end
 		pending = nil
-		registry.env_set(p.rid, p.text, p.target):after(function(saved: string)
+		registry.env_set(p.rid, p.text, p.target or ""):after(function(saved: string)
 			if typed:peek() ~= p.mine or registry_id() ~= p.rid or not current(id, p.device) then
 				return
 			end
