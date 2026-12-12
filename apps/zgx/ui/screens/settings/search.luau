@@ -15,6 +15,8 @@ export type Hit = {
 	score: number,
 }
 
+type Opened = { page: string, key: string?, n: number }
+
 type Entry = { page: string, key: string?, title: Words, page_title: Words, section: Words?, terms: Words }
 
 local TITLE, TERMS, SECTION, PAGE, EXACT = 100, 40, 30, 20, 100
@@ -57,6 +59,7 @@ end
 M.query = ui.state("settings_search_query", "")
 M.at = ui.state("settings_search_at", 1)
 M.lit = ui.state("settings_search_lit", nil :: string?)
+M.opened = ui.state("settings_search_opened", nil :: Opened?)
 
 local function words(s: string): { string }
 	local out = {}
@@ -162,8 +165,12 @@ function M.relight()
 	light(M.lit:peek())
 end
 
+local opened_n = 0
+
 function M.open(hit: Hit)
 	route.settings(hit.page)
+	opened_n += 1
+	M.opened:set({ page = hit.page, key = hit.key, n = opened_n })
 	light(hit.key)
 end
 
