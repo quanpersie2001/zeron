@@ -101,6 +101,17 @@ pub struct LaunchPatch {
     pub env: Option<EnvPatch>,
 }
 
+impl LaunchPatch {
+    fn only_removes_env(&self) -> bool {
+        self.binary.is_none()
+            && self.args.is_none()
+            && self
+                .env
+                .as_ref()
+                .is_some_and(|env| env.put.is_empty() && !env.remove.is_empty())
+    }
+}
+
 impl std::fmt::Debug for LaunchPatch {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LaunchPatch")
@@ -573,6 +584,9 @@ fn apply_patch(mut launch: StoredLaunch, patch: &LaunchPatch) -> Result<StoredLa
             if launch.env.len() == before {
                 return Err(PatchError::Changed(name.clone()));
             }
+        }
+        if patch.only_removes_env() {
+            return Ok(launch);
         }
         for var_patch in &env_patch.put {
             apply_var(&mut launch.env, var_patch)?;
