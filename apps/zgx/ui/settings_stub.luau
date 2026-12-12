@@ -215,116 +215,43 @@ end
 local function binary_problem(text: string): (string?, string?)
 	if text == "" then
 		return nil, nil
-	elseif #text > 500 then
-		return "too_long", nil
-	elseif string.sub(text, 1, 1) ~= "/" then
+	elseif string.find(text, "not_absolute", 1, true) then
 		return "not_absolute", nil
 	elseif string.find(text, "missing", 1, true) then
 		return "not_found", nil
 	elseif string.find(text, "noexec", 1, true) then
 		return "not_executable", nil
-	elseif string.find(text, "couldnt", 1, true) then
-		return "couldnt_save", nil
-	end
-	return nil, nil
-end
-
-local function quote_open(text: string): boolean
-	local _, double = string.gsub(text, '"', "")
-	local _, single = string.gsub(text, "'", "")
-	return double % 2 == 1 or single % 2 == 1
-end
-
-local function args_problem(text: string): (string?, string?)
-	if quote_open(text) then
-		return "unclosed_quote", nil
-	elseif string.find(text, "[|><$`&;]") then
-		return "shell_syntax", nil
-	elseif #text > 500 then
+	elseif string.find(text, "too_long", 1, true) then
 		return "too_long", nil
 	elseif string.find(text, "couldnt", 1, true) then
 		return "couldnt_save", nil
 	end
-	local first = string.match(text, "^%s*(%S+)")
-	if first and string.sub(first, 1, 1) ~= "-" then
-		return "not_a_flag", first
-	end
-	for word in string.gmatch(text, "%S+") do
-		if word == "--resume" or word == "--print" or word == "-p" then
-			return "reserved_flag", word
-		end
+	return nil, nil
+end
+
+local function args_problem(text: string): (string?, string?)
+	if text == "unclosed_quote" then
+		return "unclosed_quote", nil
+	elseif text == "shell_syntax" then
+		return "shell_syntax", nil
+	elseif text == "too_long" then
+		return "too_long", nil
+	elseif string.find(text, "couldnt", 1, true) then
+		return "couldnt_save", nil
+	elseif text == "not_a_flag" then
+		return "not_a_flag", text
+	elseif text == "--reserved" then
+		return "reserved_flag", text
 	end
 	return nil, nil
 end
 
-local ENV_RESERVED: { [string]: boolean } = {
-	PATH = true,
-	HOME = true,
-	USERPROFILE = true,
-	CLAUDECODE = true,
-	CLAUDE_CODE_ENTRYPOINT = true,
-	CLAUDE_CODE_FORWARD_SUBAGENT_TEXT = true,
-	CLAUDE_CODE_DISABLE_TERMINAL_TITLE = true,
-	CLAUDE_CODE_DISABLE_1M_CONTEXT = true,
-	ENABLE_CLAUDEAI_MCP_SERVERS = true,
-	CLAUDE_CODE_EXECUTABLE = true,
-	CODEX_EXECUTABLE = true,
-	PI_EXECUTABLE = true,
-	CLAUDE_CONFIG_DIR = true,
-	CLAUDE_SECURESTORAGE_CONFIG_DIR = true,
-	CODEX_HOME = true,
-	PI_CODING_AGENT_DIR = true,
-	PI_CODING_AGENT_SESSION_DIR = true,
-	CLAUDE_CODE_SESSION_ID = true,
-	CLAUDE_CODE_CHILD_SESSION = true,
-	CLAUDE_CODE_SESSION_ATTENDED = true,
-	CLAUDE_CODE_MESSAGING_SOCKET = true,
-	CLAUDE_CODE_MESSAGING_TOKEN = true,
-	CLAUDE_CODE_EXECPATH = true,
-	CLAUDE_CODE_SSE_PORT = true,
-	CLAUDE_PID = true,
-	CLAUDE_EFFORT = true,
-	CLAUDE_AGENT_SDK_VERSION = true,
-}
-
-local ENV_SIGN_IN: { [string]: { [string]: boolean } } = {
-	["claude-code"] = {
-		ANTHROPIC_API_KEY = true,
-		ANTHROPIC_AUTH_TOKEN = true,
-		ANTHROPIC_BASE_URL = true,
-		CLAUDE_CODE_OAUTH_TOKEN = true,
-	},
-	codex = {
-		OPENAI_API_KEY = true,
-		CODEX_API_KEY = true,
-	},
-}
-
-local function valid_env_name(name: string): boolean
-	if name == "" or #name > 128 then
-		return false
-	end
-	for i = 1, #name do
-		local b = string.byte(name, i)
-		local letter = (b >= 65 and b <= 90) or (b >= 97 and b <= 122)
-		local digit = b >= 48 and b <= 57
-		if not (letter or b == 95 or (i > 1 and digit)) then
-			return false
-		end
-	end
-	return true
-end
-
-local function env_name_code(harness: string, name: string): string?
-	if not valid_env_name(name) then
+local function env_name_code(_harness: string, name: string): string?
+	if name == "BAD_NAME" then
 		return "bad_name"
-	end
-	local upper = string.upper(name)
-	if ENV_RESERVED[upper] or string.sub(upper, 1, 6) == "ZERON_" or string.sub(upper, 1, 11) == "GIT_CONFIG_" then
+	elseif name == "RESERVED_NAME" then
 		return "reserved_name"
-	end
-	local sign_in = ENV_SIGN_IN[harness]
-	if sign_in and sign_in[upper] then
+	elseif name == "SIGN_IN_NAME" then
 		return "use_accounts"
 	end
 	return nil
@@ -359,10 +286,13 @@ local function apply_env_patch(current: any, harness: string, patch: any): ({ an
 		if code then
 			return nil, env_error(put.name, code)
 		end
+		if put.name == "TOO_MANY" then
+			return nil, env_error(put.name, "too_many")
+		end
 		if put.value ~= nil and string.find(put.value, "couldnt", 1, true) then
 			return nil, env_error(put.name, "couldnt_save")
 		end
-		if put.value ~= nil and #put.value > 8192 then
+		if put.value == "bad_value" then
 			return nil, env_error(put.name, "bad_value")
 		end
 		local at: number? = nil
@@ -397,9 +327,6 @@ local function apply_env_patch(current: any, harness: string, patch: any): ({ an
 			end
 			table.insert(env, { name = put.name, value = put.value, secret = put.secret })
 		end
-	end
-	if #env > 64 then
-		return nil, env_error(nil, "too_many")
 	end
 	local seen: { [string]: boolean } = {}
 	for _, row in env do
@@ -1060,17 +987,6 @@ agent_stub.set_enabled = function(id: string, on: boolean)
 	return settled(nil)
 end
 
-ui.command {
-	id = "settings_stub.many_env",
-	title = "Claude has sixty-four environment variables",
-	run = function()
-		local view = launch_views["|claude-code"]
-		view.env = {}
-		for i = 1, 64 do
-			table.insert(view.env, { name = `VAR{i}`, value = "x", secret = false })
-		end
-	end,
-}
 ui.command {
 	id = "settings_stub.answer_launch_get",
 	title = "Answer the waiting launch load",

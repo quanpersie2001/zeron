@@ -348,19 +348,19 @@ local function expect_add_refusal(name: string, value: string, message: string)
 end
 
 test("runtime variable bad name refusal uses the variable's name", function()
-	expect_add_refusal("1BAD", "x", "“1BAD” isn't a variable name.")
+	expect_add_refusal("BAD_NAME", "x", "“BAD_NAME” isn't a variable name.")
 end)
 
 test("runtime variable reserved name refusal uses the variable's name", function()
-	expect_add_refusal("PATH", "x", "Zeron sets PATH itself.")
+	expect_add_refusal("RESERVED_NAME", "x", "Zeron sets RESERVED_NAME itself.")
 end)
 
 test("runtime variable sign-in name refusal uses the variable's name", function()
-	expect_add_refusal("ANTHROPIC_API_KEY", "x", "Add ANTHROPIC_API_KEY in Accounts instead.")
+	expect_add_refusal("SIGN_IN_NAME", "x", "Add SIGN_IN_NAME in Accounts instead.")
 end)
 
 test("runtime variable bad value refusal uses its text", function()
-	expect_add_refusal("LONG_VALUE", string.rep("x", 8200), "That value can't be used.")
+	expect_add_refusal("LONG_VALUE", "bad_value", "That value can't be used.")
 end)
 
 test("runtime variable unknown refusal uses the existing save failure", function()
@@ -369,10 +369,9 @@ end)
 
 test("runtime variable too many refusal uses its text", function()
 	local app = open_settings()
-	app:command("settings_stub.many_env")
 	open_runtime(app, "Claude Code")
 	local dialog = open_runtime_add(app)
-	fill_add(app, dialog, "ONE_TOO_MANY", "x")
+	fill_add(app, dialog, "TOO_MANY", "x")
 	expect(dialog_open(app, "Add variable")).to_be(true)
 	expect(shows(app, dialog, "That's as many as an agent takes.")).to_be(true)
 	expect(app:error()).to_be_nil()
