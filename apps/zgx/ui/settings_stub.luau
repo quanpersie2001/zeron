@@ -51,6 +51,7 @@ local models_mode = ui.state("settings_stub_models_mode", "ok")
 local models_wait = ui.state("settings_stub_models_wait", false)
 local pending_models: any = nil
 local last_crop = ui.state("settings_stub_last_crop", {} :: any)
+local box_gemini = ui.state("settings_stub_box_gemini", false)
 local agents_both = ui.state("settings_stub_agents_both", false)
 local photo_n = 0
 
@@ -906,6 +907,11 @@ local function agents_of(target: string?): any
 	local list = { listed_agent(id, name, if target then "openai" else "claude") }
 	if agents_both:peek() then
 		table.insert(list, listed_agent(if target then "claude-code" else "codex", if target then "Claude Code" else "Codex", if target then "claude" else "openai"))
+	end
+	if target == "box" and box_gemini:peek() then
+		local gemini = listed_agent("acp.gemini", "Gemini CLI", "")
+		gemini.registry = true
+		table.insert(list, gemini)
 	end
 	return {
 		state = "ready",
