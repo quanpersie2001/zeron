@@ -161,7 +161,9 @@ fn check_launch(id: HarnessId, next: &StoredLaunch, patch: &LaunchPatch) -> Vec<
     {
         errors.push(launch_error("args", None, error));
     }
-    if let Some(env_patch) = &patch.env {
+    if let Some(env_patch) = &patch.env
+        && !patch.only_removes_env()
+    {
         let put: HashSet<&str> = env_patch.put.iter().map(|var| var.name.as_str()).collect();
         for var in &next.env {
             if !put.contains(var.name.as_str()) {
@@ -1238,6 +1240,34 @@ mod tests {
         assert_eq!(error.name.as_deref(), Some("TOKEN"));
         let serialized = serde_json::to_string(&error).unwrap();
         assert!(!serialized.contains(secret), "{serialized}");
+    }
+
+    #[test]
+    fn invalid_env_can_be_repaired_one_removal_at_a_time() {
+        let _test = table_guard();
+        for names in [
+            vec!["A".into(), "A".into(), "B".into(), "B".into()],
+            (0..66).map(|i| format!("VAR{i}")).collect(),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let env = names
+                .iter()
+                .map(|name| json!({"name": name, "value": "x", "secret": false}))
+                .collect::<Vec<_>>();
+            write_launch_file(
+                tmp.path(),
+                json!({"version": 1, "agents": {"pi": {"env": env}}}),
+            );
+            let service = AgentLaunches::open(tmp.path());
+            let remove = patch(json!({"env": {"remove": [names[0]]}}));
+            service.set(HarnessId::Pi, &remove).unwrap();
+            assert!(service.set(HarnessId::Pi, &remove).is_err());
+            let add =
+                patch(json!({"env": {"put": [{"name": "NEW", "value": "x", "secret": false}]}}));
+            assert!(service.set(HarnessId::Pi, &add).is_err());
+            let remove = patch(json!({"env": {"remove": [names.last()]}}));
+            service.set(HarnessId::Pi, &remove).unwrap();
+        }
     }
 
     #[test]
