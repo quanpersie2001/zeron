@@ -1052,6 +1052,7 @@ ui.command {
 		local view = claude_launch()
 		view.binary = "/elsewhere/claude"
 		view.args = "--elsewhere"
+		view.argsProblem = nil
 		view.problem = nil
 		view.resolved = { path = "/elsewhere/claude", version = "3.0.0", source = "custom" }
 	end,

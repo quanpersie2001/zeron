@@ -476,6 +476,7 @@ local function merge_quiet_launch(id: string, next: any, binary_backed: boolean,
 	end
 	if args_backed then
 		merged.args = next.args
+		merged.argsProblem = next.argsProblem
 	end
 	launch(id):set(merged)
 end
@@ -525,9 +526,18 @@ local function load(id: string, c: Context, device: string, quiet: boolean?)
 			status(id):set("failed")
 			return
 		end
-		if env_save_queue(id, device).saved ~= env_saved then
+		local env_changed = env_save_queue(id, device).saved ~= env_saved
+		local file_backed = field_state(id, device, "binary").saved == binary_sent.saved
+			and field_state(id, device, "args").saved == args_sent.saved
+			and not env_changed
+		if env_changed or not file_backed then
 			v = table.clone(v)
-			v.env = env_vars(id)
+			if env_changed then
+				v.env = env_vars(id)
+			end
+			if not file_backed then
+				v.file = nil
+			end
 		end
 		local binary_text = if type(v.binary) == "string" then v.binary else ""
 		local args_text = if type(v.args) == "string" then v.args else ""
