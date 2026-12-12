@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use serde::Serialize;
-use zeron_harness::agent_launch::{self, AgentLaunch, LaunchError};
+use zeron_harness::agent_launch::{self, AgentLaunch, Field, LaunchError};
 use zeron_proto::HarnessId;
 
 use super::{
@@ -44,6 +44,10 @@ impl AgentLaunches {
         }
         LaunchView {
             supported: agent_launch::supports(id),
+            fields: agent_launch::fields(id)
+                .iter()
+                .map(|field| field.as_str())
+                .collect(),
             binary: stored.binary,
             args: stored.args.unwrap_or_default(),
             args_problem,
@@ -55,8 +59,13 @@ impl AgentLaunches {
     }
 
     pub fn set(&self, id: HarnessId, patch: &LaunchPatch) -> Result<Vec<Warning>, Vec<FieldError>> {
-        if !agent_launch::supports(id) {
+        let fields = agent_launch::fields(id);
+        if fields.is_empty() {
             return Err(vec![FieldError::new("agent", "unsupported")]);
+        }
+        let errors = unsupported_fields(fields, patch);
+        if !errors.is_empty() {
+            return Err(errors);
         }
         let _update = lock(&self.updates);
         let mut publish = None;
@@ -145,6 +154,18 @@ fn executable_override(id: HarnessId) -> Option<PathBuf> {
     std::env::var_os(name)
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
+}
+
+fn unsupported_fields(fields: &[Field], patch: &LaunchPatch) -> Vec<FieldError> {
+    [
+        (Field::Binary, patch.binary.is_some()),
+        (Field::Args, patch.args.is_some()),
+        (Field::Env, patch.env.is_some()),
+    ]
+    .into_iter()
+    .filter(|(field, touched)| *touched && !fields.contains(field))
+    .map(|(field, _)| FieldError::new(field.as_str(), "unsupported"))
+    .collect()
 }
 
 fn check_launch(id: HarnessId, next: &StoredLaunch, patch: &LaunchPatch) -> Vec<FieldError> {
@@ -261,8 +282,19 @@ fn view_env(id: HarnessId, env: Vec<StoredVar>) -> Vec<LaunchEnvVar> {
 }
 
 fn table_launch(id: HarnessId, stored: &StoredLaunch, log: bool) -> AgentLaunch {
+    table_launch_with(id, agent_launch::fields(id), stored, log)
+}
+
+fn table_launch_with(
+    id: HarnessId,
+    fields: &[Field],
+    stored: &StoredLaunch,
+    log: bool,
+) -> AgentLaunch {
     let mut launch = AgentLaunch::default();
-    if let Some(binary) = &stored.binary {
+    if stored.binary.is_some() && !fields.contains(&Field::Binary) {
+        log_left_out(log, id, "binary", "unsupported");
+    } else if let Some(binary) = &stored.binary {
         match agent_launch::check_binary(binary) {
             Ok(binary) => launch.binary = binary,
             Err(error) => {
@@ -273,11 +305,17 @@ fn table_launch(id: HarnessId, stored: &StoredLaunch, log: bool) -> AgentLaunch 
             }
         }
     }
-    if let Some(args) = &stored.args {
+    if stored.args.is_some() && !fields.contains(&Field::Args) {
+        log_left_out(log, id, "args", "unsupported");
+    } else if let Some(args) = &stored.args {
         match agent_launch::check_args(id, args) {
             Ok(args) => launch.args = args,
             Err(error) => log_left_out(log, id, "args", error.code),
         }
+    }
+    if !stored.env.is_empty() && !fields.contains(&Field::Env) {
+        log_left_out(log, id, "env", "unsupported");
+        return launch;
     }
     let mut seen = HashSet::new();
     for var in &stored.env {
@@ -346,6 +384,7 @@ struct ArgsProblem {
 #[serde(rename_all = "camelCase")]
 pub struct LaunchView {
     supported: bool,
+    fields: Vec<&'static str>,
     binary: Option<String>,
     args: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -361,6 +400,7 @@ impl std::fmt::Debug for LaunchView {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LaunchView")
             .field("supported", &self.supported)
+            .field("fields", &self.fields)
             .field("binary", &self.binary)
             .field("args", &self.args)
             .field("args_problem", &self.args_problem)
@@ -588,6 +628,7 @@ mod tests {
         let view = service.view(HarnessId::Pi, None);
         let view_json = serde_json::to_value(&view).unwrap();
         assert_eq!(view_json["supported"], json!(true));
+        assert_eq!(view_json["fields"], json!(["binary", "args", "env"]));
         assert_eq!(view_json["binary"], json!(binary_text));
         assert_eq!(
             view_json["args"],
@@ -989,6 +1030,7 @@ mod tests {
             view,
             json!({
                 "supported": false,
+                "fields": [],
                 "binary": null,
                 "args": "",
                 "env": [],
@@ -1000,6 +1042,118 @@ mod tests {
                 "problem": null
             })
         );
+    }
+
+    #[test]
+    fn the_view_lists_the_fields_each_agent_has() {
+        let _test = table_guard();
+        let tmp = tempfile::tempdir().unwrap();
+        let service = AgentLaunches::open(tmp.path());
+        for id in [HarnessId::ClaudeCode, HarnessId::Codex, HarnessId::Pi] {
+            let view = serde_json::to_value(service.view(id, None)).unwrap();
+            assert_eq!(view["fields"], json!(["binary", "args", "env"]), "{id:?}");
+        }
+        for id in HarnessId::ALL {
+            let view = serde_json::to_value(service.view(id, None)).unwrap();
+            let fields: Vec<&str> = agent_launch::fields(id)
+                .iter()
+                .map(|field| field.as_str())
+                .collect();
+            assert_eq!(view["fields"], json!(fields), "{id:?}");
+            assert_eq!(view["supported"], json!(!fields.is_empty()), "{id:?}");
+        }
+    }
+
+    #[test]
+    fn a_patch_for_a_field_the_agent_does_not_have_is_refused() {
+        let binary_and_env = [Field::Binary, Field::Env];
+        let errors = unsupported_fields(
+            &binary_and_env,
+            &patch(json!({"binary": null, "args": "--verbose", "env": {"put": []}})),
+        );
+        assert_eq!(
+            codes(&errors),
+            vec![("args".to_string(), None, "unsupported".to_string())]
+        );
+        for (fields, change, field) in [
+            (&binary_and_env[..], json!({"args": null}), "args"),
+            (&[Field::Env][..], json!({"binary": null}), "binary"),
+            (&[Field::Binary][..], json!({"env": {"put": []}}), "env"),
+        ] {
+            assert_eq!(
+                codes(&unsupported_fields(fields, &patch(change))),
+                vec![(field.to_string(), None, "unsupported".to_string())]
+            );
+        }
+        assert!(
+            unsupported_fields(
+                &[Field::Binary, Field::Args, Field::Env],
+                &patch(json!({"binary": null, "args": "--verbose", "env": {"put": []}})),
+            )
+            .is_empty()
+        );
+
+        let _test = table_guard();
+        let tmp = tempfile::tempdir().unwrap();
+        let service = AgentLaunches::open(tmp.path());
+        let errors = service
+            .set(HarnessId::Fx, &patch(json!({"args": "--verbose"})))
+            .unwrap_err();
+        let refused = if agent_launch::fields(HarnessId::Fx).is_empty() {
+            "agent"
+        } else {
+            "args"
+        };
+        assert_eq!(
+            codes(&errors),
+            vec![(refused.to_string(), None, "unsupported".to_string())]
+        );
+        assert!(!tmp.path().join(FILE_NAME).exists());
+        assert!(agent_launch::get(HarnessId::Fx).args.is_empty());
+    }
+
+    #[test]
+    fn a_stored_field_the_agent_does_not_have_is_not_applied() {
+        let stored = StoredLaunch {
+            binary: Some("/bin/sh".into()),
+            args: Some("--append-system-prompt brief".into()),
+            env: vec![StoredVar {
+                name: "A".into(),
+                value: "1".into(),
+                secret: false,
+                extra: Default::default(),
+            }],
+            ..Default::default()
+        };
+        let all = table_launch_with(
+            HarnessId::Pi,
+            &[Field::Binary, Field::Args, Field::Env],
+            &stored,
+            false,
+        );
+        assert_eq!(all.args, ["--append-system-prompt", "brief"]);
+
+        let launch = table_launch_with(HarnessId::Pi, &[Field::Binary, Field::Env], &stored, false);
+        assert!(launch.args.is_empty());
+        assert_eq!(launch.binary, all.binary);
+        assert_eq!(launch.env.get("A").map(String::as_str), Some("1"));
+
+        let launch = table_launch_with(HarnessId::Pi, &[Field::Args], &stored, false);
+        assert_eq!(launch.binary, None);
+        assert!(launch.env.is_empty());
+        assert_eq!(launch.args, ["--append-system-prompt", "brief"]);
+
+        let _test = table_guard();
+        let tmp = tempfile::tempdir().unwrap();
+        write_launch_file(
+            tmp.path(),
+            json!({
+                "version": 1,
+                "agents": {"fx": {"args": "--verbose"}}
+            }),
+        );
+        let _service = AgentLaunches::open(tmp.path());
+        assert!(agent_launch::get(HarnessId::Fx).args.is_empty());
     }
 
     #[test]
