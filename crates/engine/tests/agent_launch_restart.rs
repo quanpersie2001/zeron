@@ -19,7 +19,12 @@ struct ResetLaunch;
 
 impl Drop for ResetLaunch {
     fn drop(&mut self) {
-        for id in [HarnessId::ClaudeCode, HarnessId::Codex, HarnessId::Pi] {
+        for id in [
+            HarnessId::ClaudeCode,
+            HarnessId::Codex,
+            HarnessId::Pi,
+            HarnessId::Fx,
+        ] {
             zeron_harness::agent_launch::set(
                 id,
                 zeron_harness::agent_launch::AgentLaunch::default(),
@@ -341,6 +346,7 @@ fn assemble(
         HarnessId::Pi,
         HarnessId::ClaudeCode,
         HarnessId::Codex,
+        HarnessId::Fx,
     ] {
         registry.register(Arc::new(Agent {
             id,
@@ -654,4 +660,32 @@ async fn changing_a_different_agents_settings_replaces_nothing() {
     let seen = rig.seen.lock().unwrap();
     assert_eq!(seen.runs.len(), 1, "no new process starts");
     assert_eq!(seen.steers, vec!["still the same process".to_string()]);
+}
+
+#[tokio::test]
+async fn an_idle_fx_chat_starts_a_new_process_after_its_env_changes() {
+    let _serial = SERIAL.lock().await;
+    let _reset = ResetLaunch;
+    let rig = rig();
+    let fx = |prompt: &str| {
+        let mut request = ask(&rig.cwd());
+        request.harness = Some(HarnessId::Fx);
+        request.model = None;
+        request.prompt = prompt.into();
+        request
+    };
+    rig.send_with(CHAT, fx("first")).await;
+    rig.wait_parked(CHAT).await;
+    zeron_harness::agent_launch::set(
+        HarnessId::Fx,
+        zeron_harness::agent_launch::AgentLaunch {
+            env: std::collections::BTreeMap::from([("FX_TEST".into(), "changed".into())]),
+            ..Default::default()
+        },
+    );
+    rig.queue(CHAT, fx("after the env change")).await;
+    let seen = rig.seen.lock().unwrap();
+    assert_eq!(seen.runs.len(), 2, "a new process starts");
+    assert_eq!(seen.runs[1].1.harness, Some(HarnessId::Fx));
+    assert_eq!(seen.runs[1].1.resume.as_deref(), Some("provider-session"));
 }
