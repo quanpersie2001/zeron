@@ -381,14 +381,6 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 	ui.effect(function()
 		local harness, want, eff, acc = as_made()
 		local fresh = unsent()
-		if fresh then
-			for _, m in view.messages:get() do
-				if m.role == "user" then
-					fresh = false
-					break
-				end
-			end
-		end
 		if want and harness and fresh and Hidden.is(want) then
 			want = first_visible(harness)
 		end

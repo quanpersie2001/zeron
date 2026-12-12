@@ -1065,6 +1065,15 @@ local function Composer(): Node
 		return asks.question:get() ~= nil or asks.approval:get() ~= nil or route.current:get().name == "settings" or route.current:get().name == "plugin"
 	end, "main")
 
+	local function implied_model(): string?
+		local s = open()
+		if not s or s.model ~= nil or s.harness == nil then
+			return nil
+		end
+		local m = default_of(store.catalog:get().models, s.harness)
+		return m and m.value
+	end
+
 	local composer_sizes = ui.state("chat_composer_sizes", nil :: ds.ComposerSizes?)
 	local function composer(): Node
 		return ds.Composer {
@@ -1123,16 +1132,9 @@ local function Composer(): Node
 				end
 				return nil
 			end,
-			default_model = function(): string?
-				local s = open()
-				if not s or s.model ~= nil or s.harness == nil then
-					return nil
-				end
-				local m = default_of(store.catalog:get().models, s.harness)
-				return m and m.value
-			end,
+			default_model = implied_model,
 			models = function(): { ds.Model }
-				return Hidden.visible(store.catalog:get().models, model:get())
+				return Hidden.visible(store.catalog:get().models, model:get() or implied_model())
 			end,
 			accounts = accounts.accounts,
 			account_group = accounts.account_group,

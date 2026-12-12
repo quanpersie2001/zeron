@@ -101,6 +101,8 @@ store.messages:set({
 	},
 } :: any)
 
+local create_hold = ui.state("test_create_hold", false)
+local create_held: { () -> () } = {}
 local stub_sessions = sessions :: any
 stub_sessions.create = function(req: any): any
 	note(`create:{req.parent}:{req.id}`)
@@ -109,8 +111,30 @@ stub_sessions.create = function(req: any): any
 	end
 	table.insert(children, 1, { id = req.id, parent = req.parent, title = "New side chat", device = "d", updated = os.time(), created = os.time() })
 	publish()
+	if create_hold:peek() then
+		create_hold:set(false)
+		return {
+			after = function(_self: any, _done: (any) -> (), failed: ((any) -> ())?)
+				table.insert(create_held, function()
+					if failed then
+						failed({ message = "nope" })
+					end
+				end)
+			end,
+		}
+	end
 	return settled(true, req.id)
 end
+ui.command { id = "create_hold", title = "A new side chat's create waits", run = function()
+	create_hold:set(true)
+end }
+ui.command { id = "create_fail", title = "A held side chat create fails", run = function()
+	local now = create_held
+	create_held = {}
+	for _, f in now do
+		f()
+	end
+end }
 local fork_fails = ui.state("test_fork_fails", false)
 local fork_hold = ui.state("test_fork_hold", false)
 local held: { () -> () } = {}
