@@ -285,8 +285,11 @@ function M.Field(): Node
 		M.at:set(((M.at:peek() - 1 + by) % n) + 1)
 	end
 	ui.effect(function()
-		M.query:get()
+		local query = M.query:get()
 		M.at:set(1)
+		if query == "" then
+			M.opened:set(nil)
+		end
 	end)
 	local field = ds.SearchField {
 		value = M.query,
