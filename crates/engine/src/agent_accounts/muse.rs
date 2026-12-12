@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use zeron_harness::agent_launch::{self, AgentLaunch};
 use zeron_harness::muse::account as msp;
 use zeron_proto::{AgentLoginMode, AgentLoginStart, AgentUsageWindow, HarnessId};
 
@@ -73,12 +75,12 @@ fn muse_error(err: impl std::fmt::Display) -> EngineError {
 }
 
 impl AgentAccounts {
-    fn muse_cli(&self) -> Result<PathBuf, EngineError> {
+    fn muse_cli(&self) -> Result<(PathBuf, Arc<AgentLaunch>), EngineError> {
         if let Some(path) = lock(&self.inner.cli_overrides).get(&HarnessId::Muse) {
-            return Ok(path.clone());
+            return Ok((path.clone(), agent_launch::get(HarnessId::Muse)));
         }
         zeron_harness::MuseHarness::new()
-            .resolve_executable()
+            .resolve_launch()
             .map_err(muse_error)
     }
 
@@ -135,11 +137,11 @@ impl AgentAccounts {
         }
         self.reap_spawned_flows(HarnessId::Muse);
         self.sweep_muse_pending();
-        let cli = self.muse_cli()?;
+        let (cli, launch) = self.muse_cli()?;
         let pending = format!("pending-{}", new_id());
         let env = self.muse_env(&pending)?;
         let pending_home = self.muse_home(&pending)?;
-        let login = match msp::start_device_login(&cli, &env).await {
+        let login = match msp::start_device_login(&cli, &launch, &env).await {
             Ok(login) => login,
             Err(err) => {
                 let _ = std::fs::remove_dir_all(self.muse_home(&pending)?);
@@ -197,7 +199,7 @@ impl AgentAccounts {
         catalog: Option<crate::sign_in_catalog::CatalogPublisher>,
     ) -> Result<AgentLoginStart, EngineError> {
         self.reap_spawned_flows(HarnessId::Muse);
-        let cli = self.muse_cli()?;
+        let (cli, launch) = self.muse_cli()?;
         let login_id = new_id();
         let home = self.login_home(&login_id)?;
         let shred = super::ShredOnDrop(home.clone());
@@ -215,7 +217,7 @@ impl AgentAccounts {
             ),
             ("TBH_CREDENTIAL_BACKEND".to_string(), "file".to_string()),
         ]);
-        let login = msp::start_device_login(&cli, &env)
+        let login = msp::start_device_login(&cli, &launch, &env)
             .await
             .map_err(muse_error)?;
         let url = login.verification_url.clone();
@@ -379,10 +381,12 @@ impl AgentAccounts {
     }
 
     pub(super) async fn forget_muse(&self, id: &str) -> Result<(), EngineError> {
-        if let (Ok(cli), Ok(env)) = (self.muse_cli(), self.muse_env(id)) {
-            let _ =
-                tokio::time::timeout(std::time::Duration::from_secs(20), msp::logout(&cli, &env))
-                    .await;
+        if let (Ok((cli, launch)), Ok(env)) = (self.muse_cli(), self.muse_env(id)) {
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(20),
+                msp::logout(&cli, &launch, &env),
+            )
+            .await;
         }
         if self.muse_active().is_some_and(|slot| slot.id == id) {
             self.set_muse_active(None)?;

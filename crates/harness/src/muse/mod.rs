@@ -6,6 +6,7 @@ mod rpc;
 mod session;
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -16,7 +17,7 @@ use zeron_proto::{
     AccessMode, AgentEvent, HarnessId, Model, ReasoningLevel, RunRequest, SteeringMode,
 };
 
-use crate::{Harness, HarnessError, RunControls};
+use crate::{Harness, HarnessError, RunControls, agent_launch::AgentLaunch};
 use host::{Host, Mode};
 
 pub struct MuseHarness {
@@ -54,10 +55,22 @@ impl MuseHarness {
     }
 
     pub fn resolve_executable(&self) -> Result<PathBuf, HarnessError> {
+        self.resolve_launch().map(|(exe, _)| exe)
+    }
+
+    pub fn resolve_launch(&self) -> Result<(PathBuf, Arc<AgentLaunch>), HarnessError> {
+        let launch = crate::agent_launch::get(HarnessId::Muse);
+        Ok((self.resolve_executable_with_launch(&launch)?, launch))
+    }
+
+    fn resolve_executable_with_launch(
+        &self,
+        launch: &AgentLaunch,
+    ) -> Result<PathBuf, HarnessError> {
         if let Some(path) = &self.executable {
             return crate::executable::validate_native_override(path);
         }
-        if let Some(path) = &crate::agent_launch::get(HarnessId::Muse).binary {
+        if let Some(path) = &launch.binary {
             return crate::agent_launch::validate_configured_binary(HarnessId::Muse, path);
         }
         if let Some(path) = std::env::var_os("MUSE_EXECUTABLE").map(PathBuf::from) {
@@ -82,10 +95,10 @@ impl MuseHarness {
     }
 
     async fn discover_models(&self) -> Result<Vec<Model>, HarnessError> {
-        let exe = self.resolve_executable()?;
+        let (exe, launch) = self.resolve_launch()?;
         let cwd = std::env::current_dir()?;
         let env = crate::catalog_env::get(HarnessId::Muse);
-        let mut host = Host::spawn(&exe, &cwd, Mode::ReadOnly, &env)?;
+        let mut host = Host::spawn(&exe, &launch, &cwd, Mode::ReadOnly, &env)?;
         let grace = self.kill_grace;
         let result = tokio::time::timeout(Duration::from_secs(20), async {
             host.initialize(true).await?;
@@ -103,7 +116,7 @@ impl MuseHarness {
         let models = catalog::models(&result?);
         if models.is_empty() {
             return Err(HarnessError::Protocol(
-                account::explain_no_models(&exe, &env, account::NO_MODELS).await,
+                account::explain_no_models(&exe, &launch, &env, account::NO_MODELS).await,
             ));
         }
         Ok(models)
@@ -115,7 +128,7 @@ impl MuseHarness {
         controls: RunControls,
         read_only: bool,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
-        let exe = self.resolve_executable()?;
+        let (exe, launch) = self.resolve_launch()?;
         let mode = if read_only {
             Mode::ReadOnly
         } else {
@@ -125,7 +138,7 @@ impl MuseHarness {
                 code_mode: request.code_mode,
             }
         };
-        let host = Host::spawn(&exe, Path::new(&request.cwd), mode, &request.env)?;
+        let host = Host::spawn(&exe, &launch, Path::new(&request.cwd), mode, &request.env)?;
         let (tx, rx) = mpsc::channel(256);
         let kill_grace = self.kill_grace;
         let interrupt_grace = self.interrupt_grace;
@@ -141,7 +154,7 @@ impl MuseHarness {
             } = controls;
             runner.input = Some(std::sync::Arc::from(request_input));
             runner.turn = turn;
-            runner.exe = Some(exe);
+            runner.exe = Some((exe, launch));
             let consumer = runner.tx.clone();
             let result = tokio::select! {
                 result = runner.run(&mut steering) => result,

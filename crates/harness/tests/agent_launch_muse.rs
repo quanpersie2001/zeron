@@ -68,6 +68,8 @@ import json
 import os
 import sys
 
+if '--disable-write' in sys.argv and os.environ.get('MUSE_FAKE_ACCOUNT_SCENARIO'):
+    os.environ['MUSE_FAKE_SCENARIO'] = os.environ['MUSE_FAKE_ACCOUNT_SCENARIO']
 if '--version' not in sys.argv:
     env = {{k: os.environ.get(k) for k in ('MUSE_LAUNCH_TEST', 'META_API_KEY', 'MUSE_NO_AUTO_UPDATE')}}
     with open({log}, 'a', encoding='utf-8') as output:
@@ -322,8 +324,8 @@ async fn a_secret_echoed_in_a_muse_failure_is_redacted() {
     );
     launch.secrets = BTreeSet::from(["MUSE_LAUNCH_TEST".to_string()]);
     agent_launch::set(HarnessId::Muse, launch);
-    let exe = MuseHarness::new().resolve_executable().unwrap();
-    let error = zeron_harness::muse::account::read(&exe, &BTreeMap::new())
+    let (exe, launch) = MuseHarness::new().resolve_launch().unwrap();
+    let error = zeron_harness::muse::account::read(&exe, &launch, &BTreeMap::new())
         .await
         .unwrap_err()
         .to_string();
@@ -400,9 +402,9 @@ async fn a_secret_in_a_failed_muse_sign_in_is_redacted_in_logs_and_the_message()
         ],
     );
     remember_secret(&wrapper, secret, &scenario);
-    let exe = MuseHarness::new().resolve_executable().unwrap();
+    let (exe, launch) = MuseHarness::new().resolve_launch().unwrap();
     let (logs_guard, logs) = capture_logs();
-    let login = zeron_harness::muse::account::start_device_login(&exe, &BTreeMap::new())
+    let login = zeron_harness::muse::account::start_device_login(&exe, &launch, &BTreeMap::new())
         .await
         .unwrap();
     let error = login.finish().await.unwrap_err();
@@ -477,4 +479,96 @@ async fn a_secret_in_a_rejected_muse_model_change_is_redacted_in_logs_and_events
         .expect("model error");
     assert!(kept.contains("[redacted]"), "{kept}");
     assert!(!kept.contains(secret), "{kept}");
+}
+
+fn write_frames(path: &Path, frames: &[serde_json::Value]) {
+    std::fs::write(
+        path,
+        frames
+            .iter()
+            .map(|frame| frame.to_string() + "\n")
+            .collect::<String>(),
+    )
+    .unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_signed_out_session_checks_its_account_with_the_settings_it_started_with() {
+    let _guard = launch_guard().await;
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let first_wrapper = write_wrapper(first.path());
+    let second_wrapper = write_wrapper(second.path());
+    let session = first.path().join("session.ndjson");
+    write_frames(
+        &session,
+        &[
+            serde_json::json!({"expect": "initialize", "bind": {"$ID:init": ["id"]}}),
+            serde_json::json!({"emit": {"jsonrpc": "2.0", "id": "$ID:init", "result": {
+                "schema": {"version": 1, "fingerprint": "sha256:fake"},
+                "grantedCapabilities": ["sessionMcp"]}}}),
+            serde_json::json!({"expect": "session/start", "bind": {"$SESSION": ["params", "sessionId"], "$ID:start": ["id"]}}),
+            serde_json::json!({"emit": {"jsonrpc": "2.0", "id": "$ID:start", "result": {"session": {
+                "sessionId": "$SESSION", "modelId": "muse-spark-1.2", "status": "idle"}}}}),
+            serde_json::json!({"expect": "turn/start", "bind": {"$TURN1": ["params", "commandId"], "$ID:turn": ["id"]}}),
+            serde_json::json!({"emit": {"jsonrpc": "2.0", "id": "$ID:turn", "result": {
+                "commandId": "$TURN1", "status": "accepted", "turnId": "$TURN1",
+                "startedNewTurn": true, "disposition": "started"}}}),
+            serde_json::json!({"emit": {"jsonrpc": "2.0", "method": "turn/completed", "params": {
+                "sessionId": "$SESSION", "turnId": "$TURN1", "terminal": "failed",
+                "error": {"message": "Not logged in"}}}}),
+        ],
+    );
+    let account = first.path().join("account.ndjson");
+    write_frames(
+        &account,
+        &[
+            serde_json::json!({"expect": "initialize", "bind": {"$ID:init": ["id"]}}),
+            serde_json::json!({"emit": {"jsonrpc": "2.0", "id": "$ID:init", "result": {
+                "schema": {"version": 1, "fingerprint": "sha256:fake"},
+                "grantedCapabilities": []}}}),
+            serde_json::json!({"expect": "account/read", "bind": {"$ID:account": ["id"]}}),
+            serde_json::json!({"emit": {"jsonrpc": "2.0", "id": "$ID:account", "result": {"state": "loggedOut"}}}),
+        ],
+    );
+    agent_launch::set(
+        HarnessId::Muse,
+        configured(&first_wrapper, &[("MUSE_LAUNCH_TEST", "first-value")]),
+    );
+    let env = BTreeMap::from([
+        (
+            "MUSE_FAKE_SCENARIO".to_string(),
+            session.display().to_string(),
+        ),
+        (
+            "MUSE_FAKE_ACCOUNT_SCENARIO".to_string(),
+            account.display().to_string(),
+        ),
+    ]);
+    let (run, steer) = controls();
+    let mut stream = harness().run(request(first.path(), env), run).await.unwrap();
+    let mut launch = configured(&second_wrapper, &[("MUSE_LAUNCH_TEST", "second-secret")]);
+    launch.secrets = BTreeSet::from(["MUSE_LAUNCH_TEST".to_string()]);
+    agent_launch::set(HarnessId::Muse, launch);
+    loop {
+        let event = tokio::time::timeout(Duration::from_secs(20), stream.next())
+            .await
+            .expect("turn timed out")
+            .expect("stream ended before Done")
+            .unwrap();
+        if matches!(event, AgentEvent::Done { .. }) {
+            break;
+        }
+    }
+    drop(steer);
+    tokio::time::timeout(Duration::from_secs(10), stream.for_each(|_| async {}))
+        .await
+        .expect("runtime did not shut down");
+    let started = invocations(first.path());
+    assert_eq!(started.len(), 2, "{started:?}");
+    assert!(started[1]["argv"].to_string().contains("--disable-write"));
+    for invocation in &started {
+        assert_eq!(invocation["env"]["MUSE_LAUNCH_TEST"], "first-value");
+    }
+    assert!(invocations(second.path()).is_empty());
 }
