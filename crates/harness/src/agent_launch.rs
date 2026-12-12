@@ -95,8 +95,49 @@ impl LaunchError {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Field {
+    Binary,
+    Args,
+    Env,
+}
+
+impl Field {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Field::Binary => "binary",
+            Field::Args => "args",
+            Field::Env => "env",
+        }
+    }
+}
+
+const ALL_FIELDS: &[Field] = &[Field::Binary, Field::Args, Field::Env];
+const BINARY_AND_ENV: &[Field] = &[Field::Binary, Field::Env];
+const BINARY_AND_ENV_AGENTS_WIRED: bool = false;
+
+pub fn fields(id: HarnessId) -> &'static [Field] {
+    fields_when(id, BINARY_AND_ENV_AGENTS_WIRED)
+}
+
+fn fields_when(id: HarnessId, binary_and_env_agents_wired: bool) -> &'static [Field] {
+    match id {
+        HarnessId::ClaudeCode | HarnessId::Codex | HarnessId::Pi => ALL_FIELDS,
+        HarnessId::Fx
+        | HarnessId::Hermes
+        | HarnessId::Devin
+        | HarnessId::Grok
+        | HarnessId::Muse
+            if binary_and_env_agents_wired =>
+        {
+            BINARY_AND_ENV
+        }
+        _ => &[],
+    }
+}
+
 pub fn supports(id: HarnessId) -> bool {
-    matches!(id, HarnessId::ClaudeCode | HarnessId::Codex | HarnessId::Pi)
+    !fields(id).is_empty()
 }
 
 pub(super) fn has_bad_control(value: &str) -> bool {
@@ -695,6 +736,38 @@ mod tests {
                 .iter()
                 .any(|redaction| redaction.value == current)
         );
+    }
+
+    #[test]
+    fn fields_follow_each_agent() {
+        for wired in [false, true] {
+            for id in [HarnessId::ClaudeCode, HarnessId::Codex, HarnessId::Pi] {
+                assert_eq!(
+                    fields_when(id, wired),
+                    [Field::Binary, Field::Args, Field::Env]
+                );
+            }
+            for id in [
+                HarnessId::Fx,
+                HarnessId::Hermes,
+                HarnessId::Devin,
+                HarnessId::Grok,
+                HarnessId::Muse,
+            ] {
+                let expected: &[Field] = if wired {
+                    &[Field::Binary, Field::Env]
+                } else {
+                    &[]
+                };
+                assert_eq!(fields_when(id, wired), expected, "{id:?}");
+            }
+            for id in [HarnessId::Opencode, HarnessId::Cursor, HarnessId::Mock] {
+                assert!(fields_when(id, wired).is_empty(), "{id:?}");
+            }
+        }
+        for id in HarnessId::ALL {
+            assert_eq!(supports(id), !fields(id).is_empty(), "{id:?}");
+        }
     }
 
     #[test]
