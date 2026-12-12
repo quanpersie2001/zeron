@@ -1583,6 +1583,7 @@
           "shell_syntax": "No pipes, redirects or variables: these are arguments, not a script.",
           "not_a_flag": "“{detail}” isn't an option.",
           "reserved_flag": "Zeron sets {detail} itself.",
+          "bad_value": "That value can't be used.",
           "too_long": "That's too long.",
           "couldnt_save": "Couldn't save that.",
           "newer_file": "Saved by a newer Zeron. Update Zeron to change this."

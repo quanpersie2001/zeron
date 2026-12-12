@@ -98,6 +98,12 @@ pub fn supports(id: HarnessId) -> bool {
     matches!(id, HarnessId::ClaudeCode | HarnessId::Codex | HarnessId::Pi)
 }
 
+pub(super) fn has_bad_control(value: &str) -> bool {
+    value
+        .chars()
+        .any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
+}
+
 pub fn validate_configured_binary(
     id: HarnessId,
     path: &Path,

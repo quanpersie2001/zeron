@@ -73,6 +73,8 @@ const CLAUDE_CODE_RESERVED: &[&str] = &[
     "--version",
 ];
 
+const CLAUDE_CODE_SHORT_VALUE_FLAGS: &[char] = &['d', 'n', 'r', 'w'];
+
 const CODEX_RESERVED: &[&str] = &[
     "--listen",
     "--stdio",
@@ -160,6 +162,9 @@ fn check_args_with_mode(
             LaunchError::new("shell_syntax")
         }
     })?;
+    if words.iter().any(|word| super::has_bad_control(word)) {
+        return Err(LaunchError::new("bad_value"));
+    }
     if words.len() > 64 {
         return Err(LaunchError::new("too_long"));
     }
@@ -224,6 +229,9 @@ fn reserved_flag(word: &str, reserved: &[&str], clusters: bool) -> Option<String
             let short = format!("-{letter}");
             if reserved.contains(&short.as_str()) {
                 return Some(short);
+            }
+            if CLAUDE_CODE_SHORT_VALUE_FLAGS.contains(&letter) {
+                break;
             }
         }
     }
@@ -375,6 +383,17 @@ mod tests {
     }
 
     #[test]
+    fn claude_short_flags_that_take_values_end_a_cluster() {
+        for text in ["-dapi", "-nchat", "-dc"] {
+            assert!(check_args(HarnessId::ClaudeCode, text).is_ok(), "{text}");
+        }
+        assert_eq!(
+            error(HarnessId::ClaudeCode, "-xp"),
+            LaunchError::about("reserved_flag", "-p")
+        );
+    }
+
+    #[test]
     fn codex_refuses_only_reserved_configuration_keys() {
         for (text, flag) in [
             ("-c approval_policy=x", "approval_policy"),
@@ -414,6 +433,8 @@ mod tests {
 
     #[test]
     fn input_limits_and_split_errors_have_their_codes() {
+        use crate::acp_registry::SplitMode::{Unix, Windows};
+
         assert_eq!(
             error(HarnessId::ClaudeCode, &"x".repeat(4097)),
             LaunchError::new("too_long")
@@ -430,13 +451,17 @@ mod tests {
                 .len(),
             64
         );
-        for text in ["--x 'open", "--x \\"] {
+        for mode in [Unix, Windows] {
             assert_eq!(
-                error(HarnessId::ClaudeCode, text),
+                check_args_with_mode(HarnessId::ClaudeCode, "--x 'open", mode).unwrap_err(),
                 LaunchError::new("unclosed_quote"),
-                "{text}"
+                "{mode:?}"
             );
         }
+        assert_eq!(
+            check_args_with_mode(HarnessId::ClaudeCode, "--x \\", Unix).unwrap_err(),
+            LaunchError::new("unclosed_quote")
+        );
         for text in ["--x | tee", "--x > out", "--x $HOME"] {
             assert_eq!(
                 error(HarnessId::ClaudeCode, text),
@@ -444,6 +469,21 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    #[test]
+    fn control_characters_in_arguments_are_refused() {
+        for text in ["--x\0", "--x 'a\0b'", "--x \u{7}", "--x \u{1b}"] {
+            assert_eq!(
+                error(HarnessId::ClaudeCode, text),
+                LaunchError::new("bad_value"),
+                "{text:?}"
+            );
+        }
+        assert_eq!(
+            check_args(HarnessId::ClaudeCode, "--x 'a\tb\nc\rd'").unwrap(),
+            ["--x", "a\tb\nc\rd"]
+        );
     }
 
     #[test]

@@ -71,7 +71,7 @@ pub fn check_env_name(id: HarnessId, name: &str) -> Result<(), LaunchError> {
 }
 
 pub fn check_env_value(value: &str) -> Result<(), LaunchError> {
-    if value.contains('\0') || value.len() > 8192 {
+    if super::has_bad_control(value) || value.len() > 8192 {
         return Err(LaunchError::new("bad_value"));
     }
     Ok(())
@@ -229,5 +229,14 @@ mod tests {
         let debug = format!("{error:?}");
         assert!(!debug.contains("sensitive-value"), "{debug}");
         assert!(!debug.contains("rest"), "{debug}");
+
+        for value in ["a\u{7}b", "a\u{1b}b"] {
+            assert_eq!(
+                check_env_value(value),
+                Err(LaunchError::new("bad_value")),
+                "{value:?}"
+            );
+        }
+        assert_eq!(check_env_value("a\tb\nc\rd"), Ok(()));
     }
 }
