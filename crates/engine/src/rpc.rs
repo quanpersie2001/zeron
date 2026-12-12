@@ -522,6 +522,51 @@ struct AgentAccountParams {
     account_id: String,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GetAgentLaunchParams {
+    harness: HarnessId,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetAgentLaunchParams {
+    harness: HarnessId,
+    patch: crate::agent_launch::LaunchPatch,
+}
+
+fn agent_launch_view(
+    launches: &crate::agent_launch::AgentLaunches,
+    registry: &HarnessRegistry,
+    harness: HarnessId,
+) -> crate::agent_launch::LaunchView {
+    let found = registry
+        .resolve(harness)
+        .ok()
+        .and_then(|harness| harness.executable_path());
+    launches.view(harness, found)
+}
+
+fn bad_agent_launch_params<T>(result: Result<T, serde_json::Error>) -> Result<T, RpcError> {
+    result.map_err(|_| RpcError::BadParams("expected {harness, patch}".into()))
+}
+
+fn no_cloud_launch_settings() -> RpcError {
+    RpcError::Failed("Agents on Cloud have no launch settings.".into())
+}
+
+fn ensure_agent_launch_not_on_cloud() -> Result<(), RpcError> {
+    if crate::runner::is_cloud_platform() {
+        return Err(no_cloud_launch_settings());
+    }
+    if let zeron_rpc::Caller::Peer { device: Some(sender) } = zeron_rpc::caller()
+        && sender.starts_with(zeron_proto::CLOUD_DEVICE_PREFIX)
+    {
+        return Err(no_cloud_launch_settings());
+    }
+    Ok(())
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct AddAgentApiKeyParams {
@@ -831,6 +876,7 @@ pub struct EngineRpc {
     diff_sync: CheckoutDiffSync,
     uploads: Uploads,
     agent_accounts: AgentAccounts,
+    agent_launches: std::sync::Arc<crate::agent_launch::AgentLaunches>,
     auth: Option<Auth>,
     links: Option<std::sync::Arc<LinkCache>>,
     updater: Option<zeron_update::Updater>,
@@ -858,6 +904,7 @@ impl EngineRpc {
         diff_sync: CheckoutDiffSync,
         uploads: Uploads,
         agent_accounts: AgentAccounts,
+        agent_launches: std::sync::Arc<crate::agent_launch::AgentLaunches>,
         workspace_scope: WorkspaceScope,
     ) -> Self {
         sessions.track_terminal_activity(terminals.clone(), workspace.clone());
@@ -894,6 +941,7 @@ impl EngineRpc {
             diff_sync,
             uploads,
             agent_accounts,
+            agent_launches,
             auth: None,
             links: None,
             updater: None,
@@ -1732,6 +1780,20 @@ impl EngineRpc {
         self.forward(target, methods::APPLY_UPDATE, params).await
     }
 
+    async fn forward_agent_launch(
+        &self,
+        target: &str,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        if !zeron_rpc::caller().is_local() {
+            return Err(RpcError::Failed(
+                "An agent's launch settings are read or changed on another device only from this computer's own Zeron.".into(),
+            ));
+        }
+        self.forward(target, method, params).await
+    }
+
     async fn forward_api_key(&self, target: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
         if !zeron_rpc::caller().is_local() {
             return Err(RpcError::Failed(
@@ -2535,6 +2597,8 @@ fn forwardable(method: &str) -> bool {
             | methods::SET_CODE_MODE
             | methods::GET_ZERON_MCP_ONLY
             | methods::SET_ZERON_MCP_ONLY
+            | methods::GET_AGENT_LAUNCH
+            | methods::SET_AGENT_LAUNCH
             | methods::SET_HARNESS_ENABLED
             | methods::LIST_MODELS
             | methods::LIST_SKILLS
@@ -3281,7 +3345,11 @@ impl EngineRpc {
 impl RpcService for EngineRpc {
     async fn handle(&self, method: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
         let mut params = self.agent_gate(method, params)?;
-        if method == methods::ADD_AGENT_API_KEY {
+        let agent_launch = matches!(method, methods::GET_AGENT_LAUNCH | methods::SET_AGENT_LAUNCH);
+        if agent_launch {
+            ensure_agent_launch_not_on_cloud()?;
+        }
+        if agent_launch || method == methods::ADD_AGENT_API_KEY {
             match params.get("targetDeviceId") {
                 None | Some(serde_json::Value::Null) => {}
                 Some(serde_json::Value::String(target)) if target.is_empty() => {
@@ -3293,6 +3361,13 @@ impl RpcService for EngineRpc {
         }
         if method == methods::DEVICE_STATS {
             return self.device_stats(params).await;
+        }
+        if agent_launch
+            && let Some(target) = params.get("targetDeviceId").and_then(|v| v.as_str())
+            && (target.starts_with(zeron_proto::CLOUD_DEVICE_PREFIX)
+                || crate::cloud_accounts::is_cloud_accounts_target(target))
+        {
+            return Err(no_cloud_launch_settings());
         }
         if forwardable(method)
             && let Some(target) = params.get("targetDeviceId").and_then(|v| v.as_str())
@@ -3318,6 +3393,9 @@ impl RpcService for EngineRpc {
             }
             if method == methods::ADD_AGENT_API_KEY {
                 return self.forward_api_key(&target, params).await;
+            }
+            if agent_launch {
+                return self.forward_agent_launch(&target, method, params).await;
             }
             if crate::cloud_accounts::handles(method)
                 && (crate::cloud_accounts::is_cloud_accounts_target(&target)
@@ -3515,6 +3593,47 @@ impl RpcService for EngineRpc {
                     .map_err(RpcError::Failed)?;
                 RpcReply::value(&self.registry.zeron_mcp_only_settings())
             }
+            methods::GET_AGENT_LAUNCH => {
+                let p: GetAgentLaunchParams = bad_agent_launch_params(serde_json::from_value(params))?;
+                let launches = self.agent_launches.clone();
+                let registry = self.registry.clone();
+                let harness = p.harness;
+                let view = tokio::task::spawn_blocking(move || {
+                    agent_launch_view(&launches, &registry, harness)
+                })
+                .await
+                .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&view)
+            }
+            methods::SET_AGENT_LAUNCH => {
+                let p: SetAgentLaunchParams = bad_agent_launch_params(serde_json::from_value(params))?;
+                let launches = self.agent_launches.clone();
+                let registry = self.registry.clone();
+                let harness = p.harness;
+                let (result, view) = tokio::task::spawn_blocking(move || {
+                    let result = launches.set(harness, &p.patch);
+                    let view = agent_launch_view(&launches, &registry, harness);
+                    (result, view)
+                })
+                .await
+                .map_err(|e| RpcError::Failed(e.to_string()))?;
+                match result {
+                    Ok(warnings) => {
+                        if let Some(coordinator) = &self.harness_updates {
+                            coordinator.recheck_binary_soon(harness);
+                        }
+                        RpcReply::value(&serde_json::json!({
+                            "ok": true,
+                            "view": view,
+                            "warnings": warnings,
+                        }))
+                    }
+                    Err(errors) => RpcReply::value(&serde_json::json!({
+                        "ok": false,
+                        "errors": errors,
+                    })),
+                }
+            }
             methods::SET_CODE_MODE => {
                 let p: SetHarnessEnabledParams = parse_params(params)?;
                 self.registry
@@ -3556,7 +3675,9 @@ impl RpcService for EngineRpc {
                     Some(lease),
                 )
                 .await
-                .map_err(|e| RpcError::Failed(e.to_string()))?;
+                .map_err(|e| {
+                    RpcError::Failed(crate::sessions::redact_error_text(&e.to_string()))
+                })?;
                 if let Some(plugins) = &self.plugins {
                     plugins.agents().observe_models(p.harness, &models);
                 }
@@ -3615,7 +3736,9 @@ impl RpcService for EngineRpc {
                     .registry
                     .discover_commands(p.harness, &root)
                     .await
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                    .map_err(|e| {
+                        RpcError::Failed(crate::sessions::redact_error_text(&e.to_string()))
+                    })?;
                 RpcReply::value(&commands)
             }
             methods::QUEUE_COMMAND => {
@@ -6855,6 +6978,96 @@ mod tests {
         assert_eq!(harness.calls.load(SeqCst), 2);
         assert_eq!(models.len(), 1);
         assert_eq!(models[0].id, "claude-attempt-1");
+    }
+
+    #[tokio::test]
+    async fn list_models_reply_redacts_a_secret_leaked_by_discovery() {
+        struct SecretHarness {
+            secret: String,
+        }
+        #[async_trait::async_trait]
+        impl zeron_harness::Harness for SecretHarness {
+            fn id(&self) -> HarnessId {
+                HarnessId::Mock
+            }
+            fn display_name(&self) -> &str {
+                "Mock"
+            }
+            fn supports_steering(&self) -> bool {
+                false
+            }
+            fn steering_mode(&self) -> zeron_proto::SteeringMode {
+                zeron_proto::SteeringMode::TurnBoundary
+            }
+            fn reasoning_levels(&self) -> &[zeron_proto::ReasoningLevel] {
+                &[]
+            }
+            async fn models(&self) -> Result<Vec<zeron_proto::Model>, zeron_harness::HarnessError> {
+                unreachable!("model_catalog is overridden")
+            }
+            async fn model_catalog(
+                &self,
+                _force: bool,
+            ) -> Result<zeron_harness::ModelCatalog, zeron_harness::HarnessError> {
+                Err(zeron_harness::HarnessError::Protocol(format!(
+                    "authentication failed while using {}",
+                    self.secret
+                )))
+            }
+            async fn run(
+                &self,
+                _: zeron_proto::RunRequest,
+                _: zeron_harness::RunControls,
+            ) -> Result<
+                futures::stream::BoxStream<
+                    'static,
+                    Result<zeron_proto::AgentEvent, zeron_harness::HarnessError>,
+                >,
+                zeron_harness::HarnessError,
+            > {
+                unreachable!()
+            }
+        }
+
+        let _launch = crate::agent_launch::test_table();
+        let secret = "list-models-secret-f4a91823";
+        zeron_harness::agent_launch::set(
+            HarnessId::Pi,
+            zeron_harness::agent_launch::AgentLaunch {
+                env: std::collections::BTreeMap::from([(
+                    "LIST_MODELS_TEST_SECRET".into(),
+                    secret.into(),
+                )]),
+                secrets: std::collections::BTreeSet::from(["LIST_MODELS_TEST_SECRET".into()]),
+                ..Default::default()
+            },
+        );
+        let temp = tempfile::tempdir().unwrap();
+        let registry = std::sync::Arc::new(HarnessRegistry::new());
+        registry.register(std::sync::Arc::new(SecretHarness {
+            secret: secret.into(),
+        }));
+        let core = crate::EngineCore::assemble_with_profile(
+            crate::EngineProfile::local(temp.path()).unwrap(),
+            registry,
+            HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let result = core
+            .rpc_service()
+            .handle(
+                methods::LIST_MODELS,
+                serde_json::json!({"harness": "mock", "force": true}),
+            )
+            .await;
+        core.shutdown().await;
+        let Err(RpcError::Failed(message)) = result else {
+            panic!("the discovery failure reaches the RPC caller")
+        };
+        assert!(message.contains("authentication failed"), "{message}");
+        assert!(message.contains("[redacted]"), "{message}");
+        assert!(!message.contains(secret), "{message}");
     }
 
     #[test]

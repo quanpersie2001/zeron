@@ -7,10 +7,16 @@ use zeron_proto::{HarnessId, invocation::Skill};
 
 const MAX_DISCOVERY_ENTRIES: usize = 4096;
 
+type LatestCommands = Option<(
+    PathBuf,
+    std::time::Instant,
+    [u8; 32],
+    Vec<zeron_proto::SlashCommand>,
+)>;
+
 #[derive(Default)]
 pub(crate) struct CommandDiscovery {
-    latest:
-        tokio::sync::Mutex<Option<(PathBuf, std::time::Instant, Vec<zeron_proto::SlashCommand>)>>,
+    latest: tokio::sync::Mutex<LatestCommands>,
 }
 
 impl CommandDiscovery {
@@ -21,16 +27,33 @@ impl CommandDiscovery {
             Output = Result<Vec<zeron_proto::SlashCommand>, HarnessError>,
         >,
     ) -> Result<Vec<zeron_proto::SlashCommand>, HarnessError> {
+        self.get_with_fingerprint(cwd, [0; 32], discover).await
+    }
+
+    pub(crate) async fn get_with_fingerprint(
+        &self,
+        cwd: &Path,
+        fingerprint: [u8; 32],
+        discover: impl std::future::Future<
+            Output = Result<Vec<zeron_proto::SlashCommand>, HarnessError>,
+        >,
+    ) -> Result<Vec<zeron_proto::SlashCommand>, HarnessError> {
         let requested = std::time::Instant::now();
         let mut latest = self.latest.lock().await;
-        if let Some((root, completed, commands)) = latest.as_ref()
+        if let Some((root, completed, cached, commands)) = latest.as_ref()
             && root == cwd
+            && *cached == fingerprint
             && *completed >= requested
         {
             return Ok(commands.clone());
         }
         let commands = discover.await?;
-        *latest = Some((cwd.to_owned(), std::time::Instant::now(), commands.clone()));
+        *latest = Some((
+            cwd.to_owned(),
+            std::time::Instant::now(),
+            fingerprint,
+            commands.clone(),
+        ));
         Ok(commands)
     }
 }

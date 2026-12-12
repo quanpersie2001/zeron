@@ -201,8 +201,10 @@ pub(crate) fn context_opt_with_budget(
         }
     }
     crate::catalog_env::hash_into(&mut hash, id);
+    crate::agent_launch::hash_into(&mut hash, id);
     if let Some(sample) = sample_hash.as_mut() {
         crate::catalog_env::hash_into(sample, id);
+        crate::agent_launch::hash_into(sample, id);
     }
     Ok(Some(ModelContext {
         hash: format!("{:x}", hash.finalize()),

@@ -1,5 +1,7 @@
 use std::path::{Path, PathBuf};
 
+use zeron_proto::HarnessId;
+
 use crate::process::{Command, Stdio};
 
 const MISSING: &str = "Missing optional dependency";
@@ -13,6 +15,9 @@ pub enum Repair {
 }
 
 pub async fn repair() -> Result<Repair, String> {
+    if crate::agent_launch::get(HarnessId::Codex).binary.is_some() {
+        return Ok(Repair::NotNeeded);
+    }
     let Some(codex) = super::resolve_codex_executable() else {
         return Ok(Repair::NotNeeded);
     };

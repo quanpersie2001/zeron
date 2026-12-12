@@ -1567,6 +1567,41 @@
       "title": "提供方",
       "terms": "提供方 智能体 命令行 安装 启用 停用 账户 登录 harnesses agents cli claude code codex cursor devin grok hermes pi opencode antigravity muse install enable disable accounts sign in login",
       "agent_settings": "智能体设置",
+      "runtime": {
+        "tabs": "智能体设置分区",
+        "general": "常规",
+        "tab": "运行时",
+        "binary": "二进制文件路径",
+        "binary_terms": "命令行 可执行文件 路径 cli executable path",
+        "binary_placeholder": "自动",
+        "using": "正在使用 {what}",
+        "args": "启动参数",
+        "args_terms": "参数 选项 flags options arguments chrome",
+        "args_placeholder_claude": "例如 --chrome",
+        "args_placeholder_codex": "例如 --enable <feature>",
+        "args_placeholder_pi": "例如 --no-skills",
+        "applies": "从每个对话的下一条消息开始生效，并等待其后台任务完成。",
+        "claude_settings": "Claude 自己的 settings.json 中的值优先于此处设置的环境变量。",
+        "sent": "通过 Zeron 的服务器发送到 {device}。",
+        "outdated": "更新 {device} 上的 Zeron 后才能更改此项。",
+        "file_newer": "这些设置由较新版本的 Zeron 保存，因此当前版本不会使用它们。更新 Zeron 后才能更改。",
+        "file_unreadable": "Zeron 无法读取此智能体保存的设置，因此正在使用默认设置。",
+        "file_reset": "Zeron 无法使用此智能体保存的设置。它会保留一份副本，并使用默认设置。",
+        "saved_version_unknown": "已保存。Zeron 无法读取其版本。",
+        "save_refused": "{field}：{error}",
+        "errors": {
+          "not_absolute": "使用完整路径，例如 /usr/local/bin/claude。",
+          "not_found": "那里没有文件。",
+          "not_executable": "该文件无法运行。",
+          "unclosed_quote": "有引号未闭合。",
+          "shell_syntax": "不能使用管道、重定向或变量：这里是参数，不是脚本。",
+          "not_a_flag": "“{detail}”不是有效选项。",
+          "reserved_flag": "{detail} 由 Zeron 自行设置。",
+          "too_long": "内容太长。",
+          "couldnt_save": "无法保存。",
+          "newer_file": "由较新版本的 Zeron 保存。请更新 Zeron 后再更改。"
+        }
+      },
       "agents": {
         "label": "你的智能体",
         "terms": "账户 登录 用量 套餐 切换 移除 accounts sign in usage plan switch remove"
@@ -1600,6 +1635,11 @@
         "terms": "安装 添加 新建 install add new",
         "description": "安装后会显示在上方，可随时登录。"
       },
+      "custom_binary": {
+        "message": "它的自定义二进制文件缺失或无法运行。",
+        "action": "运行时设置"
+      },
+      "choose_binary": "选择现有二进制文件",
       "this_mac": "此电脑",
       "couldnt_update": "无法更新 {name}",
       "cant_reach": "Zeron 无法连接到 {device}。",
@@ -1616,6 +1656,8 @@
       "dialog_body_cloud": "适用于所有云端对话，无论由哪台机器运行。更改立即生效。",
       "done": "完成",
       "updates": "更新",
+      "settings_gone_title": "{device}上没有该智能体",
+      "settings_gone_body": "它可能已被移除。返回查看那里的智能体。",
       "description": "设备上的编码智能体及其登录账户。",
       "device": "设备",
       "add": {
@@ -1708,6 +1750,35 @@
         },
         "remove_row_description": "使用过它的对话会保留。"
       },
+      "env_vars": {
+        "label": "环境变量",
+        "terms": "环境变量 密钥 env api key variables secret",
+        "add": "添加变量",
+        "add_title": "添加变量",
+        "edit_title": "编辑变量",
+        "name": "名称",
+        "value": "值",
+        "secret": "保密",
+        "secret_hint": "保存在此设备上，且不会再次显示。",
+        "keep_placeholder": "留空则保留原值",
+        "error_name": "请输入名称。",
+        "error_secret_value": "请再次输入该值以显示它。",
+        "edit": "编辑 {name}",
+        "remove": "移除 {name}",
+        "remove_title": "要移除 {name} 吗？",
+        "remove_body": "新启动的进程不会看到它。已在运行的进程会保留其环境。",
+        "masked": "••••••••",
+        "errors": {
+          "bad_name": "“{name}”不是有效的变量名。",
+          "reserved_name": "{name} 由 Zeron 自行设置。",
+          "use_accounts": "请改为在账户中添加 {name}。",
+          "duplicate": "已经存在 {name}。",
+          "changed": "这个变量已在其他地方更改。重新加载即可查看。",
+          "bad_value": "无法使用该值。",
+          "value_needed": "请再次输入该值以显示它。",
+          "too_many": "已达到一个智能体可使用的数量上限。"
+        }
+      },
       "couldnt_switch": "无法切换账户",
       "cloud": "云端",
       "cloud_key_kept": "保存在 Zeron 的保管库中供 Cloud 使用，绝不存放在此电脑上。每台 Cloud 机器从下一轮起，在未使用登录的地方使用它。",
@@ -1718,6 +1789,20 @@
         "description": "隐藏 {name} 自带的 MCP 服务器和连接器，让它只使用「设置 → MCP」中的服务器，避免重复和多余的 token。",
         "unavailable": "{name} 无法隐藏自带的 MCP 服务器，会与 Zeron 的一起使用。",
         "terms": "mcp 服务器 连接器 内置 重复 token chatgpt 应用 claude.ai 自带 隐藏"
+      },
+      "models": {
+        "tab": "模型",
+        "terms": "models picker show hide opus sonnet 模型 选择器 显示 隐藏",
+        "search": "搜索模型",
+        "show_in_picker": "在模型选择器中显示 {name}",
+        "hidden_count": "已隐藏 {n} 个",
+        "show_all": "全部显示",
+        "hide_all": "全部隐藏",
+        "no_match": "没有匹配的模型。",
+        "last_stays": "选择器中至少保留一个模型。",
+        "note": "在此电脑上隐藏。已在使用某个模型的对话会保留该模型。",
+        "empty": "此智能体未列出任何模型。",
+        "couldnt_load": "无法载入模型。"
       }
     },
     "devices": {

@@ -209,10 +209,10 @@ test("Add an agent: an added agent's environment, in its settings, kept on the d
 	app:frames(40)
 	app:click(`{PAGE} >> role:button "Gemini CLI settings"`)
 	app:frames(30)
-	expect(app:has(`role:dialog >> "Environment"`)).to_be(true)
-	expect(app:has(`role:dialog >> "Remove from this computer"`)).to_be(true)
-	expect(app:has(`role:dialog >> "Updates"`)).to_be(true)
-	app:fill(`role:dialog >> role:textbox "Environment"`, "GEMINI_API_KEY=sk-1")
+	expect(app:has(`{PAGE} >> "Environment"`)).to_be(true)
+	expect(app:has(`{PAGE} >> "Remove from this computer"`)).to_be(true)
+	expect(app:has(`{PAGE} >> "Updates"`)).to_be(true)
+	app:fill(`{PAGE} >> role:textbox "Environment"`, "GEMINI_API_KEY=sk-1")
 	local kept = false
 	for _ = 1, 40 do
 		kept = calls(app):find("registry.env_set:gemini:GEMINI_API_KEY=sk-1", 1, true) ~= nil
@@ -222,16 +222,32 @@ test("Add an agent: an added agent's environment, in its settings, kept on the d
 		app:wait('"never shown, only waited past"', { timeout_ms = 50 })
 	end
 	expect(kept).to_be(true)
-	app:fill(`role:dialog >> role:textbox "Environment"`, "not a pair")
+	app:fill(`{PAGE} >> role:textbox "Environment"`, "not a pair")
 	local said = false
 	for _ = 1, 40 do
-		said = app:has(`role:dialog >> "line 1 isn't KEY=VALUE"`)
+		said = app:has(`{PAGE} >> "line 1 isn't KEY=VALUE"`)
 		if said then
 			break
 		end
 		app:wait('"never shown, only waited past"', { timeout_ms = 50 })
 	end
 	expect(said).to_be(true)
+end)
+
+test("Add an agent: removing one from its settings returns to Providers", function()
+	local app = registry()
+	open(app, "Gemini CLI")
+	app:click(`{PAGE} >> role:button "Add to this computer"`)
+	app:frames(40)
+	app:click(`{PAGE} >> "Open Providers"`)
+	app:frames(40)
+	app:click(`{PAGE} >> role:button "Gemini CLI settings"`)
+	app:frames(30)
+	app:click(`{PAGE} >> role:button "Remove"`)
+	app:frames(40)
+	expect(calls(app):find("registry.remove:gemini", 1, true) ~= nil).to_be(true)
+	expect(app:has(`{PAGE} >> role:heading "Providers"`)).to_be(true)
+	expect(shows(app, "Sign in to Gemini CLI")).to_be(false)
 end)
 
 test("Add an agent: a sign-in that asks for typed input runs in a terminal on the agent's device", function()

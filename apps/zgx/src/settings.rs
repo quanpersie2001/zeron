@@ -8,6 +8,10 @@ use crate::plugins::{json_value, value_json};
 
 type Outcome = &'static str;
 
+fn agent_launch_method(method: &str) -> bool {
+    matches!(method, "GetAgentLaunch" | "SetAgentLaunch")
+}
+
 const ENGINE_METHODS: &[&str] = &[
     "GetCommitCredit",
     "SetCommitCredit",
@@ -19,11 +23,14 @@ const ENGINE_METHODS: &[&str] = &[
     "SetNativeSubagents",
     "GetCodeMode",
     "SetCodeMode",
+    "GetAgentLaunch",
+    "SetAgentLaunch",
     "GetZeronMcpOnly",
     "SetZeronMcpOnly",
     "GetBackgroundSettings",
     "SetBackgroundSettings",
     "SetViewportFocus",
+    "ListModels",
 ];
 
 pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
@@ -247,14 +254,24 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     host.async_action("settings.engine", |args| {
         let method = args.field("method").map(text).unwrap_or_default();
         let params = args.field("params").map(value_json).unwrap_or(json!({}));
+        let allowed = if agent_launch_method(&method) {
+            crate::plugins::preview::refuse("settings.agent_launch")
+        } else {
+            Ok(())
+        };
         async move {
+            allowed?;
             if !ENGINE_METHODS.contains(&method.as_str()) {
                 return Err("refused".into());
             }
             let params = if params.is_object() { params } else { json!({}) };
-            engine::get()
-                .call(&method, params)
-                .await
+            let target = params["targetDeviceId"].as_str().map(str::to_owned);
+            let answer = engine::get().call(&method, params).await;
+            if method == "SetAgentLaunch" && answer.as_ref().ok().is_some_and(|answer| answer["ok"].as_bool() == Some(true)) {
+                crate::chat::harnesses_changed(target.as_deref());
+                crate::agents::reload();
+            }
+            answer
                 .map(|answer| json_value(&answer))
                 .map_err(|error| {
                     if error.to_ascii_lowercase().contains("unknown method") {
@@ -875,6 +892,21 @@ mod tests {
         std::fs::write(dir.join(format!("{kept}.img")), b"x").unwrap();
         assert_eq!(photo_file(&dir, kept_url), Ok(dir.join(format!("{kept}.img"))));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_agent_launch_methods_are_launch_settings() {
+        for method in ["GetAgentLaunch", "SetAgentLaunch"] {
+            assert!(agent_launch_method(method), "{method}");
+        }
+        for method in ["GetCommitCredit", "SetWorktreeSettings", "GetNativeSubagents", "SetCodeMode", "", "getagentlaunch"] {
+            assert!(!agent_launch_method(method), "{method}");
+        }
+    }
+
+    #[test]
+    fn model_lists_are_settings_reads() {
+        assert!(ENGINE_METHODS.contains(&"ListModels"));
     }
 
     #[test]

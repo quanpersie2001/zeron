@@ -474,6 +474,7 @@ fn provider(id: HarnessId) -> ProviderSpec {
 struct PlanContext<'a> {
     installed: Option<&'a str>,
     channel: Option<&'a str>,
+    custom_binary: bool,
 }
 
 fn update_plan(
@@ -487,6 +488,9 @@ fn update_plan(
         } else {
             Err("an agent of your own updates itself".into())
         };
+    }
+    if context.custom_binary {
+        return Err("This copy is set in Settings › Providers. Update it yourself, or clear the path.".into());
     }
     if ownership::mise_managed(executable) {
         return Err(ownership::Manual::Mise.instruction().into());
@@ -572,13 +576,19 @@ fn can_apply_update_for(harness: HarnessId, executable: &Path, installed: Option
         PlanContext {
             installed,
             channel: None,
+            custom_binary: false,
         },
     )
     .is_ok()
 }
 
-fn manual_update_command(harness: HarnessId, executable: &Path, can_apply: bool) -> Option<String> {
-    if can_apply {
+fn manual_update_command(
+    harness: HarnessId,
+    executable: &Path,
+    can_apply: bool,
+    custom_binary: bool,
+) -> Option<String> {
+    if can_apply || custom_binary {
         return None;
     }
     if ownership::mise_managed(executable) {
@@ -618,13 +628,21 @@ fn manual_update_command(harness: HarnessId, executable: &Path, can_apply: bool)
     .filter(|command| !command.is_empty())
 }
 
-async fn manual_command_for(harness: HarnessId, executable: &Path, can_apply: bool) -> Option<String> {
+async fn manual_command_for(
+    harness: HarnessId,
+    executable: &Path,
+    can_apply: bool,
+    custom_binary: bool,
+) -> Option<String> {
+    if custom_binary {
+        return None;
+    }
     if !can_apply && system_package_path(executable)
         && let Some(command) = system_package_command(executable).await
     {
         return Some(command);
     }
-    manual_update_command(harness, executable, can_apply)
+    manual_update_command(harness, executable, can_apply, custom_binary)
 }
 
 struct UpdateBaseline {
@@ -879,6 +897,16 @@ impl HarnessUpdateCoordinator {
         }
         let coordinator = self.clone();
         tokio::spawn(async move { coordinator.recheck_changed_binaries().await });
+    }
+
+    pub fn recheck_binary_soon(&self, harness: HarnessId) {
+        if tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        let coordinator = self.clone();
+        tokio::spawn(async move {
+            let _ = coordinator.check_one(harness).await;
+        });
     }
 
     pub async fn recheck_changed_binaries(&self) {
@@ -1176,12 +1204,14 @@ impl HarnessUpdateCoordinator {
         } else {
             classify_source(&executable)
         };
+        let custom_binary = zeron_harness::agent_launch::get(harness).binary.is_some();
         let plan = update_plan(
             harness,
             &executable,
             PlanContext {
                 installed: Some(&installed),
                 channel: None,
+                custom_binary,
             },
         );
         let can_apply = plan.is_ok();
@@ -1206,7 +1236,16 @@ impl HarnessUpdateCoordinator {
         };
         if let Some(latest) = owner_latest {
             return self
-                .finish_owner_check(harness, &executable, installed, source, latest, can_apply, &prior)
+                .finish_owner_check(
+                    harness,
+                    &executable,
+                    installed,
+                    source,
+                    latest,
+                    can_apply,
+                    custom_binary,
+                    &prior,
+                )
                 .await;
         }
         let latest = match spec.latest {
@@ -1300,9 +1339,14 @@ impl HarnessUpdateCoordinator {
             Ok(UpdateCheck::Current) => (None, false),
             Ok(UpdateCheck::Manual) => {
                 let enabled = self.inner.registry.enabled_set().contains(&harness);
-                let manual_command = manual_command_for(harness, &executable, can_apply)
-                    .await
-                    .or_else(|| Some(spec.manual_command.into()));
+                let manual_command = manual_command_for(
+                    harness,
+                    &executable,
+                    can_apply,
+                    custom_binary,
+                )
+                .await
+                .or_else(|| (!custom_binary).then(|| spec.manual_command.into()));
                 self.mutate(harness, |status| {
                     status.installed_version = Some(installed);
                     status.latest_version = None;
@@ -1330,7 +1374,13 @@ impl HarnessUpdateCoordinator {
                 || lock(&self.inner.antigravity_release)
                     .as_ref()
                     .is_some_and(|release| release.installable()));
-        let manual_command = manual_command_for(harness, &executable, can_apply).await;
+        let manual_command = manual_command_for(
+            harness,
+            &executable,
+            can_apply,
+            custom_binary,
+        )
+        .await;
         let enabled = self.inner.registry.enabled_set().contains(&harness);
         let kept = kept_install_failure(&prior, &installed, latest.as_deref(), available && can_apply);
         self.mutate(harness, |status| {
@@ -1365,6 +1415,7 @@ impl HarnessUpdateCoordinator {
         source: HarnessInstallSource,
         latest: Result<String, String>,
         can_apply: bool,
+        custom_binary: bool,
         prior: &HarnessUpdateStatus,
     ) -> Result<(), String> {
         let latest = match latest {
@@ -1381,7 +1432,13 @@ impl HarnessUpdateCoordinator {
             .get(&harness)
             .is_some_and(|dismissed| dismissed == &latest);
         let available = version_is_newer(&latest, &installed) && !dismissed;
-        let manual_command = manual_command_for(harness, executable, can_apply).await;
+        let manual_command = manual_command_for(
+            harness,
+            executable,
+            can_apply,
+            custom_binary,
+        )
+        .await;
         let channel = (harness == HarnessId::ClaudeCode)
             .then(|| claude_cask_channel(executable))
             .flatten()
@@ -1558,6 +1615,7 @@ impl HarnessUpdateCoordinator {
             PlanContext {
                 installed: current.installed_version.as_deref(),
                 channel: current.channel.as_deref(),
+                custom_binary: zeron_harness::agent_launch::get(harness).binary.is_some(),
             },
         )?;
         if advisory.as_ref().is_some_and(|advisory| *advisory != plan.identity()) {
@@ -1666,6 +1724,7 @@ impl HarnessUpdateCoordinator {
                     .as_deref()
                     .or(current.installed_version.as_deref()),
                 channel: current.channel.as_deref(),
+                custom_binary: zeron_harness::agent_launch::get(harness).binary.is_some(),
             },
         ) {
             Ok(plan) if plan.identity() == advisory => plan,
@@ -5506,20 +5565,74 @@ esac
 
     #[cfg(unix)]
     #[test]
+    fn a_custom_binary_is_not_updated_by_a_path_guess() {
+        const CUSTOM: &str = "This copy is set in Settings › Providers. Update it yourself, or clear the path.";
+        let custom = super::PlanContext {
+            custom_binary: true,
+            ..Default::default()
+        };
+        let plain = super::PlanContext::default();
+        let temp = tempfile::tempdir().unwrap();
+        let prefix = temp.path();
+
+        let loose = prefix.join("pi");
+        std::fs::write(&loose, "").unwrap();
+        assert_eq!(
+            super::update_plan(HarnessId::Pi, &loose, custom).err().as_deref(),
+            Some(CUSTOM)
+        );
+        assert!(super::update_plan(HarnessId::Pi, &loose, plain).is_ok());
+
+        let package = prefix.join("lib/node_modules/@openai/codex");
+        std::fs::create_dir_all(package.join("bin")).unwrap();
+        std::fs::create_dir_all(prefix.join("bin")).unwrap();
+        let npm_install = package.join("bin/codex.js");
+        std::fs::write(&npm_install, "").unwrap();
+        std::fs::write(prefix.join("bin/npm"), "").unwrap();
+        assert_eq!(
+            super::update_plan(HarnessId::Codex, &npm_install, custom)
+                .err()
+                .as_deref(),
+            Some(CUSTOM)
+        );
+        assert!(matches!(
+            super::update_plan(HarnessId::Codex, &npm_install, plain),
+            Ok(super::UpdatePlan::Package { .. })
+        ));
+        assert!(
+            super::manual_update_command(HarnessId::Codex, &npm_install, false, true).is_none()
+        );
+
+        let cellar = prefix.join("Cellar/pi-coding-agent/1.2.3/bin/pi");
+        std::fs::create_dir_all(cellar.parent().unwrap()).unwrap();
+        std::fs::write(&cellar, "").unwrap();
+        std::fs::write(prefix.join("bin/brew"), "").unwrap();
+        assert_eq!(
+            super::update_plan(HarnessId::Pi, &cellar, custom).err().as_deref(),
+            Some(CUSTOM)
+        );
+        assert!(matches!(
+            super::update_plan(HarnessId::Pi, &cellar, plain),
+            Ok(super::UpdatePlan::Homebrew(_))
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn installs_zeron_cannot_prove_it_owns_stay_manual_with_the_reason() {
         let mise = std::path::Path::new(
             "/home/u/.local/share/mise/installs/npm-anthropic-ai-claude-code/2.1.0/bin/claude",
         );
         assert!(!super::can_apply_update(HarnessId::ClaudeCode, mise));
         assert!(
-            super::manual_update_command(HarnessId::ClaudeCode, mise, false)
+            super::manual_update_command(HarnessId::ClaudeCode, mise, false, false)
                 .unwrap()
                 .contains("mise upgrade")
         );
         let project = std::path::Path::new("/work/app/node_modules/.bin/codex");
         assert!(!super::can_apply_update(HarnessId::Codex, project));
         assert!(
-            super::manual_update_command(HarnessId::Codex, project, false)
+            super::manual_update_command(HarnessId::Codex, project, false, false)
                 .unwrap()
                 .contains("project's package manager")
         );
@@ -5701,7 +5814,7 @@ esac
 
         assert!(super::update_plan(HarnessId::Opencode, &keg, plain).is_err());
         assert_eq!(
-            super::manual_update_command(HarnessId::Grok, &keg, false).as_deref(),
+            super::manual_update_command(HarnessId::Grok, &keg, false, false).as_deref(),
             Some("brew upgrade --formula opencode")
         );
 
@@ -5902,6 +6015,26 @@ esac
         assert_eq!(after.phase, HarnessUpdatePhase::Failed);
         assert_eq!(after.error.as_ref().map(|e| &e.message), failed.error.as_ref().map(|e| &e.message));
         assert!(after.can_apply, "Retry is still offered");
+        coordinator.shutdown().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_single_binary_recheck_runs_even_when_the_path_is_unchanged() {
+        let (temp, coordinator) = cli_fixture("node_modules");
+        coordinator.check_one(HarnessId::Grok).await.unwrap();
+        assert_eq!(
+            coordinator.status(HarnessId::Grok).installed_version.as_deref(),
+            Some("1.0.0")
+        );
+
+        std::fs::write(temp.path().join("version"), "2.0.0\n").unwrap();
+        coordinator.recheck_binary_soon(HarnessId::Grok);
+        wait_for_phase(&coordinator, HarnessId::Grok, HarnessUpdatePhase::Current).await;
+        assert_eq!(
+            coordinator.status(HarnessId::Grok).installed_version.as_deref(),
+            Some("2.0.0")
+        );
         coordinator.shutdown().await;
     }
 
@@ -6147,7 +6280,7 @@ esac
     fn chocolatey_installs_say_the_exact_command_for_any_agent() {
         let path = std::path::Path::new("C:/ProgramData/chocolatey/lib/opencode/tools/opencode.exe");
         assert!(!super::can_apply_update(HarnessId::Opencode, path));
-        let manual = super::manual_update_command(HarnessId::Opencode, path, false).unwrap();
+        let manual = super::manual_update_command(HarnessId::Opencode, path, false, false).unwrap();
         assert_eq!(manual, "choco upgrade opencode -y");
         let Err(why) = super::update_plan(HarnessId::Opencode, path, super::PlanContext::default()) else {
             panic!()

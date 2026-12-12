@@ -1,0 +1,213 @@
+local PAGE = "#settings-page"
+local NAV = "#settings-nav"
+local FIELD = `{NAV} >> role:textbox "Search settings"`
+
+local function open(with_cloud: boolean?): any
+	local app = mount("shell_fixture.luau")
+	app:resize(1200, 900)
+	app:frames(30)
+	app:command("settings_stub.sign_in")
+	if with_cloud then
+		app:command("cloud_stub.offer")
+	end
+	app:command("shell.settings")
+	app:frames(20)
+	return app
+end
+
+local function providers(app: any)
+	app:click(`{NAV} >> role:tab "Providers"`)
+	app:frames(30)
+end
+
+local function choose(app: any, query: string)
+	app:fill(FIELD, query)
+	app:frames(10)
+	app:key("Enter")
+	app:frames(30)
+end
+
+local function page(app: any): string
+	return app:tree(PAGE)
+end
+
+test("settings search opens an agent's row from another settings page", function()
+	local app = open()
+	app:click(`{NAV} >> role:tab "General"`)
+	app:frames(20)
+	choose(app, "native subagents")
+	expect(page(app)).to_contain('heading "Claude Code"')
+	expect(app:has(`{PAGE} >> #setting-native_subagents`)).to_be(true)
+end)
+
+test("settings search opens an agent's row from the Providers list", function()
+	local app = open()
+	providers(app)
+	choose(app, "update policy")
+	expect(page(app)).to_contain('heading "Claude Code"')
+	expect(app:has(`{PAGE} >> #setting-update_policy`)).to_be(true)
+end)
+
+test("settings search moves from one agent's page to the right one", function()
+	local app = open(true)
+	providers(app)
+	app:click(`{PAGE} >> role:button "Device"`)
+	app:frames(10)
+	app:click('role:menuitem "Cloud"')
+	app:frames(30)
+	app:click(`{PAGE} >> role:button "Codex settings"`)
+	app:frames(30)
+	expect(page(app)).to_contain('heading "Codex"')
+	choose(app, "native subagents")
+	expect(page(app)).to_contain('heading "Claude Code"')
+	expect(app:has(`{PAGE} >> #setting-native_subagents`)).to_be(true)
+end)
+
+test("settings search stays on Providers with no suitable agent", function()
+	local app = open()
+	providers(app)
+	choose(app, "code mode")
+	expect(page(app)).to_contain('heading "Providers"')
+	expect(app:has(`{PAGE} >> #setting-code_mode`)).to_be(false)
+end)
+
+test("settings search scrolls to the row and lights it", function()
+	local app = open()
+	providers(app)
+	app:set_state("agents", { state = "looking", list = {} })
+	app:frames(5)
+	app:resize(760, 520)
+	app:frames(10)
+	app:fill(FIELD, "code mode")
+	app:frames(10)
+	app:key("Enter")
+	app:frames(40)
+	app:set_state("agents", {
+		state = "ready",
+		list = {
+			{
+				id = "codex",
+				name = "Codex",
+				mark = "openai",
+				installed = true,
+				can_install = true,
+				enabled = true,
+				version = "1.0.0",
+				installing = false,
+				login = "idle",
+				accounts = {},
+			},
+		},
+	})
+	app:frames(76)
+	expect(page(app)).to_contain('heading "Codex"')
+	expect(app:has(`{PAGE} >> #setting-code_mode`)).to_be(true)
+	expect(app:state("shell_settings_scroll") > 0).to_be(true)
+	expect(app:state("settings_search_lit")).to_be("code_mode")
+end)
+
+test("settings search opens the runtime rows", function()
+	local app = open()
+	providers(app)
+	choose(app, "binary path")
+	expect(page(app)).to_contain('heading "Claude Code"')
+	expect(app:has(`{PAGE} >> role:textbox "Binary path"`)).to_be(true)
+	expect(app:has(`{PAGE} >> #setting-binary_path`)).to_be(true)
+	expect(app:state("settings_search_lit")).to_be("binary_path")
+	choose(app, "flags")
+	expect(app:has(`{PAGE} >> role:textbox "Launch arguments"`)).to_be(true)
+	expect(app:has(`{PAGE} >> #setting-launch_args`)).to_be(true)
+	expect(app:state("settings_search_lit")).to_be("launch_args")
+	choose(app, "api key")
+	expect(app:has(`{PAGE} >> role:textbox "Launch arguments"`)).to_be(true)
+	expect(app:has(`{PAGE} >> #setting-env_vars`)).to_be(true)
+	expect(app:state("settings_search_lit")).to_be("env_vars")
+end)
+
+test("settings search prefers an installed agent for runtime rows", function()
+	local app = open()
+	providers(app)
+	app:set_state("agents", {
+		state = "ready",
+		list = {
+			{
+				id = "claude-code",
+				name = "Claude Code",
+				mark = "claude",
+				installed = false,
+				can_install = true,
+				enabled = false,
+				version = nil,
+				installing = false,
+				login = "idle",
+				accounts = {},
+			},
+			{
+				id = "codex",
+				name = "Codex",
+				mark = "openai",
+				installed = true,
+				can_install = true,
+				enabled = true,
+				version = "1.0.0",
+				installing = false,
+				login = "idle",
+				accounts = {},
+			},
+		},
+	})
+	app:frames(20)
+	choose(app, "binary path")
+	expect(page(app)).to_contain('heading "Codex"')
+	expect(app:has(`{PAGE} >> role:textbox "Binary path"`)).to_be(true)
+	expect(app:has(`{PAGE} >> #setting-binary_path`)).to_be(true)
+	expect(app:state("settings_search_lit")).to_be("binary_path")
+end)
+
+test("settings search runtime entries do not open on Cloud", function()
+	local app = open(true)
+	providers(app)
+	app:click(`{PAGE} >> role:button "Device"`)
+	app:frames(10)
+	app:click('role:menuitem "Cloud"')
+	app:frames(30)
+	choose(app, "binary path")
+	expect(page(app)).to_contain('heading "Providers"')
+	expect(app:has(`{PAGE} >> #setting-binary_path`)).to_be(false)
+end)
+
+test("settings search follows a lit row once while agents publish", function()
+	local app = open()
+	providers(app)
+	choose(app, "binary path")
+	expect(page(app)).to_contain('heading "Claude Code"')
+	app:click(`{PAGE} >> role:button "Back to Providers"`)
+	app:frames(20)
+	expect(page(app)).to_contain('heading "Providers"')
+	app:command("settings_stub.custom_binary")
+	app:frames(20)
+	expect(page(app)).to_contain('heading "Providers"')
+	expect(page(app)).never.to_contain('heading "Claude Code"')
+end)
+
+test("settings search opens an agent's Models tab", function()
+	local app = open()
+	providers(app)
+	choose(app, "opus")
+	expect(page(app)).to_contain('heading "Claude Code"')
+	expect(app:has(`{PAGE} >> #setting-models`)).to_be(true)
+	expect(app:has(`{PAGE} >> role:switch "Show Opus in the model picker"`)).to_be(true)
+	expect(app:state("settings_search_lit")).to_be("models")
+end)
+
+test("settings search opens runtime settings for an uninstalled agent", function()
+	local app = open()
+	providers(app)
+	app:command("settings_stub.missing_binary")
+	app:frames(20)
+	choose(app, "binary path")
+	expect(page(app)).to_contain('heading "Claude Code"')
+	expect(app:has(`{PAGE} >> role:textbox "Binary path"`)).to_be(true)
+	expect(app:has(`{PAGE} >> #setting-binary_path`)).to_be(true)
+	expect(app:state("settings_search_lit")).to_be("binary_path")
+end)

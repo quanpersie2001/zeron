@@ -1567,6 +1567,41 @@
       "title": "Providers",
       "terms": "harnesses agents cli claude code codex cursor devin grok hermes pi opencode antigravity muse install enable disable accounts sign in login",
       "agent_settings": "Agent settings",
+      "runtime": {
+        "tabs": "Agent settings sections",
+        "general": "General",
+        "tab": "Runtime",
+        "binary": "Binary path",
+        "binary_terms": "cli executable path",
+        "binary_placeholder": "Automatic",
+        "using": "Using {what}",
+        "args": "Launch arguments",
+        "args_terms": "flags options arguments chrome",
+        "args_placeholder_claude": "e.g. --chrome",
+        "args_placeholder_codex": "e.g. --enable <feature>",
+        "args_placeholder_pi": "e.g. --no-skills",
+        "applies": "Applies from each chat's next message, once its background tasks are done.",
+        "claude_settings": "Values in Claude's own settings.json win over environment variables set here.",
+        "sent": "Sent to {device} through Zeron's servers.",
+        "outdated": "Update Zeron on {device} to change this.",
+        "file_newer": "These settings were saved by a newer Zeron, so this one isn't using them. Update Zeron to change them.",
+        "file_unreadable": "Zeron couldn't read this agent's saved settings, so it's using the defaults.",
+        "file_reset": "Zeron couldn't use this agent's saved settings. It keeps a copy and is using the defaults.",
+        "saved_version_unknown": "Saved. Zeron couldn't read its version.",
+        "save_refused": "{field}: {error}",
+        "errors": {
+          "not_absolute": "Use a full path, like /usr/local/bin/claude.",
+          "not_found": "There's no file there.",
+          "not_executable": "That file can't be run.",
+          "unclosed_quote": "A quote isn't closed.",
+          "shell_syntax": "No pipes, redirects or variables: these are arguments, not a script.",
+          "not_a_flag": "“{detail}” isn't an option.",
+          "reserved_flag": "Zeron sets {detail} itself.",
+          "too_long": "That's too long.",
+          "couldnt_save": "Couldn't save that.",
+          "newer_file": "Saved by a newer Zeron. Update Zeron to change this."
+        }
+      },
       "agents": {
         "label": "Your agents",
         "terms": "accounts sign in usage plan switch remove"
@@ -1600,6 +1635,11 @@
         "terms": "install add new",
         "description": "Install one and it appears above, ready to sign in."
       },
+      "custom_binary": {
+        "message": "Its custom binary is missing or can't be run.",
+        "action": "Runtime settings"
+      },
+      "choose_binary": "Choose an existing binary",
       "this_mac": "this computer",
       "couldnt_update": "Couldn't update {name}",
       "cant_reach": "Zeron can't reach {device}.",
@@ -1616,6 +1656,8 @@
       "dialog_body_cloud": "For every Cloud chat, on whichever machine runs it. Changes apply as you make them.",
       "done": "Done",
       "updates": "Updates",
+      "settings_gone_title": "This agent isn't on {device}",
+      "settings_gone_body": "It may have been removed. Go back to see the agents that are there.",
       "description": "The coding agents on a device, and the accounts they sign in with.",
       "device": "Device",
       "add": {
@@ -1708,6 +1750,35 @@
         },
         "remove_row_description": "Chats that used it stay."
       },
+      "env_vars": {
+        "label": "Environment variables",
+        "terms": "env api key variables secret",
+        "add": "Add variable",
+        "add_title": "Add variable",
+        "edit_title": "Edit variable",
+        "name": "Name",
+        "value": "Value",
+        "secret": "Secret",
+        "secret_hint": "Kept on this device and never shown again.",
+        "keep_placeholder": "Leave empty to keep it",
+        "error_name": "Enter a name.",
+        "error_secret_value": "Enter the value again to show it.",
+        "edit": "Edit {name}",
+        "remove": "Remove {name}",
+        "remove_title": "Remove {name}?",
+        "remove_body": "New launches won't see it. Anything already running keeps its environment.",
+        "masked": "••••••••",
+        "errors": {
+          "bad_name": "“{name}” isn't a variable name.",
+          "reserved_name": "Zeron sets {name} itself.",
+          "use_accounts": "Add {name} in Accounts instead.",
+          "duplicate": "There's already a {name}.",
+          "changed": "This variable changed somewhere else. Reload to see it.",
+          "bad_value": "That value can't be used.",
+          "value_needed": "Enter the value again to show it.",
+          "too_many": "That's as many as an agent takes."
+        }
+      },
       "couldnt_switch": "Couldn't switch accounts",
       "cloud": "Cloud",
       "cloud_key_kept": "Kept in Zeron's vault for Cloud, never on this computer. Every Cloud machine uses it from its next turn, wherever no sign-in is in use.",
@@ -1718,6 +1789,20 @@
         "description": "Hide {name}'s own MCP servers and connectors, so it uses the ones in Settings → MCP without duplicates or extra tokens.",
         "unavailable": "{name} can't hide its own MCP servers, so it keeps them beside Zeron's.",
         "terms": "mcp servers connectors built-in duplicates tokens chatgpt apps claude.ai own hide"
+      },
+      "models": {
+        "tab": "Models",
+        "terms": "models picker show hide opus sonnet",
+        "search": "Search models",
+        "show_in_picker": "Show {name} in the model picker",
+        "hidden_count": "{n} hidden",
+        "show_all": "Show all",
+        "hide_all": "Hide all",
+        "no_match": "No models match.",
+        "last_stays": "At least one model stays in the picker.",
+        "note": "Hidden on this computer. Chats already using a model keep it.",
+        "empty": "This agent lists no models.",
+        "couldnt_load": "Couldn't load the models."
       }
     },
     "devices": {

@@ -63,6 +63,7 @@ pub(super) struct Parked {
     pub(super) binary: Option<String>,
     pub(super) side_chats_only: bool,
     pub(super) code_mode: bool,
+    pub(super) launch_key: [u8; 32],
     pub(super) zeron_mcp_only: bool,
     pub(super) delegation: zeron_mcp::Delegation,
     pub(super) extra_mcp_key: [u8; 32],
@@ -292,6 +293,7 @@ impl SessionsEngine {
                     path.to_string_lossy().into_owned(),
                 );
             }
+            let launch_key = zeron_harness::agent_launch::fingerprint(harness_id);
             self.inner
                 .registry
                 .prepare_run(harness_id, Some(chat_id), &mut request)
@@ -331,6 +333,7 @@ impl SessionsEngine {
                 binary,
                 side_chats_only,
                 code_mode,
+                launch_key,
                 zeron_mcp_only,
                 delegation,
                 extra_mcp_key,

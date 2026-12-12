@@ -1,0 +1,518 @@
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock, PoisonError, RwLock};
+
+use sha2::{Digest, Sha256};
+use zeron_proto::HarnessId;
+
+mod args;
+mod binary;
+mod env;
+
+pub use args::check_args;
+pub use binary::{binary_path, check_binary, launchable_file};
+pub use env::{check_env_name, check_env_value, name_for_error};
+
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct AgentLaunch {
+    pub binary: Option<PathBuf>,
+    pub args: Vec<String>,
+    pub env: BTreeMap<String, String>,
+    pub secrets: BTreeSet<String>,
+}
+
+impl AgentLaunch {
+    pub fn is_empty(&self) -> bool {
+        self.binary.is_none() && self.args.is_empty() && self.env.is_empty()
+    }
+
+    pub fn apply_env(&self, cmd: &mut crate::process::Command) {
+        for (key, value) in &self.env {
+            cmd.env(key, value);
+        }
+    }
+
+    pub fn fingerprint(&self) -> [u8; 32] {
+        let mut hash = Sha256::new();
+        self.hash_into(&mut hash);
+        hash.finalize().into()
+    }
+
+    pub(crate) fn hash_into(&self, hash: &mut Sha256) {
+        if self.is_empty() {
+            return;
+        }
+        let mut field = |bytes: &[u8]| {
+            hash.update((bytes.len() as u64).to_le_bytes());
+            hash.update(bytes);
+        };
+        match &self.binary {
+            Some(binary) => {
+                field(b"binary");
+                field(binary.as_os_str().as_encoded_bytes());
+            }
+            None => field(b"found"),
+        }
+        field(&(self.args.len() as u64).to_le_bytes());
+        for arg in &self.args {
+            field(arg.as_bytes());
+        }
+        for (key, value) in &self.env {
+            field(key.as_bytes());
+            field(value.as_bytes());
+        }
+    }
+}
+
+impl std::fmt::Debug for AgentLaunch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AgentLaunch")
+            .field("binary", &self.binary)
+            .field("args", &self.args.len())
+            .field("env", &self.env.keys().collect::<Vec<_>>())
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchError {
+    pub code: &'static str,
+    pub detail: Option<String>,
+}
+
+impl LaunchError {
+    pub fn new(code: &'static str) -> Self {
+        Self { code, detail: None }
+    }
+
+    pub fn about(code: &'static str, detail: impl Into<String>) -> Self {
+        Self {
+            code,
+            detail: Some(detail.into()),
+        }
+    }
+}
+
+pub fn supports(id: HarnessId) -> bool {
+    matches!(id, HarnessId::ClaudeCode | HarnessId::Codex | HarnessId::Pi)
+}
+
+pub fn validate_configured_binary(
+    id: HarnessId,
+    path: &Path,
+) -> Result<PathBuf, crate::HarnessError> {
+    if launchable_file(path) {
+        return Ok(path.to_path_buf());
+    }
+    let agent = match id {
+        HarnessId::ClaudeCode => "Claude Code",
+        HarnessId::Codex => "Codex",
+        HarnessId::Pi => "Pi",
+        _ => id.as_str(),
+    };
+    Err(crate::HarnessError::NotInstalled(format!(
+        "{} can't be run. Change it in Settings › Providers › {agent}.",
+        path.display()
+    )))
+}
+
+fn table() -> &'static RwLock<HashMap<HarnessId, Arc<AgentLaunch>>> {
+    static TABLE: OnceLock<RwLock<HashMap<HarnessId, Arc<AgentLaunch>>>> = OnceLock::new();
+    TABLE.get_or_init(Default::default)
+}
+
+const MIN_REDACTED_BYTES: usize = 8;
+const REMEMBERED_VALUES: usize = 256;
+const REDACTED: &str = "[redacted]";
+
+#[derive(PartialEq, Eq)]
+struct Redaction {
+    value: String,
+    whole_word: bool,
+}
+
+fn redaction_for(value: &str) -> Option<Redaction> {
+    if value.len() < 4
+        || value.trim().is_empty()
+        || value.eq_ignore_ascii_case("true")
+        || value.eq_ignore_ascii_case("false")
+    {
+        return None;
+    }
+    Some(Redaction {
+        value: value.to_owned(),
+        whole_word: value.len() < MIN_REDACTED_BYTES,
+    })
+}
+
+struct RememberedValues {
+    order: VecDeque<String>,
+    values: HashSet<String>,
+    ready: Vec<Redaction>,
+}
+
+impl RememberedValues {
+    fn remember(&mut self, value: &str) {
+        if redaction_for(value).is_none() || self.values.contains(value) {
+            return;
+        }
+        let value = value.to_owned();
+        self.values.insert(value.clone());
+        self.order.push_back(value);
+        while self.order.len() > REMEMBERED_VALUES {
+            if let Some(oldest) = self.order.pop_front() {
+                self.values.remove(&oldest);
+            }
+        }
+    }
+
+    fn rebuild(&mut self, table: &HashMap<HarnessId, Arc<AgentLaunch>>) {
+        let mut values: Vec<String> = table
+            .values()
+            .flat_map(|launch| {
+                launch.env.iter().filter_map(|(name, value)| {
+                    launch.secrets.contains(name).then_some(value)
+                })
+            })
+            .filter(|value| !value.trim().is_empty())
+            .cloned()
+            .collect();
+        values.extend(self.values.iter().cloned());
+        values.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+        values.dedup();
+        let mut ready = Vec::new();
+        for value in values {
+            ready.extend(redaction_for(&value));
+            ready.extend(value.lines().map(str::trim).filter_map(redaction_for));
+        }
+        ready.sort_by(|a, b| {
+            b.value
+                .len()
+                .cmp(&a.value.len())
+                .then_with(|| a.value.cmp(&b.value))
+                .then_with(|| a.whole_word.cmp(&b.whole_word))
+        });
+        ready.dedup_by(|a, b| a.value == b.value && a.whole_word == b.whole_word);
+        self.ready = ready;
+    }
+}
+
+fn remembered_values() -> &'static RwLock<RememberedValues> {
+    static VALUES: OnceLock<RwLock<RememberedValues>> = OnceLock::new();
+    VALUES.get_or_init(|| {
+        RwLock::new(RememberedValues {
+            order: VecDeque::new(),
+            values: HashSet::new(),
+            ready: Vec::new(),
+        })
+    })
+}
+
+pub fn set(id: HarnessId, launch: AgentLaunch) {
+    let mut table = table().write().unwrap_or_else(PoisonError::into_inner);
+    let mut remembered = remembered_values()
+        .write()
+        .unwrap_or_else(PoisonError::into_inner);
+    for (name, value) in &launch.env {
+        if launch.secrets.contains(name) {
+            remembered.remember(value);
+        }
+    }
+    if launch.is_empty() {
+        table.remove(&id);
+    } else {
+        table.insert(id, Arc::new(launch));
+    }
+    remembered.rebuild(&table);
+}
+
+fn ascii_word_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
+fn replace_whole_word(text: &str, value: &str) -> Option<String> {
+    let mut replaced = String::new();
+    let mut offset = 0;
+    let mut found = false;
+    for (start, _) in text.match_indices(value) {
+        if start < offset {
+            continue;
+        }
+        let end = start + value.len();
+        let before = start > 0 && ascii_word_byte(text.as_bytes()[start - 1]);
+        let after = end < text.len() && ascii_word_byte(text.as_bytes()[end]);
+        if before || after {
+            continue;
+        }
+        replaced.push_str(&text[offset..start]);
+        replaced.push_str(REDACTED);
+        offset = end;
+        found = true;
+    }
+    if !found {
+        return None;
+    }
+    replaced.push_str(&text[offset..]);
+    Some(replaced)
+}
+
+pub fn redact(text: &str) -> Cow<'_, str> {
+    let remembered = remembered_values()
+        .read()
+        .unwrap_or_else(PoisonError::into_inner);
+    let mut redacted = Cow::Borrowed(text);
+    for redaction in &remembered.ready {
+        if redaction.whole_word {
+            if let Some(replaced) = replace_whole_word(redacted.as_ref(), &redaction.value) {
+                redacted = Cow::Owned(replaced);
+            }
+        } else if redacted.contains(&redaction.value) {
+            redacted = Cow::Owned(redacted.as_ref().replace(&redaction.value, REDACTED));
+        }
+    }
+    redacted
+}
+
+pub fn get(id: HarnessId) -> Arc<AgentLaunch> {
+    table()
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&id)
+        .cloned()
+        .unwrap_or_default()
+}
+
+pub fn fingerprint(id: HarnessId) -> [u8; 32] {
+    get(id).fingerprint()
+}
+
+pub(crate) fn hash_into(hash: &mut Sha256, id: HarnessId) {
+    get(id).hash_into(hash);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(list: &[&str]) -> AgentLaunch {
+        AgentLaunch {
+            args: list.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        }
+    }
+
+    fn env_only(entries: &[(&str, &str)]) -> AgentLaunch {
+        AgentLaunch {
+            env: entries
+                .iter()
+                .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+                .collect(),
+            secrets: entries.iter().map(|(key, _)| (*key).to_owned()).collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn redact_hides_values_inside_a_longer_line() {
+        let id = HarnessId::Grok;
+        let value = "inside-line-value-12345";
+        set(id, env_only(&[("TOKEN", value)]));
+        let text = format!("command failed with prefix {value} suffix");
+        assert_eq!(
+            redact(&text).as_ref(),
+            "command failed with prefix [redacted] suffix"
+        );
+        set(id, AgentLaunch::default());
+    }
+
+    #[test]
+    fn redact_replaces_containing_values_before_their_parts() {
+        let id = HarnessId::Devin;
+        let containing = "nested-launch-value-123456789";
+        let part = "launch-value-123";
+        set(
+            id,
+            env_only(&[("CONTAINING", containing), ("PART", part)]),
+        );
+        let text = format!("{containing} then {part}");
+        assert_eq!(redact(&text).as_ref(), "[redacted] then [redacted]");
+        set(id, AgentLaunch::default());
+    }
+
+    #[test]
+    fn redact_hides_short_secrets_only_as_whole_words() {
+        let id = HarnessId::Hermes;
+        set(id, env_only(&[("SHORT", "z9xy")]));
+        assert_eq!(
+            redact("z9xy xz9xy z9xyx _z9xy z9xy_ z9xy.").as_ref(),
+            "[redacted] xz9xy z9xyx _z9xy z9xy_ [redacted]."
+        );
+        set(id, AgentLaunch::default());
+    }
+
+    #[test]
+    fn redaction_depends_on_length_and_content() {
+        let id = HarnessId::ClaudeCode;
+        set(
+            id,
+            env_only(&[
+                ("PIN", "861204"),
+                ("FOUR", "wxyz"),
+                ("TOKEN", "sk-live-9f"),
+                ("ONE", "1"),
+                ("LOWER", "true"),
+                ("UPPER", "TRUE"),
+                ("LINES", "ab12c\n  de34f  "),
+            ]),
+        );
+        let cases = [
+            ("pin 861204.", "pin [redacted]."),
+            ("pre861204post", "pre861204post"),
+            ("wxyz xwxyz", "[redacted] xwxyz"),
+            ("xxsk-live-9fyy", "xx[redacted]yy"),
+            ("count 1 or a1b", "count 1 or a1b"),
+            ("DEBUG=true or TRUE", "DEBUG=true or TRUE"),
+            ("ab12c xab12c de34f", "[redacted] xab12c [redacted]"),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(redact(input).as_ref(), expected, "input: {input}");
+        }
+        set(id, AgentLaunch::default());
+    }
+
+    #[test]
+    fn redact_skips_empty_and_whitespace_secrets() {
+        let id = HarnessId::Antigravity;
+        set(id, env_only(&[("EMPTY", ""), ("BLANK", " \t\n  ")]));
+        let text = "empty and whitespace secrets leave this line untouched";
+        assert_eq!(redact(text).as_ref(), text);
+        set(id, AgentLaunch::default());
+    }
+
+    #[test]
+    fn redact_hides_each_long_line_of_a_multiline_secret() {
+        let id = HarnessId::Muse;
+        let first = "multiline-first-12345";
+        let second = "multiline-second-12345";
+        let value = format!("{first}\n  {second}  \nabc");
+        set(id, env_only(&[("TOKEN", &value)]));
+        let text = format!("{first} then {second} then abc");
+        assert_eq!(
+            redact(&text).as_ref(),
+            "[redacted] then [redacted] then abc"
+        );
+        set(id, AgentLaunch::default());
+    }
+
+    #[test]
+    fn redact_uses_secret_marks_and_not_plain_values() {
+        let id = HarnessId::Cursor;
+        let mut launch = env_only(&[("NODE_ENV", "production")]);
+        launch.secrets.clear();
+        set(id, launch.clone());
+        assert_eq!(
+            redact("NODE_ENV=production").as_ref(),
+            "NODE_ENV=production"
+        );
+        launch.secrets.insert("NODE_ENV".into());
+        set(id, launch);
+        assert_eq!(
+            redact("NODE_ENV=production").as_ref(),
+            "NODE_ENV=[redacted]"
+        );
+        set(id, AgentLaunch::default());
+    }
+
+    #[test]
+    fn redact_still_hides_values_since_replaced() {
+        let id = HarnessId::Fx;
+        let replaced = "replaced-launch-value-12345";
+        let current = "current-launch-value-12345";
+        set(id, env_only(&[("TOKEN", replaced)]));
+        set(id, env_only(&[("TOKEN", current)]));
+        let text = format!("{replaced} and {current}");
+        assert_eq!(redact(&text).as_ref(), "[redacted] and [redacted]");
+        set(id, AgentLaunch::default());
+    }
+
+    #[test]
+    fn every_part_changes_the_fingerprint_and_empty_clears() {
+        let id = HarnessId::Mock;
+        let none = fingerprint(id);
+        set(id, args(&["a", "b"]));
+        let two = fingerprint(id);
+        assert_ne!(two, none);
+        set(id, args(&["ab"]));
+        assert_ne!(fingerprint(id), two, "words keep their edges");
+        set(
+            id,
+            AgentLaunch {
+                binary: Some("/bin/a".into()),
+                ..Default::default()
+            },
+        );
+        let binary = fingerprint(id);
+        assert!(binary != none && binary != two);
+        set(
+            id,
+            AgentLaunch {
+                env: BTreeMap::from([("A".into(), "1".into())]),
+                ..Default::default()
+            },
+        );
+        assert!(![none, two, binary].contains(&fingerprint(id)));
+        set(id, AgentLaunch::default());
+        assert_eq!(fingerprint(id), none);
+        assert!(get(id).is_empty());
+    }
+
+    #[test]
+    fn secret_marks_do_not_change_the_fingerprint() {
+        let id = HarnessId::Opencode;
+        let mut launch = env_only(&[("TOKEN", "fingerprint-secret-12345")]);
+        launch.secrets.clear();
+        set(id, launch.clone());
+        let unmarked = fingerprint(id);
+        launch.secrets.insert("TOKEN".into());
+        set(id, launch);
+        assert_eq!(fingerprint(id), unmarked);
+        set(id, AgentLaunch::default());
+    }
+
+    #[test]
+    fn remembered_values_stay_bounded_but_current_secrets_are_ready() {
+        let current = "current-secret-value-12345";
+        let mut remembered = RememberedValues {
+            order: VecDeque::new(),
+            values: HashSet::new(),
+            ready: Vec::new(),
+        };
+        remembered.remember(current);
+        for index in 0..REMEMBERED_VALUES {
+            remembered.remember(&format!("replaced-{index}-secret-value"));
+        }
+        assert_eq!(remembered.values.len(), REMEMBERED_VALUES);
+        assert!(!remembered.values.contains(current));
+        let mut table = HashMap::new();
+        table.insert(HarnessId::Pi, Arc::new(env_only(&[("TOKEN", current)])));
+        remembered.rebuild(&table);
+        assert!(
+            remembered
+                .ready
+                .iter()
+                .any(|redaction| redaction.value == current)
+        );
+    }
+
+    #[test]
+    fn debug_names_variables_without_their_values() {
+        let launch = AgentLaunch {
+            args: vec!["--key=sk-hidden".into()],
+            env: BTreeMap::from([("TOKEN".into(), "sk-hidden".into())]),
+            ..Default::default()
+        };
+        let text = format!("{launch:?}");
+        assert!(text.contains("TOKEN") && !text.contains("sk-hidden"), "{text}");
+    }
+}

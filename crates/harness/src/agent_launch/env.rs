@@ -1,0 +1,233 @@
+use zeron_proto::HarnessId;
+
+use super::LaunchError;
+use crate::process::owned::INHERITED_SESSION_MARKERS;
+
+const RESERVED_EXACT: &[&str] = &[
+    "PATH",
+    "HOME",
+    "USERPROFILE",
+    "CLAUDECODE",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_FORWARD_SUBAGENT_TEXT",
+    "CLAUDE_CODE_DISABLE_TERMINAL_TITLE",
+    "CLAUDE_CODE_DISABLE_1M_CONTEXT",
+    "ENABLE_CLAUDEAI_MCP_SERVERS",
+    "CLAUDE_CODE_EXECUTABLE",
+    "CODEX_EXECUTABLE",
+    "PI_EXECUTABLE",
+    "CLAUDE_CONFIG_DIR",
+    "CLAUDE_SECURESTORAGE_CONFIG_DIR",
+    "CODEX_HOME",
+    "PI_CODING_AGENT_DIR",
+    "PI_CODING_AGENT_SESSION_DIR",
+];
+
+const CLAUDE_SIGN_IN: &[&str] = &[
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_BASE_URL",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+];
+
+const CODEX_SIGN_IN: &[&str] = &["OPENAI_API_KEY", "CODEX_API_KEY"];
+
+pub fn name_for_error(name: &str) -> String {
+    let name = name.split_once('=').map_or(name, |(before, _)| before);
+    name.chars().take(40).collect()
+}
+
+pub fn check_env_name(id: HarnessId, name: &str) -> Result<(), LaunchError> {
+    let valid = !name.is_empty()
+        && name.len() <= 128
+        && name.bytes().enumerate().all(|(index, byte)| {
+            byte.is_ascii_uppercase()
+                || byte.is_ascii_lowercase()
+                || byte == b'_'
+                || (index > 0 && byte.is_ascii_digit())
+        });
+    if !valid {
+        return Err(LaunchError::about("bad_name", name_for_error(name)));
+    }
+
+    let upper = name.to_ascii_uppercase();
+    let reserved = upper.starts_with("ZERON_")
+        || upper.starts_with("GIT_CONFIG_")
+        || RESERVED_EXACT.contains(&upper.as_str())
+        || INHERITED_SESSION_MARKERS.contains(&upper.as_str());
+    if reserved {
+        return Err(LaunchError::about("reserved_name", name));
+    }
+
+    let sign_in: &[&str] = match id {
+        HarnessId::ClaudeCode => CLAUDE_SIGN_IN,
+        HarnessId::Codex => CODEX_SIGN_IN,
+        _ => &[],
+    };
+    if sign_in.contains(&upper.as_str()) {
+        return Err(LaunchError::about("use_accounts", name));
+    }
+    Ok(())
+}
+
+pub fn check_env_value(value: &str) -> Result<(), LaunchError> {
+    if value.contains('\0') || value.len() > 8192 {
+        return Err(LaunchError::new("bad_value"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_rejected_in_both_cases(id: HarnessId, names: &[&str], code: &'static str) {
+        for name in names {
+            for variant in [name.to_string(), name.to_ascii_lowercase()] {
+                assert_eq!(
+                    check_env_name(id, &variant),
+                    Err(LaunchError::about(code, &variant)),
+                    "{variant}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_malformed_names_at_the_boundaries() {
+        for name in ["1VALID", "HAS-DASH", "", "NON_ASCII_É"] {
+            assert_eq!(
+                check_env_name(HarnessId::ClaudeCode, name),
+                Err(LaunchError::about("bad_name", name)),
+                "{name}"
+            );
+        }
+        let longest = "A".repeat(128);
+        assert_eq!(check_env_name(HarnessId::ClaudeCode, &longest), Ok(()));
+        let too_long = "A".repeat(129);
+        assert_eq!(
+            check_env_name(HarnessId::ClaudeCode, &too_long),
+            Err(LaunchError::about("bad_name", "A".repeat(40)))
+        );
+    }
+
+    #[test]
+    fn a_pasted_assignment_is_cut_before_the_secret_and_invalid_names_are_shortened() {
+        let pasted = "TOKEN=sk-abc-secret";
+        let error = check_env_name(HarnessId::ClaudeCode, pasted).unwrap_err();
+        assert_eq!(error, LaunchError::about("bad_name", "TOKEN"));
+        let debug = format!("{error:?}");
+        assert!(!debug.contains("sk-abc-secret"), "{debug}");
+
+        for (name, expected) in [
+            ("=sk-abc-secret", ""),
+            ("TOKEN=sk-abc=more", "TOKEN"),
+            (
+                "AN_OVER_LONG_OTHERWISE_VALID_PREFIX_THAT_KEEPS_GOING=sk-abc",
+                "AN_OVER_LONG_OTHERWISE_VALID_PREFIX_THAT",
+            ),
+        ] {
+            assert_eq!(
+                check_env_name(HarnessId::ClaudeCode, name),
+                Err(LaunchError::about("bad_name", expected)),
+                "{name}"
+            );
+        }
+
+        let invalid = format!("{}!{}", "A".repeat(39), "Z".repeat(80));
+        let expected = format!("{}!", "A".repeat(39));
+        assert_eq!(
+            check_env_name(HarnessId::ClaudeCode, &invalid),
+            Err(LaunchError::about("bad_name", expected))
+        );
+    }
+
+    #[test]
+    fn rejects_reserved_names_in_either_case_for_every_agent() {
+        let exact = [
+            "PATH",
+            "HOME",
+            "USERPROFILE",
+            "CLAUDECODE",
+            "CLAUDE_CODE_ENTRYPOINT",
+            "CLAUDE_CODE_FORWARD_SUBAGENT_TEXT",
+            "CLAUDE_CODE_DISABLE_TERMINAL_TITLE",
+            "CLAUDE_CODE_DISABLE_1M_CONTEXT",
+            "ENABLE_CLAUDEAI_MCP_SERVERS",
+            "CLAUDE_CODE_EXECUTABLE",
+            "CODEX_EXECUTABLE",
+            "PI_EXECUTABLE",
+            "CLAUDE_CONFIG_DIR",
+            "CLAUDE_SECURESTORAGE_CONFIG_DIR",
+            "CODEX_HOME",
+            "PI_CODING_AGENT_DIR",
+            "PI_CODING_AGENT_SESSION_DIR",
+        ];
+        for id in [HarnessId::ClaudeCode, HarnessId::Codex, HarnessId::Pi] {
+            assert_rejected_in_both_cases(id, &exact, "reserved_name");
+            assert_rejected_in_both_cases(id, &INHERITED_SESSION_MARKERS, "reserved_name");
+            assert_rejected_in_both_cases(
+                id,
+                &["ZERON_TEST", "GIT_CONFIG_COUNT"],
+                "reserved_name",
+            );
+        }
+    }
+
+    #[test]
+    fn allows_look_alike_names() {
+        for name in [
+            "PATHEXT",
+            "HOMEPAGE",
+            "ANTHROPIC_DEFAULT_OPUS_MODEL",
+            "MY_ZERON_X",
+            "_PRIVATE",
+        ] {
+            assert_eq!(check_env_name(HarnessId::ClaudeCode, name), Ok(()), "{name}");
+        }
+    }
+
+    #[test]
+    fn rejects_agent_sign_in_names_in_either_case() {
+        assert_rejected_in_both_cases(
+            HarnessId::ClaudeCode,
+            &[
+                "ANTHROPIC_API_KEY",
+                "ANTHROPIC_AUTH_TOKEN",
+                "ANTHROPIC_BASE_URL",
+                "CLAUDE_CODE_OAUTH_TOKEN",
+            ],
+            "use_accounts",
+        );
+        assert_rejected_in_both_cases(
+            HarnessId::Codex,
+            &["OPENAI_API_KEY", "CODEX_API_KEY"],
+            "use_accounts",
+        );
+        assert_eq!(
+            check_env_name(HarnessId::Pi, "OPENAI_API_KEY"),
+            Ok(())
+        );
+        assert_eq!(
+            check_env_name(HarnessId::Codex, "OPENAI_API_KEY"),
+            Err(LaunchError::about("use_accounts", "OPENAI_API_KEY"))
+        );
+    }
+
+    #[test]
+    fn checks_values_at_the_limit_without_echoing_them() {
+        assert_eq!(check_env_value(""), Ok(()));
+        assert_eq!(check_env_value(&"x".repeat(8192)), Ok(()));
+        assert_eq!(
+            check_env_value(&"x".repeat(8193)),
+            Err(LaunchError::new("bad_value"))
+        );
+
+        let bad = "sensitive-value\0rest";
+        let error = check_env_value(bad).unwrap_err();
+        assert_eq!(error, LaunchError::new("bad_value"));
+        let debug = format!("{error:?}");
+        assert!(!debug.contains("sensitive-value"), "{debug}");
+        assert!(!debug.contains("rest"), "{debug}");
+    }
+}

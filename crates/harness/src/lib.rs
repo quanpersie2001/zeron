@@ -472,6 +472,7 @@ pub trait Harness: Send + Sync {
 
 pub mod acp;
 pub mod acp_registry;
+pub mod agent_launch;
 pub(crate) mod adapter_install;
 pub mod approval;
 pub mod archive_install;
@@ -702,6 +703,7 @@ impl StderrTail {
     const KEEP_BYTES: usize = 700;
 
     pub(crate) fn push(&self, line: &str) {
+        let line = crate::agent_launch::redact(line);
         let line = line.trim();
         if line.is_empty() {
             return;
@@ -724,7 +726,8 @@ impl StderrTail {
         if tail.is_empty() {
             return None;
         }
-        let mut joined = tail.iter().cloned().collect::<Vec<_>>().join("\n");
+        let joined = tail.iter().cloned().collect::<Vec<_>>().join("\n");
+        let mut joined = crate::agent_launch::redact(&joined).into_owned();
         let mut start = joined.len().saturating_sub(Self::KEEP_BYTES * 2);
         while !joined.is_char_boundary(start) {
             start += 1;
@@ -751,7 +754,35 @@ pub(crate) fn describe_exit(status: Option<std::process::ExitStatus>) -> String 
     "unknown exit".into()
 }
 
+pub(crate) fn redacted_log_text(text: &str) -> String {
+    crate::agent_launch::redact(text).into_owned()
+}
+
+pub(crate) fn redacted_error(error: HarnessError) -> HarnessError {
+    match error {
+        HarnessError::NotInstalled(message) => {
+            HarnessError::NotInstalled(redacted_log_text(&message))
+        }
+        HarnessError::Protocol(message) => HarnessError::Protocol(redacted_log_text(&message)),
+        HarnessError::Install(message) => HarnessError::Install(redacted_log_text(&message)),
+        HarnessError::NotSignedIn(message) => {
+            HarnessError::NotSignedIn(redacted_log_text(&message))
+        }
+        HarnessError::Discovery(mut failure) => {
+            failure.message = redacted_log_text(&failure.message);
+            failure.into()
+        }
+        HarnessError::Io(error) => std::io::Error::new(
+            error.kind(),
+            redacted_log_text(&error.to_string()),
+        )
+        .into(),
+    }
+}
+
 pub(crate) fn redact_secrets(text: &str) -> String {
+    let text = crate::agent_launch::redact(text);
+    let text = text.as_ref();
     let lower = text.to_ascii_lowercase();
     let markers = ["bearer ", "basic ", "sk-", "ghp_", "xox", "api_key="];
     let mut result = String::new();
@@ -1194,6 +1225,26 @@ mod path_tests {
 
 #[cfg(test)]
 mod stderr_tests {
+    #[test]
+    fn stderr_tail_redacts_before_truncating() {
+        let secret = format!("truncation-secret-{}", "x".repeat(720));
+        crate::agent_launch::set(
+            zeron_proto::HarnessId::Pi,
+            crate::agent_launch::AgentLaunch {
+                env: std::collections::BTreeMap::from([(
+                    "TRUNCATION_SECRET".into(),
+                    secret.clone(),
+                )]),
+                secrets: std::collections::BTreeSet::from(["TRUNCATION_SECRET".into()]),
+                ..Default::default()
+            },
+        );
+        let tail = super::StderrTail::default();
+        tail.push(&secret);
+        assert_eq!(tail.snapshot().as_deref(), Some("[redacted]"));
+        crate::agent_launch::set(zeron_proto::HarnessId::Pi, Default::default());
+    }
+
     #[test]
     fn stderr_tail_truncates_at_utf8_boundaries() {
         let tail = super::StderrTail::default();

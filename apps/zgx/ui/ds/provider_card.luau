@@ -183,6 +183,9 @@ export type CardProps = {
 	key_request: (() -> string?)?,
 	key_request_seen: (() -> ())?,
 	note: (() -> string?)?,
+	problem: (() -> string?)?,
+	problem_action: (() -> string?)?,
+	on_problem_action: (() -> ())?,
 	can_add: (() -> boolean)?,
 }
 
@@ -1262,6 +1265,13 @@ function M.Card(c: CardProps): Node
 	local function latest(): string?
 		return if c.latest then c.latest() else provider.latest
 	end
+	local function problem(): string?
+		return if c.problem then c.problem() else nil
+	end
+	local function troubled(): boolean
+		local p = problem()
+		return p ~= nil and p ~= ""
+	end
 	local head = Settings.Row {
 		label = provider.name,
 		description = function()
@@ -1276,7 +1286,7 @@ function M.Card(c: CardProps): Node
 			gap = "$space.3",
 			items = "center",
 			ui.show(function()
-				return not c.fixed and (latest() ~= nil or (c.updating ~= nil and c.updating()))
+				return not c.fixed and not troubled() and (latest() ~= nil or (c.updating ~= nil and c.updating()))
 			end, Button {
 				locale.t("ds.provider_card.update"),
 				tone = "secondary",
@@ -1296,7 +1306,15 @@ function M.Card(c: CardProps): Node
 					on_click = c.on_settings,
 				}
 				else nil,
-			if c.fixed then nil else Switch { value = c.enabled, label = locale.t("ds.provider_card.enabled", { name = provider.name }) :: any },
+			if c.fixed
+				then nil
+				else Switch {
+					value = c.enabled,
+					label = locale.t("ds.provider_card.enabled", { name = provider.name }) :: any,
+					disabled = function(): boolean
+						return troubled() and not c.enabled:get()
+					end,
+				},
 		},
 	}
 	local list = ui.each(ui.computed(accounts), function(_a: Account, _i: number, row: State<Account>): Node
@@ -1328,6 +1346,31 @@ function M.Card(c: CardProps): Node
 		else function()
 			return (given :: string?) or "idle"
 		end
+	local trouble_row = if c.problem
+		then ui.show(troubled, function(): Node
+			return ui.column {
+				w_full = true,
+				rule(),
+				Settings.Row {
+					label = function(): string
+						return problem() or ""
+					end,
+					danger = true,
+					lead = M.disc(Icon { name = "danger-triangle", size = 16 }, "danger"),
+					control = if c.problem_action and c.on_problem_action
+						then Button {
+							function(): string
+								return (c.problem_action :: any)() or ""
+							end,
+							tone = "secondary",
+							size = "sm",
+							on_click = c.on_problem_action,
+						}
+						else nil,
+				},
+			}
+		end)
+		else nil
 	local note = if c.note
 		then ui.show(function(): boolean
 			return (c.note :: any)() ~= nil
@@ -1345,36 +1388,42 @@ function M.Card(c: CardProps): Node
 		else nil
 	if c.groups then
 		return Settings.Group {
-			ui.column { w_full = true, head, note, grouped(c, kind) },
+			ui.column { w_full = true, head, trouble_row, note, grouped(c, kind) },
 		}
 	end
 	local function adds(): boolean
 		return c.can_add == nil or c.can_add()
 	end
 	return Settings.Group {
-		ui.column { w_full = true, head, note, list },
+		ui.column { w_full = true, head, trouble_row, note, list },
 		ui.show(adds, ui.presence(kind, foot, { w_full = true })),
 	}
 end
 
-function M.InstallRow(p: { id: string?, name: string, mark: string?, icon: string?, manual: boolean? }, installing: (() -> boolean)?, on_install: (() -> ())?): Node
+function M.InstallRow(p: { id: string?, name: string, mark: string?, icon: string?, manual: boolean?, action: Node? }, installing: (() -> boolean)?, on_install: (() -> ())?): Node
 	local function busy(): boolean
 		return installing ~= nil and installing()
 	end
 	local control: Node? = nil
-	if not p.manual then
+	if not p.manual or p.action then
 		control = ui.row {
 			items = "center",
-			ui.show(busy, ui.row {
-				gap = "$space.2",
-				items = "center",
-				color = "$text.tertiary",
-				progress.ProgressRing { size = 12, tone = "neutral", label = locale.s("ds.provider_card.installing_named", { name = p.name }) },
-				ui.text { locale.t("ds.provider_card.installing"), text_size = "$font.size.sm", line_height = "$font.line.sm" },
-			}),
-			ui.show(function()
-				return not busy()
-			end, Button { locale.t("ds.provider_card.install"), tone = "secondary", size = "sm", on_click = on_install }),
+			gap = "$space.2",
+			p.action,
+			if not p.manual
+				then ui.show(busy, ui.row {
+					gap = "$space.2",
+					items = "center",
+					color = "$text.tertiary",
+					progress.ProgressRing { size = 12, tone = "neutral", label = locale.s("ds.provider_card.installing_named", { name = p.name }) },
+					ui.text { locale.t("ds.provider_card.installing"), text_size = "$font.size.sm", line_height = "$font.line.sm" },
+				})
+				else nil,
+			if not p.manual
+				then ui.show(function()
+					return not busy()
+				end, Button { locale.t("ds.provider_card.install"), tone = "secondary", size = "sm", on_click = on_install })
+				else nil,
 		}
 	end
 	return Settings.Row {

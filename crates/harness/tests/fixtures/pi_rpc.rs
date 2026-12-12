@@ -86,6 +86,10 @@ fn main() {
                 response(&v, json!({"levels":["off","low","medium","high"]}))
             }
             "set_model" => {
+                if let Ok(secret) = std::env::var("PI_FIXTURE_REFUSE_SECRET") {
+                    emit(json!({"type":"response","id":v["id"],"command":"set_model","success":false,"error":format!("refused with {secret}")}));
+                    continue;
+                }
                 model = v["modelId"].as_str().unwrap().into();
                 response(&v, json!({"id":model}));
             }

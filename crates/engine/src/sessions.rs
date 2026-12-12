@@ -233,6 +233,7 @@ struct RunHandle {
     binary: Option<String>,
     side_chats_only: bool,
     code_mode: bool,
+    launch_key: Option<[u8; 32]>,
     zeron_mcp_only: bool,
     delegation: zeron_mcp::Delegation,
     extra_mcp_key: [u8; 32],
@@ -1390,6 +1391,7 @@ impl SessionsEngine {
                 h.runtime_config.harness.clone(),
                 h.side_chats_only,
                 h.code_mode,
+                h.launch_key,
                 h.zeron_mcp_only,
                 h.delegation,
                 h.extra_mcp_key.clone(),
@@ -1411,6 +1413,7 @@ impl SessionsEngine {
             live_harness,
             side_chats_only,
             code_mode,
+            launch_key,
             zeron_mcp_only,
             delegation,
             extra_mcp_key,
@@ -1432,6 +1435,7 @@ impl SessionsEngine {
                     .await
                 || self.native_subagents_changed(chat_id, harness_id, side_chats_only)
                 || self.code_mode_changed(chat_id, harness_id, code_mode)
+                || self.launch_changed(chat_id, harness_id, launch_key)
                 || self.zeron_mcp_only_changed(chat_id, harness_id, zeron_mcp_only)
                 || self.delegation_changed(chat_id, delegation)
                 || self.extra_mcp_changed(chat_id, harness_id, &request, &extra_mcp_key)
@@ -1572,6 +1576,7 @@ impl SessionsEngine {
         };
         let side_chats_only = self.inner.side_chats_only(chat_id, harness_id);
         let code_mode = self.inner.registry.code_mode(harness_id);
+        let launch_key = zeron_harness::agent_launch::fingerprint(harness_id);
         let zeron_mcp_only = self.inner.zeron_mcp_only(harness_id);
         let delegation = self.inner.delegation(chat_id);
 
@@ -1733,6 +1738,7 @@ impl SessionsEngine {
                 binary,
                 side_chats_only,
                 code_mode,
+                launch_key: Some(launch_key),
                 zeron_mcp_only,
                 delegation,
                 extra_mcp_key: self.inner.expected_extra_mcp_key(harness_id, &request),
@@ -1791,6 +1797,7 @@ impl SessionsEngine {
             turn,
             side_chats_only,
             code_mode,
+            launch_key,
             zeron_mcp_only,
             title,
         ));
@@ -1887,6 +1894,24 @@ impl SessionsEngine {
         }
         tracing::info!(chat = %chat_id, harness = ?harness_id,
             "code mode switched; replacing the parked session");
+        true
+    }
+
+    fn launch_changed(
+        &self,
+        chat_id: &str,
+        harness_id: HarnessId,
+        started: Option<[u8; 32]>,
+    ) -> bool {
+        let current = zeron_harness::agent_launch::fingerprint(harness_id);
+        if started == Some(current)
+            || self.turn_in_flight(chat_id)
+            || self.holds_background_work(chat_id)
+        {
+            return false;
+        }
+        tracing::info!(chat = %chat_id, harness = ?harness_id,
+            "agent launch settings changed; replacing the parked session");
         true
     }
 
@@ -5927,6 +5952,37 @@ async fn next_wake(
     rx.wait_for(|&seq| seq > seen).await.map(|_| ())
 }
 
+pub(crate) fn redact_error_text(text: &str) -> String {
+    zeron_harness::agent_launch::redact(text).into_owned()
+}
+
+fn redact_agent_event_errors(event: AgentEvent) -> AgentEvent {
+    match event {
+        AgentEvent::Error { message } => AgentEvent::Error {
+            message: redact_error_text(&message),
+        },
+        AgentEvent::Done {
+            status,
+            result,
+            error,
+            session_id,
+        } => AgentEvent::Done {
+            status,
+            result,
+            error: error.map(|error| redact_error_text(&error)),
+            session_id,
+        },
+        AgentEvent::Subagent {
+            parent_tool_use_id,
+            event,
+        } => AgentEvent::Subagent {
+            parent_tool_use_id,
+            event: Box::new(redact_agent_event_errors(*event)),
+        },
+        other => other,
+    }
+}
+
 async fn drive_run(
     inner: Arc<Inner>,
     chat_id: String,
@@ -5941,6 +5997,7 @@ async fn drive_run(
     turn: TurnControl,
     side_chats_only: bool,
     code_mode: bool,
+    launch_key: [u8; 32],
     zeron_mcp_only: bool,
     mut title: Option<crate::titles::TitleAfterFirstOutput>,
 ) {
@@ -5988,6 +6045,8 @@ async fn drive_run(
             Some("background delegation switched")
         } else if taken.parked.code_mode != code_mode {
             Some("code mode switched")
+        } else if taken.parked.launch_key != launch_key {
+            Some("agent launch settings changed")
         } else if taken.parked.zeron_mcp_only != zeron_mcp_only {
             Some("MCP servers switched")
         } else if taken.parked.extra_mcp_key != expected_extra_mcp_key {
@@ -6342,7 +6401,8 @@ async fn drive_run(
                     }
                 }
                 tracing::debug!(target: "first_word", chat = %chat_id, "drive_run: prepared");
-                match prepared {
+                let launch_before = zeron_harness::agent_launch::fingerprint(harness_id);
+                let started = match prepared {
                     Ok(()) if resume_state.idle => harness.start_idle(wire_request, controls).await,
                     Ok(()) => {
                         crate::wake_trace::mark(crate::wake_trace::Stage::AgentSpawn);
@@ -6360,7 +6420,15 @@ async fn drive_run(
                         res
                     }
                     Err(message) => Err(zeron_harness::HarnessError::NotSignedIn(message)),
+                };
+                let launch_after = zeron_harness::agent_launch::fingerprint(harness_id);
+                if let Some(handle) = lock(&inner.runs)
+                    .get_mut(&chat_id)
+                    .filter(|h| h.run_id == run_id)
+                {
+                    handle.launch_key = (launch_before == launch_after).then_some(launch_before);
                 }
+                started
             } else {
                 Ok(futures::stream::once(async {
                     Ok(AgentEvent::Done {
@@ -6404,10 +6472,11 @@ async fn drive_run(
                 && transient_start_failure(&err, cli_just_replaced) =>
         {
             let delay = SPAWN_RETRY_DELAYS[usize::from(resume_state.spawn_attempt)];
+            let error = redact_error_text(&err.to_string());
             tracing::warn!(
                 chat = %chat_id,
                 harness = ?harness_id,
-                error = %err,
+                error = %error,
                 attempt = resume_state.spawn_attempt + 1,
                 delay_ms = delay.as_millis() as u64,
                 "run failed to start; retrying (transient)"
@@ -6500,7 +6569,7 @@ async fn drive_run(
             return;
         }
         Err(err) => {
-            let message = err.to_string();
+            let message = redact_error_text(&err.to_string());
             tracing::warn!(chat = %chat_id, harness = ?harness_id, error = %message, "run failed to start");
             let mut parts = std::mem::take(&mut folded);
             parts.push(MessagePart::Error {
@@ -6869,7 +6938,8 @@ async fn drive_run(
                         event
                     }
                     Some(Err(err)) if idle_since.is_some() => {
-                        tracing::warn!(chat = %chat_id, error = %err, "parked session child died; ending clean");
+                        let error = redact_error_text(&err.to_string());
+                        tracing::warn!(chat = %chat_id, error = %error, "parked session child died; ending clean");
                         break SessionStatus::Idle;
                     }
                     Some(Err(err)) => AgentEvent::Done {
@@ -7102,6 +7172,7 @@ async fn drive_run(
             };
             event
         };
+        let event = redact_agent_event_errors(event);
         self_scheduled.observe(&event, tokio::time::Instant::now());
 
         if let AgentEvent::Subagent {
@@ -9444,6 +9515,83 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn harness_done_errors_redact_configured_launch_values_before_journaling() {
+        use super::*;
+        let _launch = crate::agent_launch::test_table();
+        let secret = "session-secret-9c4d27f1";
+        zeron_harness::agent_launch::set(
+            HarnessId::Codex,
+            zeron_harness::agent_launch::AgentLaunch {
+                env: std::collections::BTreeMap::from([(
+                    "ZERON_TEST_SESSION_SECRET".into(),
+                    secret.into(),
+                )]),
+                secrets: std::collections::BTreeSet::from(["ZERON_TEST_SESSION_SECRET".into()]),
+                ..Default::default()
+            },
+        );
+        let (feed, rx) = mpsc::unbounded_channel();
+        let registry = HarnessRegistry::new();
+        registry.register(Arc::new(FeedHarness {
+            feed: Mutex::new(Some(rx)),
+        }));
+        let dir = tempfile::tempdir().unwrap();
+        let core =
+            crate::EngineCore::assemble(dir.path(), Arc::new(registry), HarnessId::Mock, None)
+                .unwrap();
+        let chat = "chat-redact-harness-error";
+        core.sessions
+            .dispatch(chat, HarnessId::Mock, request(), None)
+            .await
+            .unwrap();
+        feed.send(started()).unwrap();
+        feed.send(AgentEvent::Done {
+            status: DoneStatus::Errored,
+            result: None,
+            error: Some(format!("provider failed with {secret}")),
+            session_id: None,
+        })
+        .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if core
+                    .sessions
+                    .session_status(chat)
+                    .is_some_and(|s| s.status == SessionStatus::Errored)
+                {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+
+        let events = core.sessions.inner.journal.replay(chat, 0).unwrap();
+        let journaled = events.iter().find_map(|(_, event)| match event {
+            AgentEvent::Done { error: Some(error), .. } => Some(error.as_str()),
+            _ => None,
+        });
+        assert_eq!(journaled, Some("provider failed with [redacted]"));
+        let entries = core
+            .doc_host
+            .open(chat)
+            .unwrap()
+            .doc()
+            .read_entries()
+            .unwrap();
+        let documented = entries
+            .iter()
+            .flat_map(|entry| &entry.parts)
+            .find_map(|part| match part {
+                MessagePart::Error { message, .. } => Some(message.as_str()),
+                _ => None,
+            });
+        assert_eq!(documented, Some("provider failed with [redacted]"));
+        core.sessions.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn empty_subagent_events_commit_once_per_window_not_per_tick() {
         use super::*;
         FLUSH_TICKS.with(|t| t.set(0));
@@ -10963,6 +11111,7 @@ mod tests {
                 binary: None,
                 side_chats_only: false,
                 code_mode: false,
+                launch_key: Some(zeron_harness::agent_launch::fingerprint(HarnessId::Mock)),
                 zeron_mcp_only: false,
                 delegation: zeron_mcp::Delegation::Off,
                 extra_mcp_key: [0u8; 32],
