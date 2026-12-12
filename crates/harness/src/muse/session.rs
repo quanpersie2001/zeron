@@ -59,7 +59,7 @@ pub(super) struct Runner {
     approvals: HashMap<String, Value>,
     asking: HashMap<String, AbortHandle>,
     pub turn: TurnControl,
-    pub exe: Option<std::path::PathBuf>,
+    pub exe: Option<(std::path::PathBuf, Arc<crate::agent_launch::AgentLaunch>)>,
     lost_context: Option<String>,
     prompt_instructions: crate::PromptInstructions,
 }
@@ -665,10 +665,12 @@ impl Runner {
         self.interrupting = false;
         self.deliveries.clear();
         let mut error = self.error.take();
-        if let (Some(said), Some(exe)) = (error.as_deref(), self.exe.as_deref())
+        if let (Some(said), Some((exe, launch))) = (error.as_deref(), self.exe.as_ref())
             && super::account::says_signed_out(said)
         {
-            error = Some(super::account::explain_no_models(exe, &self.request.env, said).await);
+            error = Some(
+                super::account::explain_no_models(exe, launch, &self.request.env, said).await,
+            );
         }
         self.emit(AgentEvent::Done {
             status,
