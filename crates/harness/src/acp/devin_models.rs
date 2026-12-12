@@ -93,6 +93,7 @@ impl Catalog {
     pub(super) async fn refresh(
         &self,
         exe: &Path,
+        launch: &crate::agent_launch::AgentLaunch,
         timeout: Duration,
     ) -> Result<Vec<Model>, HarnessError> {
         let requested_at = Instant::now();
@@ -105,11 +106,12 @@ impl Catalog {
         let mut cmd = Command::new(exe);
         cmd.args(["models", "list", "--format", "json"]);
         crate::compose_child_path(&mut cmd, exe);
+        launch.apply_env(&mut cmd);
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        let mut child = crate::process::spawn_agent(&mut cmd)?;
+        let mut child = crate::process::spawn_agent(&mut cmd).map_err(|e| crate::redacted_error(e.into()))?;
         let mut stdout = child.stdout.take().expect("piped stdout");
         let mut stderr = child.stderr.take().expect("piped stderr");
         let mut out = Vec::new();
@@ -130,7 +132,7 @@ impl Catalog {
             return Err(HarnessError::Protocol(format!(
                 "Devin models list failed ({}): {}",
                 status,
-                String::from_utf8_lossy(&err).trim()
+                crate::redacted_log_text(String::from_utf8_lossy(&err).trim())
             )));
         }
         let (models, groups) = parse_catalog(&out)?;
@@ -141,13 +143,14 @@ impl Catalog {
     pub(super) async fn selection(
         &self,
         exe: &Path,
+        launch: &crate::agent_launch::AgentLaunch,
         timeout: Duration,
         model: &str,
         options: &serde_json::Map<String, serde_json::Value>,
     ) -> Option<Selection> {
         let known = self.latest.lock().await.is_some();
         if !known {
-            self.refresh(exe, timeout).await.ok()?;
+            self.refresh(exe, launch, timeout).await.ok()?;
         }
         let latest = self.latest.lock().await;
         let (_, _, groups) = latest.as_ref()?;

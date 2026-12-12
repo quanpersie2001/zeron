@@ -4021,9 +4021,10 @@ impl Harness for AcpHarness {
                 || self.model_context().map(|c| c.unwrap().key()),
                 || async {
                     if self.id() == HarnessId::Devin {
-                        let (exe, _) = self.resolve_program(false).await?;
+                        let launch = self.launch_settings();
+                        let (exe, _) = self.resolve_program_with(false, &launch).await?;
                         self.devin_models
-                            .refresh(&exe, self.model_discovery_timeout)
+                            .refresh(&exe, &launch, self.model_discovery_timeout)
                             .await
                     } else {
                         self.discover_models().await.map_err(|error| {
@@ -4253,10 +4254,12 @@ impl AcpHarness {
             client_with_sign_in_prompt(stdin, stdout, self.spec.id, &sign_in_prompted);
         let (event_tx, event_rx) = mpsc::channel::<Result<AgentEvent, HarnessError>>(256);
         let devin_catalog = if self.spec.id == HarnessId::Devin {
-            let (exe, _) = self.resolve_program(false).await?;
+            let launch = self.launch_settings();
+            let (exe, _) = self.resolve_program_with(false, &launch).await?;
             Some(DevinCatalog {
                 catalog: self.devin_models.clone(),
                 exe,
+                launch,
                 timeout: self.model_discovery_timeout,
             })
         } else {
@@ -4374,6 +4377,7 @@ struct Session {
 struct DevinCatalog {
     catalog: std::sync::Arc<devin_models::Catalog>,
     exe: PathBuf,
+    launch: std::sync::Arc<crate::agent_launch::AgentLaunch>,
     timeout: Duration,
 }
 
@@ -4384,7 +4388,7 @@ impl DevinCatalog {
         options: &serde_json::Map<String, Value>,
     ) -> Option<devin_models::Selection> {
         self.catalog
-            .selection(&self.exe, self.timeout, model, options)
+            .selection(&self.exe, &self.launch, self.timeout, model, options)
             .await
     }
 }
