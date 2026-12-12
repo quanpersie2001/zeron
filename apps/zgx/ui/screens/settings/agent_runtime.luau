@@ -144,6 +144,7 @@ local function error_text(e: any): string
 		shell_syntax = true,
 		not_a_flag = true,
 		reserved_flag = true,
+		bad_value = true,
 		too_long = true,
 		couldnt_save = true,
 		newer_file = true,
