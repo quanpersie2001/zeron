@@ -88,7 +88,7 @@ fn api_failure(f: &ResultFrame) -> Option<String> {
         .map(str::trim)
         .filter(|r| !r.is_empty())
         .map(|r| {
-            let mut r = r.to_owned();
+            let mut r = crate::agent_launch::redact(r).into_owned();
             if r.len() > 500 {
                 let mut end = 500;
                 while !r.is_char_boundary(end) {
@@ -1296,7 +1296,8 @@ impl Normalizer {
                     for diagnostic in &diagnostics {
                         tracing::debug!(
                             target: "zeron_harness::claude",
-                            "internal CLI diagnostic (not surfaced): {diagnostic}"
+                            "internal CLI diagnostic (not surfaced): {}",
+                            crate::redacted_log_text(diagnostic)
                         );
                     }
                     let error = if !errors.is_empty() {
@@ -1618,6 +1619,43 @@ mod tests {
         let events = normalize_one(raw);
         assert_eq!(events.len(), 2, "usage + done");
         events.into_iter().nth(1).expect("done event")
+    }
+
+    fn mark_secret(id: HarnessId, value: &str) {
+        let mut launch = crate::agent_launch::AgentLaunch::default();
+        launch.env.insert("SECRET".into(), value.into());
+        launch.secrets.insert("SECRET".into());
+        crate::agent_launch::set(id, launch);
+    }
+
+    fn logged<T>(run: impl FnOnce() -> T) -> (T, String) {
+        #[derive(Clone, Default)]
+        struct Sink(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Sink {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let sink = Sink::default();
+        let writer = sink.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        let guard = tracing::subscriber::set_default(subscriber);
+        let out = run();
+        drop(guard);
+        let bytes = sink.0.lock().unwrap_or_else(|e| e.into_inner());
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        (out, text)
     }
 
     #[test]
@@ -2751,6 +2789,26 @@ mod tests {
     }
 
     #[test]
+    fn internal_diagnostics_are_masked_in_debug_logs() {
+        let id = HarnessId::Registry(
+            zeron_proto::RegistryAgent::new("diagnostic-log-redaction").unwrap(),
+        );
+        let secret = "diagnostic-secret-12345";
+        mark_secret(id, secret);
+        let raw = json!({
+            "type": "result",
+            "subtype": "error_during_execution",
+            "errors": [format!("[ede_diagnostic] bad {secret}")]
+        })
+        .to_string();
+        let (_, log) = logged(|| result_done(&raw));
+        crate::agent_launch::set(id, Default::default());
+        assert!(log.contains("internal CLI diagnostic"), "{log}");
+        assert!(!log.contains(secret), "{log}");
+        assert!(log.contains("[ede_diagnostic] bad [redacted]"), "{log}");
+    }
+
+    #[test]
     fn real_errors_survive_diagnostic_filtering() {
         let done = result_done(
             r#"{"type":"result","subtype":"error_during_execution","errors":["[ede_diagnostic] turn aborted (x) stop_reason=null","Something real broke"]}"#,
@@ -2863,6 +2921,30 @@ mod tests {
             assert_eq!(status, DoneStatus::Errored);
             assert!(error.unwrap().contains("/compact"), "{full}");
         }
+    }
+
+    #[test]
+    fn api_error_details_are_masked_before_truncation() {
+        let id = HarnessId::Registry(
+            zeron_proto::RegistryAgent::new("truncated-api-error").unwrap(),
+        );
+        let secret = "cut-secret-123456789";
+        mark_secret(id, secret);
+        let detail = format!("{}{}", "x".repeat(481), secret);
+        let raw = json!({
+            "type": "result",
+            "subtype": "success",
+            "is_error": true,
+            "result": detail,
+            "terminal_reason": "api_error"
+        })
+        .to_string();
+        let (_, error) = done_of(&normalize_one(&raw));
+        crate::agent_launch::set(id, Default::default());
+        let error = error.expect("api error text");
+        assert!(!error.contains(secret), "{error}");
+        assert!(!error.contains(&secret[..19]), "{error}");
+        assert!(error.contains("[redacted]"), "{error}");
     }
 
     #[test]
