@@ -4307,6 +4307,7 @@ esac
         use std::os::unix::fs::PermissionsExt;
         use zeron_proto::HarnessUpdatePolicy;
 
+        let _launch = crate::agent_launch::test_table();
         let temp = tempfile::tempdir().unwrap();
         let executable = temp.path().join("hermes");
         std::fs::write(

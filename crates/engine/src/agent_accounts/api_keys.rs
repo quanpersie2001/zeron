@@ -429,7 +429,7 @@ impl AgentAccounts {
             .find(|l| !l.trim().is_empty() && !l.contains("GetPassWarning"))
             .unwrap_or("hermes refused the key");
         Err(EngineError::Other(zeron_harness::redact::redact_output(
-            &without(last.trim(), key),
+            &zeron_harness::agent_launch::redact(&without(last.trim(), key)),
         )))
     }
 
