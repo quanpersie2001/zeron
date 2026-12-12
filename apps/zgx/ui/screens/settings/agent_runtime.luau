@@ -457,12 +457,12 @@ local function merge_quiet_launch(id: string, next: any, binary_backed: boolean,
 	local current = launch(id):peek()
 	local merged = if type(current) == "table" then table.clone(current) else {}
 	merged.supported = next.supported
-	merged.resolved = next.resolved
-	merged.problem = next.problem
 	merged.env = next.env
 	merged.file = next.file
 	if binary_backed then
 		merged.binary = next.binary
+		merged.resolved = next.resolved
+		merged.problem = next.problem
 	end
 	if args_backed then
 		merged.args = next.args
@@ -528,7 +528,9 @@ local function load(id: string, c: Context, device: string, quiet: boolean?)
 		else
 			launch(id):set(v)
 		end
-		set_launch_problem(id, v, binary_text)
+		if binary_backed or not quiet then
+			set_launch_problem(id, v, binary_text)
+		end
 		status(id):set("ready")
 	end, function(err: any)
 		if load_generations[id] ~= generation or not fresh(id, c, device) then
