@@ -2129,6 +2129,8 @@ impl AntigravityPasteLogin {
 
 struct ChildGuards {
     _scratch: Option<ScratchDir>,
+    exe: PathBuf,
+    launch: std::sync::Arc<crate::agent_launch::AgentLaunch>,
     thoughts_proxy: Option<ccpa_thoughts::ThoughtsProxy>,
     unified_antigravity_cli: bool,
 }
@@ -2492,7 +2494,9 @@ impl AcpHarness {
         };
         let accept_url = move |url: &str| url_filter.is_none_or(|accept| accept(url));
         let launch = self.launch_settings();
-        let (exe, args) = self.resolve_program_with(false, &launch).await?;
+        let resolved = self.resolve_launch_with(&launch)?;
+        let scratch = self.adapter_scratch(&resolved)?;
+        let (exe, args) = self.program_for(false, resolved).await?;
         let gemini_home = (self.spec.id == HarnessId::Antigravity)
             .then(antigravity_paths::home)
             .transpose()?;
@@ -2532,7 +2536,6 @@ impl AcpHarness {
                 cmd.env(key, value);
             }
         }
-        let scratch = self.adapter_scratch()?;
         if let Some(dir) = &scratch {
             dir.apply(&mut cmd);
         }
@@ -3190,7 +3193,16 @@ impl AcpHarness {
         block_on_install: bool,
         launch: &crate::agent_launch::AgentLaunch,
     ) -> Result<(PathBuf, Vec<String>), HarnessError> {
-        match self.resolve_launch_with(launch)? {
+        self.program_for(block_on_install, self.resolve_launch_with(launch)?)
+            .await
+    }
+
+    async fn program_for(
+        &self,
+        block_on_install: bool,
+        launch: Launch,
+    ) -> Result<(PathBuf, Vec<String>), HarnessError> {
+        match launch {
             Launch::Program(program, args) => Ok((program, args)),
             Launch::Managed {
                 pin,
@@ -3320,8 +3332,8 @@ impl AcpHarness {
         }
     }
 
-    fn adapter_scratch(&self) -> Result<Option<ScratchDir>, HarnessError> {
-        Ok(matches!(self.resolve_launch()?, Launch::Archive { .. })
+    fn adapter_scratch(&self, launch: &Launch) -> Result<Option<ScratchDir>, HarnessError> {
+        Ok(matches!(launch, Launch::Archive { .. })
             .then(|| ScratchDir::new(self.spec.executable))
             .transpose()?)
     }
@@ -3337,7 +3349,9 @@ impl AcpHarness {
         access: Option<AccessMode>,
     ) -> Result<Spawned, HarnessError> {
         let launch = self.launch_settings();
-        let (exe, args) = self.resolve_program_with(block_on_install, &launch).await?;
+        let resolved = self.resolve_launch_with(&launch)?;
+        let scratch = self.adapter_scratch(&resolved)?;
+        let (exe, args) = self.program_for(block_on_install, resolved).await?;
         let mut cmd = Command::new(&exe);
         cmd.args(args);
         cmd.args(extra_args);
@@ -3364,7 +3378,6 @@ impl AcpHarness {
                 }
             }
         }
-        let scratch = self.adapter_scratch()?;
         if let Some(dir) = &scratch {
             dir.apply(&mut cmd);
         }
@@ -3420,11 +3433,14 @@ impl AcpHarness {
                 tail.close();
             });
         }
+        let unified_antigravity_cli =
+            self.spec.id == HarnessId::Antigravity && is_unified_antigravity_cli(&exe);
         let guards = ChildGuards {
             _scratch: scratch,
+            exe,
+            launch,
             thoughts_proxy,
-            unified_antigravity_cli: self.spec.id == HarnessId::Antigravity
-                && is_unified_antigravity_cli(&exe),
+            unified_antigravity_cli,
         };
         Ok((guards, child, stderr_tail, sign_in_prompted))
     }
@@ -4153,7 +4169,6 @@ impl Harness for AcpHarness {
     async fn prewarm(&self, key: &str, request: RunRequest) -> Result<(), HarnessError> {
         self.discard_warm(key).await;
         let access = self.access_for(&request);
-        let launch = crate::agent_launch::fingerprint(self.id());
         let spawned = self
             .spawn_agent(
                 Some(&request.cwd),
@@ -4170,7 +4185,7 @@ impl Harness for AcpHarness {
             mcp: request.mcp.clone(),
             env: request.env.clone(),
             access,
-            launch,
+            launch: spawned.0.launch.fingerprint(),
             spawned,
         };
         if let Some(old) = lock_warm(&self.warm).insert(key.to_owned(), warm) {
@@ -4259,12 +4274,10 @@ impl AcpHarness {
             client_with_sign_in_prompt(stdin, stdout, self.spec.id, &sign_in_prompted);
         let (event_tx, event_rx) = mpsc::channel::<Result<AgentEvent, HarnessError>>(256);
         let devin_catalog = if self.spec.id == HarnessId::Devin {
-            let launch = self.launch_settings();
-            let (exe, _) = self.resolve_program_with(false, &launch).await?;
             Some(DevinCatalog {
                 catalog: self.devin_models.clone(),
-                exe,
-                launch,
+                exe: guards.exe.clone(),
+                launch: guards.launch.clone(),
                 timeout: self.model_discovery_timeout,
             })
         } else {
@@ -10750,7 +10763,12 @@ fn explicit_program_launches_do_not_get_archive_scratch_roots() {
     let harness = AcpHarness::antigravity().with_executable(
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-antigravity-acp.sh"),
     );
-    assert!(harness.adapter_scratch().unwrap().is_none());
+    assert!(
+        harness
+            .adapter_scratch(&harness.resolve_launch().unwrap())
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[cfg(test)]
