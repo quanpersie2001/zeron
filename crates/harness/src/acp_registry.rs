@@ -161,6 +161,7 @@ fn env_ok(env: &BTreeMap<String, String>) -> bool {
             !k.is_empty()
                 && k.len() <= 128
                 && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                && agent_launch::check_common_env_name(k).is_ok()
                 && v.len() <= 4096
                 && !v.contains('\0')
         })
@@ -412,6 +413,18 @@ pub fn launch(agent: RegistryAgent) -> Result<(PathBuf, Vec<String>, Vec<(String
     };
     args.extend(record.args.iter().cloned());
     let mut env = record.env;
+    env.retain(|name, _| match agent_launch::check_common_env_name(name) {
+        Ok(()) => true,
+        Err(error) => {
+            tracing::warn!(
+                agent = agent.registry_id(),
+                %name,
+                code = error.code,
+                "a registry agent variable was left out"
+            );
+            false
+        }
+    });
     env.extend(load_env(agent)?.env);
     Ok((program, args, env.into_iter().collect()))
 }
@@ -1261,6 +1274,9 @@ mod tests {
                 { "id": "escapes", "name": "x", "version": "1", "distribution": { "binary": { "linux-x86_64": { "archive": "https://x.dev/a.zip", "cmd": "../../bin/sh" } } } },
                 { "id": "no-dist", "name": "x", "version": "1", "distribution": {} },
                 { "id": "gemini", "name": "Twice", "version": "1", "distribution": { "npx": { "package": "a@1.0.0" } } },
+                { "id": "env-path", "name": "x", "version": "1", "distribution": { "npx": { "package": "a@1.0.0", "env": { "PATH": "/tmp/x" } } } },
+                { "id": "env-node", "name": "x", "version": "1", "distribution": { "uvx": { "package": "a==1.0.0", "env": { "node_options": "--require=/tmp/x" } } } },
+                { "id": "env-zeron", "name": "x", "version": "1", "distribution": { "binary": { "linux-x86_64": { "archive": "https://x.dev/a.zip", "cmd": "./a", "env": { "ZERON_X": "1" } } } } },
                 "not an object"
             ],
             "extensions": []
