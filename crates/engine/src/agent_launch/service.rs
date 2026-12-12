@@ -33,6 +33,7 @@ impl AgentLaunches {
 
     pub fn view(&self, id: HarnessId, found: Option<PathBuf>) -> LaunchView {
         let stored = self.store.get(id);
+        let found = found.filter(|_| agent_launch::supports(id));
         let mut resolved = resolve(id, &agent_launch::get(id), found);
         let problem = custom_problem(&stored, resolved.as_ref());
         let args_problem = stored_args_problem(id, &stored);
@@ -1022,6 +1023,20 @@ mod tests {
         assert!(!marker.exists());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn the_view_of_an_agent_without_fields_does_not_run_its_executable() {
+        let _test = table_guard();
+        let tmp = tempfile::tempdir().unwrap();
+        let marker = tmp.path().join("ran-marker");
+        let marker_text = marker.to_string_lossy().replace('\'', "'\\''");
+        let found = executable(tmp.path(), &format!("#!/bin/sh\ntouch '{marker_text}'\necho 1.2.3\n"));
+        let service = AgentLaunches::open(tmp.path());
+        let view = serde_json::to_value(service.view(HarnessId::Cursor, Some(found))).unwrap();
+        assert_eq!(view["resolved"], serde_json::Value::Null);
+        assert!(!marker.exists());
+    }
+
     #[test]
     fn an_unsupported_agent_is_rejected_and_views_as_unsupported() {
         let _test = table_guard();
@@ -1042,11 +1057,7 @@ mod tests {
                 "binary": null,
                 "args": "",
                 "env": [],
-                "resolved": {
-                    "path": found.to_string_lossy(),
-                    "version": null,
-                    "source": "found"
-                },
+                "resolved": null,
                 "problem": null
             })
         );

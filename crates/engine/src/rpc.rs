@@ -540,9 +540,9 @@ fn agent_launch_view(
     registry: &HarnessRegistry,
     harness: HarnessId,
 ) -> crate::agent_launch::LaunchView {
-    let found = registry
-        .resolve(harness)
-        .ok()
+    let found = zeron_harness::agent_launch::supports(harness)
+        .then(|| registry.resolve(harness).ok())
+        .flatten()
         .and_then(|harness| harness.executable_path());
     launches.view(harness, found)
 }
