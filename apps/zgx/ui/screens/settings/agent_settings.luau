@@ -469,32 +469,39 @@ end
 local function env_states(id: string): (State<string>, State<string>, () -> ())
 	local env = ui.state(`settings_agent_env_{id}`, "")
 	local env_error = ui.state(`settings_agent_env_error_{id}`, "")
-	local kept = ui.state(`settings_agent_env_kept_{id}`, "")
+	local sent = ui.state(`settings_agent_env_sent_{id}`, "")
 	local typed = ui.state(`settings_agent_env_typed_{id}`, 0)
 	local pending: any = nil
+	local in_flight = false
 	local function registry_id(): string?
 		local a = find_agent(id)
 		local l = if a and (a :: any).registry then registry.of_harness(a.id) else nil
 		return if l then l.id else nil
 	end
 	local function flush_pending()
+		if in_flight then
+			return
+		end
 		local p = pending
 		if not p then
 			return
 		end
 		pending = nil
+		in_flight = true
+		sent:set(p.text)
 		registry.env_set(p.rid, p.text, p.target or ""):after(function(saved: string)
-			if typed:peek() ~= p.mine or registry_id() ~= p.rid or not current(id, p.device) then
-				return
+			in_flight = false
+			if typed:peek() == p.mine and registry_id() == p.rid and current(id, p.device) then
+				env_error:set("")
 			end
-			kept:set(p.text)
-			env_error:set("")
 			local _ = saved
+			flush_pending()
 		end, function(err: any)
-			if typed:peek() ~= p.mine or registry_id() ~= p.rid or not current(id, p.device) then
-				return
+			in_flight = false
+			if typed:peek() == p.mine and registry_id() == p.rid and current(id, p.device) then
+				env_error:set(if type(err) == "table" and err.message ~= "offline" then err.message else ui.t("settings.engine.couldnt_save"):get())
 			end
-			env_error:set(if type(err) == "table" and err.message ~= "offline" then err.message else ui.t("settings.engine.couldnt_save"):get())
+			flush_pending()
 		end)
 	end
 	ui.on_cleanup(flush_pending)
@@ -510,14 +517,14 @@ local function env_states(id: string): (State<string>, State<string>, () -> ())
 		end
 		flush_pending()
 		env_loaded(id):set(key)
-		kept:set("")
+		sent:set("")
 		env:set("")
 		env_error:set("")
 		registry.env_get(rid):after(function(text: string)
 			if not current(id, device) or registry_id() ~= rid then
 				return
 			end
-			kept:set(text)
+			sent:set(text)
 			env:set(text)
 		end, function() end)
 	end)
@@ -526,7 +533,7 @@ local function env_states(id: string): (State<string>, State<string>, () -> ())
 		local rid = registry_id()
 		local target = cx().shown_device()
 		local device = device_key(target)
-		if not rid or text == kept:peek() then
+		if not rid or text == sent:peek() then
 			if pending and pending.rid == rid and pending.device == device then
 				pending = nil
 			end

@@ -3,6 +3,8 @@ local agents = require("@account/agents")
 
 local calls = ui.state("registry_stub_calls", {} :: { string })
 local fail_next = ui.state("registry_stub_fail_next", false)
+local env_save_wait = ui.state("registry_stub_env_save_wait", false)
+local pending_env_saves: { any } = {}
 
 local GEMINI = [[<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24"><path fill="currentColor" d="M11.04 19.32Q12 21.51 12 24q0-2.49.93-4.68.96-2.19 2.58-3.81t3.81-2.55Q21.51 12 24 12q-2.49 0-4.68-.93a12.3 12.3 0 0 1-3.81-2.58 12.3 12.3 0 0 1-2.58-3.81Q12 2.49 12 0q0 2.49-.96 4.68-.93 2.19-2.55 3.81a12.3 12.3 0 0 1-3.81 2.58Q2.49 12 0 12q2.49 0 4.68.96 2.19.93 3.81 2.55t2.55 3.81"/></svg>]]
 local KIMI = [[<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24"><path fill="currentColor" d="M19.514 7.342C19.711 7.862 19.814 8.413 19.816 8.969C19.816 12.494 15.998 14.697 12.946 12.934C11.529 12.116 10.657 10.605 10.657 8.969C10.657 5.646 14.085 3.431 17.115 4.793C15.26 3.373 12.99 2.607 10.655 2.612C4.772 2.614 0.005 7.381 0 13.265C0.002 19.148 4.772 23.918 10.655 23.92C16.538 23.916 21.306 19.147 21.31 13.265C21.312 11.155 20.687 9.095 19.514 7.342ZM14.841 4.666C14.841 8.191 18.657 10.395 21.709 8.632C23.127 7.814 24 6.302 24 4.666C24 1.14 20.184-1.061 17.13 0.699C15.714 1.519 14.841 3.03 14.841 4.666"/></svg>]]
@@ -145,19 +147,31 @@ stub.env_get = function(id: string): any
 	end
 	return p
 end
-stub.env_set = function(id: string, env: string, device: string?): any
-	calls:push(`registry.env_set:{id}:{env}:{device or "current"}`)
+local function env_set_now(id: string, env: string): any
 	if string.find(env, "^%s*[^=%s#][^=]*$") or string.find(env, "\n[^=#\n]+$") then
 		return settled("line 1 isn't KEY=VALUE")
 	end
 	envs[id] = env
 	local p = {}
-	function p.after(_self: any, ok: ((any) -> ())?)
+	function p.after(_self: any, ok: ((any) -> ())?, _bad: ((any) -> ())?)
 		if ok then
 			ok(env)
 		end
 	end
 	return p
+end
+stub.env_set = function(id: string, env: string, device: string?): any
+	calls:push(`registry.env_set:{id}:{env}:{device or "current"}`)
+	if env_save_wait:peek() then
+		env_save_wait:set(false)
+		local answer = env_set_now(id, env)
+		local p = {}
+		function p.after(_self: any, ok: ((any) -> ())?, bad: ((any) -> ())?)
+			table.insert(pending_env_saves, { answer = answer, ok = ok, bad = bad })
+		end
+		return p
+	end
+	return env_set_now(id, env)
 end
 stub.add_own = function(name: string, command: string, env: string): any
 	calls:push(`registry.add_own:{name}:{command}`)
@@ -386,6 +400,17 @@ ui.command {
 			device = nil,
 			device_name = "this computer",
 		}
+	end,
+}
+
+ui.command {
+	id = "registry_stub.answer_env_save",
+	title = "Answer the waiting environment save",
+	run = function()
+		local pending = table.remove(pending_env_saves, 1)
+		if pending then
+			pending.answer:after(pending.ok, pending.bad)
+		end
 	end,
 }
 

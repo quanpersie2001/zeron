@@ -258,6 +258,7 @@ local function remote_name(): string
 	return ui.t("settings.providers.that_device"):get()
 end
 local function choose_device(id: string)
+	search.opened:set(nil)
 	agents.target(if id == here() then nil else id)
 	if id ~= CLOUD then
 		registry.load()
@@ -711,6 +712,9 @@ local function page_for(v: string): Node
 end
 
 function M.view(): Node
+	ui.on_cleanup(function()
+		search.opened:set(nil)
+	end)
 	visits.once("providers", function()
 		if cloud.now:peek().phase == "unknown" then
 			cloud.load()
