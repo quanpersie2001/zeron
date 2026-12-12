@@ -578,16 +578,35 @@ async fn the_account_environment_wins_over_settings_env() {
 #[tokio::test]
 async fn a_saved_custom_binary_that_disappears_does_not_fall_back() {
     let mut test = table_guard();
+    let isolated = tempfile::tempdir().unwrap();
+    let home = isolated.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let previous_home = std::env::var_os("HOME");
+    unsafe { std::env::set_var("HOME", &home) };
+    test.env.push(("HOME", previous_home));
+    let previous_login_shell = std::env::var_os("ZERON_NO_LOGIN_SHELL");
+    unsafe { std::env::set_var("ZERON_NO_LOGIN_SHELL", "1") };
+    test.env
+        .push(("ZERON_NO_LOGIN_SHELL", previous_login_shell));
+    let fallback_dir = isolated.path().join("fallback-bin");
+    std::fs::create_dir_all(&fallback_dir).unwrap();
+    let fallback_binary = isolated.path().join("claude-fixture");
+    let fallback_records = isolated.path().join("fallback-records");
+    fake_claude(&fallback_binary, &fallback_records);
+    unsafe { std::env::set_var("CLAUDE_CODE_EXECUTABLE", &fallback_binary) };
+    let path_records = isolated.path().join("path-records");
+    fake_claude(&fallback_dir.join("claude"), &path_records);
+    let path = std::env::var_os("PATH");
+    let paths = [
+        fallback_dir,
+        PathBuf::from("/usr/bin"),
+        PathBuf::from("/bin"),
+    ];
+    unsafe { std::env::set_var("PATH", std::env::join_paths(paths).unwrap()) };
+    test.env.push(("PATH", path));
     let rig = rig();
     let chat = "e2e-launch-missing-custom";
     rig.create_chat(chat, "missing custom").await;
-    let fallback_dir = rig.project.parent().unwrap().join("fallback-bin");
-    std::fs::create_dir_all(&fallback_dir).unwrap();
-    fake_claude(&fallback_dir.join("claude"), &rig.records);
-    let path = std::env::var_os("PATH");
-    let paths = [fallback_dir, PathBuf::from("/usr/bin"), PathBuf::from("/bin")];
-    unsafe { std::env::set_var("PATH", std::env::join_paths(paths).unwrap()) };
-    test.env.push(("PATH", path));
     let set = rig
         .set_launch(launch_patch(&rig.binary, "--chrome", json!({})))
         .await;
@@ -608,7 +627,9 @@ async fn a_saved_custom_binary_that_disappears_does_not_fall_back() {
     let cleared = rig.set_launch(json!({"binary": null})).await;
     assert_eq!(cleared["ok"], json!(true), "{cleared}");
     rig.send(chat, "with the found binary").await;
-    assert_eq!(chat_runs(&rig.records).len(), 1);
+    assert_eq!(chat_runs(&fallback_records).len(), 1);
+    assert!(chat_runs(&rig.records).is_empty());
+    assert!(invocations(&path_records).is_empty());
     rig.shutdown().await;
 }
 

@@ -1150,6 +1150,37 @@ mod tests {
     }
 
     #[test]
+    fn env_remove_of_a_missing_variable_is_changed() {
+        let _test = table_guard();
+        let tmp = tempfile::tempdir().unwrap();
+        let service = AgentLaunches::open(tmp.path());
+        service
+            .set(
+                HarnessId::Pi,
+                &patch(json!({"env": {"put": [
+                    {"name": "A", "value": "1", "secret": false}
+                ]}})),
+            )
+            .unwrap();
+        let before = std::fs::read(tmp.path().join(FILE_NAME)).unwrap();
+        let errors = service
+            .set(
+                HarnessId::Pi,
+                &patch(json!({"env": {"remove": ["UNKNOWN"]}})),
+            )
+            .unwrap_err();
+        assert_eq!(
+            codes(&errors),
+            vec![(
+                "env".to_string(),
+                Some("UNKNOWN".to_string()),
+                "changed".to_string()
+            )]
+        );
+        assert_eq!(std::fs::read(tmp.path().join(FILE_NAME)).unwrap(), before);
+    }
+
+    #[test]
     fn env_error_replies_cut_assignment_values_and_long_names() {
         let _test = table_guard();
         let tmp = tempfile::tempdir().unwrap();
@@ -1295,6 +1326,9 @@ mod tests {
     #[test]
     fn an_io_error_is_couldnt_save() {
         use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
         let _test = table_guard();
         let tmp = tempfile::tempdir().unwrap();
         let service = AgentLaunches::open(tmp.path());
