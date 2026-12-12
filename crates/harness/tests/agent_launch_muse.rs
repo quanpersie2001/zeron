@@ -1,0 +1,332 @@
+#![cfg(unix)]
+
+use futures::StreamExt;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ffi::OsString,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+use tokio::sync::{Mutex, MutexGuard, mpsc, oneshot};
+use zeron_harness::{
+    CancellationToken, Harness, HarnessError, MuseHarness, RunControls, TurnControl,
+    agent_launch::{self, AgentLaunch},
+};
+use zeron_proto::{AccessMode, AgentEvent, HarnessId, RunRequest, SandboxLevel};
+
+static LOCK: Mutex<()> = Mutex::const_new(());
+
+struct LaunchGuard {
+    _lock: MutexGuard<'static, ()>,
+    muse_executable: Option<OsString>,
+}
+
+impl Drop for LaunchGuard {
+    fn drop(&mut self) {
+        agent_launch::set(HarnessId::Muse, AgentLaunch::default());
+        unsafe {
+            match &self.muse_executable {
+                Some(value) => std::env::set_var("MUSE_EXECUTABLE", value),
+                None => std::env::remove_var("MUSE_EXECUTABLE"),
+            }
+        }
+    }
+}
+
+async fn launch_guard() -> LaunchGuard {
+    let lock = LOCK.lock().await;
+    let muse_executable = std::env::var_os("MUSE_EXECUTABLE");
+    unsafe {
+        std::env::set_var("MUSE_EXECUTABLE", fixture());
+    }
+    agent_launch::set(HarnessId::Muse, AgentLaunch::default());
+    LaunchGuard {
+        _lock: lock,
+        muse_executable,
+    }
+}
+
+fn fixtures() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/muse")
+}
+
+fn fixture() -> PathBuf {
+    fixtures().join("fake-muse.py")
+}
+
+fn write_wrapper(dir: &Path) -> PathBuf {
+    let wrapper = dir.join("muse-wrapper.py");
+    let log = dir.join("invocations.jsonl");
+    let log = serde_json::to_string(&log.to_string_lossy().as_ref()).unwrap();
+    let fixture = serde_json::to_string(&fixture().to_string_lossy().as_ref()).unwrap();
+    std::fs::write(
+        &wrapper,
+        format!(
+            r#"#!/usr/bin/env python3
+import json
+import os
+import sys
+
+if '--version' not in sys.argv:
+    env = {{k: os.environ.get(k) for k in ('MUSE_LAUNCH_TEST', 'META_API_KEY', 'MUSE_NO_AUTO_UPDATE')}}
+    with open({log}, 'a', encoding='utf-8') as output:
+        output.write(json.dumps({{'argv': sys.argv[1:], 'env': env}}) + '\n')
+os.execv(sys.executable, [sys.executable, {fixture}] + sys.argv[1:])
+"#
+        ),
+    )
+    .unwrap();
+    let mut permissions = std::fs::metadata(&wrapper).unwrap().permissions();
+    permissions.set_mode(0o755);
+    std::fs::set_permissions(&wrapper, permissions).unwrap();
+    wrapper
+}
+
+fn invocations(dir: &Path) -> Vec<serde_json::Value> {
+    std::fs::read_to_string(dir.join("invocations.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+fn configured(wrapper: &Path, env: &[(&str, &str)]) -> AgentLaunch {
+    AgentLaunch {
+        binary: Some(wrapper.to_path_buf()),
+        env: env
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+        ..Default::default()
+    }
+}
+
+fn harness() -> MuseHarness {
+    MuseHarness::new().with_graces(Duration::from_millis(500), Duration::from_millis(500))
+}
+
+fn request(dir: &Path, env: BTreeMap<String, String>) -> RunRequest {
+    let work = dir.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    RunRequest {
+        prompt: "Respond with the following text: fixture simple ok".into(),
+        harness: None,
+        model: None,
+        reasoning: None,
+        model_options: Default::default(),
+        cwd: work.display().to_string(),
+        sandbox: SandboxLevel::WorkspaceWrite,
+        auto_approve: false,
+        access: AccessMode::Supervised,
+        plan: false,
+        code_mode: false,
+        zeron_mcp_only: false,
+        resume: None,
+        attachments: vec![],
+        worktree: None,
+        mcp: None,
+        env,
+        extra_mcp: Vec::new(),
+        system_instructions: None,
+        disable_native_subagents: false,
+    }
+}
+
+fn controls() -> (RunControls, mpsc::Sender<zeron_harness::SteerMessage>) {
+    let (steer, steering) = mpsc::channel(8);
+    (
+        RunControls {
+            realtime: None,
+            execution_lease: None,
+            steering,
+            interrupt: CancellationToken::new(),
+            request_input: Box::new(|_| {
+                let (tx, rx) = oneshot::channel();
+                let _ = tx.send(Vec::new());
+                rx
+            }),
+            turn: TurnControl::default(),
+        },
+        steer,
+    )
+}
+
+async fn run_once(harness: &MuseHarness, request: RunRequest) {
+    let (run, steer) = controls();
+    let mut stream = harness.run(request, run).await.unwrap();
+    loop {
+        let event = tokio::time::timeout(Duration::from_secs(20), stream.next())
+            .await
+            .expect("turn timed out")
+            .expect("stream ended before Done")
+            .unwrap();
+        if matches!(event, AgentEvent::Done { .. }) {
+            break;
+        }
+    }
+    drop(steer);
+    tokio::time::timeout(Duration::from_secs(10), stream.for_each(|_| async {}))
+        .await
+        .expect("runtime did not shut down");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn configured_binary_is_used_and_clearing_returns_to_the_environment_override() {
+    let _guard = launch_guard().await;
+    let dir = tempfile::tempdir().unwrap();
+    let wrapper = write_wrapper(dir.path());
+    agent_launch::set(HarnessId::Muse, configured(&wrapper, &[]));
+    assert_eq!(MuseHarness::new().resolve_executable().unwrap(), wrapper);
+    assert_eq!(MuseHarness::new().executable_path(), Some(wrapper.clone()));
+    agent_launch::set(HarnessId::Muse, AgentLaunch::default());
+    assert_eq!(MuseHarness::new().resolve_executable().unwrap(), fixture());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_configured_binary_that_cannot_run_says_where_to_change_it() {
+    let _guard = launch_guard().await;
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("missing-muse");
+    agent_launch::set(HarnessId::Muse, configured(&missing, &[]));
+    let harness = MuseHarness::new();
+    assert!(!harness.installed());
+    let message = match harness.resolve_executable().unwrap_err() {
+        HarnessError::NotInstalled(message) => message,
+        other => panic!("wrong error: {other:?}"),
+    };
+    assert_eq!(
+        message,
+        format!(
+            "{} can't be run. Change it in Settings › Providers › Muse Code.",
+            missing.display()
+        )
+    );
+    assert!(harness.models().await.is_err());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn configured_env_reaches_a_session_and_zeron_and_run_env_win() {
+    let _guard = launch_guard().await;
+    let dir = tempfile::tempdir().unwrap();
+    let wrapper = write_wrapper(dir.path());
+    agent_launch::set(
+        HarnessId::Muse,
+        configured(
+            &wrapper,
+            &[
+                ("MUSE_LAUNCH_TEST", "configured-value"),
+                ("META_API_KEY", "configured-key"),
+                ("MUSE_NO_AUTO_UPDATE", "0"),
+            ],
+        ),
+    );
+    let scenario = |extra: &[(&str, &str)]| {
+        let mut env = BTreeMap::from([(
+            "MUSE_FAKE_SCENARIO".to_string(),
+            fixtures().join("simple.ndjson").display().to_string(),
+        )]);
+        for (k, v) in extra {
+            env.insert(k.to_string(), v.to_string());
+        }
+        env
+    };
+    let harness = harness();
+    run_once(&harness, request(dir.path(), scenario(&[]))).await;
+    run_once(
+        &harness,
+        request(dir.path(), scenario(&[("MUSE_LAUNCH_TEST", "run-value")])),
+    )
+    .await;
+    let invocations = invocations(dir.path());
+    assert_eq!(invocations.len(), 2);
+    assert_eq!(
+        invocations[0]["argv"],
+        serde_json::json!(["serve", "--trust-workspace"])
+    );
+    assert_eq!(
+        invocations[0]["env"]["MUSE_LAUNCH_TEST"],
+        "configured-value"
+    );
+    assert!(invocations[0]["env"]["META_API_KEY"].is_null());
+    assert_eq!(invocations[0]["env"]["MUSE_NO_AUTO_UPDATE"], "1");
+    assert_eq!(invocations[1]["env"]["MUSE_LAUNCH_TEST"], "run-value");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn read_only_hosts_get_configured_env_and_keep_their_limits() {
+    let _guard = launch_guard().await;
+    let dir = tempfile::tempdir().unwrap();
+    let wrapper = write_wrapper(dir.path());
+    agent_launch::set(
+        HarnessId::Muse,
+        configured(
+            &wrapper,
+            &[
+                ("MUSE_LAUNCH_TEST", "configured-value"),
+                ("META_API_KEY", "configured-key"),
+            ],
+        ),
+    );
+    let models = harness().models().await.unwrap();
+    assert!(!models.is_empty());
+    let invocations = invocations(dir.path());
+    assert_eq!(invocations.len(), 1);
+    assert_eq!(
+        invocations[0]["argv"],
+        serde_json::json!([
+            "serve",
+            "--disable-shell",
+            "--disable-write",
+            "--no-session-log"
+        ])
+    );
+    assert_eq!(
+        invocations[0]["env"]["MUSE_LAUNCH_TEST"],
+        "configured-value"
+    );
+    assert!(invocations[0]["env"]["META_API_KEY"].is_null());
+    assert_eq!(invocations[0]["env"]["MUSE_NO_AUTO_UPDATE"], "1");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_secret_echoed_in_a_muse_failure_is_redacted() {
+    let _guard = launch_guard().await;
+    let dir = tempfile::tempdir().unwrap();
+    let wrapper = write_wrapper(dir.path());
+    let secret = "muse-secret-value-1234";
+    let scenario = dir.path().join("failure.ndjson");
+    let frames = [
+        serde_json::json!({"expect": "initialize", "bind": {"$ID:init": ["id"]}}),
+        serde_json::json!({"emit": {"jsonrpc": "2.0", "id": "$ID:init", "result": {
+            "schema": {"version": 1, "fingerprint": "sha256:fake"},
+            "grantedCapabilities": []}}}),
+        serde_json::json!({"expect": "account/read", "bind": {"$ID:account": ["id"]}}),
+        serde_json::json!({"emit": {"jsonrpc": "2.0", "id": "$ID:account", "error": {
+            "code": -32000, "message": format!("token {secret} was refused")}}}),
+    ];
+    std::fs::write(
+        &scenario,
+        frames
+            .iter()
+            .map(|frame| frame.to_string() + "\n")
+            .collect::<String>(),
+    )
+    .unwrap();
+    let mut launch = configured(
+        &wrapper,
+        &[
+            ("MUSE_LAUNCH_TEST", secret),
+            ("MUSE_FAKE_SCENARIO", &scenario.display().to_string()),
+        ],
+    );
+    launch.secrets = BTreeSet::from(["MUSE_LAUNCH_TEST".to_string()]);
+    agent_launch::set(HarnessId::Muse, launch);
+    let exe = MuseHarness::new().resolve_executable().unwrap();
+    let error = zeron_harness::muse::account::read(&exe, &BTreeMap::new())
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("[redacted]"), "{error}");
+    assert!(!error.contains(secret), "{error}");
+}
