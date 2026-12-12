@@ -2048,7 +2048,7 @@ pub struct AcpHarness {
     stop_timeout: Duration,
     session_load_timeout: Duration,
     model_discovery_timeout: Duration,
-    commands: tokio::sync::OnceCell<Vec<SlashCommand>>,
+    commands: tokio::sync::Mutex<Option<([u8; 32], Vec<SlashCommand>)>>,
     models_cache: crate::catalog::Catalog,
     workspace_commands: crate::skills::CommandDiscovery,
     devin_models: std::sync::Arc<devin_models::Catalog>,
@@ -2167,7 +2167,7 @@ impl AcpHarness {
             stop_timeout: DEFAULT_STOP_TIMEOUT,
             session_load_timeout: SESSION_LOAD_TIMEOUT,
             model_discovery_timeout: DEFAULT_MODEL_DISCOVERY_TIMEOUT,
-            commands: tokio::sync::OnceCell::new(),
+            commands: Default::default(),
             models_cache: crate::catalog::Catalog::default(),
             workspace_commands: crate::skills::CommandDiscovery::default(),
             devin_models: Default::default(),
@@ -4090,11 +4090,15 @@ impl Harness for AcpHarness {
     }
 
     async fn commands(&self) -> Result<Vec<SlashCommand>, HarnessError> {
-        let discovered = self
-            .commands
-            .get_or_try_init(|| self.discover_commands(None))
-            .await
-            .cloned();
+        let fingerprint = crate::agent_launch::fingerprint(self.id());
+        let mut cached = self.commands.lock().await;
+        let discovered = match cached.as_ref() {
+            Some((done_for, commands)) if *done_for == fingerprint => Ok(commands.clone()),
+            _ => self.discover_commands(None).await.inspect(|commands| {
+                *cached = Some((fingerprint, commands.clone()));
+            }),
+        };
+        drop(cached);
         let skills = skill_commands(&(self.spec.skill_dirs)());
         let mut commands = match discovered {
             Ok(commands) => commands,
