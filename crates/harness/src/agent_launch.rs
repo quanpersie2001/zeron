@@ -126,7 +126,7 @@ const MIN_REDACTED_BYTES: usize = 8;
 const REMEMBERED_VALUES: usize = 256;
 const REDACTED: &str = "[redacted]";
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct Redaction {
     value: String,
     whole_word: bool,
@@ -144,6 +144,26 @@ fn redaction_for(value: &str) -> Option<Redaction> {
         value: value.to_owned(),
         whole_word: value.len() < MIN_REDACTED_BYTES,
     })
+}
+
+fn escaped_rendering(value: &str) -> Option<String> {
+    let encoded = serde_json::to_string(value).ok()?;
+    let escaped = encoded.strip_prefix('"')?.strip_suffix('"')?;
+    (escaped != value).then(|| escaped.to_owned())
+}
+
+fn redactions_for(value: &str) -> Vec<Redaction> {
+    let Some(base) = redaction_for(value) else {
+        return Vec::new();
+    };
+    let mut redactions = vec![base.clone()];
+    if let Some(escaped) = escaped_rendering(&base.value) {
+        redactions.push(Redaction {
+            value: escaped,
+            whole_word: base.whole_word,
+        });
+    }
+    redactions
 }
 
 struct RememberedValues {
@@ -183,8 +203,10 @@ impl RememberedValues {
         values.dedup();
         let mut ready = Vec::new();
         for value in values {
-            ready.extend(redaction_for(&value));
-            ready.extend(value.lines().map(str::trim).filter_map(redaction_for));
+            ready.extend(redactions_for(&value));
+            for line in value.lines().map(str::trim) {
+                ready.extend(redactions_for(line));
+            }
         }
         ready.sort_by(|a, b| {
             b.value
@@ -234,20 +256,26 @@ fn ascii_word_byte(byte: u8) -> bool {
 fn replace_whole_word(text: &str, value: &str) -> Option<String> {
     let mut replaced = String::new();
     let mut offset = 0;
+    let mut search = 0;
     let mut found = false;
-    for (start, _) in text.match_indices(value) {
-        if start < offset {
-            continue;
-        }
+    while search < text.len() {
+        let Some(start) = text[search..].find(value).map(|index| search + index) else {
+            break;
+        };
         let end = start + value.len();
         let before = start > 0 && ascii_word_byte(text.as_bytes()[start - 1]);
         let after = end < text.len() && ascii_word_byte(text.as_bytes()[end]);
         if before || after {
+            search = start + 1;
+            while search < text.len() && !text.is_char_boundary(search) {
+                search += 1;
+            }
             continue;
         }
         replaced.push_str(&text[offset..start]);
         replaced.push_str(REDACTED);
         offset = end;
+        search = end;
         found = true;
     }
     if !found {
@@ -348,6 +376,37 @@ mod tests {
             redact("z9xy xz9xy z9xyx _z9xy z9xy_ z9xy.").as_ref(),
             "[redacted] xz9xy z9xyx _z9xy z9xy_ [redacted]."
         );
+        set(id, AgentLaunch::default());
+    }
+
+    #[test]
+    fn redact_finds_a_whole_word_after_an_overlapping_rejection() {
+        let id = HarnessId::Registry(
+            zeron_proto::RegistryAgent::new("overlapping-redaction").unwrap(),
+        );
+        set(id, env_only(&[("SHORT", "q#q#")]));
+        assert_eq!(redact("q#q#q#").as_ref(), "q#[redacted]");
+        set(id, AgentLaunch::default());
+    }
+
+    #[test]
+    fn redact_hides_escaped_renderings_of_a_secret() {
+        let id = HarnessId::Registry(
+            zeron_proto::RegistryAgent::new("escaped-redaction").unwrap(),
+        );
+        let proxy = "http://user:pa\\ss@host:8080";
+        let quoted = "json-secret-\"quote\"\\slash\nline";
+        set(
+            id,
+            env_only(&[("HTTPS_PROXY", proxy), ("QUOTED", quoted)]),
+        );
+        let node = "TypeError: Invalid URL ... input: 'http://user:pa\\\\ss@host:8080'";
+        assert_eq!(
+            redact(node).as_ref(),
+            "TypeError: Invalid URL ... input: '[redacted]'"
+        );
+        let json = serde_json::json!({ "error": quoted }).to_string();
+        assert_eq!(redact(&json).as_ref(), r#"{"error":"[redacted]"}"#);
         set(id, AgentLaunch::default());
     }
 
