@@ -158,12 +158,60 @@ fn escaped_rendering(value: &str) -> Option<String> {
     (escaped != value).then(|| escaped.to_owned())
 }
 
+fn punctuated_rendering(
+    value: &str,
+    backslash: bool,
+    double_quote: bool,
+    single_quote: bool,
+) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for character in value.chars() {
+        match character {
+            '\\' if backslash => escaped.push_str("\\\\"),
+            '"' if double_quote => escaped.push_str("\\\""),
+            '\'' if single_quote => escaped.push_str("\\'"),
+            _ => escaped.push(character),
+        }
+    }
+    escaped
+}
+
+fn push_rendering(renderings: &mut Vec<String>, value: &str, rendering: String) {
+    if rendering != value && !renderings.contains(&rendering) {
+        renderings.push(rendering);
+    }
+}
+
+fn escaped_renderings(value: &str) -> Vec<String> {
+    let mut renderings = Vec::new();
+    for (backslash, double_quote, single_quote) in [
+        (true, false, false),
+        (false, true, false),
+        (false, false, true),
+        (true, true, false),
+        (true, false, true),
+        (false, true, true),
+        (true, true, true),
+    ] {
+        push_rendering(
+            &mut renderings,
+            value,
+            punctuated_rendering(value, backslash, double_quote, single_quote),
+        );
+    }
+    if let Some(json) = escaped_rendering(value) {
+        push_rendering(&mut renderings, value, json.clone());
+        push_rendering(&mut renderings, value, json.replace('\'', "\\'"));
+    }
+    renderings
+}
+
 fn redactions_for(value: &str) -> Vec<Redaction> {
     let Some(base) = redaction_for(value) else {
         return Vec::new();
     };
     let mut redactions = vec![base.clone()];
-    if let Some(escaped) = escaped_rendering(&base.value) {
+    for escaped in escaped_renderings(&base.value) {
         redactions.push(Redaction {
             value: escaped,
             whole_word: base.whole_word,
@@ -413,6 +461,33 @@ mod tests {
         );
         let json = serde_json::json!({ "error": quoted }).to_string();
         assert_eq!(redact(&json).as_ref(), r#"{"error":"[redacted]"}"#);
+        set(id, AgentLaunch::default());
+    }
+
+    #[test]
+    fn redact_hides_each_escaped_rendering_of_mixed_quotes_and_backslashes() {
+        let id = HarnessId::Registry(
+            zeron_proto::RegistryAgent::new("mixed-escaped-redaction").unwrap(),
+        );
+        let value = r#"mixed-aa"bb\cc'dd"#;
+        set(id, env_only(&[("QUOTED", value)]));
+        let renderings = [
+            r#"mixed-aa"bb\\cc'dd"#,
+            r#"mixed-aa\"bb\cc'dd"#,
+            r#"mixed-aa\"bb\\cc'dd"#,
+            r#"mixed-aa"bb\cc\'dd"#,
+            r#"mixed-aa"bb\\cc\'dd"#,
+            r#"mixed-aa\"bb\cc\'dd"#,
+            r#"mixed-aa\"bb\\cc\'dd"#,
+        ];
+        for rendering in renderings {
+            let text = format!("input: '{rendering}'");
+            assert_eq!(
+                redact(&text).as_ref(),
+                "input: '[redacted]'",
+                "rendering: {rendering}"
+            );
+        }
         set(id, AgentLaunch::default());
     }
 
