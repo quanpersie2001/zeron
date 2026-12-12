@@ -568,11 +568,11 @@ fn apply_patch(mut launch: StoredLaunch, patch: &LaunchPatch) -> Result<StoredLa
     apply_text(&mut launch.args, &patch.args);
     if let Some(env_patch) = &patch.env {
         for name in &env_patch.remove {
-            let Some(position) = launch.env.iter().position(|var| same_name(&var.name, name))
-            else {
+            let before = launch.env.len();
+            launch.env.retain(|var| !same_name(&var.name, name));
+            if launch.env.len() == before {
                 return Err(PatchError::Changed(name.clone()));
-            };
-            launch.env.remove(position);
+            }
         }
         for var_patch in &env_patch.put {
             apply_var(&mut launch.env, var_patch)?;
@@ -627,7 +627,12 @@ fn apply_var(env: &mut Vec<StoredVar>, patch: &VarPatch) -> Result<(), PatchErro
         }
         var.name = patch.name.clone();
         var.secret = patch.secret;
-        env[position] = var;
+        if let Some(was) = &patch.was {
+            env.retain(|row| !same_name(&row.name, was));
+            env.insert(position, var);
+        } else {
+            env[position] = var;
+        }
     } else {
         let Some(value) = patch.value.clone() else {
             return Err(PatchError::ValueNeeded(patch.name.clone()));
@@ -1172,6 +1177,51 @@ mod tests {
         );
         update(&store, id, json!({"env": {"remove": ["A"]}}));
         assert_eq!(store.get(id).env, vec![var("B", "3", true)]);
+    }
+
+    #[test]
+    fn env_remove_removes_every_duplicate_row() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_launch_file(
+            tmp.path(),
+            json!({
+                "version": 1,
+                "agents": {"pi": {"env": [
+                    {"name": "A", "value": "active", "secret": false},
+                    {"name": "A", "value": "ignored", "secret": false},
+                    {"name": "B", "value": "kept", "secret": false}
+                ]}}
+            }),
+        );
+        let store = LaunchStore::open(tmp.path());
+        let id = HarnessId::Pi;
+        update(&store, id, json!({"env": {"remove": ["A"]}}));
+        assert_eq!(store.get(id).env, vec![var("B", "kept", false)]);
+    }
+
+    #[test]
+    fn env_rename_does_not_activate_a_duplicate_row() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_launch_file(
+            tmp.path(),
+            json!({
+                "version": 1,
+                "agents": {"pi": {"env": [
+                    {"name": "A", "value": "active", "secret": false},
+                    {"name": "A", "value": "ignored", "secret": false}
+                ]}}
+            }),
+        );
+        let store = LaunchStore::open(tmp.path());
+        let id = HarnessId::Pi;
+        update(
+            &store,
+            id,
+            json!({"env": {"put": [
+                {"name": "B", "was": "A", "value": "renamed", "secret": false}
+            ]}}),
+        );
+        assert_eq!(store.get(id).env, vec![var("B", "renamed", false)]);
     }
 
     #[cfg(not(windows))]
