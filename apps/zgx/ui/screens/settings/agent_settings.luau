@@ -677,8 +677,11 @@ local function settings_page(id: string, nav: add_agent.Nav): Node
 	local fallback = if first then first.name else id
 	local c = controls(id)
 	local env, env_error, flush_env = env_states(id)
+	agent_runtime.watch(id, cx())
 	local function runtime_available(): boolean
-		return agents.runtime_agent(id) and not cx().on_cloud()
+		local device = cx().shown_device()
+		local known = type(agents.runtime_fields(id, device)) == "table"
+		return (agents.runtime_agent(id, device) or not known) and not cx().on_cloud()
 	end
 	local function models_available(): boolean
 		return not cx().on_cloud()

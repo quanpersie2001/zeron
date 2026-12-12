@@ -117,8 +117,13 @@ local engine: { [string]: any } = {
 local banners = { desktop = true, background_only = true, agent_updates = true }
 local error_reporting = { enabled = true, envDisabled = false }
 
+local launch_old = ui.state("settings_stub_launch_old", false)
+
 local function copy_launch(v: any): any
 	local out = table.clone(v)
+	if launch_old:peek() then
+		out.fields = nil
+	end
 	if type(v.resolved) == "table" then
 		out.resolved = table.clone(v.resolved)
 	end
@@ -131,10 +136,25 @@ local function copy_launch(v: any): any
 	return out
 end
 
+local ALL_FIELDS = { "binary", "args", "env" }
+local BINARY_AND_ENV = { "binary", "env" }
+local LAUNCH_FIELDS: { [string]: { string } } = {
+	["claude-code"] = ALL_FIELDS,
+	codex = ALL_FIELDS,
+	pi = ALL_FIELDS,
+	fx = BINARY_AND_ENV,
+	hermes = BINARY_AND_ENV,
+	devin = BINARY_AND_ENV,
+	grok = BINARY_AND_ENV,
+	muse = BINARY_AND_ENV,
+}
+
 local function automatic_launch(harness: string): any
-	local program = if harness == "claude-code" then "claude" elseif harness == "codex" then "codex" else "pi"
+	local program = if harness == "claude-code" then "claude" else harness
+	local fields = LAUNCH_FIELDS[harness] or {}
 	return {
-		supported = true,
+		supported = #fields > 0,
+		fields = fields,
 		binary = "",
 		args = "",
 		env = {},
@@ -145,6 +165,7 @@ end
 local launch_views: { [string]: any } = {
 	["|claude-code"] = {
 		supported = true,
+		fields = ALL_FIELDS,
 		binary = "",
 		args = "",
 		env = {
@@ -156,6 +177,7 @@ local launch_views: { [string]: any } = {
 	["|codex"] = automatic_launch("codex"),
 	["box|codex"] = {
 		supported = true,
+		fields = ALL_FIELDS,
 		binary = "/opt/codex/bin/codex",
 		args = "--remote",
 		env = {
@@ -165,6 +187,7 @@ local launch_views: { [string]: any } = {
 	},
 	["|pi"] = {
 		supported = true,
+		fields = ALL_FIELDS,
 		binary = "",
 		args = "--no-skills",
 		env = {

@@ -4,7 +4,9 @@ local host = require("@app/screens/settings/host")
 local ds = require("@ds")
 local toast = require("@ds/toast")
 local agent_env = require("@app/screens/settings/agent_env")
+local agent_fields = require("@app/screens/settings/agent_fields")
 local search = require("@app/screens/settings/search")
+local agents = require("@account/agents")
 
 local M = {}
 
@@ -14,6 +16,12 @@ type Context = {
 	engine_params: (params: { [string]: any }) -> { [string]: any },
 	current: (id: string) -> boolean,
 	remote: (() -> boolean)?,
+	on_cloud: (() -> boolean)?,
+}
+
+type Probe = {
+	shown_device: () -> string?,
+	engine_params: (params: { [string]: any }) -> { [string]: any },
 }
 
 local function device_key(device: string?): string
@@ -75,6 +83,11 @@ end
 local function args_error(id: string): State<string>
 	return ui.state(`settings_agent_runtime_args_error_{id}`, "")
 end
+
+local FIELD_STATES = {
+	binary = { binary, binary_saved, binary_error },
+	args = { args, args_saved, args_error },
+}
 
 local field_states: { [string]: any } = {}
 local load_generations: { [string]: number } = {}
@@ -180,10 +193,8 @@ local function has_warning(list: any, name: string): boolean
 end
 
 local function states_for(id: string, name: string): (State<string>, State<string>, State<string>)
-	if name == "binary" then
-		return binary(id), binary_saved(id), binary_error(id)
-	end
-	return args(id), args_saved(id), args_error(id)
+	local states = FIELD_STATES[name]
+	return states[1](id), states[2](id), states[3](id)
 end
 
 local function restore_wanted(id: string, device: string, name: string)
@@ -225,6 +236,7 @@ local function merge_launch(id: string, name: string, next: any)
 	merged.file = next.file
 	if name == "binary" then
 		merged.supported = next.supported
+		merged.fields = next.fields
 		merged.binary = next.binary
 		merged.resolved = next.resolved
 		merged.problem = next.problem
@@ -260,7 +272,8 @@ local function apply_view(id: string, name: string, v: any, sent: string)
 end
 
 local function field_label(name: string): string
-	return ui.t(if name == "binary" then "settings.providers.runtime.binary" else "settings.providers.runtime.args"):get()
+	local field = agent_fields.named(name)
+	return if field then ui.t(field.label):get() else name
 end
 
 local function send_field(id: string, c: Context, name: string, device: string, text: string, params: { [string]: any })
@@ -483,6 +496,7 @@ local function merge_quiet_launch(id: string, next: any, binary_backed: boolean,
 	local current = launch(id):peek()
 	local merged = if type(current) == "table" then table.clone(current) else {}
 	merged.supported = next.supported
+	merged.fields = next.fields
 	merged.env = next.env
 	merged.file = next.file
 	if binary_backed then
@@ -538,6 +552,7 @@ local function load(id: string, c: Context, device: string, quiet: boolean?)
 		if load_generations[id] ~= generation or not fresh(id, c, device) then
 			return
 		end
+		agents.note_fields(device, { [id] = agent_fields.of_view(v) or false })
 		if type(v) ~= "table" or v.supported == false then
 			status(id):set("failed")
 			return
@@ -606,7 +621,7 @@ local function quiet(text: any): Node
 	}
 end
 
-local function binary_row(id: string, c: Context): Node
+local function binary_row(id: string, c: Context, f: agent_fields.Field): Node
 	clear_saved_error(id, "binary")
 	ui.effect(function()
 		local text = binary(id):get()
@@ -616,15 +631,15 @@ local function binary_row(id: string, c: Context): Node
 		end
 	end)
 	return ds.Settings.Row {
-		label = ui.t("settings.providers.runtime.binary"),
+		label = ui.t(f.label),
 		stacked = true,
 		control = ui.column {
 			w_full = true,
 			gap = "$zeron.space.tight",
 			ds.TextField {
 				value = binary(id),
-				name = ui.t("settings.providers.runtime.binary"),
-				placeholder = ui.t("settings.providers.runtime.binary_placeholder"),
+				name = ui.t(f.label),
+				placeholder = if f.placeholder then ui.t(f.placeholder) else nil,
 				mono = true,
 				clearable = true,
 				w_full = true,
@@ -671,17 +686,17 @@ local function args_placeholder(id: string): any
 	return ui.t("settings.providers.runtime.args_placeholder_claude")
 end
 
-local function args_row(id: string, c: Context): Node
+local function args_row(id: string, c: Context, f: agent_fields.Field): Node
 	clear_saved_error(id, "args")
 	return ds.Settings.Row {
-		label = ui.t("settings.providers.runtime.args"),
+		label = ui.t(f.label),
 		stacked = true,
 		control = ui.column {
 			w_full = true,
 			gap = "$zeron.space.tight",
 			ds.TextArea {
 				value = args(id),
-				name = ui.t("settings.providers.runtime.args"),
+				name = ui.t(f.label),
 				placeholder = args_placeholder(id),
 				mono = true,
 				rows = 1,
@@ -703,12 +718,17 @@ local function args_row(id: string, c: Context): Node
 	}
 end
 
-local function notes(id: string, c: Context): Node
+local function notes(id: string, c: Context, has_env: boolean): Node
 	return ui.column {
 		w_full = true,
 		px = ds.Settings.inset(),
 		gap = "$space.1",
 		quiet(ui.t("settings.providers.runtime.applies")),
+		ui.show(function(): boolean
+			return has_env
+		end, function(): Node
+			return quiet(ui.t("settings.providers.runtime.precedence"))
+		end),
 		ui.show(function(): boolean
 			return id == "claude-code"
 		end, function(): Node
@@ -733,8 +753,27 @@ local function file_notice(id: string): string
 	return ""
 end
 
+local function fields_of(id: string): { string }
+	return agent_fields.of_view(launch(id):peek()) or {}
+end
+
 local function ready(id: string, c: Context): Node
-	return ui.column {
+	local shown = fields_of(id)
+	local rows = {}
+	local env: Node? = nil
+	for _, f in agent_fields.LIST do
+		if not table.find(shown, f.name) then
+			continue
+		end
+		if f.kind == "path" then
+			table.insert(rows, search.anchor(f.key, binary_row(id, c, f)))
+		elseif f.kind == "args" then
+			table.insert(rows, search.anchor(f.key, args_row(id, c, f)))
+		elseif f.kind == "env" then
+			env = search.anchor(f.key, env_section(id, c))
+		end
+	end
+	local body: { any } = {
 		w_full = true,
 		gap = "$space.3",
 		ui.show(function(): boolean
@@ -749,21 +788,53 @@ local function ready(id: string, c: Context): Node
 				},
 			}
 		end),
-		ds.Settings.Group {
-			search.anchor("binary_path", binary_row(id, c)),
-			search.anchor("launch_args", args_row(id, c)),
-		},
-		search.anchor("env_vars", env_section(id, c)),
-		notes(id, c),
 	}
+	if #rows > 0 then
+		table.insert(body, ds.Settings.Group(rows))
+	end
+	if env then
+		table.insert(body, env)
+	end
+	table.insert(body, notes(id, c, env ~= nil))
+	return ui.column(body)
 end
 
 function M.reload(id: string)
 	reload_ticket(id):set(reload_ticket(id):peek() + 1)
 end
 
-function M.view(id: string, c: Context): Node
+function M.probe(ids: { string }, c: Probe)
+	local device = device_key(c.shown_device())
+	local found: { [string]: { string } | false } = {}
+	local waiting = 1
+	local function settle()
+		waiting -= 1
+		if waiting == 0 and next(found) ~= nil then
+			agents.note_fields(device, found)
+		end
+	end
+	local function answer(id: string, fields: { string } | false)
+		found[id] = fields
+		settle()
+	end
+	for _, id in ids do
+		if agents.known_fields(id, device) == nil then
+			waiting += 1
+			host.call("settings.engine", { method = "GetAgentLaunch", params = c.engine_params({ harness = id }) }):after(function(v: any)
+				answer(id, agent_fields.of_view(v) or false)
+			end, function()
+				answer(id, false)
+			end)
+		end
+	end
+	settle()
+end
+
+function M.watch(id: string, c: Context)
 	ui.effect(function()
+		if c.on_cloud and c.on_cloud() then
+			return
+		end
 		local device = device_key(c.shown_device())
 		local ticket = reload_ticket(id):get()
 		if loaded_device(id):peek() ~= device then
@@ -779,6 +850,9 @@ function M.view(id: string, c: Context): Node
 			load(id, c, device, true)
 		end
 	end)
+end
+
+function M.view(id: string, c: Context): Node
 	local function body(kind: string): Node
 		if kind == "ready" then
 			return ready(id, c)
