@@ -125,7 +125,7 @@ pub fn parse_index(bytes: &[u8]) -> Result<Vec<Entry>, String> {
         let Ok(entry) = serde_json::from_value::<Entry>(raw) else {
             continue;
         };
-        if valid(&entry) && built_in(&entry.id).is_none() && !out.iter().any(|e| e.id == entry.id) {
+        if valid(&entry) && !out.iter().any(|e| e.id == entry.id) {
             out.push(entry);
         }
     }
@@ -790,7 +790,7 @@ pub fn remove(agent: RegistryAgent) -> Result<(), HarnessError> {
 pub async fn install(entry: &Entry, icon_svg: Option<String>) -> Result<Record, HarnessError> {
     let agent = RegistryAgent::new(&entry.id)
         .ok_or_else(|| HarnessError::Install(format!("{:?} isn't a registry id", entry.id)))?;
-    if built_in(&entry.id).is_some() {
+    if built_in(&entry.id).is_some() && record(agent).is_none() {
         return Err(HarnessError::Install(format!("{} is built in", entry.name)));
     }
     if !valid(entry) {
@@ -1421,7 +1421,7 @@ mod tests {
     }
 
     #[test]
-    fn the_index_leaves_out_agents_zeron_drives_itself() {
+    fn the_index_keeps_registry_copies_of_built_ins_for_earlier_installs() {
         let package = |name: &str| serde_json::json!({ "npx": { "package": format!("{name}@1.0.0") } });
         let index = serde_json::json!({ "agents": [
             { "id": "claude-acp", "name": "Claude", "version": "1", "distribution": package("claude") },
@@ -1436,7 +1436,7 @@ mod tests {
         ] });
         let entries = parse_index(&serde_json::to_vec(&index).unwrap()).unwrap();
         let ids: Vec<&str> = entries.iter().map(|e| e.id.as_str()).collect();
-        assert_eq!(ids, ["gemini"]);
+        assert_eq!(ids, ["claude-acp", "muse-code", "opencode-v2", "gemini"]);
     }
 
     #[test]

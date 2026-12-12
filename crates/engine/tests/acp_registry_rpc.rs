@@ -78,9 +78,20 @@ async fn registry_agents_are_listed_added_as_harnesses_and_removed() {
               "icon": "http://127.0.0.1:PORT/fake-agent.svg",
               "distribution": { "binary": { platform: { "archive": "http://127.0.0.1:PORT/fake.tar.gz", "cmd": "./agent", "sha256": sha } } } },
             { "id": "claude-acp", "name": "Claude Agent", "version": "0.99.1", "description": "Built in.",
-              "distribution": { "npx": { "package": "@agentclientprotocol/claude-agent-acp@0.99.1" } } }
+              "distribution": { "npx": { "package": "@agentclientprotocol/claude-agent-acp@0.99.1" } } },
+            { "id": "muse-code", "name": "Muse", "version": "1.1.0", "description": "Built in now.",
+              "distribution": { "binary": { platform: { "archive": "http://127.0.0.1:PORT/fake.tar.gz", "cmd": "./agent", "sha256": sha } } } },
+            { "id": "opencode-v2", "name": "OpenCode", "version": "1.0.0", "description": "Built in.",
+              "distribution": { "npx": { "package": "opencode-acp@1.0.0" } } }
         ]
     });
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../harness/tests/fixtures/fake-acp.sh");
+    std::fs::create_dir_all(dir.path().join("agents/muse-code")).unwrap();
+    std::fs::write(
+        dir.path().join("agents/muse-code/agent.json"),
+        json!({ "id": "muse-code", "name": "Muse", "version": "1.0.0", "kind": "binary", "program": fixture }).to_string(),
+    )
+    .unwrap();
     let mut newer = index.clone();
     newer["agents"][0]["version"] = json!("2.1.0");
     serve(vec![
@@ -106,7 +117,22 @@ async fn registry_agents_are_listed_added_as_harnesses_and_removed() {
     assert!(fake["icon"].as_str().is_some_and(|i| i.contains("<svg")), "{fake}");
     assert!(fake.get("added").is_none());
     assert!(find(&listed["agents"], "id", "claude-acp").is_none());
+    assert!(find(&listed["agents"], "id", "opencode-v2").is_none());
     assert!(client.call(methods::ADD_ACP_AGENT, json!({ "id": "claude-acp" })).await.is_err());
+    assert!(client.call(methods::ADD_ACP_AGENT, json!({ "id": "opencode-v2" })).await.is_err());
+
+    let muse = find(&listed["agents"], "id", "muse-code").expect("an earlier install stays listed");
+    assert_eq!(muse["added"], "1.0.0", "{muse}");
+    assert!(muse.get("delisted").is_none());
+    assert!(muse.get("builtIn").is_none());
+    let statuses = client.call(methods::CHECK_HARNESS_UPDATES, json!({ "harness": "acp.muse-code" })).await.unwrap();
+    let status = find(&statuses, "harness", "acp.muse-code").expect("tracked");
+    assert_eq!(status["latestVersion"], "1.1.0", "{status}");
+    let updated = client.call(methods::ADD_ACP_AGENT, json!({ "id": "muse-code" })).await.unwrap();
+    assert_eq!(updated["agent"]["added"], "1.1.0", "{updated}");
+    client.call(methods::REMOVE_ACP_AGENT, json!({ "id": "muse-code" })).await.unwrap();
+    let listed = client.call(methods::LIST_ACP_REGISTRY, json!({})).await.unwrap();
+    assert!(find(&listed["agents"], "id", "muse-code").is_none());
 
     let added = client.call(methods::ADD_ACP_AGENT, json!({ "id": "fake-agent" })).await.unwrap();
     assert_eq!(added["agent"]["added"], "2.0.0", "{added}");
@@ -195,7 +221,6 @@ async fn registry_agents_are_listed_added_as_harnesses_and_removed() {
     let (_, _, env) = zeron_harness::acp_registry::launch(agent).unwrap();
     assert!(env.contains(&("FAKE_KEY".to_owned(), "sk-1".to_owned())), "{env:?}");
 
-    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../harness/tests/fixtures/fake-acp.sh");
     let own = client
         .call(
             methods::ADD_OWN_AGENT,

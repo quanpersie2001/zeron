@@ -442,6 +442,7 @@ impl AcpRegistry {
         let mut out: Vec<Listing> = cache
             .entries
             .iter()
+            .filter(|e| reg::built_in(&e.id).is_none() || records.contains_key(&e.id))
             .map(|e| {
                 let choice = reg::choose(e);
                 let host = match &choice {
@@ -466,7 +467,7 @@ impl AcpRegistry {
                     readiness: reg::readiness(e),
                     host,
                     checksum: reg::checksum(e),
-                    built_in: reg::built_in(&e.id).map(str::to_owned),
+                    built_in: None,
                     added: records.get(&e.id).map(|r| r.version.clone()),
                     adding: adding.contains(&e.id),
                     delisted: false,
@@ -506,7 +507,7 @@ impl AcpRegistry {
     }
 
     async fn add(&self, id: &str) -> Result<reg::Record, RpcError> {
-        if reg::built_in(id).is_some() {
+        if reg::built_in(id).is_some() && RegistryAgent::new(id).and_then(reg::record).is_none() {
             return Err(RpcError::Failed("Zeron drives this agent itself".into()));
         }
         let mut entry = self.cache().entries.iter().find(|e| e.id == id).cloned();
