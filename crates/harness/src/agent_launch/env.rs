@@ -1,4 +1,5 @@
 use zeron_proto::HarnessId;
+use zeron_proto::providers::{CloudDelivery, cloud_credentials};
 
 use super::LaunchError;
 use crate::process::owned::INHERITED_SESSION_MARKERS;
@@ -21,6 +22,20 @@ const RESERVED_EXACT: &[&str] = &[
     "CODEX_HOME",
     "PI_CODING_AGENT_DIR",
     "PI_CODING_AGENT_SESSION_DIR",
+    "NODE_OPTIONS",
+    "NODE_PATH",
+];
+
+const FX_RESERVED: &[&str] = &["FX_EXECUTABLE"];
+const HERMES_RESERVED: &[&str] = &["HERMES_EXECUTABLE", "HERMES_HOME", "HERMES_SHARED_AUTH_DIR"];
+const DEVIN_RESERVED: &[&str] = &["DEVIN_EXECUTABLE"];
+const GROK_RESERVED: &[&str] = &["GROK_EXECUTABLE", "GROK_HOME", "BROWSER"];
+const MUSE_RESERVED: &[&str] = &[
+    "MUSE_EXECUTABLE",
+    "MUSE_NO_AUTO_UPDATE",
+    "MUSE_AUTH_PATH",
+    "XDG_CONFIG_HOME",
+    "TBH_CREDENTIAL_BACKEND",
 ];
 
 const CLAUDE_SIGN_IN: &[&str] = &[
@@ -40,15 +55,41 @@ pub fn name_for_error(name: &str) -> String {
 pub fn check_env_name(id: HarnessId, name: &str) -> Result<(), LaunchError> {
     check_common_env_name(name)?;
     let upper = name.to_ascii_uppercase();
+    let reserved: &[&str] = match id {
+        HarnessId::Fx => FX_RESERVED,
+        HarnessId::Hermes => HERMES_RESERVED,
+        HarnessId::Devin => DEVIN_RESERVED,
+        HarnessId::Grok => GROK_RESERVED,
+        HarnessId::Muse => MUSE_RESERVED,
+        _ => &[],
+    };
+    if reserved.contains(&upper.as_str()) {
+        return Err(LaunchError::about("reserved_name", name));
+    }
     let sign_in: &[&str] = match id {
         HarnessId::ClaudeCode => CLAUDE_SIGN_IN,
         HarnessId::Codex => CODEX_SIGN_IN,
         _ => &[],
     };
-    if sign_in.contains(&upper.as_str()) {
+    if sign_in.contains(&upper.as_str()) || delivered_by_accounts(id, &upper) {
         return Err(LaunchError::about("use_accounts", name));
     }
     Ok(())
+}
+
+fn delivered_by_accounts(id: HarnessId, upper: &str) -> bool {
+    if !matches!(
+        id,
+        HarnessId::Fx | HarnessId::Hermes | HarnessId::Devin | HarnessId::Grok | HarnessId::Muse
+    ) {
+        return false;
+    }
+    cloud_credentials(id)
+        .iter()
+        .any(|credential| match credential.delivery {
+            CloudDelivery::Env(names) => names.contains(&upper),
+            _ => false,
+        })
 }
 
 pub fn check_common_env_name(name: &str) -> Result<(), LaunchError> {
@@ -167,8 +208,10 @@ mod tests {
             "CODEX_HOME",
             "PI_CODING_AGENT_DIR",
             "PI_CODING_AGENT_SESSION_DIR",
+            "NODE_OPTIONS",
+            "NODE_PATH",
         ];
-        for id in [HarnessId::ClaudeCode, HarnessId::Codex, HarnessId::Pi] {
+        for id in HarnessId::ALL {
             assert_rejected_in_both_cases(id, &exact, "reserved_name");
             assert_rejected_in_both_cases(id, &INHERITED_SESSION_MARKERS, "reserved_name");
             assert_rejected_in_both_cases(
@@ -217,6 +260,85 @@ mod tests {
             check_env_name(HarnessId::Codex, "OPENAI_API_KEY"),
             Err(LaunchError::about("use_accounts", "OPENAI_API_KEY"))
         );
+    }
+
+    #[test]
+    fn each_agent_reserves_its_own_names() {
+        let reserved: [(HarnessId, &[&str]); 5] = [
+            (HarnessId::Fx, &["FX_EXECUTABLE"]),
+            (
+                HarnessId::Hermes,
+                &["HERMES_EXECUTABLE", "HERMES_HOME", "HERMES_SHARED_AUTH_DIR"],
+            ),
+            (HarnessId::Devin, &["DEVIN_EXECUTABLE"]),
+            (
+                HarnessId::Grok,
+                &["GROK_EXECUTABLE", "GROK_HOME", "BROWSER"],
+            ),
+            (
+                HarnessId::Muse,
+                &[
+                    "MUSE_EXECUTABLE",
+                    "MUSE_NO_AUTO_UPDATE",
+                    "MUSE_AUTH_PATH",
+                    "XDG_CONFIG_HOME",
+                    "TBH_CREDENTIAL_BACKEND",
+                ],
+            ),
+        ];
+        for (id, names) in reserved {
+            assert_rejected_in_both_cases(id, names, "reserved_name");
+            for other in HarnessId::ALL.into_iter().filter(|other| *other != id) {
+                for name in names {
+                    assert_eq!(check_env_name(other, name), Ok(()), "{other:?} {name}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn names_accounts_deliver_are_refused_only_for_that_agent() {
+        let delivered: [(HarnessId, &[&str]); 5] = [
+            (
+                HarnessId::Fx,
+                &["AI_GATEWAY_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"],
+            ),
+            (
+                HarnessId::Hermes,
+                &[
+                    "ANTHROPIC_API_KEY",
+                    "OPENAI_API_KEY",
+                    "OPENROUTER_API_KEY",
+                    "GEMINI_API_KEY",
+                    "GOOGLE_API_KEY",
+                    "XAI_API_KEY",
+                    "DEEPSEEK_API_KEY",
+                ],
+            ),
+            (HarnessId::Devin, &[]),
+            (HarnessId::Grok, &["XAI_API_KEY"]),
+            (HarnessId::Muse, &["META_API_KEY"]),
+        ];
+        let every_name = [
+            "AI_GATEWAY_API_KEY",
+            "OPENAI_API_KEY",
+            "ANTHROPIC_API_KEY",
+            "OPENROUTER_API_KEY",
+            "GEMINI_API_KEY",
+            "GOOGLE_API_KEY",
+            "XAI_API_KEY",
+            "DEEPSEEK_API_KEY",
+            "META_API_KEY",
+        ];
+        for (id, names) in delivered {
+            assert_rejected_in_both_cases(id, names, "use_accounts");
+            for name in every_name.iter().filter(|name| !names.contains(name)) {
+                assert_eq!(check_env_name(id, name), Ok(()), "{id:?} {name}");
+            }
+        }
+        for name in ["XAI_API_KEY", "META_API_KEY", "AI_GATEWAY_API_KEY"] {
+            assert_eq!(check_env_name(HarnessId::Pi, name), Ok(()), "{name}");
+        }
     }
 
     #[test]
