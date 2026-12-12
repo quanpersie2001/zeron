@@ -172,7 +172,8 @@ stub.env_get = function(id: string): any
 	return p
 end
 local function env_set_now(id: string, env: string): any
-	if string.find(env, "^%s*[^=%s#][^=]*$") or string.find(env, "\n[^=#\n]+$") then
+	local pairs_only = env:gsub("secret ([%w_]+)", "%1=")
+	if string.find(pairs_only, "^%s*[^=%s#][^=]*$") or string.find(pairs_only, "\n[^=#\n]+$") then
 		return settled("line 1 isn't KEY=VALUE")
 	end
 	envs[id] = env
@@ -185,6 +186,7 @@ local function env_set_now(id: string, env: string): any
 	return p
 end
 stub.env_set = function(id: string, env: string, device: string?): any
+	env = env:gsub("(secret [%w_]+)=[^\n]*", "%1")
 	calls:push(`registry.env_set:{id}:{env}:{device or "current"}`)
 	if env_save_wait:peek() then
 		env_save_wait:set(false)

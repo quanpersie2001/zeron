@@ -255,13 +255,13 @@ pub(crate) async fn dispatch(
         }
         methods::GET_ACP_AGENT_ENV => {
             let p: EnvParams = parse(params)?;
-            let env = reg::user_env(agent_of(&p.id)?);
-            RpcReply::value(&json!({ "env": reg::env_text(&env) }))
+            let env = reg::user_env_text(agent_of(&p.id)?).map_err(|e| RpcError::Failed(e.to_string()))?;
+            RpcReply::value(&json!({ "env": env }))
         }
         methods::SET_ACP_AGENT_ENV => {
             let p: EnvParams = parse(params)?;
             let env = reg::set_user_env(agent_of(&p.id)?, &p.env).map_err(|e| RpcError::Failed(e.to_string()))?;
-            RpcReply::value(&json!({ "env": reg::env_text(&env) }))
+            RpcReply::value(&json!({ "env": env }))
         }
         methods::GET_ACP_AGENT_SIGN_IN => {
             let p: SignInParams = parse(params)?;
@@ -301,13 +301,7 @@ pub(crate) async fn dispatch(
             if !valid || value.chars().any(char::is_control) || value.len() > 4096 {
                 return Err(RpcError::BadParams("not a key".into()));
             }
-            let mut env = reg::user_env(agent);
-            if value.is_empty() {
-                env.remove(&p.var);
-            } else {
-                env.insert(p.var.clone(), value.to_owned());
-            }
-            reg::set_user_env(agent, &reg::env_text(&env)).map_err(|e| RpcError::Failed(e.to_string()))?;
+            reg::set_user_key(agent, &p.var, value).map_err(|e| RpcError::Failed(e.to_string()))?;
             forget_sign_in(agent);
             tracing::info!(agent = agent.registry_id(), var = %p.var, set = !value.is_empty(), "registry agent key set");
             RpcReply::value(&json!({ "ok": true }))

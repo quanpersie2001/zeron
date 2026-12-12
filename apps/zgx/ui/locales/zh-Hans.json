@@ -1748,7 +1748,7 @@
         "env": {
           "failed": "无法加载环境变量。",
           "label": "环境变量",
-          "description": "启动时使用的变量，每行一个。保存在 {device} 上，不会同步。"
+          "description": "每行输入 KEY=VALUE 或 secret KEY=VALUE。保存后，机密变量只显示 secret KEY。保存在 {device} 上，不会同步。"
         },
         "terminal": {
           "title": "登录 {name}",
