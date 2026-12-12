@@ -116,7 +116,11 @@ pub fn parse_index(bytes: &[u8]) -> Result<Vec<Entry>, String> {
         .ok_or("the registry index has no agents")?;
     let mut out: Vec<Entry> = Vec::new();
     for raw in agents.iter().take(MAX_AGENTS) {
-        let Ok(entry) = serde_json::from_value::<Entry>(raw.clone()) else {
+        let mut raw = raw.clone();
+        if let Some(binary) = raw.pointer_mut("/distribution/binary").and_then(serde_json::Value::as_object_mut) {
+            binary.retain(|platform, _| PLATFORMS.contains(&platform.as_str()));
+        }
+        let Ok(entry) = serde_json::from_value::<Entry>(raw) else {
             continue;
         };
         if valid(&entry) && !out.iter().any(|e| e.id == entry.id) {
@@ -1279,6 +1283,32 @@ mod tests {
         assert_eq!(entries[0].name, "Gemini CLI");
         assert!(parse_index(b"{\"agents\": 3}").is_err());
         assert!(parse_index(&vec![b' '; MAX_INDEX_BYTES + 1]).is_err());
+    }
+
+    #[test]
+    fn builds_for_platforms_zeron_does_not_know_are_ignored() {
+        let index = serde_json::json!({ "agents": [
+            { "id": "kilo", "name": "Kilo", "version": "1.0.0", "distribution": { "binary": {
+                "darwin-aarch64": { "archive": "https://github.com/k/kilo.tar.gz", "cmd": "./kilo" },
+                "linux-x86_64-musl": { "archive": "https://github.com/k/kilo-musl.tar.gz", "cmd": "./kilo" },
+                "freebsd-x86_64": { "archive": "not a url" }
+            } } },
+            { "id": "musl-only", "name": "x", "version": "1", "distribution": { "binary": {
+                "linux-x86_64-musl": { "archive": "https://x.dev/a.tar.gz", "cmd": "./a" }
+            } } },
+            { "id": "musl-and-npm", "name": "x", "version": "1", "distribution": {
+                "binary": { "linux-x86_64-musl": { "archive": "https://x.dev/a.tar.gz", "cmd": "./a" } },
+                "npx": { "package": "a@1.0.0" }
+            } }
+        ] });
+        let entries = parse_index(&serde_json::to_vec(&index).unwrap()).unwrap();
+        let ids: Vec<&str> = entries.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["kilo", "musl-and-npm"]);
+        assert_eq!(entries[0].distribution.binary.keys().collect::<Vec<_>>(), ["darwin-aarch64"]);
+        assert!(matches!(choose_for(&entries[0], Some("darwin-aarch64")), Some(Choice::Binary(_))));
+        assert_eq!(choose_for(&entries[0], Some("linux-x86_64")), None);
+        assert!(entries[1].distribution.binary.is_empty());
+        assert!(matches!(choose_for(&entries[1], Some("linux-x86_64")), Some(Choice::Npx(_))));
     }
 
     #[test]
