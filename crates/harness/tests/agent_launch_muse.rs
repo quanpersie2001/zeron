@@ -330,3 +330,151 @@ async fn a_secret_echoed_in_a_muse_failure_is_redacted() {
     assert!(error.contains("[redacted]"), "{error}");
     assert!(!error.contains(secret), "{error}");
 }
+
+#[derive(Clone, Default)]
+struct LogSink(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for LogSink {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn capture_logs() -> (tracing::subscriber::DefaultGuard, LogSink) {
+    let sink = LogSink::default();
+    let writer = sink.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    (tracing::subscriber::set_default(subscriber), sink)
+}
+
+fn write_scenario(path: &Path, frames: &[serde_json::Value]) {
+    std::fs::write(
+        path,
+        frames
+            .iter()
+            .map(|frame| frame.to_string() + "\n")
+            .collect::<String>(),
+    )
+    .unwrap();
+}
+
+fn remember_secret(wrapper: &Path, secret: &str, scenario: &Path) {
+    let mut launch = configured(
+        wrapper,
+        &[
+            ("MUSE_LAUNCH_TEST", secret),
+            ("MUSE_FAKE_SCENARIO", &scenario.display().to_string()),
+        ],
+    );
+    launch.secrets = BTreeSet::from(["MUSE_LAUNCH_TEST".to_string()]);
+    agent_launch::set(HarnessId::Muse, launch);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_secret_in_a_failed_muse_sign_in_is_redacted_in_logs_and_the_message() {
+    let _guard = launch_guard().await;
+    let dir = tempfile::tempdir().unwrap();
+    let wrapper = write_wrapper(dir.path());
+    let secret = "muse-login-secret-5678";
+    let scenario = dir.path().join("login.ndjson");
+    write_scenario(
+        &scenario,
+        &[
+            serde_json::json!({"expect": "initialize", "bind": {"$ID:init": ["id"]}}),
+            serde_json::json!({"emit": {"jsonrpc": "2.0", "id": "$ID:init", "result": {
+                "schema": {"version": 1, "fingerprint": "sha256:fake"},
+                "grantedCapabilities": []}}}),
+            serde_json::json!({"expect": "account/loginStart", "bind": {"$ID:start": ["id"]}}),
+            serde_json::json!({"emit": {"jsonrpc": "2.0", "id": "$ID:start", "result": {
+                "verificationUrl": "https://example.com/device", "userCode": "ABCD"}}}),
+            serde_json::json!({"emit": {"jsonrpc": "2.0", "method": "account/loginCompleted",
+                "params": {"outcome": "failed", "message": format!("key {secret} was rejected")}}}),
+        ],
+    );
+    remember_secret(&wrapper, secret, &scenario);
+    let exe = MuseHarness::new().resolve_executable().unwrap();
+    let (logs_guard, logs) = capture_logs();
+    let login = zeron_harness::muse::account::start_device_login(&exe, &BTreeMap::new())
+        .await
+        .unwrap();
+    let error = login.finish().await.unwrap_err();
+    drop(logs_guard);
+    let logs = String::from_utf8_lossy(&logs.0.lock().unwrap()).into_owned();
+    assert!(logs.contains("Muse sign-in completed"), "{logs}");
+    assert!(logs.contains("[redacted]"), "{logs}");
+    assert!(!logs.contains(secret), "{logs}");
+    assert!(error.contains("[redacted]"), "{error}");
+    assert!(!error.contains(secret), "{error}");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_secret_in_a_rejected_muse_model_change_is_redacted_in_logs_and_events() {
+    let _guard = launch_guard().await;
+    let dir = tempfile::tempdir().unwrap();
+    let wrapper = write_wrapper(dir.path());
+    let secret = "muse-model-secret-9012";
+    let mut frames: Vec<serde_json::Value> =
+        std::fs::read_to_string(fixtures().join("resume.ndjson"))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+    let after_mode = frames
+        .iter()
+        .position(|frame| frame["emit"]["id"] == "$ID:mode")
+        .unwrap()
+        + 1;
+    frames.splice(
+        after_mode..after_mode,
+        [
+            serde_json::json!({"expect": "session/setModel", "bind": {"$ID:model": ["id"]}}),
+            serde_json::json!({"emit": {"jsonrpc": "2.0", "id": "$ID:model", "error": {
+                "code": -32000, "message": format!("token {secret} cannot use that model"),
+                "data": {"kind": "invalidParams"}}}}),
+        ],
+    );
+    let scenario = dir.path().join("model.ndjson");
+    write_scenario(&scenario, &frames);
+    remember_secret(&wrapper, secret, &scenario);
+    let mut request = request(dir.path(), BTreeMap::new());
+    request.resume = Some("old-session".into());
+    request.model = Some("muse-other".into());
+    let (logs_guard, logs) = capture_logs();
+    let (run, steer) = controls();
+    let mut stream = harness().run(request, run).await.unwrap();
+    let mut errors = Vec::new();
+    loop {
+        let event = tokio::time::timeout(Duration::from_secs(20), stream.next())
+            .await
+            .expect("turn timed out")
+            .expect("stream ended before Done")
+            .unwrap();
+        match event {
+            AgentEvent::Error { message } => errors.push(message),
+            AgentEvent::Done { .. } => break,
+            _ => {}
+        }
+    }
+    drop(steer);
+    tokio::time::timeout(Duration::from_secs(10), stream.for_each(|_| async {}))
+        .await
+        .expect("runtime did not shut down");
+    drop(logs_guard);
+    let logs = String::from_utf8_lossy(&logs.0.lock().unwrap()).into_owned();
+    assert!(logs.contains("cannot use that model"), "{logs}");
+    assert!(!logs.contains(secret), "{logs}");
+    let kept = errors
+        .iter()
+        .find(|message| message.starts_with("Muse kept its model"))
+        .expect("model error");
+    assert!(kept.contains("[redacted]"), "{kept}");
+    assert!(!kept.contains(secret), "{kept}");
+}
