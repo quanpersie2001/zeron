@@ -3394,7 +3394,12 @@ impl RpcService for EngineRpc {
             if method == methods::ADD_AGENT_API_KEY {
                 return self.forward_api_key(&target, params).await;
             }
-            if agent_launch {
+            if agent_launch
+                || matches!(
+                    method,
+                    methods::GET_ACP_AGENT_ENV | methods::SET_ACP_AGENT_ENV | methods::SET_ACP_AGENT_KEY
+                )
+            {
                 return self.forward_agent_launch(&target, method, params).await;
             }
             if crate::cloud_accounts::handles(method)
