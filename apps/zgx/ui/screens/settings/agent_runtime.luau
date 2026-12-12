@@ -210,6 +210,15 @@ local function set_launch_problem(id: string, v: any, text: string)
 	binary_problem(id):set(launch_problem(v))
 end
 
+local function args_problem_text(id: string): string
+	local v = launch(id):get()
+	local problem = if type(v) == "table" then v.argsProblem else nil
+	if type(problem) == "table" then
+		return error_text(problem)
+	end
+	return ""
+end
+
 local function merge_launch(id: string, name: string, next: any)
 	local current = launch(id):peek()
 	local merged = if type(current) == "table" then table.clone(current) else {}
@@ -221,6 +230,7 @@ local function merge_launch(id: string, name: string, next: any)
 		merged.problem = next.problem
 	else
 		merged.args = next.args
+		merged.argsProblem = next.argsProblem
 	end
 	launch(id):set(merged)
 end
@@ -653,7 +663,11 @@ local function args_row(id: string, c: Context): Node
 				w_full = true,
 				error = function(): string?
 					local e = args_error(id):get()
-					return if e == "" then nil else e
+					if e ~= "" then
+						return e
+					end
+					local problem = args_problem_text(id)
+					return if problem == "" then nil else problem
 				end,
 				on_blur = function()
 					save_changed(id, c, "args")

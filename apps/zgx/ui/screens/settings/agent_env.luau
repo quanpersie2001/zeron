@@ -5,7 +5,7 @@ local M = {}
 
 local save_serial = 0
 
-export type Variable = { name: string, secret: boolean, value: string? }
+export type Variable = { name: string, secret: boolean, value: string?, problem: string? }
 export type Put = { name: string, was: string?, value: string?, secret: boolean, add: boolean? }
 export type Patch = { put: { Put }?, remove: { string }? }
 export type Props = {
@@ -24,6 +24,24 @@ local function problem(state: State<string>): () -> string?
 		local e = state:get()
 		return if e == "" then nil else e
 	end
+end
+
+local function stored_problem(v: Variable): string?
+	local code = v.problem
+	local known = {
+		bad_name = true,
+		reserved_name = true,
+		use_accounts = true,
+		duplicate = true,
+		changed = true,
+		bad_value = true,
+		value_needed = true,
+		too_many = true,
+	}
+	if type(code) ~= "string" or not known[code] then
+		return nil
+	end
+	return ui.t(`settings.providers.env_vars.errors.{code}`, { name = v.name }):get()
 end
 
 local function variable_row(now: State<Variable>, edit: (Variable) -> (), remove: (Variable) -> ()): Node
@@ -68,6 +86,20 @@ local function variable_row(now: State<Variable>, edit: (Variable) -> (), remove
 					line_height = "$font.line.sm",
 					color = "$text.tertiary",
 				},
+				ui.show(function(): boolean
+					return stored_problem(item()) ~= nil
+				end, function(): Node
+					return ui.text {
+						function(): string
+							return stored_problem(item()) or ""
+						end,
+						literal = true,
+						wrap = true,
+						text_size = "$font.size.sm",
+						line_height = "$font.line.sm",
+						color = "$danger",
+					}
+				end),
 			},
 		},
 		ui.row {

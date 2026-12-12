@@ -124,7 +124,7 @@ local function copy_launch(v: any): any
 	if type(v.env) == "table" then
 		out.env = {}
 		for i, row in v.env do
-			out.env[i] = if row.secret then { name = row.name, secret = true } else table.clone(row)
+			out.env[i] = if row.secret then { name = row.name, secret = true, problem = row.problem } else table.clone(row)
 		end
 	end
 	return out
@@ -320,6 +320,7 @@ local function apply_env_patch(current: any, harness: string, patch: any): ({ an
 			end
 			row.name = put.name
 			row.secret = put.secret
+			row.problem = nil
 			env[at] = row
 		else
 			if put.value == nil then
@@ -440,6 +441,8 @@ local function save_launch_now(params: any): any
 		if string.find(text, "noversion", 1, true) then
 			table.insert(warnings, { field = "binary", code = "version_unknown" })
 		end
+	else
+		view.argsProblem = nil
 	end
 	launch_file:set(nil)
 	return settled({ ok = true, view = copy_launch(view), warnings = warnings })
@@ -1073,6 +1076,16 @@ ui.command {
 	title = "Claude's saved binary cannot run",
 	run = function()
 		launch_problem("not_executable", "/noexec/claude")
+	end,
+}
+
+ui.command {
+	id = "settings_stub.launch_args_problem",
+	title = "Claude's saved arguments are refused",
+	run = function()
+		local view = claude_launch()
+		view.args = "--chrome --print"
+		view.argsProblem = { code = "reserved_flag", detail = "--print" }
 	end,
 }
 

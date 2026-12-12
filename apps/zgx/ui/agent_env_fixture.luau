@@ -51,6 +51,7 @@ local function apply(patch: any)
 		local row = if at then next_items[at] else { name = p.name, secret = p.secret, value = nil }
 		row.name = p.name
 		row.secret = p.secret
+		row.problem = nil
 		if p.secret then
 			row.value = nil
 		elseif p.value ~= nil then

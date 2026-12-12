@@ -199,6 +199,7 @@ struct LaunchState {
     write_blocked: bool,
     file: Option<LaunchFileState>,
     bad_entries: BTreeSet<String>,
+    reset_agents: BTreeSet<String>,
     bad_entries_kept: bool,
 }
 
@@ -251,6 +252,7 @@ impl LaunchStore {
                     write_blocked: false,
                     file: None,
                     bad_entries: file.bad_entries,
+                    reset_agents: BTreeSet::new(),
                     bad_entries_kept: false,
                 },
                 LaunchFileParse::Newer => {
@@ -268,7 +270,7 @@ impl LaunchStore {
                             tracing::warn!(
                                 "agent launch settings did not parse and were moved aside"
                             );
-                            (false, Some(LaunchFileState::Reset))
+                            (false, None)
                         }
                         Err(error) => {
                             tracing::warn!(
@@ -278,9 +280,19 @@ impl LaunchStore {
                             (true, Some(LaunchFileState::Unreadable))
                         }
                     };
+                    let reset_agents = if write_blocked {
+                        BTreeSet::new()
+                    } else {
+                        HarnessId::ALL
+                            .into_iter()
+                            .filter(|id| zeron_harness::agent_launch::supports(*id))
+                            .map(|id| id.as_str().to_string())
+                            .collect()
+                    };
                     LaunchState {
                         write_blocked,
                         file,
+                        reset_agents,
                         ..Default::default()
                     }
                 }
@@ -313,7 +325,9 @@ impl LaunchStore {
         let state = lock(&self.state);
         if state.write_blocked {
             state.file
-        } else if state.file.is_some() || state.bad_entries.contains(id.as_str()) {
+        } else if state.bad_entries.contains(id.as_str())
+            || state.reset_agents.contains(id.as_str())
+        {
             Some(LaunchFileState::Reset)
         } else {
             None
@@ -347,6 +361,7 @@ impl LaunchStore {
             state.agents = agents;
             state.file = None;
             state.bad_entries.remove(id.as_str());
+            state.reset_agents.remove(id.as_str());
             state.bad_entries_kept = true;
             Ok(())
         })();
@@ -412,6 +427,7 @@ fn retry_read(
             state.agents.clear();
             state.extra.clear();
             state.bad_entries.clear();
+            state.reset_agents.clear();
             state.write_blocked = false;
             state.file = None;
             return Ok(None);
@@ -441,6 +457,7 @@ fn retry_read(
     state.agents = file.agents;
     state.extra = file.extra;
     state.bad_entries = file.bad_entries;
+    state.reset_agents.clear();
     state.bad_entries_kept = false;
     state.write_blocked = false;
     state.file = None;
