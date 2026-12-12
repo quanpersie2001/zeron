@@ -2064,13 +2064,26 @@ impl SessionsEngine {
                     h.routed_steers.clone(),
                     h.fork_history_sent.clone(),
                     h.retiring.clone(),
+                    h.launch_key,
                 )
             });
-        let Some((run_id, harness_id, steer_tx, turn, turn_state, ledger, history_sent, retiring)) =
-            target
+        let Some((
+            run_id,
+            harness_id,
+            steer_tx,
+            turn,
+            turn_state,
+            ledger,
+            history_sent,
+            retiring,
+            launch_key,
+        )) = target
         else {
             return Ok(SteerOutcome::NotSteerable);
         };
+        if self.launch_changed(chat_id, harness_id, launch_key) {
+            return Ok(SteerOutcome::NotSteerable);
+        }
         zeron_proto::invocation::validate_harness_invocations(prompt, harness_id)
             .map_err(EngineError::Other)?;
         let user_id = message_id.unwrap_or_else(new_id);
