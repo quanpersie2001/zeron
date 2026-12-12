@@ -417,7 +417,7 @@ fn env_file(agent: RegistryAgent) -> Option<PathBuf> {
 }
 
 pub fn parse_env(text: &str) -> Result<BTreeMap<String, String>, String> {
-    parse_launch_env(text, None).map(|launch| launch.env)
+    parse_launch_env(text, None, None).map(|launch| launch.env)
 }
 
 fn valid_env_name(key: &str) -> bool {
@@ -427,7 +427,11 @@ fn valid_env_name(key: &str) -> bool {
         && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
-fn parse_launch_env(text: &str, saved: Option<&AgentLaunch>) -> Result<AgentLaunch, String> {
+fn parse_launch_env(
+    text: &str,
+    saved: Option<&AgentLaunch>,
+    stored: Option<RegistryAgent>,
+) -> Result<AgentLaunch, String> {
     let mut out = AgentLaunch::default();
     for (n, line) in text.lines().enumerate() {
         let line = line.trim();
@@ -445,6 +449,17 @@ fn parse_launch_env(text: &str, saved: Option<&AgentLaunch>) -> Result<AgentLaun
         if !valid_env_name(key) {
             return Err(format!("line {}: invalid variable name", n + 1));
         }
+        if let Err(error) = agent_launch::check_common_env_name(key) {
+            if let Some(agent) = stored {
+                tracing::warn!(
+                    agent = agent.registry_id(),
+                    code = error.code,
+                    "a stored agent variable was left out"
+                );
+                continue;
+            }
+            return Err(format!("line {}: Zeron sets {key} itself", n + 1));
+        }
         let value = if let Some(value) = value {
             let value = value.trim();
             value.strip_prefix('"').and_then(|v| v.strip_suffix('"'))
@@ -457,7 +472,7 @@ fn parse_launch_env(text: &str, saved: Option<&AgentLaunch>) -> Result<AgentLaun
         if value.contains('\0') || value.len() > 8192 {
             return Err(format!("line {}: the value can't be used", n + 1));
         }
-        if out.secrets.contains(key) || (secret && out.env.contains_key(key)) {
+        if out.secrets.contains(key) || ((secret || stored.is_none()) && out.env.contains_key(key)) {
             return Err(format!("line {}: duplicate variable", n + 1));
         }
         if secret {
@@ -496,7 +511,7 @@ static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 fn read_env(agent: RegistryAgent) -> Result<AgentLaunch, HarnessError> {
     let file = env_file(agent).ok_or_else(|| HarnessError::Install("no data directory for agents".into()))?;
     match std::fs::read_to_string(file) {
-        Ok(text) => parse_launch_env(&text, None).map_err(HarnessError::Install),
+        Ok(text) => parse_launch_env(&text, None, Some(agent)).map_err(HarnessError::Install),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(AgentLaunch::default()),
         Err(e) => Err(e.into()),
     }
@@ -518,7 +533,7 @@ pub fn user_env_text(agent: RegistryAgent) -> Result<String, HarnessError> {
 
 pub fn set_user_env(agent: RegistryAgent, text: &str) -> Result<String, HarnessError> {
     let _guard = ENV_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let launch = parse_launch_env(text, Some(&read_env(agent)?)).map_err(HarnessError::Install)?;
+    let launch = parse_launch_env(text, Some(&read_env(agent)?), None).map_err(HarnessError::Install)?;
     let masked = env_text(&launch, true);
     save_env(agent, launch)?;
     Ok(masked)
@@ -528,6 +543,9 @@ pub fn set_user_key(agent: RegistryAgent, name: &str, value: &str) -> Result<(),
     let _guard = ENV_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if !valid_env_name(name) || value.contains(['\n', '\r', '\0']) || value.len() > 8192 {
         return Err(HarnessError::Install("invalid key".into()));
+    }
+    if agent_launch::check_common_env_name(name).is_err() {
+        return Err(HarnessError::Install(format!("Zeron sets {name} itself")));
     }
     let mut launch = read_env(agent)?;
     if value.is_empty() {

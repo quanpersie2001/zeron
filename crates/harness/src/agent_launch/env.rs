@@ -38,6 +38,20 @@ pub fn name_for_error(name: &str) -> String {
 }
 
 pub fn check_env_name(id: HarnessId, name: &str) -> Result<(), LaunchError> {
+    check_common_env_name(name)?;
+    let upper = name.to_ascii_uppercase();
+    let sign_in: &[&str] = match id {
+        HarnessId::ClaudeCode => CLAUDE_SIGN_IN,
+        HarnessId::Codex => CODEX_SIGN_IN,
+        _ => &[],
+    };
+    if sign_in.contains(&upper.as_str()) {
+        return Err(LaunchError::about("use_accounts", name));
+    }
+    Ok(())
+}
+
+pub fn check_common_env_name(name: &str) -> Result<(), LaunchError> {
     let valid = !name.is_empty()
         && name.len() <= 128
         && name.bytes().enumerate().all(|(index, byte)| {
@@ -57,15 +71,6 @@ pub fn check_env_name(id: HarnessId, name: &str) -> Result<(), LaunchError> {
         || INHERITED_SESSION_MARKERS.contains(&upper.as_str());
     if reserved {
         return Err(LaunchError::about("reserved_name", name));
-    }
-
-    let sign_in: &[&str] = match id {
-        HarnessId::ClaudeCode => CLAUDE_SIGN_IN,
-        HarnessId::Codex => CODEX_SIGN_IN,
-        _ => &[],
-    };
-    if sign_in.contains(&upper.as_str()) {
-        return Err(LaunchError::about("use_accounts", name));
     }
     Ok(())
 }

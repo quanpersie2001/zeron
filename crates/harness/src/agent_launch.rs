@@ -13,7 +13,7 @@ mod env;
 
 pub use args::check_args;
 pub use binary::{binary_path, check_binary, launchable_file};
-pub use env::{check_env_name, check_env_value, name_for_error};
+pub use env::{check_common_env_name, check_env_name, check_env_value, name_for_error};
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct AgentLaunch {
