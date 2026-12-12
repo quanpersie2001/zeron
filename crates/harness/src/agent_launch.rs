@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
@@ -158,6 +159,25 @@ fn escaped_rendering(value: &str) -> Option<String> {
     (escaped != value).then(|| escaped.to_owned())
 }
 
+fn node_inspect_rendering(value: &str) -> String {
+    let escape_single_quote = value.contains('"') && (value.contains('`') || value.contains("${"));
+    let mut escaped = String::with_capacity(value.len());
+    for character in value.chars() {
+        match character {
+            '\\' => escaped.push_str("\\\\"),
+            '\'' if escape_single_quote => escaped.push_str("\\'"),
+            '\x08' => escaped.push_str("\\b"),
+            '\t' => escaped.push_str("\\t"),
+            '\n' => escaped.push_str("\\n"),
+            '\x0c' => escaped.push_str("\\f"),
+            '\r' => escaped.push_str("\\r"),
+            c if c.is_control() => write!(escaped, "\\x{:02X}", c as u32).unwrap(),
+            _ => escaped.push(character),
+        }
+    }
+    escaped
+}
+
 fn punctuated_rendering(
     value: &str,
     backslash: bool,
@@ -199,6 +219,7 @@ fn escaped_renderings(value: &str) -> Vec<String> {
             punctuated_rendering(value, backslash, double_quote, single_quote),
         );
     }
+    push_rendering(&mut renderings, value, node_inspect_rendering(value));
     if let Some(json) = escaped_rendering(value) {
         push_rendering(&mut renderings, value, json.clone());
         push_rendering(&mut renderings, value, json.replace('\'', "\\'"));
@@ -488,6 +509,37 @@ mod tests {
                 "rendering: {rendering}"
             );
         }
+        set(id, AgentLaunch::default());
+    }
+
+    #[test]
+    fn redact_hides_node_inspected_secrets_without_masking_similar_urls() {
+        let id = HarnessId::Registry(
+            zeron_proto::RegistryAgent::new("node-inspect-redaction").unwrap(),
+        );
+        for (value, literal) in [
+            (
+                "http://fixture:bad\"pa\\ss@proxy.\tinvalid:8080",
+                r#"'http://fixture:bad"pa\\ss@proxy.\tinvalid:8080'"#,
+            ),
+            (
+                "http://fixture:\"ab\\cd@x\t:8",
+                r#"'http://fixture:"ab\\cd@x\t:8'"#,
+            ),
+            ("http://fixture:ab'\\\tcd@x:8", r#""http://fixture:ab'\\\tcd@x:8""#),
+            ("both'\"\x08\t\n\x0c\r\x0b\x7f", r#"`both'"\b\t\n\f\r\x0B\x7F`"#),
+            ("both'\"${x}\u{009f}", r#"'both\'"${x}\x9F'"#),
+            ("all\'\"`\r", r#"'all\'"`\r'"#),
+        ] {
+            set(id, env_only(&[("HTTPS_PROXY", value)]));
+            let quote = &literal[..1];
+            assert_eq!(
+                redact(&format!("input: {literal}")),
+                format!("input: {quote}[redacted]{quote}")
+            );
+        }
+        let harmless = "could not connect to http://fixture:8080";
+        assert_eq!(redact(harmless), harmless);
         set(id, AgentLaunch::default());
     }
 
