@@ -787,6 +787,7 @@ fn installer(
 #[cfg(unix)]
 #[tokio::test]
 async fn a_sign_in_installs_its_agent_first_then_relays_the_agents_own_sign_in() {
+    let _launch = crate::agent_launch::test_table();
     let tmp = tempfile::tempdir().unwrap();
     let (accounts, config) = accounts_with(tmp.path(), ProbeEndpoints::default());
     let cli = script(
@@ -838,6 +839,7 @@ printf '{"active_provider":"openai-codex","credential_pool":{"openai-codex":[{"i
 
 #[tokio::test]
 async fn a_sign_in_whose_agent_wont_install_says_why() {
+    let _launch = crate::agent_launch::test_table();
     let tmp = tempfile::tempdir().unwrap();
     let (accounts, _) = accounts_with(tmp.path(), ProbeEndpoints::default());
     let installed = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -3111,6 +3113,111 @@ exit 1
         .to_string();
     assert!(err.contains("provider refused"), "{err}");
     assert!(!err.contains(OR_KEY) && !err.contains("ZEROTEST"), "{err}");
+}
+
+#[cfg(unix)]
+fn hermes_launch_settings(binary: PathBuf, secret: &str) {
+    zeron_harness::agent_launch::set(
+        HarnessId::Hermes,
+        zeron_harness::agent_launch::AgentLaunch {
+            binary: Some(binary),
+            env: std::collections::BTreeMap::from([
+                ("HERMES_HOME".into(), "/nonexistent/user-hermes-home".into()),
+                ("ZERON_HERMES_LAUNCH_SECRET".into(), secret.into()),
+            ]),
+            secrets: std::collections::BTreeSet::from(["ZERON_HERMES_LAUNCH_SECRET".into()]),
+            ..Default::default()
+        },
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn hermes_sign_in_runs_the_configured_binary_with_its_variables() {
+    let _launch = crate::agent_launch::test_table();
+    let tmp = tempfile::tempdir().unwrap();
+    let (accounts, config) = accounts_with(tmp.path(), ProbeEndpoints::default());
+    accounts.override_installer(SignInInstaller {
+        installed: Arc::new(|_| true),
+        install: Arc::new(|_| Box::pin(async { Ok::<(), String>(()) })),
+    });
+    let secret = "hermes-login-secret-6c2f0e91";
+    let cli = script(
+        tmp.path(),
+        "my-hermes",
+        &format!(
+            r#"#!/bin/sh
+[ "$*" = "auth add openai-codex --type oauth --no-browser" ] || {{ echo "bad args: $*" >&2; exit 3; }}
+[ "$ZERON_HERMES_LAUNCH_SECRET" = "{secret}" ] || {{ echo "no user variable" >&2; exit 4; }}
+[ "$HERMES_HOME" = "{home}" ] || {{ echo "user HERMES_HOME won" >&2; exit 5; }}
+printf 'Open https://auth.openai.com/codex/device\n'
+sleep 1
+mkdir -p "$HERMES_HOME"
+printf '{{"active_provider":"openai-codex","credential_pool":{{"openai-codex":[{{"id":"abc123","label":"new@example.com","auth_type":"oauth","priority":0,"source":"device_code","access_token":"x"}}]}}}}' > "$HERMES_HOME/auth.json"
+"#,
+            home = config.hermes_home.display()
+        ),
+    );
+    hermes_launch_settings(cli, secret);
+    let start = accounts.start_login(HarnessId::Hermes).await.unwrap();
+    assert_eq!(start.url, "https://auth.openai.com/codex/device");
+    let polls = settle(&accounts, &start.login_id).await;
+    assert_eq!(polls.last().unwrap().status, AgentLoginStatus::Done, "{polls:?}");
+    let hermes = rows(&accounts.list(false).await.unwrap(), HarnessId::Hermes);
+    assert_eq!(hermes[0].email.as_deref(), Some("new@example.com"));
+
+    hermes_launch_settings(tmp.path().join("missing-hermes"), secret);
+    let err = accounts.start_login(HarnessId::Hermes).await.unwrap_err().to_string();
+    assert!(err.contains("missing-hermes"), "{err}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_hermes_key_runs_the_configured_binary_and_hides_its_secret_variables() {
+    let _launch = crate::agent_launch::test_table();
+    let server = key_server().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let (accounts, config) = accounts_with(tmp.path(), mocked(&server.base));
+    let secret = "hermes-key-secret-0d7a43b8";
+    let cli = script(
+        tmp.path(),
+        "my-hermes",
+        &format!(
+            r#"#!/bin/sh
+[ "$*" = "auth add openrouter --type api-key" ] || {{ echo "bad args: $*" >&2; exit 3; }}
+[ "$ZERON_HERMES_LAUNCH_SECRET" = "{secret}" ] || {{ echo "no user variable" >&2; exit 4; }}
+[ "$HERMES_HOME" = "{home}" ] || {{ echo "user HERMES_HOME won" >&2; exit 5; }}
+IFS= read -r key
+mkdir -p "$HERMES_HOME"
+printf '{{"credential_pool":{{"openrouter":[{{"id":"k9","label":"api-key-1","auth_type":"api_key","priority":0,"source":"manual","access_token":"%s"}}]}}}}' "$key" > "$HERMES_HOME/auth.json"
+"#,
+            home = config.hermes_home.display()
+        ),
+    );
+    hermes_launch_settings(cli, secret);
+    let snapshot = accounts
+        .add_api_key(HarnessId::Hermes, "openrouter", OR_KEY, None)
+        .await
+        .unwrap();
+    assert_eq!(rows(&snapshot, HarnessId::Hermes).len(), 1);
+
+    let loud = script(
+        tmp.path(),
+        "my-hermes-loud",
+        r#"#!/bin/sh
+IFS= read -r key
+echo "Login failed with $ZERON_HERMES_LAUNCH_SECRET" >&2
+exit 1
+"#,
+    );
+    hermes_launch_settings(loud, secret);
+    let err = accounts
+        .add_api_key(HarnessId::Hermes, "openrouter", OR_KEY, None)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("Login failed with [redacted]"), "{err}");
+    assert!(!err.contains(secret), "{err}");
 }
 
 #[tokio::test]
