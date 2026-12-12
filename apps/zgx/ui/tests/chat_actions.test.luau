@@ -459,7 +459,7 @@ test("a command of five lines is one line in its row, and opened shows them all"
 	expect(#string.split(full, "\n")).to_be(5)
 	expect(full).to_contain("--- issues")
 	local pane = box_of(app, ".tool-call-header", " scroll ") :: any
-	expect(block.h > lead.h).to_be(true)
+	expect(block.h >= 5 * lead.h).to_be(true)
 	expect(block.y >= pane.y and block.y + block.h <= pane.y + pane.h).to_be(true)
 	local after = nil :: any
 	local seen = false
