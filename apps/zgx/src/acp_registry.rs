@@ -73,7 +73,14 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     host.async_action("acp_registry.env_set", move |args| {
         let id = args.field("id").map(text).unwrap_or_default();
         let env = args.field("env").map(text).unwrap_or_default();
-        let params = r.addressed(json!({ "id": id, "env": env }));
+        let target = args.field("targetDeviceId").map(text).unwrap_or_default();
+        let mut params = json!({ "id": id, "env": env });
+        let params = if target.is_empty() {
+            r.addressed(params)
+        } else {
+            params["targetDeviceId"] = json!(target);
+            params
+        };
         { let allowed = crate::plugins::preview::refuse("acp_registry.env_set"); async move { allowed?;
             match engine::get().call("SetAcpAgentEnv", params).await {
                 Ok(reply) => Ok(Value::from(reply["env"].as_str().unwrap_or_default())),

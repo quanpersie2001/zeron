@@ -145,8 +145,8 @@ stub.env_get = function(id: string): any
 	end
 	return p
 end
-stub.env_set = function(id: string, env: string): any
-	calls:push(`registry.env_set:{id}:{env}`)
+stub.env_set = function(id: string, env: string, device: string?): any
+	calls:push(`registry.env_set:{id}:{env}:{device or "current"}`)
 	if string.find(env, "^%s*[^=%s#][^=]*$") or string.find(env, "\n[^=#\n]+$") then
 		return settled("line 1 isn't KEY=VALUE")
 	end
