@@ -63,6 +63,7 @@ impl Host {
         let mut cmd = Command::new(exe);
         crate::process::owned::configure(&mut cmd);
         crate::compose_child_path(&mut cmd, exe);
+        crate::agent_launch::get(zeron_proto::HarnessId::Muse).apply_env(&mut cmd);
         cmd.env_remove("META_API_KEY")
             .env("MUSE_NO_AUTO_UPDATE", "1");
         crate::apply_run_env(&mut cmd, run_env);
@@ -209,5 +210,8 @@ impl Host {
 }
 
 pub(super) fn failed(method: &str, failure: &Failure) -> HarnessError {
-    HarnessError::Protocol(format!("Muse {method} failed: {}", failure.message))
+    HarnessError::Protocol(format!(
+        "Muse {method} failed: {}",
+        crate::redacted_log_text(&failure.message)
+    ))
 }

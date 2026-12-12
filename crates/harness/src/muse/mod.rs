@@ -54,11 +54,13 @@ impl MuseHarness {
     }
 
     pub fn resolve_executable(&self) -> Result<PathBuf, HarnessError> {
-        if let Some(path) = self
-            .executable
-            .clone()
-            .or_else(|| std::env::var_os("MUSE_EXECUTABLE").map(PathBuf::from))
-        {
+        if let Some(path) = &self.executable {
+            return crate::executable::validate_native_override(path);
+        }
+        if let Some(path) = &crate::agent_launch::get(HarnessId::Muse).binary {
+            return crate::agent_launch::validate_configured_binary(HarnessId::Muse, path);
+        }
+        if let Some(path) = std::env::var_os("MUSE_EXECUTABLE").map(PathBuf::from) {
             return crate::executable::validate_native_override(&path);
         }
         let home = crate::executable::home_or_current_dir();
