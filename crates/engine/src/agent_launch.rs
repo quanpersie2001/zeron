@@ -265,7 +265,7 @@ impl LaunchStore {
                 }
                 LaunchFileParse::Corrupt => {
                     let bad = bad_path(&path);
-                    let (write_blocked, file) = match std::fs::rename(&path, &bad) {
+                    let (write_blocked, file) = match move_bad_file(&path, &bad) {
                         Ok(()) => {
                             tracing::warn!(
                                 "agent launch settings did not parse and were moved aside"
@@ -479,13 +479,32 @@ fn bad_path(path: &Path) -> PathBuf {
     unreachable!()
 }
 
+fn move_bad_file(path: &Path, bad: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    std::fs::rename(path, bad)
+}
+
+fn copy_bad_file(path: &Path, bad: &Path) -> std::io::Result<()> {
+    std::fs::copy(path, bad)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(bad, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
+}
+
 fn preserve_bad_entries(path: &Path, state: &LaunchState) -> std::io::Result<()> {
     if state.bad_entries.is_empty() || state.bad_entries_kept {
         return Ok(());
     }
     let bad = bad_path(path);
-    match std::fs::copy(path, bad) {
-        Ok(_) => Ok(()),
+    match copy_bad_file(path, &bad) {
+        Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error),
     }
@@ -533,14 +552,27 @@ fn write_file(
     Ok(())
 }
 
+fn same_name(left: &str, right: &str) -> bool {
+    #[cfg(windows)]
+    {
+        left.to_lowercase() == right.to_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        left == right
+    }
+}
+
 fn apply_patch(mut launch: StoredLaunch, patch: &LaunchPatch) -> Result<StoredLaunch, PatchError> {
     apply_text(&mut launch.binary, &patch.binary);
     apply_text(&mut launch.args, &patch.args);
     if let Some(env_patch) = &patch.env {
         for name in &env_patch.remove {
-            if let Some(position) = launch.env.iter().position(|var| var.name == *name) {
-                launch.env.remove(position);
-            }
+            let Some(position) = launch.env.iter().position(|var| same_name(&var.name, name))
+            else {
+                return Err(PatchError::Changed(name.clone()));
+            };
+            launch.env.remove(position);
         }
         for var_patch in &env_patch.put {
             apply_var(&mut launch.env, var_patch)?;
@@ -566,17 +598,6 @@ fn apply_text(current: &mut Option<String>, patch: &Option<Option<String>>) {
 }
 
 fn apply_var(env: &mut Vec<StoredVar>, patch: &VarPatch) -> Result<(), PatchError> {
-    fn same_name(left: &str, right: &str) -> bool {
-        #[cfg(windows)]
-        {
-            left.to_lowercase() == right.to_lowercase()
-        }
-        #[cfg(not(windows))]
-        {
-            left == right
-        }
-    }
-
     let position = if let Some(was) = &patch.was {
         let Some(position) = env.iter().position(|var| same_name(&var.name, was)) else {
             return Err(PatchError::Changed(patch.name.clone()));
@@ -838,6 +859,22 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn corrupt_file_moved_aside_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(FILE_NAME);
+        std::fs::write(&path, b"not json").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let _store = LaunchStore::open(tmp.path());
+        let mode = std::fs::metadata(tmp.path().join(format!("{FILE_NAME}.bad")))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
     #[test]
     fn a_newer_file_with_the_same_shape_is_kept_and_blocks_saving() {
         let tmp = tempfile::tempdir().unwrap();
@@ -931,6 +968,36 @@ mod tests {
             std::fs::read(tmp.path().join(format!("{FILE_NAME}.bad"))).unwrap(),
             before
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bad_entries_copy_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        write_launch_file(
+            tmp.path(),
+            json!({
+                "version": 1,
+                "agents": {
+                    "pi": {"args": "--safe"},
+                    "claude-code": {"binary": 7}
+                }
+            }),
+        );
+        let path = tmp.path().join(FILE_NAME);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let store = LaunchStore::open(tmp.path());
+        let change = patch(json!({}));
+        store
+            .update(HarnessId::Pi, &change, |_| Ok::<(), &'static str>(()))
+            .result
+            .unwrap();
+        let mode = std::fs::metadata(tmp.path().join(format!("{FILE_NAME}.bad")))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 
     #[test]
@@ -1103,12 +1170,58 @@ mod tests {
             store.get(id).env,
             vec![var("A", "2", false), var("B", "3", true)]
         );
+        update(&store, id, json!({"env": {"remove": ["A"]}}));
+        assert_eq!(store.get(id).env, vec![var("B", "3", true)]);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn env_remove_refuses_a_name_left_behind_by_a_rename() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = LaunchStore::open(tmp.path());
+        let id = HarnessId::Codex;
         update(
             &store,
             id,
-            json!({"env": {"remove": ["A", "UNKNOWN"]}}),
+            json!({"env": {"put": [{"name": "Token", "value": "1", "secret": false}]}}),
         );
-        assert_eq!(store.get(id).env, vec![var("B", "3", true)]);
+        update(
+            &store,
+            id,
+            json!({"env": {"put": [{"name": "TOKEN", "was": "Token", "secret": false}]}}),
+        );
+        let before_memory = store.get(id);
+        let before_disk = std::fs::read(tmp.path().join(FILE_NAME)).unwrap();
+        let change = patch(json!({"env": {"remove": ["Token"]}}));
+        let outcome = store.update(id, &change, |_| Ok::<(), &'static str>(()));
+        assert!(
+            matches!(outcome.result, Err(UpdateError::Patch(PatchError::Changed(name))) if name == "Token")
+        );
+        assert_eq!(store.get(id), before_memory);
+        assert_eq!(
+            std::fs::read(tmp.path().join(FILE_NAME)).unwrap(),
+            before_disk
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn env_remove_uses_the_same_name_rule_as_renames() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = LaunchStore::open(tmp.path());
+        let id = HarnessId::Codex;
+        update(
+            &store,
+            id,
+            json!({"env": {"put": [{"name": "Token", "value": "1", "secret": false}]}}),
+        );
+        update(
+            &store,
+            id,
+            json!({"env": {"put": [{"name": "TOKEN", "was": "Token", "secret": false}]}}),
+        );
+        update(&store, id, json!({"env": {"remove": ["Token"]}}));
+        assert_eq!(store.get(id).env, vec![]);
     }
 
     #[test]
@@ -1283,6 +1396,9 @@ mod tests {
     #[test]
     fn a_failing_write_leaves_memory_and_disk_as_they_were() {
         use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
         let tmp = tempfile::tempdir().unwrap();
         let store = LaunchStore::open(tmp.path());
         let id = HarnessId::Pi;
