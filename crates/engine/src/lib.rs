@@ -257,7 +257,7 @@ impl EngineCore {
         let legacy_uploads_root = profile.claim_legacy_uploads_root()?;
         let device_id = load_or_create_device_id(data_dir)?;
         registry.load_prefs(data_dir);
-        let agent_launches = AgentLaunches::open_in_background(data_dir);
+        let agent_launches = AgentLaunches::open_in_background(data_dir, &device_id);
         let store = Arc::new(DocsStore::open(profile.store_root())?);
         if store.recovery().is_some() {
             runner::note_store_recovered(chrono::Utc::now().timestamp_millis());
