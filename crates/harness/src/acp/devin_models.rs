@@ -102,14 +102,25 @@ impl Catalog {
         launch: &crate::agent_launch::AgentLaunch,
         timeout: Duration,
     ) -> Result<Vec<Model>, HarnessError> {
-        let requested_at = Instant::now();
+        self.load(exe, launch, timeout, Some(Instant::now()))
+            .await
+            .map(|(models, _)| models)
+    }
+
+    async fn load(
+        &self,
+        exe: &Path,
+        launch: &crate::agent_launch::AgentLaunch,
+        timeout: Duration,
+        requested_at: Option<Instant>,
+    ) -> Result<(Vec<Model>, Vec<Group>), HarnessError> {
         let wanted = key(exe, launch);
         let mut latest = self.latest.lock().await;
-        if let Some((done_for, completed_at, models, _)) = &*latest
+        if let Some((done_for, completed_at, models, groups)) = &*latest
             && *done_for == wanted
-            && *completed_at >= requested_at
+            && requested_at.is_none_or(|at| *completed_at >= at)
         {
-            return Ok(models.clone());
+            return Ok((models.clone(), groups.clone()));
         }
         let mut cmd = Command::new(exe);
         cmd.args(["models", "list", "--format", "json"]);
@@ -144,8 +155,8 @@ impl Catalog {
             )));
         }
         let (models, groups) = parse_catalog(&out)?;
-        *latest = Some((wanted, Instant::now(), models.clone(), groups));
-        Ok(models)
+        *latest = Some((wanted, Instant::now(), models.clone(), groups.clone()));
+        Ok((models, groups))
     }
 
     pub(super) async fn selection(
@@ -156,18 +167,7 @@ impl Catalog {
         model: &str,
         options: &serde_json::Map<String, serde_json::Value>,
     ) -> Option<Selection> {
-        let wanted = key(exe, launch);
-        let known = self
-            .latest
-            .lock()
-            .await
-            .as_ref()
-            .is_some_and(|(done_for, ..)| *done_for == wanted);
-        if !known {
-            self.refresh(exe, launch, timeout).await.ok()?;
-        }
-        let latest = self.latest.lock().await;
-        let (_, _, _, groups) = latest.as_ref().filter(|(done_for, ..)| *done_for == wanted)?;
+        let (_, groups) = self.load(exe, launch, timeout, None).await.ok()?;
         if model == FUSION {
             let (default_lead, default_sidekick) = groups.iter().find_map(|g| g.pair.clone())?;
             let pick = |key: &str, default: String| {
@@ -692,6 +692,47 @@ mod tests {
                 .await
                 .is_none()
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_selection_keeps_its_catalog_when_another_refresh_follows_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        std::fs::write(dir.join("catalog.json"), LIVE_SHAPES).unwrap();
+        let exe = dir.join("devin");
+        std::fs::write(
+            &exe,
+            "#!/bin/sh\nd=\"$(dirname \"$0\")\"\ntouch \"$d/started\"\nwhile [ ! -f \"$d/go\" ]; do sleep 0.05; done\ncat \"$d/catalog.json\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let catalog = Catalog::default();
+        let first = crate::agent_launch::AgentLaunch::default();
+        let second = crate::agent_launch::AgentLaunch {
+            env: [("DEVIN_CATALOG_TEST".to_owned(), "other".to_owned())]
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        };
+        let timeout = Duration::from_secs(10);
+        let options = serde_json::Map::new();
+        let (selection, refreshed) = tokio::join!(
+            catalog.selection(&exe, &first, timeout, FUSION, &options),
+            async {
+                while !dir.join("started").exists() {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                let (refreshed, _) = tokio::join!(catalog.refresh(&exe, &second, timeout), async {
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    std::fs::write(dir.join("go"), "").unwrap();
+                });
+                refreshed
+            }
+        );
+        refreshed.unwrap();
+        assert!(selection.is_some());
     }
 
     #[test]
