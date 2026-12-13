@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use serde::Serialize;
-use zeron_harness::agent_launch::{self, AgentLaunch, Field, LaunchError};
+use zeron_harness::agent_launch::{self, AgentLaunch, Field, LaunchError, OptionKind, TextRule};
 use zeron_proto::HarnessId;
 
 use super::{
@@ -38,6 +38,7 @@ impl AgentLaunches {
         let problem = custom_problem(&stored, resolved.as_ref());
         let args_problem = stored_args_problem(id, &stored);
         let env = view_env(id, stored.env);
+        let options = view_options(id, &stored.options);
         if problem.is_none()
             && let Some(resolved) = &mut resolved
         {
@@ -53,6 +54,7 @@ impl AgentLaunches {
             args: stored.args.unwrap_or_default(),
             args_problem,
             env,
+            options,
             resolved,
             problem,
             file: self.store.file(id),
@@ -68,6 +70,17 @@ impl AgentLaunches {
         if !errors.is_empty() {
             return Err(errors);
         }
+        let checked;
+        let patch = match &patch.options {
+            Some(options) => {
+                checked = LaunchPatch {
+                    options: Some(check_options(id, options)?),
+                    ..patch.clone()
+                };
+                &checked
+            }
+            None => patch,
+        };
         let _update = lock(&self.updates);
         let mut publish = None;
         let outcome = self.store.update(id, patch, |next| {
@@ -175,6 +188,40 @@ fn unsupported_fields(fields: &[Field], patch: &LaunchPatch) -> Vec<FieldError> 
     .filter(|(field, touched)| *touched && !fields.contains(field))
     .map(|(field, _)| FieldError::new(field.as_str(), "unsupported"))
     .collect()
+}
+
+fn check_options(
+    id: HarnessId,
+    options: &BTreeMap<String, serde_json::Value>,
+) -> Result<BTreeMap<String, serde_json::Value>, Vec<FieldError>> {
+    let mut checked = BTreeMap::new();
+    let mut errors = Vec::new();
+    for (key, value) in options {
+        let Some(option) = agent_launch::option_field(id, key) else {
+            errors.push(FieldError {
+                field: key.chars().take(64).collect(),
+                name: None,
+                code: "unsupported".into(),
+                detail: None,
+            });
+            continue;
+        };
+        if value.is_null() || value.as_str().is_some_and(|text| text.trim().is_empty()) {
+            checked.insert(key.clone(), serde_json::Value::Null);
+            continue;
+        }
+        match option.check(value) {
+            Ok(value) => {
+                checked.insert(key.clone(), value);
+            }
+            Err(error) => errors.push(launch_error(option.key, None, error)),
+        }
+    }
+    if errors.is_empty() {
+        Ok(checked)
+    } else {
+        Err(errors)
+    }
 }
 
 fn check_launch(id: HarnessId, next: &StoredLaunch, patch: &LaunchPatch) -> Vec<FieldError> {
@@ -290,6 +337,37 @@ fn view_env(id: HarnessId, env: Vec<StoredVar>) -> Vec<LaunchEnvVar> {
         .collect()
 }
 
+fn view_options(id: HarnessId, stored: &BTreeMap<String, serde_json::Value>) -> Vec<LaunchOption> {
+    agent_launch::fields(id)
+        .iter()
+        .filter_map(|field| match field {
+            Field::Option(option) => Some(*option),
+            _ => None,
+        })
+        .map(|option| {
+            let value = stored.get(option.key).cloned();
+            let problem = value
+                .as_ref()
+                .and_then(|value| option.check(value).err())
+                .map(|error| error.code.to_string());
+            let (choices, min, max) = match option.kind {
+                OptionKind::Text(TextRule::WholeNumber { min, max }) => (None, Some(min), Some(max)),
+                OptionKind::Select(choices) => (Some(choices.to_vec()), None, None),
+                OptionKind::Switch => (None, None, None),
+            };
+            LaunchOption {
+                key: option.key,
+                kind: option.kind.as_str(),
+                choices,
+                min,
+                max,
+                value,
+                problem,
+            }
+        })
+        .collect()
+}
+
 fn table_launch(id: HarnessId, stored: &StoredLaunch, log: bool) -> AgentLaunch {
     table_launch_with(id, agent_launch::fields(id), stored, log)
 }
@@ -320,6 +398,21 @@ fn table_launch_with(
         match agent_launch::check_args(id, args) {
             Ok(args) => launch.args = args,
             Err(error) => log_left_out(log, id, "args", error.code),
+        }
+    }
+    for (key, value) in &stored.options {
+        let Some(option) = fields.iter().find_map(|field| match field {
+            Field::Option(option) if option.key == key => Some(*option),
+            _ => None,
+        }) else {
+            log_left_out(log, id, "options", "unsupported");
+            continue;
+        };
+        match option.check(value) {
+            Ok(value) => {
+                launch.options.insert(option.key, value);
+            }
+            Err(error) => log_left_out(log, id, option.key, error.code),
         }
     }
     if !stored.env.is_empty() && !fields.contains(&Field::Env) {
@@ -399,6 +492,7 @@ pub struct LaunchView {
     #[serde(skip_serializing_if = "Option::is_none")]
     args_problem: Option<ArgsProblem>,
     env: Vec<LaunchEnvVar>,
+    options: Vec<LaunchOption>,
     resolved: Option<ResolvedLaunch>,
     problem: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -414,6 +508,7 @@ impl std::fmt::Debug for LaunchView {
             .field("args", &self.args)
             .field("args_problem", &self.args_problem)
             .field("env", &self.env)
+            .field("options", &self.options)
             .field("resolved", &self.resolved)
             .field("problem", &self.problem)
             .field("file", &self.file)
@@ -477,6 +572,21 @@ impl std::fmt::Debug for LaunchEnvVar {
             .field("problem", &self.problem)
             .finish()
     }
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+struct LaunchOption {
+    key: &'static str,
+    kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    choices: Option<Vec<&'static str>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    min: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max: Option<u64>,
+    value: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    problem: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -1057,6 +1167,7 @@ mod tests {
                 "binary": null,
                 "args": "",
                 "env": [],
+                "options": [],
                 "resolved": null,
                 "problem": null
             })
@@ -1068,7 +1179,12 @@ mod tests {
         let _test = table_guard();
         let tmp = tempfile::tempdir().unwrap();
         let service = AgentLaunches::open(tmp.path());
-        for id in [HarnessId::ClaudeCode, HarnessId::Codex, HarnessId::Pi] {
+        let claude = serde_json::to_value(service.view(HarnessId::ClaudeCode, None)).unwrap();
+        assert_eq!(
+            claude["fields"],
+            json!(["binary", "args", "env", "auto_compact_window"])
+        );
+        for id in [HarnessId::Codex, HarnessId::Pi] {
             let view = serde_json::to_value(service.view(id, None)).unwrap();
             assert_eq!(view["fields"], json!(["binary", "args", "env"]), "{id:?}");
         }
@@ -1081,6 +1197,146 @@ mod tests {
             assert_eq!(view["fields"], json!(fields), "{id:?}");
             assert_eq!(view["supported"], json!(!fields.is_empty()), "{id:?}");
         }
+    }
+
+    #[test]
+    fn an_option_is_set_by_key_viewed_published_and_cleared_with_null() {
+        let _test = table_guard();
+        let tmp = tempfile::tempdir().unwrap();
+        let service = AgentLaunches::open(tmp.path());
+        let id = HarnessId::ClaudeCode;
+        let view = serde_json::to_value(service.view(id, None)).unwrap();
+        assert_eq!(
+            view["options"],
+            json!([{
+                "key": "auto_compact_window",
+                "kind": "text",
+                "min": 100000,
+                "max": 1000000,
+                "value": null
+            }])
+        );
+
+        service
+            .set(id, &patch(json!({"options": {"auto_compact_window": " 0300000 "}})))
+            .unwrap();
+        assert_eq!(
+            file_json(tmp.path())["agents"]["claude-code"]["options"],
+            json!({"auto_compact_window": "300000"})
+        );
+        let table = agent_launch::get(id);
+        assert_eq!(
+            table.option(&agent_launch::AUTO_COMPACT_WINDOW),
+            Some(&json!("300000"))
+        );
+        let view = serde_json::to_value(service.view(id, None)).unwrap();
+        assert_eq!(view["options"][0]["value"], json!("300000"));
+        assert!(view["options"][0].get("problem").is_none());
+
+        service
+            .set(id, &patch(json!({"options": {"auto_compact_window": null}})))
+            .unwrap();
+        assert!(agent_launch::get(id).is_empty());
+        assert!(
+            !file_json(tmp.path())["agents"]
+                .as_object()
+                .unwrap()
+                .contains_key("claude-code")
+        );
+    }
+
+    #[test]
+    fn unknown_unsupported_and_bad_options_are_refused_and_nothing_is_saved() {
+        let _test = table_guard();
+        let tmp = tempfile::tempdir().unwrap();
+        let service = AgentLaunches::open(tmp.path());
+        service
+            .set(
+                HarnessId::ClaudeCode,
+                &patch(json!({"options": {"auto_compact_window": "200000"}})),
+            )
+            .unwrap();
+        let before = std::fs::read(tmp.path().join(FILE_NAME)).unwrap();
+        for (id, options, expected) in [
+            (
+                HarnessId::Codex,
+                json!({"auto_compact_window": "300000"}),
+                ("auto_compact_window", "unsupported"),
+            ),
+            (
+                HarnessId::ClaudeCode,
+                json!({"future_option": true}),
+                ("future_option", "unsupported"),
+            ),
+            (
+                HarnessId::ClaudeCode,
+                json!({"auto_compact_window": "99999"}),
+                ("auto_compact_window", "out_of_range"),
+            ),
+            (
+                HarnessId::ClaudeCode,
+                json!({"auto_compact_window": "300k"}),
+                ("auto_compact_window", "not_a_number"),
+            ),
+            (
+                HarnessId::ClaudeCode,
+                json!({"auto_compact_window": 300000}),
+                ("auto_compact_window", "bad_value"),
+            ),
+        ] {
+            let errors = service
+                .set(id, &patch(json!({"options": options})))
+                .unwrap_err();
+            assert_eq!(
+                codes(&errors),
+                vec![(expected.0.to_string(), None, expected.1.to_string())],
+                "{id:?} {options}"
+            );
+        }
+        assert_eq!(std::fs::read(tmp.path().join(FILE_NAME)).unwrap(), before);
+        assert_eq!(
+            agent_launch::get(HarnessId::ClaudeCode).option(&agent_launch::AUTO_COMPACT_WINDOW),
+            Some(&json!("200000"))
+        );
+    }
+
+    #[test]
+    fn stored_options_that_dont_apply_are_left_out_logged_and_kept_on_disk() {
+        let _test = table_guard();
+        let tmp = tempfile::tempdir().unwrap();
+        write_launch_file(
+            tmp.path(),
+            json!({
+                "version": 1,
+                "agents": {
+                    "claude-code": {
+                        "options": {"auto_compact_window": "50", "future_option": {"a": 1}}
+                    },
+                    "codex": {"options": {"auto_compact_window": "300000"}}
+                }
+            }),
+        );
+        let (service, log) = super::super::tests::logged(|| AgentLaunches::open(tmp.path()));
+        assert!(agent_launch::get(HarnessId::ClaudeCode).is_empty());
+        assert!(agent_launch::get(HarnessId::Codex).is_empty());
+        assert!(log.contains("auto_compact_window") && log.contains("out_of_range"), "{log}");
+        assert!(log.contains("options") && log.contains("unsupported"), "{log}");
+        let view = serde_json::to_value(service.view(HarnessId::ClaudeCode, None)).unwrap();
+        assert_eq!(view["options"][0]["value"], json!("50"));
+        assert_eq!(view["options"][0]["problem"], json!("out_of_range"));
+
+        service
+            .set(HarnessId::ClaudeCode, &patch(json!({"args": "--chrome"})))
+            .unwrap();
+        let disk = file_json(tmp.path());
+        assert_eq!(
+            disk["agents"]["claude-code"]["options"],
+            json!({"auto_compact_window": "50", "future_option": {"a": 1}})
+        );
+        assert_eq!(
+            disk["agents"]["codex"]["options"],
+            json!({"auto_compact_window": "300000"})
+        );
     }
 
     #[test]

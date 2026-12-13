@@ -27,13 +27,19 @@ pub struct StoredLaunch {
     pub args: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub env: Vec<StoredVar>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub options: BTreeMap<String, serde_json::Value>,
     #[serde(flatten)]
     pub extra: Extra,
 }
 
 impl StoredLaunch {
     fn is_empty(&self) -> bool {
-        self.binary.is_none() && self.args.is_none() && self.env.is_empty() && self.extra.is_empty()
+        self.binary.is_none()
+            && self.args.is_none()
+            && self.env.is_empty()
+            && self.options.is_empty()
+            && self.extra.is_empty()
     }
 }
 
@@ -50,6 +56,7 @@ impl std::fmt::Debug for StoredLaunch {
                     .map(|var| var.name.as_str())
                     .collect::<Vec<_>>(),
             )
+            .field("options", &self.options)
             .field("extra_keys", &self.extra.keys().collect::<Vec<_>>())
             .finish()
     }
@@ -99,12 +106,15 @@ pub struct LaunchPatch {
     pub args: Option<Option<String>>,
     #[serde(default)]
     pub env: Option<EnvPatch>,
+    #[serde(default)]
+    pub options: Option<BTreeMap<String, serde_json::Value>>,
 }
 
 impl LaunchPatch {
     fn only_removes_env(&self) -> bool {
         self.binary.is_none()
             && self.args.is_none()
+            && self.options.is_none()
             && self
                 .env
                 .as_ref()
@@ -130,6 +140,7 @@ impl std::fmt::Debug for LaunchPatch {
                     .map(|value| value.as_ref().map(|_| "<set>")),
             )
             .field("env", &self.env)
+            .field("options", &self.options)
             .finish()
     }
 }
@@ -577,6 +588,13 @@ fn same_name(left: &str, right: &str) -> bool {
 fn apply_patch(mut launch: StoredLaunch, patch: &LaunchPatch) -> Result<StoredLaunch, PatchError> {
     apply_text(&mut launch.binary, &patch.binary);
     apply_text(&mut launch.args, &patch.args);
+    for (key, value) in patch.options.iter().flatten() {
+        if value.is_null() || value.as_str().is_some_and(|text| text.trim().is_empty()) {
+            launch.options.remove(key);
+        } else {
+            launch.options.insert(key.clone(), value.clone());
+        }
+    }
     if let Some(env_patch) = &patch.env {
         for name in &env_patch.remove {
             let before = launch.env.len();
@@ -709,6 +727,7 @@ mod tests {
             binary: binary.map(str::to_string),
             args: args.map(str::to_string),
             env,
+            options: BTreeMap::new(),
             extra: Extra::new(),
         }
     }
@@ -735,7 +754,7 @@ mod tests {
         std::fs::write(root.join(FILE_NAME), bytes).unwrap();
     }
 
-    fn logged<T>(run: impl FnOnce() -> T) -> (T, String) {
+    pub(super) fn logged<T>(run: impl FnOnce() -> T) -> (T, String) {
         #[derive(Clone, Default)]
         struct Sink(std::sync::Arc<Mutex<Vec<u8>>>);
         impl std::io::Write for Sink {
@@ -1165,6 +1184,27 @@ mod tests {
         update(&store, id, json!({"binary": " \t", "args": ""}));
         assert_eq!(store.get(id).binary, None);
         assert_eq!(store.get(id).args, None);
+    }
+
+    #[test]
+    fn options_are_patched_by_key_and_blank_or_null_removes_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = LaunchStore::open(tmp.path());
+        let id = HarnessId::ClaudeCode;
+        update(&store, id, json!({"options": {"a": "1", "b": true}}));
+        update(&store, id, json!({"options": {"a": "2"}}));
+        assert_eq!(
+            LaunchStore::open(tmp.path()).get(id).options,
+            BTreeMap::from([("a".to_string(), json!("2")), ("b".to_string(), json!(true))])
+        );
+        update(&store, id, json!({"options": {"a": " ", "b": null}}));
+        assert!(store.get(id).options.is_empty());
+        assert!(
+            !file_json(tmp.path())["agents"]
+                .as_object()
+                .unwrap()
+                .contains_key("claude-code")
+        );
     }
 
     #[test]
