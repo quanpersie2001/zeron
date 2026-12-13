@@ -1693,6 +1693,7 @@
         "row_description_none": "Every agent in the ACP registry.",
         "back": "Back to {page}",
         "title": "Add an agent",
+        "terms": "registry acp install new agent",
         "description": "Every agent that speaks the Agent Client Protocol: {n, plural, one {# today} other {# today}}.",
         "description_none": "Every agent that speaks the Agent Client Protocol.",
         "search": "Search agents",
@@ -1755,6 +1756,7 @@
         "own_row_description": "One you built, or one that isn't in the registry yet.",
         "own": {
           "title": "Run your own agent",
+          "terms": "custom local command own agent",
           "description": "One you built, or one that isn't in the registry yet. It runs on {device}, speaking the Agent Client Protocol.",
           "name": "Name",
           "name_hint": "How it shows in your providers and the composer.",
