@@ -108,7 +108,7 @@ local function list_agent(a: any, on: boolean)
 			installing = false,
 			login = "idle",
 			accounts = {},
-			fields = if old_engine:peek() then nil elseif a.own then { "binary", "args", "env" } else { "binary", "env" },
+			fields = if old_engine:peek() then nil elseif a.own then { "binary", "args", "env", "sign_in_method" } else { "binary", "env", "sign_in_method" },
 		})
 	end
 	now.list = list

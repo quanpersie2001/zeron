@@ -162,9 +162,9 @@ local function launch_fields(harness: string): { string }
 	if LAUNCH_FIELDS[harness] then
 		return LAUNCH_FIELDS[harness]
 	elseif string.sub(harness, 1, 8) == "acp.own." then
-		return ALL_FIELDS
+		return { "binary", "args", "env", "sign_in_method" }
 	elseif string.sub(harness, 1, 4) == "acp." then
-		return { "binary", "env" }
+		return { "binary", "env", "sign_in_method" }
 	end
 	return {}
 end
@@ -178,7 +178,20 @@ local function automatic_launch(harness: string): any
 		binary = "",
 		args = "",
 		env = {},
-		options = if table.find(fields, "config_dir") then { { key = "config_dir", kind = "text", value = nil } } else nil,
+		options = if table.find(fields, "config_dir")
+			then { { key = "config_dir", kind = "text", value = nil } }
+			elseif table.find(fields, "sign_in_method") then {
+				{
+					key = "sign_in_method",
+					kind = "select",
+					choices = {
+						{ value = "oauth-personal", label = "Log in with Google" },
+						{ value = "vertex-ai", label = "Vertex AI" },
+					},
+					value = nil,
+				},
+			}
+			else nil,
 		resolved = { path = `/usr/local/bin/{program}`, version = "2.1.0", source = "found" },
 	}
 end

@@ -37,7 +37,7 @@ M.LIST = {
 	},
 } :: { Field }
 
-M.OPTIONS = { "config_dir", "auto_compact_window" }
+M.OPTIONS = { "config_dir", "auto_compact_window", "sign_in_method" }
 
 for _, key in M.OPTIONS do
 	local base = `settings.providers.runtime.options.{key}`

@@ -207,6 +207,7 @@ local function error_text(e: any, extra: { [string]: any }?): string
 		not_absolute_dir = true,
 		dir_not_found = true,
 		not_a_dir = true,
+		not_offered = true,
 	}
 	if not known[code] then
 		code = "couldnt_save"
@@ -835,7 +836,11 @@ local function option_control(id: string, c: Context, f: agent_fields.Field, o: 
 	if o.kind == "select" then
 		local choices = { { value = "", label = ui.t(f.placeholder or f.label) } }
 		for _, choice in (if type(o.choices) == "table" then o.choices else {}) do
-			table.insert(choices, { value = choice, label = choice })
+			if type(choice) == "table" then
+				table.insert(choices, { value = choice.value, label = choice.label })
+			else
+				table.insert(choices, { value = choice, label = choice })
+			end
 		end
 		return ds.Select {
 			value = value,

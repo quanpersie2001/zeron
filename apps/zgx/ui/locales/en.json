@@ -1616,7 +1616,8 @@
           "not_added": "This agent isn't added on this device.",
           "not_absolute_dir": "Use the full path to a folder.",
           "dir_not_found": "There's no folder there.",
-          "not_a_dir": "That's a file, not a folder."
+          "not_a_dir": "That's a file, not a folder.",
+          "not_offered": "The agent doesn't offer this sign-in method now."
         },
         "options": {
           "config_dir": {
@@ -1630,6 +1631,12 @@
             "terms": "compact compaction context tokens window autocompact",
             "placeholder": "Claude's default",
             "description": "Claude compacts the chat when it reaches this many tokens. Use 100000 to 1000000, or leave it empty for Claude's default."
+          },
+          "sign_in_method": {
+            "label": "Sign-in method",
+            "terms": "sign in login auth authenticate method",
+            "placeholder": "Automatic",
+            "description": "Used to sign in and when a chat needs a new sign-in. Zeron remembers the last method that worked."
           }
         }
       },
