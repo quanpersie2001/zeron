@@ -38,6 +38,7 @@ local function stored_problem(v: Variable): string?
 		bad_value = true,
 		value_needed = true,
 		too_many = true,
+		secret_unreadable = true,
 	}
 	if type(code) ~= "string" or not known[code] then
 		return nil

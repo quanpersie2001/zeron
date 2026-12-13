@@ -1810,7 +1810,8 @@
           "changed": "这个变量已在其他地方更改。重新加载即可查看。",
           "bad_value": "无法使用该值。",
           "value_needed": "请再次输入该值以显示它。",
-          "too_many": "已达到一个智能体可使用的数量上限。"
+          "too_many": "已达到一个智能体可使用的数量上限。",
+          "secret_unreadable": "Zeron 无法读取 {name}，因此此智能体无法启动。请重新输入它的值。"
         }
       },
       "couldnt_switch": "无法切换账户",
