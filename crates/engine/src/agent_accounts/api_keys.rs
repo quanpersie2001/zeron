@@ -317,6 +317,7 @@ impl AgentAccounts {
                 self.check_config_dir(harness)?;
                 let mut detected = self.add_codex_key(key).await?;
                 name_key_profile(&mut detected.profile, option.label, Some(key), name.as_deref());
+                detected.identity_known = name.is_some();
                 self.save_new_login(harness, &detected).await?;
                 let _ops = self.inner.ops.lock().await;
                 self.list_locked(false).await
@@ -486,7 +487,7 @@ impl AgentAccounts {
             .map_err(|_| EngineError::Other("codex didn't finish adding the key.".into()))?
             .map_err(|e| EngineError::Other(format!("codex failed: {e}")))?;
         if !output.status.success() {
-            let said = String::from_utf8_lossy(&output.stderr);
+            let said = zeron_harness::redact::strip_ansi(&String::from_utf8_lossy(&output.stderr));
             let said = without(said.trim(), key);
             let last = said
                 .lines()
