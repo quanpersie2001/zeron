@@ -128,7 +128,6 @@ impl Field {
 }
 
 const ALL_FIELDS: &[Field] = &[Field::Binary, Field::Args, Field::Env];
-const BINARY_AND_ENV: &[Field] = &[Field::Binary, Field::Env];
 const CLAUDE_FIELDS: &[Field] = &[
     Field::Binary,
     Field::Args,
@@ -140,12 +139,13 @@ const ENV_ONLY: &[Field] = &[Field::Env];
 pub fn fields(id: HarnessId) -> &'static [Field] {
     match id {
         HarnessId::ClaudeCode => CLAUDE_FIELDS,
-        HarnessId::Codex | HarnessId::Pi => ALL_FIELDS,
-        HarnessId::Fx
+        HarnessId::Codex
+        | HarnessId::Pi
+        | HarnessId::Fx
         | HarnessId::Hermes
         | HarnessId::Devin
         | HarnessId::Grok
-        | HarnessId::Muse => BINARY_AND_ENV,
+        | HarnessId::Muse => ALL_FIELDS,
         HarnessId::Cursor | HarnessId::Antigravity => ENV_ONLY,
         _ => &[],
     }
@@ -829,17 +829,20 @@ mod tests {
             Some(&AUTO_COMPACT_WINDOW)
         );
         assert_eq!(option_field(HarnessId::Codex, "auto_compact_window"), None);
-        for id in [HarnessId::Codex, HarnessId::Pi] {
-            assert_eq!(fields(id), [Field::Binary, Field::Args, Field::Env]);
-        }
         for id in [
+            HarnessId::Codex,
+            HarnessId::Pi,
             HarnessId::Fx,
             HarnessId::Hermes,
             HarnessId::Devin,
             HarnessId::Grok,
             HarnessId::Muse,
         ] {
-            assert_eq!(fields(id), [Field::Binary, Field::Env], "{id:?}");
+            assert_eq!(
+                fields(id),
+                [Field::Binary, Field::Args, Field::Env],
+                "{id:?}"
+            );
         }
         for id in [HarnessId::Cursor, HarnessId::Antigravity] {
             assert_eq!(fields(id), [Field::Env], "{id:?}");
