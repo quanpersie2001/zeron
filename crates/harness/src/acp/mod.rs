@@ -3134,6 +3134,13 @@ impl AcpHarness {
         }
     }
 
+    fn user_args(&self, discovery: bool) -> Vec<String> {
+        if discovery && self.id() == HarnessId::Devin {
+            return Vec::new();
+        }
+        self.launch_settings().args.clone()
+    }
+
     fn resolve_launch(&self) -> Result<Launch, HarnessError> {
         self.resolve_launch_with(&self.launch_settings())
     }
@@ -3507,7 +3514,7 @@ impl AcpHarness {
             .spawn_agent(
                 cwd.and_then(|p| p.to_str()),
                 false,
-                &[],
+                &self.user_args(true),
                 None,
                 &env,
                 false,
@@ -3579,7 +3586,7 @@ impl AcpHarness {
     async fn discover_models(&self) -> Result<Vec<Model>, HarnessError> {
         let env = crate::catalog_env::get(self.id());
         let (_guards, mut child, stderr_tail, sign_in_prompted) = self
-            .spawn_agent(None, false, &[], None, &env, false, None)
+            .spawn_agent(None, false, &self.user_args(true), None, &env, false, None)
             .await?;
         let (client, incoming) = match (child.stdin.take(), child.stdout.take()) {
             (Some(stdin), Some(stdout)) => {
@@ -4229,7 +4236,7 @@ impl Harness for AcpHarness {
             .spawn_agent(
                 Some(&request.cwd),
                 false,
-                &[],
+                &self.user_args(false),
                 request.mcp.as_ref(),
                 &request.env,
                 true,
@@ -4309,7 +4316,7 @@ impl AcpHarness {
                 self.spawn_agent(
                     Some(&request.cwd),
                     true,
-                    &[],
+                    &self.user_args(false),
                     request.mcp.as_ref(),
                     &request.env,
                     true,

@@ -323,3 +323,62 @@ async fn a_run_after_a_binary_change_maps_models_with_the_new_binary() {
         .collect();
     assert_eq!(listed, ["first", "second"]);
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn configured_args_reach_runs_and_warm_starts_but_not_discovery() {
+    let dir = tempfile::tempdir().unwrap();
+    let discovered = write_wrapper(dir.path(), "discovered");
+    let _guard = launch_guard(&discovered).await;
+    let wrapper = write_wrapper(dir.path(), "configured");
+    agent_launch::set(
+        HarnessId::Devin,
+        AgentLaunch {
+            args: vec!["--process-model".into(), "in-process".into()],
+            ..configured(&wrapper)
+        },
+    );
+    let harness = harness();
+    let events = collect(harness.run(request(dir.path()), controls()).await).await;
+    assert!(completed(&events), "{events:?}");
+    harness.prewarm("chat", request(dir.path())).await.unwrap();
+    let with_args = serde_json::json!(["acp", "--process-model", "in-process"]);
+    let started = || {
+        invocations(dir.path())
+            .iter()
+            .filter(|call| call["argv"] == with_args)
+            .count()
+    };
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while started() < 2 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    harness.discard_warm("chat").await;
+    let _ = harness.models().await;
+    let _ = harness.commands().await;
+    let calls = invocations(dir.path());
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|call| call["argv"] == with_args)
+            .count(),
+        2,
+        "{calls:?}"
+    );
+    assert!(!models_list(dir.path()).is_empty(), "{calls:?}");
+    assert!(
+        calls
+            .iter()
+            .any(|call| call["argv"] == serde_json::json!(["acp"])),
+        "{calls:?}"
+    );
+    assert!(
+        calls.iter().all(|call| call["argv"] == with_args
+            || call["argv"] == serde_json::json!(["acp"])
+            || call["argv"] == serde_json::json!(["--version"])
+            || call["argv"] == serde_json::json!(["models", "list", "--format", "json"])),
+        "{calls:?}"
+    );
+}

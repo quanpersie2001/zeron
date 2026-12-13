@@ -292,6 +292,42 @@ async fn read_only_hosts_get_configured_env_and_keep_their_limits() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn configured_args_follow_a_session_host_s_own_and_never_reach_read_only_hosts() {
+    let _guard = launch_guard().await;
+    let dir = tempfile::tempdir().unwrap();
+    let wrapper = write_wrapper(dir.path());
+    agent_launch::set(
+        HarnessId::Muse,
+        AgentLaunch {
+            args: vec!["--log-level".into(), "debug".into()],
+            ..configured(&wrapper, &[])
+        },
+    );
+    let harness = harness();
+    let env = BTreeMap::from([(
+        "MUSE_FAKE_SCENARIO".to_string(),
+        fixtures().join("simple.ndjson").display().to_string(),
+    )]);
+    run_once(&harness, request(dir.path(), env)).await;
+    assert!(!harness.models().await.unwrap().is_empty());
+    let invocations = invocations(dir.path());
+    assert_eq!(invocations.len(), 2, "{invocations:?}");
+    assert_eq!(
+        invocations[0]["argv"],
+        serde_json::json!(["serve", "--trust-workspace", "--log-level", "debug"])
+    );
+    assert_eq!(
+        invocations[1]["argv"],
+        serde_json::json!([
+            "serve",
+            "--disable-shell",
+            "--disable-write",
+            "--no-session-log"
+        ])
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn a_secret_echoed_in_a_muse_failure_is_redacted() {
     let _guard = launch_guard().await;
     let dir = tempfile::tempdir().unwrap();
