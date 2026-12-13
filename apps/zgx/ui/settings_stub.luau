@@ -148,6 +148,7 @@ local LAUNCH_FIELDS: { [string]: { string } } = {
 	["claude-code"] = CLAUDE_FIELDS,
 	codex = ALL_FIELDS,
 	pi = ALL_FIELDS,
+	opencode = ALL_FIELDS,
 	fx = ALL_FIELDS,
 	hermes = ALL_FIELDS,
 	devin = ALL_FIELDS,

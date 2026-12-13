@@ -156,6 +156,18 @@ test("runtime shows binary, arguments after Zeron's own and variables for Fx", f
 	expect(asked(app, "settings.engine:SetAgentLaunch:fx:args:--verbose:here")).to_be(true)
 end)
 
+test("runtime shows binary, arguments and variables for OpenCode with its own example", function()
+	local app = open(false)
+	put_agents(app, { agent("opencode", "OpenCode", "opencode", { "binary", "args", "env" }) })
+	runtime(app, "OpenCode")
+	expect(asked(app, "settings.engine:GetAgentLaunch:opencode:here")).to_be(true)
+	expect(app:has(`{PAGE} >> role:textbox "Binary path"`)).to_be(true)
+	expect(app:has(`{PAGE} >> role:textbox "Launch arguments"`)).to_be(true)
+	expect(app:has(`{PAGE} >> role:button "Add variable"`)).to_be(true)
+	expect(shows(app, PAGE, "e.g. --log-level DEBUG")).to_be(true)
+	expect(shows(app, PAGE, "e.g. --chrome")).to_be(false)
+end)
+
 test("runtime still shows binary, arguments and variables for Claude", function()
 	local app = open(false)
 	runtime(app, "Claude Code")

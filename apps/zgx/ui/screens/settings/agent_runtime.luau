@@ -757,13 +757,15 @@ local function args_placeholder(id: string): any
 		return ui.t("settings.providers.runtime.args_placeholder_pi")
 	elseif id == "devin" then
 		return ui.t("settings.providers.runtime.args_placeholder_devin")
+	elseif id == "opencode" then
+		return ui.t("settings.providers.runtime.args_placeholder_opencode")
 	elseif id ~= "claude-code" then
 		return ui.t("settings.providers.runtime.args_placeholder_other")
 	end
 	return ui.t("settings.providers.runtime.args_placeholder_claude")
 end
 
-local ARGS_AFTER_ZERON = { fx = true, hermes = true, devin = true, grok = true, muse = true }
+local ARGS_AFTER_ZERON = { fx = true, hermes = true, devin = true, grok = true, muse = true, opencode = true }
 
 local function args_row(id: string, c: Context, f: agent_fields.Field): Node
 	clear_saved_error(id, "args")
