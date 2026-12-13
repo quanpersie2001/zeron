@@ -43,6 +43,7 @@ const CURSOR_RESERVED: &[&str] = &["CURSOR_SDK_SHIM_EXECUTABLE"];
 const OPENCODE_RESERVED: &[&str] = &[
     "OPENCODE_EXECUTABLE",
     "OPENCODE_CONFIG_CONTENT",
+    "OPENCODE_PERMISSION",
     "OPENCODE_PASSWORD",
     "OPENCODE_SERVER_PASSWORD",
     "OPENCODE_SERVER_USERNAME",
@@ -75,6 +76,8 @@ const CLAUDE_SIGN_IN: &[&str] = &[
 
 const CODEX_SIGN_IN: &[&str] = &["OPENAI_API_KEY", "CODEX_API_KEY"];
 
+const OPENCODE_SIGN_IN: &[&str] = &["OPENCODE_AUTH_CONTENT"];
+
 const CURSOR_SIGN_IN: &[&str] = &["CURSOR_API_KEY"];
 
 pub fn name_for_error(name: &str) -> String {
@@ -106,6 +109,7 @@ pub fn check_env_name(id: HarnessId, name: &str) -> Result<(), LaunchError> {
         HarnessId::ClaudeCode => CLAUDE_SIGN_IN,
         HarnessId::Codex => CODEX_SIGN_IN,
         HarnessId::Cursor => CURSOR_SIGN_IN,
+        HarnessId::Opencode => OPENCODE_SIGN_IN,
         _ => &[],
     };
     if sign_in.contains(&upper.as_str()) || delivered_by_accounts(id, &upper) {
@@ -124,7 +128,6 @@ fn delivered_by_accounts(id: HarnessId, upper: &str) -> bool {
             | HarnessId::Muse
             | HarnessId::Cursor
             | HarnessId::Antigravity
-            | HarnessId::Opencode
     ) {
         return false;
     }
@@ -321,11 +324,17 @@ mod tests {
             "use_accounts",
         );
         assert_rejected_in_both_cases(HarnessId::Cursor, &["CURSOR_API_KEY"], "use_accounts");
+        assert_rejected_in_both_cases(
+            HarnessId::Opencode,
+            &["OPENCODE_AUTH_CONTENT"],
+            "use_accounts",
+        );
         assert_eq!(
             check_env_name(HarnessId::Pi, "OPENAI_API_KEY"),
             Ok(())
         );
         assert_eq!(check_env_name(HarnessId::Pi, "CURSOR_API_KEY"), Ok(()));
+        assert_eq!(check_env_name(HarnessId::Pi, "OPENCODE_AUTH_CONTENT"), Ok(()));
         assert_eq!(
             check_env_name(HarnessId::Codex, "OPENAI_API_KEY"),
             Err(LaunchError::about("use_accounts", "OPENAI_API_KEY"))
@@ -381,6 +390,7 @@ mod tests {
                 &[
                     "OPENCODE_EXECUTABLE",
                     "OPENCODE_CONFIG_CONTENT",
+                    "OPENCODE_PERMISSION",
                     "OPENCODE_PASSWORD",
                     "OPENCODE_SERVER_PASSWORD",
                     "OPENCODE_SERVER_USERNAME",
@@ -424,18 +434,7 @@ mod tests {
             (HarnessId::Muse, &[]),
             (HarnessId::Cursor, &[]),
             (HarnessId::Antigravity, &[]),
-            (
-                HarnessId::Opencode,
-                &[
-                    "ANTHROPIC_API_KEY",
-                    "OPENAI_API_KEY",
-                    "OPENROUTER_API_KEY",
-                    "GOOGLE_GENERATIVE_AI_API_KEY",
-                    "GEMINI_API_KEY",
-                    "XAI_API_KEY",
-                    "DEEPSEEK_API_KEY",
-                ],
-            ),
+            (HarnessId::Opencode, &[]),
         ];
         let every_name = [
             "AI_GATEWAY_API_KEY",
