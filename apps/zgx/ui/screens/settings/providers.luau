@@ -86,7 +86,6 @@ table.insert(SEARCH_ROWS, {
 table.insert(SEARCH_ROWS, { key = "more", title = ui.t("settings.providers.more.label"), terms = ui.t("settings.providers.more.terms") })
 table.insert(SEARCH_ROWS, { key = "add_agent", title = ui.t("settings.providers.add.title"), terms = ui.t("settings.providers.add.terms") })
 table.insert(SEARCH_ROWS, { key = "add_own", title = ui.t("settings.providers.add.own.title"), terms = ui.t("settings.providers.add.own.terms") })
-search.index(M.ID, ui.t("settings.providers.title"), ui.t("settings.providers.terms"), SEARCH_ROWS)
 
 local function now(): agents.Now
 	return agents.now:get() :: agents.Now
@@ -165,6 +164,28 @@ local function runtime_ids(list: { agents.Agent }, field: string): { string }
 	end
 	return out
 end
+
+local search_skips = ui.computed(function(): string
+	local out = {}
+	if now().state ~= "looking" then
+		for _, f in agent_fields.LIST do
+			if on_cloud() or #runtime_ids(shown(), f.name) == 0 then
+				table.insert(out, f.key)
+			end
+		end
+	end
+	return table.concat(out, ",")
+end)
+ui.effect(function()
+	local skips = string.split(search_skips:get(), ",")
+	local rows = {}
+	for _, row in SEARCH_ROWS do
+		if not table.find(skips, row.key) then
+			table.insert(rows, row)
+		end
+	end
+	search.index(M.ID, ui.t("settings.providers.title"), ui.t("settings.providers.terms"), rows)
+end)
 
 local function runtime_search(key: string?): boolean
 	return agent_fields.keyed(key) ~= nil
