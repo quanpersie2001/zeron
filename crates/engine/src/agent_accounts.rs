@@ -847,6 +847,15 @@ impl AgentAccounts {
         Ok(())
     }
 
+    fn check_config_dir_now(&self, harness: HarnessId) -> Result<(), EngineError> {
+        self.check_config_dir(harness)?;
+        let live = Self {
+            inner: Arc::clone(&self.inner),
+            pinned: None,
+        };
+        live.check_config_dir(harness)
+    }
+
     fn claude_scope(&self) -> (PathBuf, Option<String>) {
         (self.config().claude_dir(), self.config().keychain_service())
     }
@@ -1777,6 +1786,9 @@ impl AgentAccounts {
         provider: Option<&str>,
         requester: Option<&str>,
     ) -> Result<AgentLoginStart, EngineError> {
+        if matches!(harness, HarnessId::ClaudeCode | HarnessId::Codex) {
+            self.check_config_dir(harness)?;
+        }
         self.sweep_flows();
         self.reap_installing_flows(harness);
         let custom_binary_configured = zeron_harness::agent_launch::supports(harness)
@@ -3410,6 +3422,7 @@ impl AgentAccounts {
         let accounts = self.scoped();
         tokio::spawn(async move {
             let _ops = accounts.inner.ops.lock().await;
+            accounts.check_config_dir_now(HarnessId::ClaudeCode)?;
             accounts.write_slot(&slot)?;
             accounts.adopt_if_live(&slot).await
         })
@@ -3477,6 +3490,10 @@ impl AgentAccounts {
             let login_id = login_id.to_owned();
             tokio::spawn(async move {
                 let _ops = accounts.inner.ops.lock().await;
+                if let Err(error) = accounts.check_config_dir_now(harness) {
+                    accounts.cancel_login(&login_id);
+                    return Err(error);
+                }
                 accounts.snapshot_detected(harness, &detected)?;
                 let id = slot_id_for(harness, &detected.account_key);
                 if let Some(slot) = accounts.read_slots(harness).into_iter().find(|s| s.id == id) {
@@ -11469,6 +11486,51 @@ mod login_tests {
                     && a.email.as_deref() == Some("new@example.com")
                     && a.active)
         );
+    }
+
+    #[tokio::test]
+    async fn a_claude_sign_in_keeps_nothing_once_its_configured_dir_stops_being_a_folder() {
+        let _table = crate::agent_launch::test_table();
+        let tmp = tempfile::tempdir().unwrap();
+        let (token_url, _server) = token_server().await;
+        let endpoints = ProbeEndpoints {
+            claude_loopback_token: token_url,
+            claude_profile: "http://127.0.0.1:9/profile".into(),
+            ..Default::default()
+        };
+        let config = AgentAccountsConfig {
+            follow_agent_launch: true,
+            ..config(tmp.path())
+        };
+        let accounts = AgentAccounts::with_endpoints(config, endpoints, Default::default());
+        let start = accounts.start_login(HarnessId::ClaudeCode).await.unwrap();
+        let not_a_dir = tmp.path().join("configured");
+        std::fs::write(&not_a_dir, "").unwrap();
+        zeron_harness::agent_launch::set(
+            HarnessId::ClaudeCode,
+            zeron_harness::agent_launch::AgentLaunch {
+                options: std::collections::BTreeMap::from([(
+                    zeron_harness::agent_launch::CONFIG_DIR.key,
+                    not_a_dir.to_string_lossy().into_owned().into(),
+                )]),
+                ..Default::default()
+            },
+        );
+        let port = start.callback_port.unwrap();
+        let state = reqwest::Url::parse(&start.url)
+            .unwrap()
+            .query_pairs()
+            .find(|(k, _)| k == "state")
+            .unwrap()
+            .1
+            .into_owned();
+        browser_get(port, &format!("/callback?code=good-code&state={state}")).await;
+        let poll = poll_until_settled(&accounts, &start.login_id).await;
+        assert_ne!(poll.status, AgentLoginStatus::Done);
+        assert!(accounts.read_slots(HarnessId::ClaudeCode).is_empty());
+        let err = accounts.start_login(HarnessId::ClaudeCode).await.unwrap_err().to_string();
+        assert!(err.contains("config directory"), "{err}");
+        zeron_harness::agent_launch::set(HarnessId::ClaudeCode, Default::default());
     }
 
     fn write_live_claude(root: &Path, uuid: &str, email: &str, token: &str) {
