@@ -25,6 +25,7 @@ impl Drop for ResetLaunch {
             HarnessId::Pi,
             HarnessId::Fx,
             HarnessId::Devin,
+            HarnessId::Opencode,
         ] {
             zeron_harness::agent_launch::set(
                 id,
@@ -349,6 +350,7 @@ fn assemble(
         HarnessId::Codex,
         HarnessId::Fx,
         HarnessId::Devin,
+        HarnessId::Opencode,
     ] {
         registry.register(Arc::new(Agent {
             id,
@@ -717,5 +719,36 @@ async fn an_idle_devin_chat_starts_a_new_process_after_its_env_changes() {
     let seen = rig.seen.lock().unwrap();
     assert_eq!(seen.runs.len(), 2, "a new process starts");
     assert_eq!(seen.runs[1].1.harness, Some(HarnessId::Devin));
+    assert_eq!(seen.runs[1].1.resume.as_deref(), Some("provider-session"));
+}
+
+#[tokio::test]
+async fn an_opencode_server_is_replaced_after_its_settings_change_but_never_mid_turn() {
+    let _serial = SERIAL.lock().await;
+    let _reset = ResetLaunch;
+    let rig = rig();
+    let opencode = |prompt: &str| {
+        let mut request = ask(&rig.cwd());
+        request.harness = Some(HarnessId::Opencode);
+        request.model = None;
+        request.prompt = prompt.into();
+        request
+    };
+    rig.send_with(CHAT, opencode("hold first")).await;
+    assert!(rig.core.sessions.turn_in_flight(CHAT));
+    set_args(HarnessId::Opencode, &["--log-level", "DEBUG"]);
+    rig.queue(CHAT, opencode("while it is running")).await;
+    {
+        let seen = rig.seen.lock().unwrap();
+        assert_eq!(seen.runs.len(), 1, "the running server is not replaced");
+        assert_eq!(seen.steers, vec!["while it is running".to_string()]);
+        assert_eq!(seen.interruptions, 0, "the running turn is not interrupted");
+    }
+    rig.release();
+    rig.wait_parked(CHAT).await;
+    rig.queue(CHAT, opencode("after the turn")).await;
+    let seen = rig.seen.lock().unwrap();
+    assert_eq!(seen.runs.len(), 2, "the next message starts a new server");
+    assert_eq!(seen.runs[1].1.harness, Some(HarnessId::Opencode));
     assert_eq!(seen.runs[1].1.resume.as_deref(), Some("provider-session"));
 }

@@ -174,6 +174,7 @@ fn executable_override_name(id: HarnessId) -> Option<&'static str> {
         HarnessId::Devin => "DEVIN_EXECUTABLE",
         HarnessId::Grok => "GROK_EXECUTABLE",
         HarnessId::Muse => "MUSE_EXECUTABLE",
+        HarnessId::Opencode => "OPENCODE_EXECUTABLE",
         _ => return None,
     })
 }
@@ -2037,6 +2038,7 @@ mod tests {
             (HarnessId::Devin, "DEVIN_EXECUTABLE"),
             (HarnessId::Grok, "GROK_EXECUTABLE"),
             (HarnessId::Muse, "MUSE_EXECUTABLE"),
+            (HarnessId::Opencode, "OPENCODE_EXECUTABLE"),
         ] {
             assert_eq!(executable_override_name(id), Some(name), "{id:?}");
         }

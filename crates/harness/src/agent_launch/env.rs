@@ -40,6 +40,15 @@ const MUSE_RESERVED: &[&str] = &[
     "META_API_KEY",
 ];
 const CURSOR_RESERVED: &[&str] = &["CURSOR_SDK_SHIM_EXECUTABLE"];
+const OPENCODE_RESERVED: &[&str] = &[
+    "OPENCODE_EXECUTABLE",
+    "OPENCODE_CONFIG_CONTENT",
+    "OPENCODE_PASSWORD",
+    "OPENCODE_SERVER_PASSWORD",
+    "OPENCODE_SERVER_USERNAME",
+    "OPENCODE_CLIENT",
+    "XDG_DATA_HOME",
+];
 const ANTIGRAVITY_RESERVED: &[&str] = &[
     "ANTIGRAVITY_ACP_EXECUTABLE",
     "GEMINI_HOME",
@@ -84,6 +93,7 @@ pub fn check_env_name(id: HarnessId, name: &str) -> Result<(), LaunchError> {
         HarnessId::Muse => MUSE_RESERVED,
         HarnessId::Cursor => CURSOR_RESERVED,
         HarnessId::Antigravity => ANTIGRAVITY_RESERVED,
+        HarnessId::Opencode => OPENCODE_RESERVED,
         _ => &[],
     };
     if reserved.contains(&upper.as_str()) {
@@ -111,6 +121,7 @@ fn delivered_by_accounts(id: HarnessId, upper: &str) -> bool {
             | HarnessId::Muse
             | HarnessId::Cursor
             | HarnessId::Antigravity
+            | HarnessId::Opencode
     ) {
         return false;
     }
@@ -303,7 +314,7 @@ mod tests {
 
     #[test]
     fn each_agent_reserves_its_own_names() {
-        let reserved: [(HarnessId, &[&str]); 7] = [
+        let reserved: [(HarnessId, &[&str]); 8] = [
             (HarnessId::Fx, &["FX_EXECUTABLE"]),
             (
                 HarnessId::Hermes,
@@ -345,6 +356,18 @@ mod tests {
                     "TMPDIR",
                 ],
             ),
+            (
+                HarnessId::Opencode,
+                &[
+                    "OPENCODE_EXECUTABLE",
+                    "OPENCODE_CONFIG_CONTENT",
+                    "OPENCODE_PASSWORD",
+                    "OPENCODE_SERVER_PASSWORD",
+                    "OPENCODE_SERVER_USERNAME",
+                    "OPENCODE_CLIENT",
+                    "XDG_DATA_HOME",
+                ],
+            ),
         ];
         for (id, names) in reserved {
             assert_rejected_in_both_cases(id, names, "reserved_name");
@@ -362,7 +385,7 @@ mod tests {
 
     #[test]
     fn names_accounts_deliver_are_refused_only_for_that_agent() {
-        let delivered: [(HarnessId, &[&str]); 7] = [
+        let delivered: [(HarnessId, &[&str]); 8] = [
             (HarnessId::Fx, &[]),
             (
                 HarnessId::Hermes,
@@ -381,6 +404,18 @@ mod tests {
             (HarnessId::Muse, &[]),
             (HarnessId::Cursor, &[]),
             (HarnessId::Antigravity, &[]),
+            (
+                HarnessId::Opencode,
+                &[
+                    "ANTHROPIC_API_KEY",
+                    "OPENAI_API_KEY",
+                    "OPENROUTER_API_KEY",
+                    "GOOGLE_GENERATIVE_AI_API_KEY",
+                    "GEMINI_API_KEY",
+                    "XAI_API_KEY",
+                    "DEEPSEEK_API_KEY",
+                ],
+            ),
         ];
         let every_name = [
             "AI_GATEWAY_API_KEY",
@@ -389,6 +424,7 @@ mod tests {
             "OPENROUTER_API_KEY",
             "GEMINI_API_KEY",
             "GOOGLE_API_KEY",
+            "GOOGLE_GENERATIVE_AI_API_KEY",
             "XAI_API_KEY",
             "DEEPSEEK_API_KEY",
         ];

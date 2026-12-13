@@ -189,6 +189,18 @@ const MUSE_SUBCOMMANDS: &[&str] = &["serve"];
 
 const MUSE_CONFIG_KEYS: &[&str] = &["run.code_mode", "run"];
 
+const OPENCODE_RESERVED: &[&str] = &[
+    "--port",
+    "--hostname",
+    "--mdns",
+    "--cors",
+    "-h",
+    "--help",
+    "-v",
+    "-V",
+    "--version",
+];
+
 pub fn check_args(id: HarnessId, text: &str) -> Result<Vec<String>, LaunchError> {
     let mode = if cfg!(windows) {
         crate::acp_registry::SplitMode::Windows
@@ -259,6 +271,15 @@ fn check_args_with_mode(
             }
         }
     }
+    if id == HarnessId::Opencode {
+        for (index, word) in words.iter().enumerate() {
+            let follows_flag =
+                index > 0 && is_flag(&words[index - 1]) && !words[index - 1].contains('=');
+            if !is_flag(word) && !follows_flag {
+                return Err(LaunchError::about("not_a_flag", word.clone()));
+            }
+        }
+    }
     for (index, word) in words.iter().enumerate() {
         if !is_flag(word) {
             continue;
@@ -274,6 +295,7 @@ fn check_args_with_mode(
             HarnessId::Muse => reserved_flag(word, MUSE_RESERVED, false).or_else(|| {
                 reserved_config_key(&words, index, MUSE_CONFIG_KEYS).map(str::to_string)
             }),
+            HarnessId::Opencode => opencode_reserved_flag(word),
             _ => None,
         };
         if let Some(flag) = reserved {
@@ -326,6 +348,22 @@ fn reserved_flag(word: &str, reserved: &[&str], clusters: bool) -> Option<String
             }
             if CLAUDE_CODE_SHORT_VALUE_FLAGS.contains(&letter) {
                 break;
+            }
+        }
+    }
+    None
+}
+
+fn opencode_reserved_flag(word: &str) -> Option<String> {
+    let name = flag_name(word);
+    if OPENCODE_RESERVED.contains(&name) {
+        return Some(name.to_string());
+    }
+    if single_dash(name) {
+        for letter in name[1..].chars() {
+            let short = format!("-{letter}");
+            if OPENCODE_RESERVED.contains(&short.as_str()) {
+                return Some(short);
             }
         }
     }
@@ -432,6 +470,7 @@ mod tests {
             (HarnessId::Hermes, HERMES_RESERVED),
             (HarnessId::Grok, GROK_RESERVED),
             (HarnessId::Muse, MUSE_RESERVED),
+            (HarnessId::Opencode, OPENCODE_RESERVED),
         ] {
             for flag in reserved {
                 for text in [flag.to_string(), format!("{flag}=x")] {
@@ -835,6 +874,35 @@ mod tests {
             if !super::super::fields(id).contains(&super::super::Field::Args) {
                 assert_eq!(error(id, "--x"), LaunchError::new("unsupported"), "{id:?}");
             }
+        }
+    }
+
+    #[test]
+    fn opencode_takes_flags_and_their_values_but_no_command_or_clustered_reserved_letter() {
+        assert_eq!(
+            check_args(HarnessId::Opencode, "--log-level DEBUG --print-logs").unwrap(),
+            ["--log-level", "DEBUG", "--print-logs"]
+        );
+        for (text, word) in [
+            ("--log-level=DEBUG serve", "serve"),
+            ("--log-level DEBUG run", "run"),
+        ] {
+            assert_eq!(
+                error(HarnessId::Opencode, text),
+                LaunchError::about("not_a_flag", word),
+                "{text}"
+            );
+        }
+        assert_eq!(
+            error(HarnessId::Opencode, "serve"),
+            LaunchError::about("not_a_flag", "serve")
+        );
+        for (text, flag) in [("-xh", "-h"), ("-xv", "-v")] {
+            assert_eq!(
+                error(HarnessId::Opencode, text),
+                LaunchError::about("reserved_flag", flag),
+                "{text}"
+            );
         }
     }
 }
