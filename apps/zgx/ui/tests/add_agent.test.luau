@@ -263,6 +263,53 @@ test("Add an agent: an added agent's sign-in method is picked from the ways it o
 	expect(((app:state("settings_agent_runtime_view_acp.gemini") :: any).options[1]).value).to_be("vertex-ai")
 end)
 
+local function sign_in_option(app: any, option: any)
+	local view = table.clone(app:state("settings_agent_runtime_view_acp.gemini") :: any)
+	view.options = { option }
+	app:set_state("settings_agent_runtime_view_acp.gemini", view)
+	app:frames(20)
+end
+
+test("Add an agent: sign-in methods offered after the Runtime tab opened show in its menu", function()
+	local app = registry()
+	gemini_settings(app)
+	app:click(`{PAGE} >> role:tab "Runtime"`)
+	app:frames(30)
+	sign_in_option(app, {
+		key = "sign_in_method",
+		kind = "select",
+		choices = { { value = "gemini-api-key", label = "Gemini API key" } },
+	})
+	app:click(`{PAGE} >> role:button "Sign-in method"`)
+	app:frames(10)
+	expect(app:has('role:menuitem "Gemini API key"')).to_be(true)
+	expect(app:has('role:menuitem "Vertex AI"')).to_be(false)
+end)
+
+test("Add an agent: a sign-in method isn't called not offered before the agent listed its ways", function()
+	local app = registry()
+	gemini_settings(app)
+	app:click(`{PAGE} >> role:tab "Runtime"`)
+	app:frames(30)
+	sign_in_option(app, { key = "sign_in_method", kind = "select", value = "oauth", problem = "not_offered" })
+	expect(shows(app, "The agent doesn't offer this sign-in method now.")).to_be(false)
+	sign_in_option(app, {
+		key = "sign_in_method",
+		kind = "select",
+		value = "oauth",
+		problem = "not_offered",
+		choices = { { value = "oauth", label = "oauth" } },
+	})
+	expect(shows(app, "The agent doesn't offer this sign-in method now.")).to_be(true)
+	sign_in_option(app, {
+		key = "sign_in_method",
+		kind = "select",
+		value = "oauth",
+		choices = { { value = "oauth", label = "Log in with Google" } },
+	})
+	expect(shows(app, "The agent doesn't offer this sign-in method now.")).to_be(false)
+end)
+
 test("Add an agent: one of your own takes arguments after its command on its Runtime tab", function()
 	local app = registry()
 	open(app, "Run your own agent")

@@ -212,7 +212,7 @@ local function error_text(e: any, extra: { [string]: any }?): string
 	if not known[code] then
 		code = "couldnt_save"
 	end
-	local params: { [string]: any } = if extra then table.clone(extra) else {}
+	local params: { [string]: any } = if extra then { min = extra.min, max = extra.max } else {}
 	params.detail = detail
 	return ui.t(`settings.providers.runtime.errors.{code}`, params):get()
 end
@@ -819,7 +819,7 @@ end
 
 local function option_problem_text(id: string, key: string): string
 	local o = option_of(launch(id):get(), key)
-	if o and type(o.problem) == "string" then
+	if o and type(o.problem) == "string" and (o.problem ~= "not_offered" or type(o.choices) == "table") then
 		return error_text({ code = o.problem }, o)
 	end
 	return ""
@@ -836,18 +836,25 @@ local function option_control(id: string, c: Context, f: agent_fields.Field, o: 
 		return if stored == "" then nil else stored
 	end
 	if o.kind == "select" then
-		local choices = { { value = "", label = ui.t(f.placeholder or f.label) } }
-		for _, choice in (if type(o.choices) == "table" then o.choices else {}) do
-			if type(choice) == "table" then
-				table.insert(choices, { value = choice.value, label = choice.label })
-			else
-				table.insert(choices, { value = choice, label = choice })
-			end
-		end
 		return ds.Select {
 			value = value,
 			name = ui.t(f.label),
-			options = choices,
+			options = function(): { any }
+				local now = option_of(launch(id):get(), f.name) or o
+				local choices = { { value = "", label = ui.t(f.placeholder or f.label) } }
+				for _, choice in (if type(now.choices) == "table" then now.choices else {}) do
+					if type(choice) == "table" then
+						table.insert(choices, { value = choice.value, label = choice.label })
+					else
+						table.insert(choices, { value = choice, label = choice })
+					end
+				end
+				local current = option_value_text(now.value)
+				if type(now.choices) ~= "table" and current ~= "" then
+					table.insert(choices, { value = current, label = current })
+				end
+				return choices
+			end,
 			error = error,
 			on_change = function(choice: any)
 				save(id, c, f.name, if type(choice) == "string" then choice else "")
