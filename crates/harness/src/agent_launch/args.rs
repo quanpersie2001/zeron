@@ -238,6 +238,9 @@ fn check_args_with_mode(
     if words.len() > 64 {
         return Err(LaunchError::new("too_long"));
     }
+    if id.registry().is_some() {
+        return Ok(words);
+    }
     if !words[0].starts_with('-') {
         return Err(LaunchError::about("not_a_flag", words[0].clone()));
     }
@@ -656,6 +659,19 @@ mod tests {
             error(HarnessId::Codex, "--enable -1 z"),
             LaunchError::about("not_a_flag", "z")
         );
+    }
+
+    #[test]
+    fn an_own_agent_takes_any_words_and_a_registry_agent_takes_none() {
+        let own = HarnessId::Registry(zeron_proto::RegistryAgent::new("own.args-test").unwrap());
+        assert_eq!(
+            check_args(own, "serve --model 'big one' -- --print").unwrap(),
+            ["serve", "--model", "big one", "--", "--print"]
+        );
+        assert_eq!(error(own, "a | b"), LaunchError::new("shell_syntax"));
+        assert_eq!(error(own, "--x \u{7}"), LaunchError::new("bad_value"));
+        let listed = HarnessId::Registry(zeron_proto::RegistryAgent::new("args-test").unwrap());
+        assert_eq!(error(listed, "--x"), LaunchError::new("unsupported"));
     }
 
     #[test]
