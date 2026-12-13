@@ -1691,7 +1691,7 @@ mod tests {
                     HarnessId::ClaudeCode,
                     serde_json::json!(["binary", "args", "env", "auto_compact_window"])
                 ),
-                (HarnessId::Fx, serde_json::json!(["binary", "env"])),
+                (HarnessId::Fx, serde_json::json!(["binary", "args", "env"])),
                 (HarnessId::Cursor, serde_json::json!(["env"])),
                 (HarnessId::Mock, serde_json::json!([])),
             ]

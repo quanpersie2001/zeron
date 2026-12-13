@@ -1421,9 +1421,9 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let service = AgentLaunches::open(tmp.path());
         let errors = service
-            .set(HarnessId::Fx, &patch(json!({"args": "--verbose"})))
+            .set(HarnessId::Cursor, &patch(json!({"args": "--verbose"})))
             .unwrap_err();
-        let refused = if agent_launch::fields(HarnessId::Fx).is_empty() {
+        let refused = if agent_launch::fields(HarnessId::Cursor).is_empty() {
             "agent"
         } else {
             "args"
@@ -1433,7 +1433,7 @@ mod tests {
             vec![(refused.to_string(), None, "unsupported".to_string())]
         );
         assert!(!tmp.path().join(FILE_NAME).exists());
-        assert!(agent_launch::get(HarnessId::Fx).args.is_empty());
+        assert!(agent_launch::get(HarnessId::Cursor).args.is_empty());
     }
 
     #[test]
@@ -1473,11 +1473,11 @@ mod tests {
             tmp.path(),
             json!({
                 "version": 1,
-                "agents": {"fx": {"args": "--verbose"}}
+                "agents": {"cursor": {"args": "--verbose"}}
             }),
         );
         let _service = AgentLaunches::open(tmp.path());
-        assert!(agent_launch::get(HarnessId::Fx).args.is_empty());
+        assert!(agent_launch::get(HarnessId::Cursor).args.is_empty());
     }
 
     #[test]

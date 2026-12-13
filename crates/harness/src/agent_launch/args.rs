@@ -104,6 +104,8 @@ const CODEX_VALUE_FLAGS: &[&str] = &[
     "--ws-max-clock-skew-seconds",
 ];
 
+const CODEX_CONFIG_KEYS: &[&str] = &["approval_policy", "sandbox_mode"];
+
 const PI_RESERVED: &[&str] = &[
     "--mode",
     "-p",
@@ -130,6 +132,62 @@ const PI_RESERVED: &[&str] = &[
     "-v",
     "--version",
 ];
+
+const DEVIN_RESERVED: &[&str] = &["--agent-type", "--model", "--cloud", "-h", "--help"];
+
+const DEVIN_VALUE_FLAGS: &[&str] = &[
+    "--agent-type",
+    "--model",
+    "--refusal-fallback",
+    "--process-model",
+];
+
+const FX_RESERVED: &[&str] = &["-h", "--help", "-V", "--version"];
+
+const FX_SUBCOMMANDS: &[&str] = &["acp"];
+
+const HERMES_RESERVED: &[&str] = &[
+    "--type",
+    "--no-browser",
+    "--label",
+    "-h",
+    "--help",
+    "-V",
+    "--version",
+];
+
+const HERMES_SUBCOMMANDS: &[&str] = &["acp", "auth", "add"];
+
+const GROK_RESERVED: &[&str] = &[
+    "--no-auto-update",
+    "--auto-update",
+    "--no-leader",
+    "--leader",
+    "--device-auth",
+    "-h",
+    "--help",
+    "-V",
+    "--version",
+];
+
+const GROK_SUBCOMMANDS: &[&str] = &["agent", "stdio", "login"];
+
+const MUSE_RESERVED: &[&str] = &[
+    "--trust-workspace",
+    "--disable-sandbox",
+    "--enable-sandbox",
+    "--disable-shell",
+    "--disable-write",
+    "--no-session-log",
+    "-h",
+    "--help",
+    "-V",
+    "--version",
+];
+
+const MUSE_SUBCOMMANDS: &[&str] = &["serve"];
+
+const MUSE_CONFIG_KEYS: &[&str] = &["run.code_mode", "run"];
 
 pub fn check_args(id: HarnessId, text: &str) -> Result<Vec<String>, LaunchError> {
     let mode = if cfg!(windows) {
@@ -176,7 +234,15 @@ fn check_args_with_mode(
             return Err(LaunchError::about("not_a_flag", word.clone()));
         }
     }
-    if id == HarnessId::Codex {
+    if matches!(
+        id,
+        HarnessId::Codex
+            | HarnessId::Devin
+            | HarnessId::Fx
+            | HarnessId::Hermes
+            | HarnessId::Grok
+            | HarnessId::Muse
+    ) {
         for (index, word) in words.iter().enumerate() {
             if is_flag(word) {
                 continue;
@@ -184,9 +250,12 @@ fn check_args_with_mode(
             let follows_flag = index > 0
                 && is_flag(&words[index - 1])
                 && !words[index - 1].contains('=')
-                && CODEX_VALUE_FLAGS.contains(&flag_name(&words[index - 1]));
+                && takes_value(id, flag_name(&words[index - 1]));
             if !follows_flag {
                 return Err(LaunchError::about("not_a_flag", word.clone()));
+            }
+            if subcommands(id).contains(&word.as_str()) {
+                return Err(LaunchError::about("reserved_flag", word.clone()));
             }
         }
     }
@@ -198,6 +267,13 @@ fn check_args_with_mode(
             HarnessId::ClaudeCode => reserved_flag(word, CLAUDE_CODE_RESERVED, true),
             HarnessId::Codex => codex_reserved_flag(&words, index),
             HarnessId::Pi => reserved_flag(word, PI_RESERVED, false),
+            HarnessId::Devin => reserved_flag(word, DEVIN_RESERVED, false),
+            HarnessId::Fx => reserved_flag(word, FX_RESERVED, false),
+            HarnessId::Hermes => reserved_flag(word, HERMES_RESERVED, false),
+            HarnessId::Grok => reserved_flag(word, GROK_RESERVED, false),
+            HarnessId::Muse => reserved_flag(word, MUSE_RESERVED, false).or_else(|| {
+                reserved_config_key(&words, index, MUSE_CONFIG_KEYS).map(str::to_string)
+            }),
             _ => None,
         };
         if let Some(flag) = reserved {
@@ -205,6 +281,24 @@ fn check_args_with_mode(
         }
     }
     Ok(words)
+}
+
+fn takes_value(id: HarnessId, flag: &str) -> bool {
+    match id {
+        HarnessId::Codex => CODEX_VALUE_FLAGS.contains(&flag),
+        HarnessId::Devin => DEVIN_VALUE_FLAGS.contains(&flag),
+        _ => true,
+    }
+}
+
+fn subcommands(id: HarnessId) -> &'static [&'static str] {
+    match id {
+        HarnessId::Fx => FX_SUBCOMMANDS,
+        HarnessId::Hermes => HERMES_SUBCOMMANDS,
+        HarnessId::Grok => GROK_SUBCOMMANDS,
+        HarnessId::Muse => MUSE_SUBCOMMANDS,
+        _ => &[],
+    }
 }
 
 fn is_flag(word: &str) -> bool {
@@ -245,7 +339,7 @@ fn codex_reserved_flag(words: &[String], index: usize) -> Option<String> {
     {
         return Some(name.to_string());
     }
-    if let Some(key) = codex_reserved_key(words, index) {
+    if let Some(key) = reserved_config_key(words, index, CODEX_CONFIG_KEYS) {
         return Some(key.to_string());
     }
     if single_dash(name) && !codex_config_attached(word) {
@@ -263,7 +357,11 @@ fn codex_config_attached(word: &str) -> bool {
     word.starts_with("-c") && !word.starts_with("--") && word.len() > 2
 }
 
-fn codex_reserved_key(words: &[String], index: usize) -> Option<&'static str> {
+fn reserved_config_key(
+    words: &[String],
+    index: usize,
+    reserved: &[&'static str],
+) -> Option<&'static str> {
     let word = &words[index];
     let value = if word == "-c" || word == "--config" {
         words.get(index + 1).map(String::as_str)
@@ -276,10 +374,11 @@ fn codex_reserved_key(words: &[String], index: usize) -> Option<&'static str> {
         None
     };
     let (key, _) = value?.split_once('=')?;
-    let key = key.trim().trim_matches('"');
-    ["approval_policy", "sandbox_mode"]
-        .into_iter()
-        .find(|reserved| *reserved == key)
+    let key: String = key
+        .chars()
+        .filter(|c| *c != '"' && !c.is_whitespace())
+        .collect();
+    reserved.iter().copied().find(|reserved| *reserved == key)
 }
 
 #[cfg(test)]
@@ -328,6 +427,11 @@ mod tests {
             (HarnessId::ClaudeCode, CLAUDE_CODE_RESERVED),
             (HarnessId::Codex, CODEX_RESERVED),
             (HarnessId::Pi, PI_RESERVED),
+            (HarnessId::Devin, DEVIN_RESERVED),
+            (HarnessId::Fx, FX_RESERVED),
+            (HarnessId::Hermes, HERMES_RESERVED),
+            (HarnessId::Grok, GROK_RESERVED),
+            (HarnessId::Muse, MUSE_RESERVED),
         ] {
             for flag in reserved {
                 for text in [flag.to_string(), format!("{flag}=x")] {
@@ -623,6 +727,101 @@ mod tests {
                 LaunchError::about("not_a_flag", "daemon"),
                 "{flag}"
             );
+        }
+    }
+
+    #[test]
+    fn devin_takes_the_acp_flags_zeron_leaves_alone() {
+        assert_eq!(
+            check_args(
+                HarnessId::Devin,
+                "--process-model in-process --refusal-fallback opus"
+            )
+            .unwrap(),
+            [
+                "--process-model",
+                "in-process",
+                "--refusal-fallback",
+                "opus"
+            ]
+        );
+        assert_eq!(
+            check_args(HarnessId::Devin, "--process-model=daemon").unwrap(),
+            ["--process-model=daemon"]
+        );
+        assert_eq!(
+            error(HarnessId::Devin, "--cloud x"),
+            LaunchError::about("not_a_flag", "x")
+        );
+        assert_eq!(
+            error(HarnessId::Devin, "--process-model=daemon x"),
+            LaunchError::about("not_a_flag", "x")
+        );
+    }
+
+    #[test]
+    fn agents_without_a_known_flag_list_take_a_bare_word_only_as_a_flag_value() {
+        for id in [
+            HarnessId::Fx,
+            HarnessId::Hermes,
+            HarnessId::Grok,
+            HarnessId::Muse,
+        ] {
+            assert_eq!(
+                check_args(id, "--log-level debug --quiet").unwrap(),
+                ["--log-level", "debug", "--quiet"],
+                "{id:?}"
+            );
+            assert_eq!(
+                error(id, "--log-level debug extra"),
+                LaunchError::about("not_a_flag", "extra"),
+                "{id:?}"
+            );
+            assert_eq!(
+                error(id, "--log-level=debug extra"),
+                LaunchError::about("not_a_flag", "extra"),
+                "{id:?}"
+            );
+            assert_eq!(
+                error(id, "run"),
+                LaunchError::about("not_a_flag", "run"),
+                "{id:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_subcommands_zeron_passes_are_refused_even_as_a_value() {
+        for (id, words) in [
+            (HarnessId::Fx, FX_SUBCOMMANDS),
+            (HarnessId::Hermes, HERMES_SUBCOMMANDS),
+            (HarnessId::Grok, GROK_SUBCOMMANDS),
+            (HarnessId::Muse, MUSE_SUBCOMMANDS),
+        ] {
+            for word in words {
+                assert_eq!(
+                    error(id, &format!("--x {word}")),
+                    LaunchError::about("reserved_flag", *word),
+                    "{id:?} {word}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn muse_refuses_only_the_configuration_keys_zeron_sets() {
+        for text in [
+            "-c run.code_mode=x",
+            "--config run.code_mode=x",
+            "--config=run.code_mode=x",
+            "-crun.code_mode=x",
+            "-c 'run.\"code_mode\" = x'",
+            "-c run={code_mode=x}",
+        ] {
+            assert_eq!(error(HarnessId::Muse, text).code, "reserved_flag", "{text}");
+        }
+        for text in ["-c run.other=x", "--config model=x"] {
+            assert!(check_args(HarnessId::Muse, text).is_ok(), "{text}");
         }
     }
 
