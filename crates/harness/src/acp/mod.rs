@@ -2131,11 +2131,24 @@ struct ChildGuards {
     _scratch: Option<ScratchDir>,
     exe: PathBuf,
     launch: std::sync::Arc<crate::agent_launch::AgentLaunch>,
+    identity: [u8; 32],
     thoughts_proxy: Option<ccpa_thoughts::ThoughtsProxy>,
     unified_antigravity_cli: bool,
 }
 
 type Spawned = (ChildGuards, Child, crate::StderrTail, CancellationToken);
+
+fn env_identity(env: &[(String, String)]) -> [u8; 32] {
+    use sha2::Digest;
+    let mut hash = sha2::Sha256::new();
+    for (key, value) in env {
+        for field in [key, value] {
+            hash.update((field.len() as u64).to_le_bytes());
+            hash.update(field.as_bytes());
+        }
+    }
+    hash.finalize().into()
+}
 
 fn lock_warm<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -3322,13 +3335,29 @@ impl AcpHarness {
         }
     }
 
-    fn registry_environment(&self, cmd: &mut Command) {
-        if let (HarnessId::Registry(agent), None) = (self.spec.id, &self.executable)
-            && let Ok((_, _, env)) = crate::acp_registry::launch(agent)
-        {
-            for (key, value) in env {
-                cmd.env(key, value);
-            }
+    fn registry_environment(&self, cmd: &mut Command) -> Option<[u8; 32]> {
+        let env = self.registry_env()?;
+        for (key, value) in &env {
+            cmd.env(key, value);
+        }
+        Some(env_identity(&env))
+    }
+
+    fn registry_env(&self) -> Option<Vec<(String, String)>> {
+        let (HarnessId::Registry(agent), None) = (self.spec.id, &self.executable) else {
+            return None;
+        };
+        Some(
+            crate::acp_registry::launch(agent)
+                .map(|(_, _, env)| env)
+                .unwrap_or_default(),
+        )
+    }
+
+    fn launch_identity(&self) -> [u8; 32] {
+        match self.registry_env() {
+            Some(env) => env_identity(&env),
+            None => self.launch_settings().fingerprint(),
         }
     }
 
@@ -3362,7 +3391,9 @@ impl AcpHarness {
         if let Some(cwd) = cwd.filter(|c| !c.is_empty()) {
             cmd.current_dir(cwd);
         }
-        self.registry_environment(&mut cmd);
+        let identity = self
+            .registry_environment(&mut cmd)
+            .unwrap_or_else(|| launch.fingerprint());
         let mut effective_antigravity_home = None;
         if self.spec.id == HarnessId::Antigravity {
             let effective_home = resolve_antigravity_home(run_env)?;
@@ -3439,6 +3470,7 @@ impl AcpHarness {
             _scratch: scratch,
             exe,
             launch,
+            identity,
             thoughts_proxy,
             unified_antigravity_cli,
         };
@@ -4185,7 +4217,7 @@ impl Harness for AcpHarness {
             mcp: request.mcp.clone(),
             env: request.env.clone(),
             access,
-            launch: spawned.0.launch.fingerprint(),
+            launch: spawned.0.identity,
             spawned,
         };
         if let Some(old) = lock_warm(&self.warm).insert(key.to_owned(), warm) {
@@ -4212,7 +4244,7 @@ impl Harness for AcpHarness {
                     && w.mcp == request.mcp
                     && w.env == request.env
                     && w.access == access
-                    && w.launch == crate::agent_launch::fingerprint(self.id()) =>
+                    && w.launch == self.launch_identity() =>
             {
                 Some(w.spawned)
             }
