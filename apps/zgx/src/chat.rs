@@ -1739,7 +1739,7 @@ impl Chats {
                     || {
                         let (rpc, id) = (rpc.clone(), id.clone());
                         async move {
-                            rpc.call("ListModels", json!({ "harness": id, "force": force }))
+                            rpc.call("ListModels", json!({ "harness": id, "force": force, "withPrefs": true }))
                                 .await
                         }
                     },
@@ -1882,7 +1882,7 @@ impl Chats {
                     || {
                         let (rpc, id) = (rpc.clone(), id.clone());
                         async move {
-                            rpc.call("ListModels", json!({ "harness": id, "force": false }))
+                            rpc.call("ListModels", json!({ "harness": id, "force": false, "withPrefs": true }))
                                 .await
                         }
                     },
@@ -1945,7 +1945,7 @@ impl Chats {
                         continue;
                     }
                     match rpc
-                        .call("ListModels", json!({ "harness": id, "force": false }))
+                        .call("ListModels", json!({ "harness": id, "force": false, "withPrefs": true }))
                         .await
                     {
                         Ok(list) => {
@@ -1955,7 +1955,7 @@ impl Chats {
                             if !me.catalog_probe_current(&id, rev) {
                                 continue;
                             }
-                            let list = list.as_array().cloned().unwrap_or_default();
+                            let list = models_with_prefs(&list);
                             if me.apply_recovered_models(&id, rev, list) {
                                 me.publish_catalog();
                             } else if me.models.borrow().get(&id).is_none_or(Vec::is_empty) {
@@ -2042,6 +2042,10 @@ impl Chats {
     }
 
     fn accounts_changed(self: &Rc<Self>, device: &str, harness: &str) {
+        self.refresh_models(device, harness, true);
+    }
+
+    fn refresh_models(self: &Rc<Self>, device: &str, harness: &str, force: bool) {
         let here = self.here.borrow().clone();
         if device.is_empty() || here.as_deref() == Some(device) {
             if !self.picks_from(harness) {
@@ -2058,7 +2062,7 @@ impl Chats {
                     || {
                         let (rpc, id) = (rpc.clone(), id.clone());
                         async move {
-                            rpc.call("ListModels", json!({ "harness": id, "force": true }))
+                            rpc.call("ListModels", json!({ "harness": id, "force": force, "withPrefs": true }))
                                 .await
                         }
                     },
@@ -2360,7 +2364,7 @@ impl Chats {
                         break None;
                     }
                     let list = engine::get()
-                        .call("ListModels", json!({ "harness": id, "targetDeviceId": device }))
+                        .call("ListModels", json!({ "harness": id, "targetDeviceId": device, "withPrefs": true }))
                         .await;
                     if !me.remote_probe_current(&device, turn, generation, &id, rev) {
                         superseded = true;
@@ -2387,7 +2391,7 @@ impl Chats {
                 if !superseded {
                     match list {
                         Some(list) => {
-                            let rows = list.as_array().cloned().unwrap_or_default();
+                            let rows = models_with_prefs(&list);
                             updated = me.apply_remote_probe_models(&device, turn, generation, &id, rev, rows);
                         }
                         None => whole.set(false),
@@ -2554,7 +2558,7 @@ impl Chats {
                         break None;
                     }
                     let list = engine::get()
-                        .call("ListModels", json!({ "harness": id, "targetDeviceId": device }))
+                        .call("ListModels", json!({ "harness": id, "targetDeviceId": device, "withPrefs": true }))
                         .await;
                     if !me.remote_probe_current(&device, turn, generation, &id, rev) {
                         superseded = true;
@@ -2583,7 +2587,7 @@ impl Chats {
                 if !superseded {
                     match list {
                         Some(list) => {
-                            let rows = list.as_array().cloned().unwrap_or_default();
+                            let rows = models_with_prefs(&list);
                             updated = me.apply_remote_probe_models(&device, turn, generation, &id, rev, rows);
                         }
                         None => whole.set(false),
@@ -2648,7 +2652,7 @@ impl Chats {
             let mut whole = !has_inconclusive;
             let mut stale = false;
             for id in harnesses.iter().filter_map(|h| h["id"].as_str()) {
-                let params = json!({ "harness": id, "targetDeviceId": device });
+                let params = json!({ "harness": id, "targetDeviceId": device, "withPrefs": true });
                 match engine::get().call("ListModels", params).await {
                     Ok(list) => {
                         if self.connect_turn.get() != conn_turn {
@@ -2658,7 +2662,7 @@ impl Chats {
                             stale = true;
                             break;
                         }
-                        models.insert(id.to_owned(), list.as_array().cloned().unwrap_or_default());
+                        models.insert(id.to_owned(), models_with_prefs(&list));
                     }
                     Err(_) => {
                         if self.connect_turn.get() != conn_turn {
@@ -2810,6 +2814,10 @@ pub(crate) fn accounts_changed(device: &str, harness: &str) {
     CHATS.with(|c| c.clone().accounts_changed(device, harness));
 }
 
+pub(crate) fn models_changed(device: Option<&str>, harness: &str) {
+    CHATS.with(|c| c.clone().refresh_models(device.unwrap_or_default(), harness, false));
+}
+
 pub(crate) fn harnesses_changed(device: Option<&str>) {
     CHATS.with(|c| c.clone().harnesses_changed(device));
 }
@@ -2881,7 +2889,7 @@ where
         }
         match reply {
             Ok(list) => {
-                let models = list.as_array().cloned().unwrap_or_default();
+                let models = models_with_prefs(&list);
                 if !models.is_empty() || tries == retries {
                     return Some(models);
                 }
@@ -2895,6 +2903,31 @@ where
             return None;
         }
     }
+}
+
+fn models_with_prefs(answer: &Json) -> Vec<Json> {
+    if let Some(list) = answer.as_array() {
+        return list.clone();
+    }
+    let listed = |key: &str| -> Vec<&str> {
+        answer[key].as_array().into_iter().flatten().filter_map(Json::as_str).collect()
+    };
+    let (custom, hidden) = (listed("custom"), listed("hidden"));
+    let chosen = answer["default"].as_str();
+    let mut models = answer["models"].as_array().cloned().unwrap_or_default();
+    for m in &mut models {
+        let Some(id) = m["id"].as_str().map(str::to_owned) else { continue };
+        if custom.contains(&id.as_str()) {
+            m["custom"] = Json::Bool(true);
+        }
+        if hidden.contains(&id.as_str()) {
+            m["hidden"] = Json::Bool(true);
+        }
+        if chosen == Some(id.as_str()) {
+            m["userDefault"] = Json::Bool(true);
+        }
+    }
+    models
 }
 
 fn apply_local_models(
@@ -3173,6 +3206,11 @@ fn model_value(harness: &str, m: &Json) -> Value {
     }
     if m["default"].as_bool() == Some(true) {
         fields.push(("default", Value::Bool(true)));
+    }
+    for (wire, key) in [("userDefault", "user_default"), ("custom", "custom"), ("hidden", "hidden")] {
+        if m[wire].as_bool() == Some(true) {
+            fields.push((key, Value::Bool(true)));
+        }
     }
     let provider = &m["provider"];
     if let (Some(pid), Some(name)) = (provider["id"].as_str(), provider["name"].as_str())
@@ -9464,6 +9502,23 @@ mod tests {
         let provider = model_value("pi", &pi).field("provider").cloned().expect("a provider");
         assert_eq!(provider.field("id").map(text).as_deref(), Some("openai-codex"));
         assert_eq!(provider.field("name").map(text).as_deref(), Some("Codex"));
+    }
+
+    #[test]
+    fn a_model_list_with_preferences_marks_the_chosen_default_custom_and_hidden_rows() {
+        let bare = json!([{ "id": "a" }]);
+        assert_eq!(models_with_prefs(&bare), vec![json!({ "id": "a" })]);
+        let answer = json!({
+            "models": [{ "id": "a", "default": true }, { "id": "b" }, { "id": "gw/c" }],
+            "default": "b", "custom": ["gw/c"], "hidden": ["a"]
+        });
+        let models = models_with_prefs(&answer);
+        let flag = |m: &Value, k: &str| matches!(m.field(k), Some(Value::Bool(true)));
+        let rows: Vec<Value> = models.iter().map(|m| model_value("codex", m)).collect();
+        assert!(flag(&rows[0], "hidden") && flag(&rows[0], "default") && !flag(&rows[0], "user_default"));
+        assert!(flag(&rows[1], "user_default") && !flag(&rows[1], "hidden"));
+        assert!(flag(&rows[2], "custom") && !flag(&rows[2], "hidden"));
+        assert_eq!(rows[2].field("value").map(text).as_deref(), Some("codex/gw/c"));
     }
 
     #[test]
