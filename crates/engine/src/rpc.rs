@@ -3772,6 +3772,7 @@ impl RpcService for EngineRpc {
                     return RpcReply::value(&serde_json::json!({
                         "default": crate::agent_models::listed_default(&stored, &models),
                         "custom": crate::agent_models::listed_custom(p.harness, &stored, &models),
+                        "hidden": crate::agent_models::listed_hidden(p.harness, &stored, &models),
                         "models": models,
                     }));
                 }

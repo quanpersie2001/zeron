@@ -102,7 +102,8 @@ async fn set_then_get_and_errors_are_values_that_change_nothing() {
             json!({"harness": "codex", "patch": {
                 "default": "listed-b",
                 "custom": {"put": [{"id": "gateway/next", "label": "Next"}]},
-                "order": ["gateway/next", "listed-b"]
+                "order": ["gateway/next", "listed-b"],
+                "hidden": {"add": ["listed-a"]}
             }}),
         )
         .await
@@ -162,6 +163,7 @@ async fn set_then_get_and_errors_are_values_that_change_nothing() {
     assert_eq!(ids(&with_prefs["models"]), ["gateway/next", "listed-b", "listed-a"]);
     assert_eq!(with_prefs["default"], json!("listed-b"));
     assert_eq!(with_prefs["custom"], json!(["gateway/next"]));
+    assert_eq!(with_prefs["hidden"], json!(["listed-a"]));
     let pi = client
         .call(methods::LIST_MODELS, json!({"harness": "pi", "withPrefs": true}))
         .await
