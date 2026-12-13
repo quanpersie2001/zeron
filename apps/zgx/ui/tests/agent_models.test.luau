@@ -9,6 +9,8 @@ local function clear(app: any)
 	app:set_state("model_hidden", {})
 	app:set_state("settings_stub_agent_models", {})
 	app:set_state("settings_stub_agent_models_mode", "ok")
+	app:set_state("settings_stub_agent_models_wait", false)
+	app:set_state("settings_stub_agent_models_file", nil)
 end
 
 local function saved(app: any, key: string?): any
@@ -596,7 +598,7 @@ test("models tab moves a model up and keeps the new order", function()
 	models_tab(app, "Claude Code")
 	app:click(`{PAGE} >> role:button "Move Sonnet up"`)
 	app:frames(10)
-	expect(asked(app, "settings.engine:SetAgentModels:claude-code:order=sonnet,opus,haiku:here")).to_be(true)
+	expect(asked(app, "settings.engine:SetAgentModels:claude-code:order=sonnet,opus:here")).to_be(true)
 	local tree = app:tree(PAGE)
 	expect(tree:find("Sonnet", 1, true) < tree:find("Opus", 1, true)).to_be(true)
 	expect(app:error()).to_be(nil)
@@ -644,6 +646,207 @@ test("models tab says when the device's Zeron can't save model choices", functio
 	app:click(`{PAGE} >> role:switch "Show Opus in the model picker"`)
 	app:frames(10)
 	expect(asked(app, "settings.engine:SetAgentModels:claude-code:hidden-add=opus:here")).to_be(false)
+	expect(app:error()).to_be(nil)
+	clear(app)
+end)
+
+local function saves(app: any): number
+	local n = 0
+	for _, c in calls(app) do
+		if string.find(c, "settings.engine:SetAgentModels:", 1, true) == 1 then
+			n += 1
+		end
+	end
+	return n
+end
+
+local function answer(app: any, last: boolean?)
+	app:command(if last then "settings_stub.answer_last_agent_models" else "settings_stub.answer_agent_models")
+	app:frames(10)
+end
+
+local function control_disabled(app: any, scope: string, text: string): boolean
+	for line in app:tree(scope):gmatch("[^\n]+") do
+		if line:find(text, 1, true) then
+			return line:find("disabled", 1, true) ~= nil
+		end
+	end
+	return false
+end
+
+local function toast_has(app: any, text: string): boolean
+	for _, t in (app:state("ds_toasts") :: any) or {} do
+		if type(t.title) == "string" and string.find(t.title, text, 1, true) then
+			return true
+		end
+	end
+	return false
+end
+
+test("models tab quick moves build on each other", function()
+	local app = open(false)
+	catalog(app, claude_models())
+	models_tab(app, "Claude Code")
+	app:set_state("settings_stub_agent_models_wait", true)
+	app:click(`{PAGE} >> role:button "Move Sonnet up"`)
+	app:click(`{PAGE} >> role:button "Move Haiku up"`)
+	app:frames(10)
+	expect(saves(app)).to_be(1)
+	answer(app)
+	expect(saves(app)).to_be(2)
+	expect(asked(app, "settings.engine:SetAgentModels:claude-code:order=sonnet,haiku,opus:here")).to_be(true)
+	answer(app)
+	local tree = app:tree(PAGE)
+	expect(tree:find("Haiku", 1, true) < tree:find("Opus", 1, true)).to_be(true)
+	expect(app:error()).to_be(nil)
+	clear(app)
+end)
+
+test("models tab two quick hides keep the last visible model", function()
+	local app = open(false)
+	catalog(app, {
+		{ value = "claude-code/opus", label = "Opus", harness = "claude-code" },
+		{ value = "claude-code/sonnet", label = "Sonnet", harness = "claude-code" },
+	})
+	models_tab(app, "Claude Code")
+	app:set_state("settings_stub_agent_models_wait", true)
+	app:click(`{PAGE} >> role:switch "Show Opus in the model picker"`)
+	app:click(`{PAGE} >> role:switch "Show Sonnet in the model picker"`)
+	app:frames(10)
+	answer(app)
+	answer(app)
+	expect(saves(app)).to_be(1)
+	expect(hidden(app)["claude-code/opus"]).to_be(true)
+	expect(hidden(app)["claude-code/sonnet"]).to_be(nil)
+	expect(app:state("settings_agent_model_shown_claude-code/sonnet")).to_be(true)
+	expect(app:error()).to_be(nil)
+	clear(app)
+end)
+
+test("models tab an older load doesn't undo a newer save", function()
+	local app = open(false)
+	catalog(app, claude_models())
+	models_tab(app, "Claude Code")
+	app:set_state("settings_stub_agent_models_wait", true)
+	app:set_state("model_hidden_moved", ((app:state("model_hidden_moved") :: any) or 0) + 1)
+	app:frames(10)
+	app:click(`{PAGE} >> role:switch "Show Opus in the model picker"`)
+	app:frames(10)
+	answer(app, true)
+	expect(shows(app, PAGE, "1 hidden")).to_be(true)
+	answer(app)
+	expect(shows(app, PAGE, "1 hidden")).to_be(true)
+	expect(app:error()).to_be(nil)
+	clear(app)
+end)
+
+test("models tab a late add keeps the next model id typed", function()
+	local app = open(false)
+	catalog(app, claude_models())
+	models_tab(app, "Claude Code")
+	app:set_state("settings_stub_agent_models_wait", true)
+	app:fill(`{PAGE} >> role:textbox "Model id"`, "first")
+	app:click(`{PAGE} >> role:button "Add"`)
+	app:frames(10)
+	app:fill(`{PAGE} >> role:textbox "Model id"`, "second")
+	app:frames(10)
+	answer(app)
+	expect(saved(app).custom[1].id).to_be("first")
+	expect(app:state("settings_agent_models_custom_claude-code")).to_be("second")
+	expect(app:error()).to_be(nil)
+	clear(app)
+end)
+
+test("models tab a removed custom model leaves another device's list", function()
+	local app = open(false)
+	app:set_state("agents", { state = "ready", list = { agent("codex", "Codex", "openai") } })
+	app:frames(20)
+	app:set_state("settings_stub_models", {
+		["box|codex"] = { { id = "gpt-a", label = "Box A" }, { id = "mine", label = "mine" } },
+	})
+	app:set_state("settings_stub_agent_models", { ["box|codex"] = { custom = { { id = "mine" } } } })
+	box(app)
+	models_tab(app, "Codex")
+	expect(app:has(`{PAGE} >> role:button "Remove mine"`)).to_be(true)
+	app:set_state("settings_stub_models", { ["box|codex"] = { { id = "gpt-a", label = "Box A" } } })
+	app:click(`{PAGE} >> role:button "Remove mine"`)
+	app:frames(30)
+	expect(app:has(`{PAGE} >> role:button "Remove mine"`)).to_be(false)
+	expect(app:has(`{PAGE} >> role:switch "Show mine in the model picker"`)).to_be(false)
+	expect(app:error()).to_be(nil)
+	clear(app)
+end)
+
+local function many(n: number): { any }
+	local list = {}
+	for i = 1, n do
+		table.insert(list, { value = `claude-code/m{i}`, label = `Model {i}`, harness = "claude-code" })
+	end
+	return list
+end
+
+test("models tab a move in a long list sends only the models put in order", function()
+	local app = open(false)
+	catalog(app, many(600))
+	models_tab(app, "Claude Code")
+	app:click(`{PAGE} >> role:button "Move Model 2 up"`)
+	app:frames(10)
+	expect(asked(app, "settings.engine:SetAgentModels:claude-code:order=m2,m1:here")).to_be(true)
+	expect(app:error()).to_be(nil)
+	clear(app)
+end)
+
+test("models tab hiding too many models says so", function()
+	local app = open(false)
+	catalog(app, many(600))
+	models_tab(app, "Claude Code")
+	app:click(`{PAGE} >> role:button "Hide all"`)
+	app:frames(10)
+	expect(toast_has(app, "Up to 500 models can be hidden.")).to_be(true)
+	expect(app:error()).to_be(nil)
+	clear(app)
+end)
+
+test("models tab says when a newer Zeron saved the choices and locks them", function()
+	local app = open(false)
+	catalog(app, claude_models())
+	app:set_state("settings_stub_agent_models_file", "newer")
+	models_tab(app, "Claude Code")
+	expect(shows(app, PAGE, "saved by a newer Zeron")).to_be(true)
+	app:click(`{PAGE} >> role:switch "Show Opus in the model picker"`)
+	app:frames(10)
+	expect(saves(app)).to_be(0)
+	expect(control_disabled(app, PAGE, 'button "Add"')).to_be(true)
+	expect(control_disabled(app, PAGE, 'switch "Show Opus in the model picker"')).to_be(true)
+	expect(app:error()).to_be(nil)
+	clear(app)
+end)
+
+test("models tab says when saved choices were reset and still saves", function()
+	local app = open(false)
+	catalog(app, claude_models())
+	app:set_state("settings_stub_agent_models_file", "reset")
+	models_tab(app, "Claude Code")
+	expect(shows(app, PAGE, "It keeps a copy")).to_be(true)
+	app:click(`{PAGE} >> role:switch "Show Opus in the model picker"`)
+	app:frames(10)
+	expect(saves(app)).to_be(1)
+	expect(app:error()).to_be(nil)
+	clear(app)
+end)
+
+test("models tab with no models still refreshes and adds a custom model", function()
+	local app = open(false)
+	catalog(app, { { value = "codex/gpt-5.5", label = "GPT", harness = "codex" } })
+	app:set_state("settings_stub_models", { ["|claude-code"] = {} })
+	models_tab(app, "Claude Code")
+	expect(shows(app, PAGE, "This agent lists no models.")).to_be(true)
+	expect(app:has(`{PAGE} >> role:button "Refresh models"`)).to_be(true)
+	app:fill(`{PAGE} >> role:textbox "Model id"`, "gateway/next")
+	app:click(`{PAGE} >> role:button "Add"`)
+	app:frames(30)
+	expect(saved(app).custom[1].id).to_be("gateway/next")
+	expect(app:has(`{PAGE} >> role:button "Remove gateway/next"`)).to_be(true)
 	expect(app:error()).to_be(nil)
 	clear(app)
 end)

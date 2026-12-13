@@ -17,6 +17,8 @@ type Context = {
 
 local active: { [string]: number } = {}
 local prefs_active: { [string]: number } = {}
+local applied: { [string]: number } = {}
+local queues: { [string]: any } = {}
 local requests = 0
 
 local function query(id: string): State<string>
@@ -188,7 +190,10 @@ local function load_prefs(id: string, c: Context, device: string, moved: number)
 		if device_id(c.shown_device()) ~= device then
 			return
 		end
-		if type(v) == "table" then
+		if type(v) == "table" and (applied[id] or 0) > mine then
+			into:set({ state = "ready", device = device, moved = moved, view = into:peek().view })
+		elseif type(v) == "table" then
+			applied[id] = mine
 			into:set({ state = "ready", device = device, moved = moved, view = v })
 		else
 			into:set({ state = "failed", device = device, moved = moved })
@@ -205,7 +210,10 @@ local function load_prefs(id: string, c: Context, device: string, moved: number)
 	end)
 end
 
-local function error_text(code: string?): string
+local function error_text(code: string?, field: string?): string
+	if code == "too_many" and (field == "order" or field == "hidden") then
+		return ui.t(`settings.providers.models.errors.{field}_too_many`):get()
+	end
 	local known = {
 		empty = true,
 		too_long = true,
@@ -223,48 +231,87 @@ local function error_text(code: string?): string
 	return ui.t("settings.providers.models.errors.couldnt_save"):get()
 end
 
-local function first_code(v: any): string?
+local function first_error(v: any): (string?, string?)
 	for _, e in if type(v) == "table" and type(v.errors) == "table" then v.errors else {} do
 		if type(e) == "table" and type(e.code) == "string" then
-			return e.code
+			return e.code, if type(e.field) == "string" then e.field else nil
 		end
 	end
-	return nil
+	return nil, nil
 end
 
-local function save(id: string, c: Context, patch: { [string]: any }, done: ((code: string?) -> ())?)
-	local device = device_id(c.shown_device())
+local function run(id: string, c: Context, device: string, q: any)
+	local job = table.remove(q.waiting, 1)
+	if not job or device_id(c.shown_device()) ~= device then
+		q.waiting = {}
+		q.running = false
+		return
+	end
+	local patch = job.build()
+	if not patch then
+		run(id, c, device, q)
+		return
+	end
+	q.running = true
+	requests += 1
+	local mine = requests
 	local into = prefs(id)
-	local function settle(code: string)
+	local function settle(code: string, field: string?)
 		into:set(table.clone(into:peek()))
-		if done then
-			done(code)
+		if job.done then
+			job.done(code, field)
 		else
-			toast.show { title = error_text(code), tone = "danger" }
+			toast.show { title = error_text(code, field), tone = "danger" }
 		end
 	end
 	host.call("settings.engine", { method = "SetAgentModels", params = c.engine_params({ harness = id, patch = patch }) }):after(function(v: any)
 		if device_id(c.shown_device()) ~= device then
+			q.waiting = {}
+			q.running = false
 			return
 		end
 		if type(v) == "table" and v.ok == true and type(v.view) == "table" then
-			into:set({ state = "ready", device = device, moved = into:peek().moved, view = v.view })
-			if done then
-				done(nil)
+			if (applied[id] or 0) < mine then
+				applied[id] = mine
+				into:set({ state = "ready", device = device, moved = into:peek().moved, view = v.view })
+			end
+			if job.done then
+				job.done(nil, nil)
 			end
 		else
-			settle(first_code(v) or "couldnt_save")
+			local code, field = first_error(v)
+			settle(code or "couldnt_save", field)
 		end
+		run(id, c, device, q)
 	end, function(err: any)
 		if device_id(c.shown_device()) ~= device then
+			q.waiting = {}
+			q.running = false
 			return
 		end
 		if failure_word(err) == "outdated" then
 			into:set({ state = "outdated", device = device, moved = into:peek().moved })
+			q.waiting = {}
+			q.running = false
 			return
 		end
 		settle("couldnt_save")
+		run(id, c, device, q)
 	end)
+end
+
+local function save(id: string, c: Context, build: () -> { [string]: any }?, done: ((code: string?, field: string?) -> ())?)
+	local device = device_id(c.shown_device())
+	local key = `{id}|{device}`
+	local q = queues[key]
+	if not q then
+		q = { running = false, waiting = {} }
+		queues[key] = q
+	end
+	table.insert(q.waiting, { build = build, done = done })
+	if not q.running then
+		run(id, c, device, q)
+	end
 end
 
 local function load(id: string, c: Context, device: string, force: boolean?)
@@ -305,6 +352,16 @@ local function load(id: string, c: Context, device: string, force: boolean?)
 		end
 		into:set({ state = "failed", device = device, models = kept })
 	end)
+end
+
+local function visible_count(rows: any, view: any?): number
+	local n = 0
+	for _, m in rows:peek() do
+		if not is_hidden(m, view) then
+			n += 1
+		end
+	end
+	return n
 end
 
 local function last_visible(m: any, view: any?, counts: any): boolean
@@ -381,28 +438,45 @@ local function by_value(m: any): string
 end
 
 local function editable(id: string, c: Context): boolean
-	return view_of(id, c) ~= nil
+	local v = view_of(id, c)
+	return v ~= nil and v.file ~= "newer" and v.file ~= "unreadable"
+end
+
+local function custom_changed(id: string, c: Context)
+	if not shared_catalog(id, c.shown_device(), store.catalog:peek()) then
+		load(id, c, device_id(c.shown_device()))
+	end
 end
 
 local function move(id: string, c: Context, rows: any, value: string, by: number)
-	local view = view_of(id, c)
-	if not view then
-		return
-	end
-	local ids: { string } = {}
-	local at = nil
-	for i, m in rows:peek() do
-		table.insert(ids, model_id(m.value))
-		if m.value == value then
-			at = i
+	save(id, c, function(): { [string]: any }?
+		local view = view_of(id, c)
+		if not view or not editable(id, c) then
+			return nil
 		end
-	end
-	local to = if at then at + by else nil
-	if not at or not to or to < 1 or to > #ids then
-		return
-	end
-	ids[at], ids[to] = ids[to], ids[at]
-	save(id, c, { order = ids })
+		local placed: { [string]: boolean } = {}
+		for _, mid in if type(view.order) == "table" then view.order else {} do
+			placed[mid] = true
+		end
+		local ids: { string } = {}
+		local at, last_placed = nil, 0
+		for i, m in rows:peek() do
+			local mid = model_id(m.value)
+			table.insert(ids, mid)
+			if m.value == value then
+				at = i
+			end
+			if placed[mid] then
+				last_placed = i
+			end
+		end
+		local to = if at then at + by else nil
+		if not at or not to or to < 1 or to > #ids then
+			return nil
+		end
+		ids[at], ids[to] = ids[to], ids[at]
+		return { order = table.move(ids, 1, math.max(at, to, last_placed), 1, {}) }
+	end)
 end
 
 local function model_row(id: string, c: Context, rows: any, m: any, now: State<any>, counts: any): Node
@@ -429,7 +503,14 @@ local function model_row(id: string, c: Context, rows: any, m: any, now: State<a
 				return
 			end
 			local mid = model_id(value)
-			save(id, c, { hidden = if on then { remove = { mid } } else { add = { mid } } })
+			save(id, c, function(): { [string]: any }?
+				local v = view()
+				if not editable(id, c) or is_hidden(m, v) ~= on or (not on and (is_default(m, v) or visible_count(rows, v) <= 1)) then
+					shown:set(not is_hidden(m, v))
+					return nil
+				end
+				return { hidden = if on then { remove = { mid } } else { add = { mid } } }
+			end)
 		end,
 	}
 	local function step(icon: string, key: string, by: number): Node
@@ -466,7 +547,15 @@ local function model_row(id: string, c: Context, rows: any, m: any, now: State<a
 					return not editable(id, c)
 				end,
 				on_click = function()
-					save(id, c, { custom = { remove = { model_id(value) } } })
+					save(id, c, function(): { [string]: any }?
+						return if editable(id, c) then { custom = { remove = { model_id(value) } } } else nil
+					end, function(code: string?, field: string?)
+						if code then
+							toast.show { title = error_text(code, field), tone = "danger" }
+						else
+							custom_changed(id, c)
+						end
+					end)
 				end,
 			}
 			else switch,
@@ -495,39 +584,38 @@ local function model_row(id: string, c: Context, rows: any, m: any, now: State<a
 end
 
 local function choose_all(id: string, c: Context, rows: any)
-	local view = view_of(id, c)
-	local list = rows:peek()
-	if #list == 0 or not view then
-		return
-	end
-	local shown: { string } = {}
-	local hide: { string } = {}
-	for _, m in list do
-		if is_hidden(m, view) then
-			table.insert(shown, model_id(m.value))
+	save(id, c, function(): { [string]: any }?
+		local view = view_of(id, c)
+		local list = rows:peek()
+		if #list == 0 or not view or not editable(id, c) then
+			return nil
 		end
-	end
-	if #shown > 0 then
-		save(id, c, { hidden = { remove = shown } })
-		return
-	end
-	local keep = list[1].value
-	for _, flag in { "default", "user_default" } do
+		local shown: { string } = {}
+		local hide: { string } = {}
 		for _, m in list do
-			if (flag == "user_default" and is_default(m, view)) or (flag == "default" and m.default == true) then
-				keep = m.value
-				break
+			if is_hidden(m, view) then
+				table.insert(shown, model_id(m.value))
 			end
 		end
-	end
-	for _, m in list do
-		if m.value ~= keep and not m.custom then
-			table.insert(hide, model_id(m.value))
+		if #shown > 0 then
+			return { hidden = { remove = shown } }
 		end
-	end
-	if #hide > 0 then
-		save(id, c, { hidden = { add = hide } })
-	end
+		local keep = list[1].value
+		for _, flag in { "default", "user_default" } do
+			for _, m in list do
+				if (flag == "user_default" and is_default(m, view)) or (flag == "default" and m.default == true) then
+					keep = m.value
+					break
+				end
+			end
+		end
+		for _, m in list do
+			if m.value ~= keep and not m.custom then
+				table.insert(hide, model_id(m.value))
+			end
+		end
+		return if #hide > 0 then { hidden = { add = hide } } else nil
+	end)
 end
 
 local function default_select(id: string, c: Context, rows: any): Node
@@ -560,14 +648,23 @@ local function default_select(id: string, c: Context, rows: any): Node
 				return out
 			end,
 			on_change = function(v: string)
-				save(id, c, { default = v })
+				save(id, c, function(): { [string]: any }?
+					return if editable(id, c) then { default = v } else nil
+				end)
 			end,
 		},
 	}
 end
 
+local function trimmed(text: string): string
+	return string.match(text, "^%s*(.-)%s*$") or ""
+end
+
 local function add_custom(id: string, c: Context, rows: any)
-	local text = string.match(custom_text(id):peek(), "^%s*(.-)%s*$") or ""
+	if not editable(id, c) then
+		return
+	end
+	local text = trimmed(custom_text(id):peek())
 	if text == "" then
 		custom_error(id):set(error_text("empty"))
 		return
@@ -578,9 +675,17 @@ local function add_custom(id: string, c: Context, rows: any)
 			return
 		end
 	end
-	save(id, c, { custom = { put = { { id = text } } } }, function(code: string?)
+	save(id, c, function(): { [string]: any }?
+		return if editable(id, c) then { custom = { put = { { id = text } } } } else nil
+	end, function(code: string?, field: string?)
+		if not code then
+			custom_changed(id, c)
+		end
+		if trimmed(custom_text(id):peek()) ~= text then
+			return
+		end
 		if code then
-			custom_error(id):set(error_text(code))
+			custom_error(id):set(error_text(code, field))
 		else
 			custom_error(id):set("")
 			custom_text(id):set("")
@@ -615,6 +720,9 @@ local function custom_row(id: string, c: Context, rows: any): Node
 				ui.t("settings.providers.models.add"),
 				tone = "secondary",
 				size = "sm",
+				disabled = function(): boolean
+					return not editable(id, c)
+				end,
 				on_click = function()
 					add_custom(id, c, rows)
 				end,
@@ -654,18 +762,61 @@ local function prefs_note(id: string, c: Context): Node
 	end)
 end
 
+local function file_notice(id: string, c: Context): string
+	local v = view_of(id, c)
+	local file = if v then v.file else nil
+	if file == "newer" or file == "unreadable" or file == "reset" then
+		return ui.t(`settings.providers.models.file_{file}`):get()
+	end
+	return ""
+end
+
+local function file_note(id: string, c: Context): Node
+	return ui.show(function(): boolean
+		return file_notice(id, c) ~= ""
+	end, function(): Node
+		return ui.div {
+			px = ds.Settings.inset(),
+			ds.Hint {
+				function(): string
+					return file_notice(id, c)
+				end,
+			},
+		}
+	end)
+end
+
+local function custom_section(id: string, c: Context, rows: any): Node
+	return ui.show(function(): boolean
+		local v = view_of(id, c)
+		return v ~= nil and v.customSupported == true
+	end, function(): Node
+		return custom_row(id, c, rows)
+	end)
+end
+
+local function refresh_button(id: string, c: Context): Node
+	return ds.Button {
+		ui.t("settings.providers.models.refresh"),
+		tone = "secondary",
+		size = "sm",
+		disabled = function(): boolean
+			return refreshing(id):get()
+		end,
+		on_click = function()
+			load(id, c, device_id(c.shown_device()), true)
+		end,
+	}
+end
+
 local function head(id: string, c: Context, rows: any, counts: any): Node
 	return ui.column {
 		w_full = true,
 		gap = "$space.3",
 		prefs_note(id, c),
+		file_note(id, c),
 		default_select(id, c, rows),
-		ui.show(function(): boolean
-			local v = view_of(id, c)
-			return v ~= nil and v.customSupported == true
-		end, function(): Node
-			return custom_row(id, c, rows)
-		end),
+		custom_section(id, c, rows),
 		ui.show(function(): boolean
 			return counts:get().total > 8
 		end, ds.SearchField {
@@ -686,17 +837,7 @@ local function head(id: string, c: Context, rows: any, counts: any): Node
 				return ui.t("settings.providers.models.hidden_count", { n = counts:get().hidden }):get()
 			end)),
 			ui.div { grow = 1 },
-			ds.Button {
-				ui.t("settings.providers.models.refresh"),
-				tone = "secondary",
-				size = "sm",
-				disabled = function(): boolean
-					return refreshing(id):get()
-				end,
-				on_click = function()
-					load(id, c, device_id(c.shown_device()), true)
-				end,
-			},
+			refresh_button(id, c),
 			ds.Button {
 				function(): string
 					return ui.t(if counts:get().hidden > 0 then "settings.providers.models.show_all" else "settings.providers.models.hide_all"):get()
@@ -740,11 +881,22 @@ local function list_body(id: string, c: Context, rows: any, counts: any, filtere
 	}
 end
 
-local function empty(): Node
+local function empty(id: string, c: Context, rows: any): Node
 	return ui.column {
 		w_full = true,
-		px = ds.Settings.inset(),
-		quiet(ui.t("settings.providers.models.empty")),
+		gap = "$space.3",
+		prefs_note(id, c),
+		file_note(id, c),
+		custom_section(id, c, rows),
+		ui.row {
+			w_full = true,
+			px = ds.Settings.inset(),
+			items = "center",
+			gap = "$space.3",
+			quiet(ui.t("settings.providers.models.empty")),
+			ui.div { grow = 1 },
+			refresh_button(id, c),
+		},
 	}
 end
 
@@ -856,7 +1008,7 @@ function M.view(id: string, c: Context): Node
 				load(id, c, device_id(c.shown_device()))
 			end)
 		elseif k == "empty" then
-			return empty()
+			return empty(id, c, rows)
 		end
 		return list_body(id, c, rows, counts, filtered)
 	end

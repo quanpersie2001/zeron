@@ -1852,6 +1852,9 @@
         "remove_custom": "移除 {name}",
         "move_up": "上移 {name}",
         "move_down": "下移 {name}",
+        "file_newer": "这些模型选择由较新版本的 Zeron 保存，因此当前版本不会使用它们。更新 Zeron 后才能更改。",
+        "file_unreadable": "Zeron 无法读取保存的模型选择，因此正在使用默认设置。",
+        "file_reset": "Zeron 无法使用保存的模型选择。它会保留一份副本，并使用默认设置。",
         "errors": {
           "empty": "请输入模型 ID。",
           "too_long": "这个 ID 太长了。",
@@ -1860,6 +1863,8 @@
           "spaces": "请去掉 ID 前后的空格。",
           "duplicate": "这个模型已经添加过了。",
           "too_many": "此智能体的自定义模型已达上限。",
+          "order_too_many": "只能为前 500 个模型排序。",
+          "hidden_too_many": "最多可以隐藏 500 个模型。",
           "listed": "此智能体已经列出了这个模型。",
           "newer_file": "这些设置由较新版本的 Zeron 保存。请更新 Zeron 后再修改。",
           "couldnt_save": "无法保存更改。"
