@@ -334,6 +334,17 @@ tapi.view = function(props: any): Node
 	return ui.column { id = "sign-in-terminal", label = "Terminal", grow = 1, ui.text { "terminal", literal = true } }
 end
 
+ui.command {
+	id = "registry_stub.added_built_in",
+	title = "A registry copy of Muse was added before it was built in",
+	run = function()
+		local a = agent { id = "muse-code", name = "Muse Code", by = "Meta", version = "1.1.0", about = "Meta's coding agent.", kind = "npx", host = "npmjs.com", built_in = "muse", added = "1.0.0" }
+		table.insert(model, a)
+		list_agent(a, true)
+		publish()
+	end,
+}
+
 local function set_sign_in(id: string, fields: { [string]: any })
 	local now = table.clone(agents.now:peek())
 	local list = {}

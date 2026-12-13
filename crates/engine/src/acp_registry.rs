@@ -467,7 +467,7 @@ impl AcpRegistry {
                     readiness: reg::readiness(e),
                     host,
                     checksum: reg::checksum(e),
-                    built_in: None,
+                    built_in: reg::built_in(&e.id).map(str::to_owned),
                     added: records.get(&e.id).map(|r| r.version.clone()),
                     adding: adding.contains(&e.id),
                     delisted: false,

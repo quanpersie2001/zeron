@@ -124,7 +124,7 @@ async fn registry_agents_are_listed_added_as_harnesses_and_removed() {
     let muse = find(&listed["agents"], "id", "muse-code").expect("an earlier install stays listed");
     assert_eq!(muse["added"], "1.0.0", "{muse}");
     assert!(muse.get("delisted").is_none());
-    assert!(muse.get("builtIn").is_none());
+    assert_eq!(muse["builtIn"], "muse", "{muse}");
     let statuses = client.call(methods::CHECK_HARNESS_UPDATES, json!({ "harness": "acp.muse-code" })).await.unwrap();
     let status = find(&statuses, "harness", "acp.muse-code").expect("tracked");
     assert_eq!(status["latestVersion"], "1.1.0", "{status}");
