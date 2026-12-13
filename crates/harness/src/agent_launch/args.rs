@@ -189,6 +189,8 @@ const MUSE_SUBCOMMANDS: &[&str] = &["serve"];
 
 const MUSE_CONFIG_KEYS: &[&str] = &["run.code_mode", "run"];
 
+const MUSE_SHORT_VALUE_FLAGS: &[char] = &['c'];
+
 const OPENCODE_RESERVED: &[&str] = &[
     "--port",
     "--hostname",
@@ -288,16 +290,19 @@ fn check_args_with_mode(
             continue;
         }
         let reserved = match id {
-            HarnessId::ClaudeCode => reserved_flag(word, CLAUDE_CODE_RESERVED, true),
+            HarnessId::ClaudeCode => {
+                reserved_flag(word, CLAUDE_CODE_RESERVED, Some(CLAUDE_CODE_SHORT_VALUE_FLAGS))
+            }
             HarnessId::Codex => codex_reserved_flag(&words, index),
-            HarnessId::Pi => reserved_flag(word, PI_RESERVED, false),
-            HarnessId::Devin => reserved_flag(word, DEVIN_RESERVED, false),
-            HarnessId::Fx => reserved_flag(word, FX_RESERVED, false),
-            HarnessId::Hermes => reserved_flag(word, HERMES_RESERVED, false),
-            HarnessId::Grok => reserved_flag(word, GROK_RESERVED, false),
-            HarnessId::Muse => reserved_flag(word, MUSE_RESERVED, false).or_else(|| {
-                reserved_config_key(&words, index, MUSE_CONFIG_KEYS).map(str::to_string)
-            }),
+            HarnessId::Pi => reserved_flag(word, PI_RESERVED, None),
+            HarnessId::Devin => reserved_flag(word, DEVIN_RESERVED, Some(&[])),
+            HarnessId::Fx => reserved_flag(word, FX_RESERVED, Some(&[])),
+            HarnessId::Hermes => reserved_flag(word, HERMES_RESERVED, Some(&[])),
+            HarnessId::Grok => reserved_flag(word, GROK_RESERVED, Some(&[])),
+            HarnessId::Muse => reserved_flag(word, MUSE_RESERVED, Some(MUSE_SHORT_VALUE_FLAGS))
+                .or_else(|| {
+                    reserved_config_key(&words, index, MUSE_CONFIG_KEYS).map(str::to_string)
+                }),
             HarnessId::Opencode => opencode_reserved_flag(word),
             _ => None,
         };
@@ -338,18 +343,20 @@ fn flag_name(word: &str) -> &str {
     word.split_once('=').map_or(word, |(name, _)| name)
 }
 
-fn reserved_flag(word: &str, reserved: &[&str], clusters: bool) -> Option<String> {
+fn reserved_flag(word: &str, reserved: &[&str], clusters: Option<&[char]>) -> Option<String> {
     let name = flag_name(word);
     if reserved.contains(&name) {
         return Some(name.to_string());
     }
-    if clusters && single_dash(name) {
+    if let Some(value_flags) = clusters
+        && single_dash(name)
+    {
         for letter in name[1..].chars() {
             let short = format!("-{letter}");
             if reserved.contains(&short.as_str()) {
                 return Some(short);
             }
-            if CLAUDE_CODE_SHORT_VALUE_FLAGS.contains(&letter) {
+            if value_flags.contains(&letter) {
                 break;
             }
         }
@@ -526,6 +533,33 @@ mod tests {
         );
         assert!(check_args(HarnessId::Pi, "-pc").is_ok());
         assert!(check_args(HarnessId::Codex, "-ch").is_ok());
+    }
+
+    #[test]
+    fn the_new_agents_refuse_a_cluster_with_a_reserved_letter() {
+        for (id, text, flag) in [
+            (HarnessId::Devin, "-hh", "-h"),
+            (HarnessId::Devin, "-xh", "-h"),
+            (HarnessId::Fx, "-hV", "-h"),
+            (HarnessId::Fx, "-xV", "-V"),
+            (HarnessId::Hermes, "-hh", "-h"),
+            (HarnessId::Grok, "-xV=1", "-V"),
+            (HarnessId::Muse, "-hV", "-h"),
+            (HarnessId::Muse, "-xh", "-h"),
+        ] {
+            assert_eq!(
+                error(id, text),
+                LaunchError::about("reserved_flag", flag),
+                "{id:?} {text}"
+            );
+        }
+        for (id, text) in [
+            (HarnessId::Devin, "-xV"),
+            (HarnessId::Muse, "-chV"),
+            (HarnessId::Muse, "-xchV"),
+        ] {
+            assert!(check_args(id, text).is_ok(), "{id:?} {text}");
+        }
     }
 
     #[test]
