@@ -226,11 +226,15 @@ async fn registry_agents_are_listed_added_as_harnesses_and_removed() {
     assert_eq!(set["env"], "FAKE_KEY=sk-1\nMODEL=m 1\n");
     let got = client.call(methods::GET_ACP_AGENT_ENV, json!({ "id": "fake-agent" })).await.unwrap();
     assert_eq!(got["env"], set["env"]);
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(dir.path().join("agents/fake-agent/env")).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600);
-    }
+    assert!(!dir.path().join("agents/fake-agent/env").exists());
+    let saved: Value = serde_json::from_slice(&std::fs::read(dir.path().join("agent-launch.json")).unwrap()).unwrap();
+    assert_eq!(
+        saved["agents"]["acp.fake-agent"]["env"],
+        json!([
+            {"name": "FAKE_KEY", "value": "sk-1", "secret": false},
+            {"name": "MODEL", "value": "m 1", "secret": false}
+        ])
+    );
     let agent = zeron_proto::RegistryAgent::new("fake-agent").unwrap();
     let (_, _, env) = zeron_harness::acp_registry::launch(agent).unwrap();
     assert!(env.contains(&("FAKE_KEY".to_owned(), "sk-1".to_owned())), "{env:?}");
@@ -261,6 +265,9 @@ async fn registry_agents_are_listed_added_as_harnesses_and_removed() {
     client.call(methods::REMOVE_ACP_AGENT, json!({ "id": "own.halcyon-agent" })).await.unwrap();
 
     let removed = client.call(methods::REMOVE_ACP_AGENT, json!({ "id": "fake-agent" })).await.unwrap();
+    let saved: Value = serde_json::from_slice(&std::fs::read(dir.path().join("agent-launch.json")).unwrap()).unwrap();
+    assert!(saved["agents"].get("acp.fake-agent").is_none(), "{saved}");
+    assert!(zeron_harness::agent_launch::get(HarnessId::Registry(agent)).is_empty());
     let statuses = client.call(methods::CHECK_HARNESS_UPDATES, json!({})).await.unwrap();
     assert!(find(&statuses, "harness", "acp.fake-agent").is_none(), "untracked once removed");
     assert!(find(&removed["harnesses"], "id", "acp.fake-agent").is_none());

@@ -444,6 +444,7 @@ impl EngineCore {
             workspace.watch_chats(),
         );
         acp_registry::start(data_dir, &registry);
+        acp_registry::adopt_env(&agent_launches);
         let harness_updates =
             harness_updates::HarnessUpdateCoordinator::new(data_dir, registry.clone());
         harness_updates.start();

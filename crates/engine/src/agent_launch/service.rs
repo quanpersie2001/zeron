@@ -19,7 +19,7 @@ pub struct AgentLaunches {
 impl AgentLaunches {
     pub fn open(device_root: &Path) -> Self {
         let store = LaunchStore::open(device_root);
-        for id in HarnessId::ALL {
+        for id in store.ids() {
             let stored = store.get(id);
             if agent_launch::supports(id) && stored != StoredLaunch::default() {
                 agent_launch::set(id, table_launch(id, &stored, true));
@@ -58,6 +58,24 @@ impl AgentLaunches {
             resolved,
             problem,
             file: self.store.file(id),
+        }
+    }
+
+    pub fn stored(&self, id: HarnessId) -> StoredLaunch {
+        self.store.get(id)
+    }
+
+    pub fn forget(&self, id: HarnessId) -> std::io::Result<()> {
+        let _update = lock(&self.updates);
+        let outcome = self.store.remove(id);
+        if let Some(recovered) = &outcome.recovered {
+            publish_recovered(recovered);
+        }
+        agent_launch::set(id, AgentLaunch::default());
+        match outcome.result {
+            Ok(()) => Ok(()),
+            Err(UpdateError::Io(error)) => Err(error),
+            Err(error) => Err(std::io::Error::other(error.to_string())),
         }
     }
 
@@ -290,9 +308,9 @@ fn duplicate_key(name: &str) -> String {
 }
 
 fn publish_recovered(recovered: &BTreeMap<String, StoredLaunch>) {
-    for id in HarnessId::ALL {
-        if agent_launch::supports(id)
-            && let Some(stored) = recovered.get(id.as_str())
+    for (key, stored) in recovered {
+        if let Some(id) = HarnessId::from_slug(key)
+            && agent_launch::supports(id)
         {
             agent_launch::set(id, table_launch(id, stored, true));
         }
@@ -618,6 +636,10 @@ pub struct FieldError {
 }
 
 impl FieldError {
+    pub fn code(&self) -> &str {
+        &self.code
+    }
+
     fn new(field: &'static str, code: &'static str) -> Self {
         Self {
             field: field.into(),

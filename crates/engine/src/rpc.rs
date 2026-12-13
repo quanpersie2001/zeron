@@ -3549,6 +3549,7 @@ impl RpcService for EngineRpc {
         if crate::acp_registry::handles(method) {
             return Box::pin(crate::acp_registry::dispatch(
                 &self.registry,
+                &self.agent_launches,
                 self.harness_updates.as_ref(),
                 method,
                 params,
@@ -3663,6 +3664,14 @@ impl RpcService for EngineRpc {
             }
             methods::SET_AGENT_LAUNCH => {
                 let p: SetAgentLaunchParams = bad_agent_launch_params(serde_json::from_value(params))?;
+                if let Some(agent) = p.harness.registry()
+                    && zeron_harness::acp_registry::record(agent).is_none()
+                {
+                    return RpcReply::value(&serde_json::json!({
+                        "ok": false,
+                        "errors": [{"field": "agent", "code": "not_added"}],
+                    }));
+                }
                 let launches = self.agent_launches.clone();
                 let registry = self.registry.clone();
                 let harness = p.harness;

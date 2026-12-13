@@ -426,28 +426,43 @@ pub fn records() -> Vec<Record> {
 }
 
 pub fn installed(agent: RegistryAgent) -> bool {
-    record(agent).is_some_and(|r| r.program.is_file())
+    record(agent).is_some_and(|r| match &agent_launch::get(HarnessId::Registry(agent)).binary {
+        Some(binary) => agent_launch::launchable_file(binary),
+        None => r.program.is_file(),
+    })
 }
 
 pub fn launch(agent: RegistryAgent) -> Result<(PathBuf, Vec<String>, Vec<(String, String)>), HarnessError> {
     let record = record(agent).ok_or_else(|| {
         HarnessError::NotInstalled(format!("{} isn't added on this device", agent.registry_id()))
     })?;
-    if !record.program.is_file() {
-        return Err(HarnessError::NotInstalled(format!(
-            "{}'s install is missing ({}); add it again",
-            record.name,
-            record.program.display()
-        )));
-    }
-    let (program, mut args) = match record.kind {
-        Kind::Npx => crate::adapter_install::launch_for_entry(&record.program)?,
-        Kind::Binary | Kind::Uvx | Kind::Own => (record.program.clone(), Vec::new()),
+    let settings = agent_launch::get(HarnessId::Registry(agent));
+    let (program, mut args) = match &settings.binary {
+        Some(binary) if !agent_launch::launchable_file(binary) => {
+            return Err(HarnessError::NotInstalled(format!(
+                "{} can't be run. Change it in Settings › Providers › {}.",
+                binary.display(),
+                record.name
+            )));
+        }
+        Some(binary) => (binary.clone(), Vec::new()),
+        None if !record.program.is_file() => {
+            return Err(HarnessError::NotInstalled(format!(
+                "{}'s install is missing ({}); add it again",
+                record.name,
+                record.program.display()
+            )));
+        }
+        None => match record.kind {
+            Kind::Npx => crate::adapter_install::launch_for_entry(&record.program)?,
+            Kind::Binary | Kind::Uvx | Kind::Own => (record.program.clone(), Vec::new()),
+        },
     };
     args.extend(record.args.iter().cloned());
+    args.extend(settings.args.iter().cloned());
     let mut env = record.env;
     leave_out_reserved(agent.registry_id(), &mut env);
-    env.extend(load_env(agent)?.env);
+    env.extend(settings.env.iter().map(|(name, value)| (name.clone(), value.clone())));
     Ok((program, args, env.into_iter().collect()))
 }
 
@@ -559,75 +574,40 @@ fn env_text(launch: &AgentLaunch, masked: bool) -> String {
     text
 }
 
-static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-fn read_env(agent: RegistryAgent) -> Result<AgentLaunch, HarnessError> {
+pub fn legacy_env(agent: RegistryAgent) -> Result<Option<AgentLaunch>, HarnessError> {
     let file = env_file(agent).ok_or_else(|| HarnessError::Install("no data directory for agents".into()))?;
     match std::fs::read_to_string(file) {
-        Ok(text) => parse_launch_env(&text, None, Some(agent)).map_err(HarnessError::Install),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(AgentLaunch::default()),
+        Ok(text) => parse_launch_env(&text, None, Some(agent)).map(Some).map_err(HarnessError::Install),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.into()),
     }
 }
 
-pub(crate) fn load_env(agent: RegistryAgent) -> Result<AgentLaunch, HarnessError> {
-    let _guard = ENV_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let launch = read_env(agent)?;
-    let id = HarnessId::Registry(agent);
-    if *agent_launch::get(id) != launch {
-        agent_launch::set(id, launch.clone());
+pub fn remove_legacy_env(agent: RegistryAgent) -> std::io::Result<()> {
+    let Some(file) = env_file(agent) else {
+        return Ok(());
+    };
+    match std::fs::remove_file(file) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
     }
-    Ok(launch)
 }
 
-pub fn user_env_text(agent: RegistryAgent) -> Result<String, HarnessError> {
-    Ok(env_text(&load_env(agent)?, true))
+pub fn masked_env(launch: &AgentLaunch) -> String {
+    env_text(launch, true)
 }
 
-pub fn set_user_env(agent: RegistryAgent, text: &str) -> Result<String, HarnessError> {
-    let _guard = ENV_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let launch = parse_launch_env(text, Some(&read_env(agent)?), None).map_err(HarnessError::Install)?;
-    let masked = env_text(&launch, true);
-    save_env(agent, launch)?;
-    Ok(masked)
+pub fn parse_user_env(text: &str, saved: &AgentLaunch) -> Result<AgentLaunch, HarnessError> {
+    parse_launch_env(text, Some(saved), None).map_err(HarnessError::Install)
 }
 
-pub fn set_user_key(agent: RegistryAgent, name: &str, value: &str) -> Result<(), HarnessError> {
-    let _guard = ENV_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+pub fn check_user_key(name: &str, value: &str) -> Result<(), HarnessError> {
     if !valid_env_name(name) || value.contains(['\n', '\r', '\0']) || value.len() > 8192 {
         return Err(HarnessError::Install("invalid key".into()));
     }
     if agent_launch::check_common_env_name(name).is_err() {
         return Err(HarnessError::Install(format!("Zeron sets {name} itself")));
     }
-    let mut launch = read_env(agent)?;
-    if value.is_empty() {
-        launch.env.remove(name);
-        launch.secrets.remove(name);
-    } else {
-        launch.env.insert(name.to_owned(), value.to_owned());
-        launch.secrets.insert(name.to_owned());
-    }
-    if launch.env.len() > 64 {
-        return Err(HarnessError::Install("more variables than an agent takes".into()));
-    }
-    save_env(agent, launch)
-}
-
-fn save_env(agent: RegistryAgent, launch: AgentLaunch) -> Result<(), HarnessError> {
-    record(agent).ok_or_else(|| HarnessError::NotInstalled(format!("{} isn't added on this device", agent.registry_id())))?;
-    let file = env_file(agent).ok_or_else(|| HarnessError::Install("no data directory for agents".into()))?;
-    if launch.env.is_empty() {
-        if let Err(e) = std::fs::remove_file(&file) && e.kind() != std::io::ErrorKind::NotFound {
-            return Err(e.into());
-        }
-    } else {
-        let mut out = tempfile::NamedTempFile::new_in(file.parent().expect("agent directory"))?;
-        out.write_all(env_text(&launch, false).as_bytes())?;
-        out.as_file().sync_all()?;
-        out.persist(file).map_err(|e| e.error)?;
-    }
-    agent_launch::set(HarnessId::Registry(agent), launch);
     Ok(())
 }
 
@@ -754,7 +734,7 @@ pub(crate) fn split_command_with_mode(
     Ok(words)
 }
 
-pub fn add_own(name: &str, command: &str, env: &str) -> Result<Record, HarnessError> {
+pub fn add_own(name: &str, command: &str) -> Result<Record, HarnessError> {
     let name = name.trim();
     if !short(name, 80) {
         return Err(HarnessError::Install("a name is needed".into()));
@@ -764,7 +744,6 @@ pub fn add_own(name: &str, command: &str, env: &str) -> Result<Record, HarnessEr
     if record(agent).is_some() {
         return Err(HarnessError::Install(format!("there's already an agent called {name}")));
     }
-    let env_map = parse_env(env).map_err(HarnessError::Install)?;
     let mut words = split_command(command).map_err(HarnessError::Install)?;
     let first = words.remove(0);
     let expanded = match first.strip_prefix("~/") {
@@ -798,14 +777,10 @@ pub fn add_own(name: &str, command: &str, env: &str) -> Result<Record, HarnessEr
         verified: false,
     };
     write_record(&dir, &record)?;
-    if !env_map.is_empty() {
-        set_user_env(agent, env)?;
-    }
     Ok(record)
 }
 
 pub fn remove(agent: RegistryAgent) -> Result<(), HarnessError> {
-    let _guard = ENV_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     agent_launch::set(HarnessId::Registry(agent), AgentLaunch::default());
     let Some(dir) = agent_dir(agent) else {
         return Ok(());
