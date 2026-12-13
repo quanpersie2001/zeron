@@ -1811,7 +1811,7 @@
       },
       "models": {
         "tab": "Models",
-        "terms": "models picker show hide opus sonnet",
+        "terms": "models picker show hide opus sonnet default custom order refresh",
         "search": "Search models",
         "show_in_picker": "Show {name} in the model picker",
         "hidden_count": "{n} hidden",
@@ -1819,9 +1819,35 @@
         "hide_all": "Hide all",
         "no_match": "No models match.",
         "last_stays": "At least one model stays in the picker.",
-        "note": "Hidden on this computer. Chats already using a model keep it.",
+        "note": "Saved on this device. Chats already using a model keep it.",
         "empty": "This agent lists no models.",
-        "couldnt_load": "Couldn't load the models."
+        "couldnt_load": "Couldn't load the models.",
+        "prefs_couldnt_load": "Couldn't load the saved model choices.",
+        "refresh": "Refresh models",
+        "default_label": "Default model",
+        "default_description": "New chats with this agent start on this model.",
+        "default_agent": "The agent's own default",
+        "default_stays": "The default model stays in the picker.",
+        "add_custom": "Custom model",
+        "custom_note": "Any model id the agent accepts. Set up gateways in Accounts.",
+        "custom_id": "Model id",
+        "add": "Add",
+        "custom": "Custom",
+        "remove_custom": "Remove {name}",
+        "move_up": "Move {name} up",
+        "move_down": "Move {name} down",
+        "errors": {
+          "empty": "Type a model id.",
+          "too_long": "That id is too long.",
+          "control": "Use printable characters only.",
+          "dash": "A model id can't start with a dash.",
+          "spaces": "Remove the spaces around the id.",
+          "duplicate": "That model is already added.",
+          "too_many": "This agent has as many custom models as it can.",
+          "listed": "The agent already lists that model.",
+          "newer_file": "A newer Zeron saved these settings. Update Zeron to change them.",
+          "couldnt_save": "Couldn't save the change."
+        }
       }
     },
     "devices": {
