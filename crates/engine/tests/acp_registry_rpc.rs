@@ -113,6 +113,14 @@ async fn registry_agents_are_listed_added_as_harnesses_and_removed() {
     ])
     .await;
 
+    std::fs::create_dir_all(dir.path().join("agents/broken-agent")).unwrap();
+    std::fs::write(dir.path().join("agents/broken-agent/agent.json"), "{").unwrap();
+    let leftover = json!({"env": [{"name": "LEFT", "value": "old", "secret": false}]});
+    std::fs::write(
+        dir.path().join("agent-launch.json"),
+        json!({"version": 1, "agents": {"acp.elsewhere-agent": leftover, "acp.broken-agent": leftover}}).to_string(),
+    )
+    .unwrap();
     let core = EngineCore::assemble(dir.path(), zeron_engine::registry::default_registry().into(), HarnessId::Mock, None)
         .expect("an isolated engine");
     zeron_engine::acp_registry::start(dir.path(), &core.registry);
@@ -134,6 +142,15 @@ async fn registry_agents_are_listed_added_as_harnesses_and_removed() {
     assert_eq!(elsewhere["readiness"], "no-build", "{elsewhere}");
     assert!(client.call(methods::ADD_ACP_AGENT, json!({ "id": "claude-acp" })).await.is_err());
     assert!(client.call(methods::ADD_ACP_AGENT, json!({ "id": "opencode-v2" })).await.is_err());
+    let error = client.call(methods::ADD_ACP_AGENT, json!({ "id": "elsewhere-agent" })).await.unwrap_err();
+    assert!(error.to_string().contains("no build for this device"), "{error}");
+    let error = client.call(methods::ADD_ACP_AGENT, json!({ "id": "broken-agent" })).await.unwrap_err();
+    assert!(error.to_string().contains("agent.json can't be read"), "{error}");
+    let saved: Value = serde_json::from_slice(&std::fs::read(dir.path().join("agent-launch.json")).unwrap()).unwrap();
+    for id in ["acp.elsewhere-agent", "acp.broken-agent"] {
+        assert_eq!(saved["agents"][id]["env"][0]["name"], "LEFT", "{id} kept its settings: {saved}");
+    }
+    std::fs::remove_dir_all(dir.path().join("agents/broken-agent")).unwrap();
 
     let muse = find(&listed["agents"], "id", "muse-code").expect("an earlier install stays listed");
     assert_eq!(muse["added"], "1.0.0", "{muse}");

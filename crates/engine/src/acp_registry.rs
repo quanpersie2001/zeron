@@ -158,6 +158,11 @@ fn clear_leftover(launches: &AgentLaunches, harness: HarnessId) -> Result<(), Rp
     })
 }
 
+fn read_record(agent: RegistryAgent) -> Result<Option<reg::Record>, RpcError> {
+    reg::read_record(agent)
+        .map_err(|error| RpcError::Failed(format!("its saved agent.json can't be read ({error})")))
+}
+
 fn not_saved(errors: Vec<FieldError>) -> RpcError {
     let Some(error) = errors.first() else {
         return RpcError::Failed("The variables weren't saved".into());
@@ -264,7 +269,7 @@ pub(crate) async fn install_latest(agent: RegistryAgent, expected: Option<&str>)
     {
         return Err("the registry has another version now; check again".into());
     }
-    service.add(agent.registry_id()).await.map(drop).map_err(|e| e.to_string())
+    service.add(agent.registry_id(), || Ok(())).await.map(drop).map_err(|e| e.to_string())
 }
 
 fn service() -> Result<Arc<AcpRegistry>, RpcError> {
@@ -428,17 +433,14 @@ pub(crate) async fn dispatch(
             let p: IdParams = parse(params)?;
             let agent = agent_of(&p.id)?;
             let harness = HarnessId::Registry(agent);
-            let record = match (reg::record(agent), updates) {
+            let record = match (read_record(agent)?, updates) {
                 (Some(_), Some(updates)) => {
                     updates.check_one(harness).await.map_err(RpcError::Failed)?;
                     updates.apply(harness).await.map_err(RpcError::Failed)?;
                     reg::record(agent).ok_or_else(|| RpcError::Failed("the update didn't land".into()))?
                 }
-                (Some(_), None) => service.add(&p.id).await?,
-                (None, _) => {
-                    clear_leftover(launches, harness)?;
-                    service.add(&p.id).await?
-                }
+                (Some(_), None) => service.add(&p.id, || Ok(())).await?,
+                (None, _) => service.add(&p.id, || clear_leftover(launches, harness)).await?,
             };
             registry.register_registry_agent(&record);
             if let Some(updates) = updates {
@@ -528,7 +530,7 @@ pub(crate) async fn dispatch(
             let p: OwnParams = parse(params)?;
             let env = reg::parse_user_env(&p.env, &Default::default()).map_err(|e| RpcError::Failed(e.to_string()))?;
             if let Some(agent) = reg::own_id(&p.name).as_deref().and_then(RegistryAgent::new)
-                && reg::record(agent).is_none()
+                && read_record(agent)?.is_none()
             {
                 clear_leftover(launches, HarnessId::Registry(agent))?;
             }
@@ -740,7 +742,7 @@ impl AcpRegistry {
         out
     }
 
-    async fn add(&self, id: &str) -> Result<reg::Record, RpcError> {
+    async fn add(&self, id: &str, go_ahead: impl FnOnce() -> Result<(), RpcError>) -> Result<reg::Record, RpcError> {
         if reg::built_in(id).is_some() && RegistryAgent::new(id).and_then(reg::record).is_none() {
             return Err(RpcError::Failed("Zeron drives this agent itself".into()));
         }
@@ -763,6 +765,8 @@ impl AcpRegistry {
             }
         }
         let _done = Done(self, id.to_owned());
+        reg::installable(&entry).map_err(|e| RpcError::Failed(e.to_string()))?;
+        go_ahead()?;
         let kept = self.cache().icons.get(id).cloned();
         let icon = match kept {
             Some(icon) => Some(icon),

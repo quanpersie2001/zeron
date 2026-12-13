@@ -405,6 +405,22 @@ pub fn record(agent: RegistryAgent) -> Option<Record> {
     record_in(&agent_dir(agent)?).filter(|r| r.id == agent.registry_id())
 }
 
+pub fn read_record(agent: RegistryAgent) -> std::io::Result<Option<Record>> {
+    let Some(dir) = agent_dir(agent) else {
+        return Ok(None);
+    };
+    let bytes = match std::fs::read(dir.join("agent.json")) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let record: Record = serde_json::from_slice(&bytes)?;
+    if record.id != agent.registry_id() {
+        return Err(std::io::Error::other("its agent.json names another agent"));
+    }
+    Ok(Some(record))
+}
+
 fn record_in(dir: &Path) -> Option<Record> {
     serde_json::from_slice(&std::fs::read(dir.join("agent.json")).ok()?).ok()
 }
@@ -905,7 +921,11 @@ pub fn sweep_removed() {
     }
 }
 
-pub async fn install(entry: &Entry, icon_svg: Option<String>) -> Result<Record, HarnessError> {
+pub fn installable(entry: &Entry) -> Result<(), HarnessError> {
+    usable_choice(entry).map(drop)
+}
+
+fn usable_choice(entry: &Entry) -> Result<Choice<'_>, HarnessError> {
     let agent = RegistryAgent::new(&entry.id)
         .ok_or_else(|| HarnessError::Install(format!("{:?} isn't a registry id", entry.id)))?;
     if built_in(&entry.id).is_some() && record(agent).is_none() {
@@ -914,9 +934,14 @@ pub async fn install(entry: &Entry, icon_svg: Option<String>) -> Result<Record, 
     if !valid(entry) {
         return Err(HarnessError::Install(format!("{}'s registry entry isn't usable", entry.name)));
     }
-    let choice = choose(entry).ok_or_else(|| {
+    choose(entry).ok_or_else(|| {
         HarnessError::NotInstalled(format!("{} has no build for this device", entry.name))
-    })?;
+    })
+}
+
+pub async fn install(entry: &Entry, icon_svg: Option<String>) -> Result<Record, HarnessError> {
+    let choice = usable_choice(entry)?;
+    let agent = RegistryAgent::new(&entry.id).expect("a usable entry has a registry id");
     let dir = agent_dir(agent)
         .ok_or_else(|| HarnessError::Install("no data directory for agents on this device".into()))?;
     std::fs::create_dir_all(&dir)?;

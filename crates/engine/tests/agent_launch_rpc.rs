@@ -503,6 +503,7 @@ async fn agents_peers_and_cloud_targets_may_not_change_launch_settings() {
             methods::ADD_OWN_AGENT,
             json!({"targetDeviceId": "device-b", "name": "Peer agent", "command": "/tmp/x", "env": "PATH=/tmp/x"}),
         ),
+        (methods::ADD_ACP_AGENT, json!({"targetDeviceId": "device-b", "id": "remote-agent"})),
         (methods::REMOVE_ACP_AGENT, json!({"targetDeviceId": "device-b", "id": "own.remote"})),
     ] {
         for caller in [
@@ -521,12 +522,20 @@ async fn agents_peers_and_cloud_targets_may_not_change_launch_settings() {
                 {
                     "A Cloud machine can't remove agents."
                 }
+                (zeron_rpc::Caller::Peer { device: Some(device) }, methods::ADD_ACP_AGENT)
+                    if device.starts_with("cloud") =>
+                {
+                    "A Cloud machine can't add agents."
+                }
                 (zeron_rpc::Caller::Peer { device: Some(device) }, _) if device.starts_with("cloud") =>
                 {
                     "Agents on Cloud have no launch settings."
                 }
                 (_, methods::REMOVE_ACP_AGENT) => {
                     "An agent is removed from another device only from this computer's own Zeron."
+                }
+                (_, methods::ADD_ACP_AGENT) => {
+                    "An agent is added to another device only from this computer's own Zeron."
                 }
                 _ => "An agent's launch settings are read or changed on another device only from this computer's own Zeron.",
             };
@@ -542,9 +551,29 @@ async fn agents_peers_and_cloud_targets_may_not_change_launch_settings() {
                 methods::SET_AGENT_LAUNCH,
                 json!({"targetDeviceId": target, "harness": "pi", "patch": {"args": "--extension test"}}),
             ),
+            (methods::GET_ACP_AGENT_ENV, json!({"targetDeviceId": target, "id": "own.remote"})),
+            (
+                methods::SET_ACP_AGENT_ENV,
+                json!({"targetDeviceId": target, "id": "own.remote", "env": "TOKEN=cloud-env-value"}),
+            ),
+            (
+                methods::SET_ACP_AGENT_KEY,
+                json!({"targetDeviceId": target, "id": "own.remote", "var": "TOKEN", "value": "cloud-key-value"}),
+            ),
+            (
+                methods::ADD_OWN_AGENT,
+                json!({"targetDeviceId": target, "name": "Cloud agent", "command": "/tmp/x", "env": "TOKEN=x"}),
+            ),
+            (methods::ADD_ACP_AGENT, json!({"targetDeviceId": target, "id": "remote-agent"})),
+            (methods::REMOVE_ACP_AGENT, json!({"targetDeviceId": target, "id": "own.remote"})),
         ] {
             let error = client.call(method, params).await.unwrap_err();
-            assert_eq!(error.to_string(), "Agents on Cloud have no launch settings.", "{target} {method}");
+            let refusal = match method {
+                methods::ADD_ACP_AGENT => "A Cloud machine can't add agents.",
+                methods::REMOVE_ACP_AGENT => "A Cloud machine can't remove agents.",
+                _ => "Agents on Cloud have no launch settings.",
+            };
+            assert_eq!(error.to_string(), refusal, "{target} {method}");
         }
     }
     shutdown(core).await;
@@ -573,6 +602,7 @@ async fn cloud_peers_may_not_use_launch_settings_but_other_peers_may() {
             methods::ADD_OWN_AGENT,
             json!({"name": "Peer agent", "command": "/tmp/x", "env": "PATH=/tmp/x"}),
         ),
+        (methods::ADD_ACP_AGENT, json!({"id": "remote-agent"})),
         (methods::REMOVE_ACP_AGENT, json!({"id": "own.remote"})),
     ] {
         let error = match peer_call(&core, Some("cloud-runner-1"), method, params).await {
@@ -580,6 +610,7 @@ async fn cloud_peers_may_not_use_launch_settings_but_other_peers_may() {
             Ok(_) => panic!("a Cloud peer used {method}"),
         };
         let refusal = match method {
+            methods::ADD_ACP_AGENT => "A Cloud machine can't add agents.",
             methods::REMOVE_ACP_AGENT => "A Cloud machine can't remove agents.",
             _ => "Agents on Cloud have no launch settings.",
         };
