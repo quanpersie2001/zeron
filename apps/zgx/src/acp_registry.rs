@@ -40,6 +40,15 @@ thread_local! {
 }
 
 pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
+    actions(host);
+}
+
+#[cfg(test)]
+pub(crate) fn actions_for_tests(host: &ScriptHost) {
+    actions(host);
+}
+
+fn actions(host: &ScriptHost) {
     let registry = REGISTRY.with(Rc::clone);
     registry.shared.borrow_mut().push(host.shared("acp_registry", registry.value()));
 
@@ -57,17 +66,17 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     let r = registry.clone();
     host.async_action("acp_registry.remove", move |id| {
         let r = r.clone();
-        async move { r.remove(text(&id)).await }
+        { let allowed = crate::plugins::preview::refuse("acp_registry.remove"); async move { allowed?; r.remove(text(&id)).await } }
     });
     let r = registry.clone();
     host.async_action("acp_registry.env_get", move |id| {
         let params = r.addressed(json!({ "id": text(&id) }));
-        async move {
+        { let allowed = crate::plugins::preview::refuse("acp_registry.env_get"); async move { allowed?;
             match engine::get().call("GetAcpAgentEnv", params).await {
                 Ok(reply) => Ok(Value::from(reply["env"].as_str().unwrap_or_default())),
                 Err(error) => Err(reason(&error)),
             }
-        }
+        } }
     });
     let r = registry.clone();
     host.async_action("acp_registry.env_set", move |args| {

@@ -12,6 +12,10 @@ fn agent_launch_method(method: &str) -> bool {
     matches!(method, "GetAgentLaunch" | "SetAgentLaunch")
 }
 
+fn agent_models_method(method: &str) -> bool {
+    matches!(method, "GetAgentModels" | "SetAgentModels")
+}
+
 const ENGINE_METHODS: &[&str] = &[
     "GetCommitCredit",
     "SetCommitCredit",
@@ -253,11 +257,22 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
         }
     });
     crate::quit_prompt::install(host);
+    engine_action(host);
+}
+
+#[cfg(test)]
+pub(crate) fn engine_action_for_tests(host: &ScriptHost) {
+    engine_action(host);
+}
+
+fn engine_action(host: &ScriptHost) {
     host.async_action("settings.engine", |args| {
         let method = args.field("method").map(text).unwrap_or_default();
         let params = args.field("params").map(value_json).unwrap_or(json!({}));
         let allowed = if agent_launch_method(&method) {
             crate::plugins::preview::refuse("settings.agent_launch")
+        } else if agent_models_method(&method) {
+            crate::plugins::preview::refuse("settings.agent_models")
         } else {
             Ok(())
         };
