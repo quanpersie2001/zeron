@@ -426,17 +426,13 @@ local function env_vars(id: string): { any }
 	return if type(v) == "table" and type(v.env) == "table" then v.env else {}
 end
 
-local function env_error_text(id: string, e: any): string
+local function env_error_text(e: any): string
 	local code = if type(e) == "table" then e.code or "" else ""
-	if code == "use_accounts" and id == "codex" then
-		code = "own_login"
-	end
 	local name = if type(e) == "table" then (e.name or e.detail or "") else ""
 	local known = {
 		bad_name = true,
 		reserved_name = true,
 		use_accounts = true,
-		own_login = true,
 		duplicate = true,
 		changed = true,
 		bad_value = true,
@@ -482,7 +478,7 @@ local function send_next_env_save(id: string, c: Context, device: string)
 			if type(problem) == "table" and problem.code == "changed" and fresh(id, c, device) then
 				M.reload(id)
 			end
-			answer_env_save(item, { text = env_error_text(id, problem), code = if type(problem) == "table" then problem.code else nil }, false)
+			answer_env_save(item, { text = env_error_text(problem), code = if type(problem) == "table" then problem.code else nil }, false)
 		elseif type(v) == "table" and v.ok == true and type(v.view) == "table" then
 			queue.saved += 1
 			if on_device(id, c, device) then
@@ -531,19 +527,7 @@ local function env_section(id: string, c: Context): Node
 	return agent_env.Section {
 		key = `{id}|{device_key(c.shown_device())}|{env_epoch(id):peek()}`,
 		vars = function(): { any }
-			local vars = env_vars(id)
-			if id ~= "codex" then
-				return vars
-			end
-			local out = {}
-			for i, v in vars do
-				out[i] = v
-				if type(v) == "table" and v.problem == "use_accounts" then
-					out[i] = table.clone(v)
-					out[i].problem = "own_login"
-				end
-			end
-			return out
+			return env_vars(id)
 		end,
 		save = function(patch: agent_env.Patch): any
 			return save_env(id, c, patch)
