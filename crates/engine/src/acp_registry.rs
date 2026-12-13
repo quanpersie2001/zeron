@@ -442,7 +442,10 @@ impl AcpRegistry {
         let mut out: Vec<Listing> = cache
             .entries
             .iter()
-            .filter(|e| reg::built_in(&e.id).is_none() || records.contains_key(&e.id))
+            .filter(|e| {
+                records.contains_key(&e.id)
+                    || (reg::built_in(&e.id).is_none() && reg::choose(e).is_some())
+            })
             .map(|e| {
                 let choice = reg::choose(e);
                 let host = match &choice {
