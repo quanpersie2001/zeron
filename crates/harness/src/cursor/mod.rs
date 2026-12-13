@@ -347,7 +347,7 @@ impl Harness for CursorHarness {
             tokio::spawn(async move {
                 let mut lines = crate::lossy_lines::lossy_lines(stderr);
                 while let Ok(Some(line)) = lines.next_line().await {
-                    tracing::debug!(target: "zeron_harness::cursor", "stderr: {line}");
+                    tracing::debug!(target: "zeron_harness::cursor", "stderr: {}", crate::redacted_log_text(&line));
                     tail.push(&line);
                 }
             });
