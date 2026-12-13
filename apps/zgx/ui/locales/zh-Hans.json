@@ -1688,6 +1688,7 @@
         "row_description_none": "ACP 注册表中的所有智能体。",
         "back": "返回{page}",
         "title": "添加智能体",
+        "terms": "注册表 安装 新智能体 registry acp install new agent",
         "description": "{n, plural, other {所有支持 Agent Client Protocol 的智能体：目前共 # 个}}。",
         "description_none": "所有支持 Agent Client Protocol 的智能体。",
         "search": "搜索智能体",
@@ -1750,6 +1751,7 @@
         "own_row_description": "你自己构建的，或尚未收录在注册表中的智能体。",
         "own": {
           "title": "运行你自己的智能体",
+          "terms": "自定义 本地 命令 custom local command own agent",
           "description": "你自己构建的，或尚未收录在注册表中的智能体。它在 {device} 上运行，使用 Agent Client Protocol。",
           "name": "名称",
           "name_hint": "在提供方和输入框中显示的名称。",

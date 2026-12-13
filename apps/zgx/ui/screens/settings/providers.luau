@@ -84,6 +84,8 @@ table.insert(SEARCH_ROWS, {
 	terms = ui.t("settings.providers.models.terms"),
 })
 table.insert(SEARCH_ROWS, { key = "more", title = ui.t("settings.providers.more.label"), terms = ui.t("settings.providers.more.terms") })
+table.insert(SEARCH_ROWS, { key = "add_agent", title = ui.t("settings.providers.add.title"), terms = ui.t("settings.providers.add.terms") })
+table.insert(SEARCH_ROWS, { key = "add_own", title = ui.t("settings.providers.add.own.title"), terms = ui.t("settings.providers.add.own.terms") })
 search.index(M.ID, ui.t("settings.providers.title"), ui.t("settings.providers.terms"), SEARCH_ROWS)
 
 local function now(): agents.Now
@@ -727,6 +729,13 @@ function M.view(): Node
 	ui.effect(function()
 		local opened = search.opened:get()
 		if opened == nil then
+			return
+		end
+		if opened.page == M.ID and (opened.key == "add_agent" or opened.key == "add_own") then
+			search.opened:set(nil)
+			if not on_cloud() then
+				go(if opened.key == "add_agent" then "add" else "own")
+			end
 			return
 		end
 		local id: string? = nil

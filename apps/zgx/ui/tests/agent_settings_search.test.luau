@@ -399,3 +399,12 @@ test("settings search for variables and binary opens a registry agent's rows", f
 	expect(app:has(`{PAGE} >> role:textbox "Binary path"`)).to_be(true)
 	expect(app:state("settings_search_lit")).to_be("binary_path")
 end)
+
+test("settings search opens the Add an agent and Run your own agent pages", function()
+	local app = open()
+	providers(app)
+	choose(app, "add an agent")
+	expect(page(app)).to_contain('heading "Add an agent"')
+	choose(app, "run your own agent")
+	expect(page(app)).to_contain('heading "Run your own agent"')
+end)
