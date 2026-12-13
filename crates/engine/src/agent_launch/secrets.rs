@@ -29,7 +29,10 @@ pub(super) fn for_device(device_root: &Path, device_id: &str) -> Arc<dyn SecretS
     {
         if keychain::signed() {
             tracing::info!("agent secrets are kept in the Keychain");
-            return Arc::new(Keychain::new(device_id));
+            return Arc::new(Paired::new(
+                Keychain::new(device_id),
+                FileStore::new(device_root),
+            ));
         }
         tracing::info!(
             "agent secrets are kept in agent-secrets.json because this Zeron has no signing identity"
@@ -38,6 +41,70 @@ pub(super) fn for_device(device_root: &Path, device_id: &str) -> Arc<dyn SecretS
     #[cfg(not(target_os = "macos"))]
     let _ = device_id;
     Arc::new(FileStore::new(device_root))
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub struct Paired<S, F> {
+    store: S,
+    file: F,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl<S: SecretStore, F: SecretStore> Paired<S, F> {
+    pub fn new(store: S, file: F) -> Self {
+        Self { store, file }
+    }
+
+    fn clear_file(&self, agent: &str, name: &str) -> std::io::Result<()> {
+        match self.file.delete(agent, name) {
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::InvalidData | std::io::ErrorKind::Unsupported
+                ) =>
+            {
+                tracing::warn!(agent, name, %error, "agent-secrets.json couldn't be read, so it was left as it is");
+                Ok(())
+            }
+            result => result,
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl<S: SecretStore, F: SecretStore> SecretStore for Paired<S, F> {
+    fn get(&self, agent: &str, name: &str) -> std::io::Result<Option<String>> {
+        match self.file.get(agent, name) {
+            Ok(Some(value)) => {
+                match self.store.set(agent, name, &value) {
+                    Ok(()) => {
+                        if let Err(error) = self.file.delete(agent, name) {
+                            tracing::warn!(agent, name, %error, "a secret agent variable was copied out of agent-secrets.json but stays there");
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(agent, name, %error, "a secret agent variable stays in agent-secrets.json because the secret store couldn't take it");
+                    }
+                }
+                return Ok(Some(value));
+            }
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(agent, name, %error, "agent-secrets.json couldn't be read");
+            }
+        }
+        self.store.get(agent, name)
+    }
+
+    fn set(&self, agent: &str, name: &str, value: &str) -> std::io::Result<()> {
+        self.store.set(agent, name, value)?;
+        self.clear_file(agent, name)
+    }
+
+    fn delete(&self, agent: &str, name: &str) -> std::io::Result<()> {
+        self.store.delete(agent, name)?;
+        self.clear_file(agent, name)
+    }
 }
 
 const FILE_NAME: &str = "agent-secrets.json";
@@ -448,6 +515,84 @@ mod tests {
         assert!(store.get("pi", "TOKEN").is_err());
         assert!(store.set("pi", "TOKEN", "kept-out-secret").is_err());
         assert_eq!(std::fs::read(&path).unwrap(), b"not json");
+    }
+
+    #[test]
+    fn a_secret_saved_by_a_build_without_the_keychain_moves_into_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        FileStore::new(tmp.path())
+            .set("pi", "TOKEN", "file-only-secret")
+            .unwrap();
+        let paired = Paired::new(MemoryStore::default(), FileStore::new(tmp.path()));
+        assert_eq!(
+            paired.get("pi", "TOKEN").unwrap().as_deref(),
+            Some("file-only-secret")
+        );
+        assert_eq!(
+            paired.store.value("pi", "TOKEN").as_deref(),
+            Some("file-only-secret")
+        );
+        assert_eq!(FileStore::new(tmp.path()).get("pi", "TOKEN").unwrap(), None);
+        assert_eq!(
+            paired.get("pi", "TOKEN").unwrap().as_deref(),
+            Some("file-only-secret")
+        );
+    }
+
+    #[test]
+    fn a_value_entered_again_without_the_keychain_replaces_the_one_in_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paired = Paired::new(MemoryStore::default(), FileStore::new(tmp.path()));
+        paired.set("pi", "TOKEN", "old-keychain-secret").unwrap();
+        FileStore::new(tmp.path())
+            .set("pi", "TOKEN", "new-file-secret")
+            .unwrap();
+        assert_eq!(
+            paired.get("pi", "TOKEN").unwrap().as_deref(),
+            Some("new-file-secret")
+        );
+        assert_eq!(
+            paired.store.value("pi", "TOKEN").as_deref(),
+            Some("new-file-secret")
+        );
+    }
+
+    #[test]
+    fn saving_or_deleting_in_the_keychain_clears_the_file_too() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = FileStore::new(tmp.path());
+        let paired = Paired::new(MemoryStore::default(), FileStore::new(tmp.path()));
+        file.set("pi", "TOKEN", "stale-file-secret").unwrap();
+        paired.set("pi", "TOKEN", "saved-secret").unwrap();
+        assert_eq!(file.get("pi", "TOKEN").unwrap(), None);
+        assert_eq!(
+            paired.get("pi", "TOKEN").unwrap().as_deref(),
+            Some("saved-secret")
+        );
+
+        file.set("pi", "TOKEN", "stale-file-secret").unwrap();
+        paired.delete("pi", "TOKEN").unwrap();
+        assert_eq!(file.get("pi", "TOKEN").unwrap(), None);
+        assert_eq!(paired.store.len(), 0);
+        assert_eq!(paired.get("pi", "TOKEN").unwrap(), None);
+    }
+
+    #[test]
+    fn a_file_that_does_not_parse_does_not_block_the_keychain() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join(FILE_NAME), b"not json").unwrap();
+        let paired = Paired::new(MemoryStore::default(), FileStore::new(tmp.path()));
+        paired.set("pi", "TOKEN", "keychain-secret").unwrap();
+        assert_eq!(
+            paired.get("pi", "TOKEN").unwrap().as_deref(),
+            Some("keychain-secret")
+        );
+        paired.delete("pi", "TOKEN").unwrap();
+        assert_eq!(paired.store.len(), 0);
+        assert_eq!(
+            std::fs::read(tmp.path().join(FILE_NAME)).unwrap(),
+            b"not json"
+        );
     }
 
     #[cfg(target_os = "macos")]
