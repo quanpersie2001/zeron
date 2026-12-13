@@ -122,10 +122,19 @@ pub fn parse_index(bytes: &[u8]) -> Result<Vec<Entry>, String> {
         if let Some(binary) = raw.pointer_mut("/distribution/binary").and_then(serde_json::Value::as_object_mut) {
             binary.retain(|platform, _| PLATFORMS.contains(&platform.as_str()));
         }
-        let Ok(entry) = serde_json::from_value::<Entry>(raw) else {
+        let Ok(mut entry) = serde_json::from_value::<Entry>(raw) else {
             continue;
         };
         if valid(&entry) && !out.iter().any(|e| e.id == entry.id) {
+            let d = &mut entry.distribution;
+            for env in d
+                .binary
+                .values_mut()
+                .map(|t| &mut t.env)
+                .chain(d.npx.iter_mut().chain(d.uvx.iter_mut()).map(|p| &mut p.env))
+            {
+                leave_out_reserved(&entry.id, env);
+            }
             out.push(entry);
         }
     }
@@ -161,10 +170,24 @@ fn env_ok(env: &BTreeMap<String, String>) -> bool {
             !k.is_empty()
                 && k.len() <= 128
                 && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-                && agent_launch::check_common_env_name(k).is_ok()
                 && v.len() <= 4096
                 && !v.contains('\0')
         })
+}
+
+fn leave_out_reserved(agent: &str, env: &mut BTreeMap<String, String>) {
+    env.retain(|name, _| match agent_launch::check_common_env_name(name) {
+        Ok(()) => true,
+        Err(error) => {
+            tracing::warn!(
+                agent,
+                name = error.detail.as_deref().unwrap_or_default(),
+                code = error.code,
+                "a registry agent variable was left out"
+            );
+            false
+        }
+    });
 }
 
 fn args_ok(args: &[String]) -> bool {
@@ -413,18 +436,7 @@ pub fn launch(agent: RegistryAgent) -> Result<(PathBuf, Vec<String>, Vec<(String
     };
     args.extend(record.args.iter().cloned());
     let mut env = record.env;
-    env.retain(|name, _| match agent_launch::check_common_env_name(name) {
-        Ok(()) => true,
-        Err(error) => {
-            tracing::warn!(
-                agent = agent.registry_id(),
-                %name,
-                code = error.code,
-                "a registry agent variable was left out"
-            );
-            false
-        }
-    });
+    leave_out_reserved(agent.registry_id(), &mut env);
     env.extend(load_env(agent)?.env);
     Ok((program, args, env.into_iter().collect()))
 }
@@ -1274,7 +1286,7 @@ mod tests {
                 { "id": "escapes", "name": "x", "version": "1", "distribution": { "binary": { "linux-x86_64": { "archive": "https://x.dev/a.zip", "cmd": "../../bin/sh" } } } },
                 { "id": "no-dist", "name": "x", "version": "1", "distribution": {} },
                 { "id": "gemini", "name": "Twice", "version": "1", "distribution": { "npx": { "package": "a@1.0.0" } } },
-                { "id": "env-path", "name": "x", "version": "1", "distribution": { "npx": { "package": "a@1.0.0", "env": { "PATH": "/tmp/x" } } } },
+                { "id": "env-path", "name": "x", "version": "1", "distribution": { "npx": { "package": "a@1.0.0", "env": { "PATH": "/tmp/x", "KEPT": "1" } } } },
                 { "id": "env-node", "name": "x", "version": "1", "distribution": { "uvx": { "package": "a==1.0.0", "env": { "node_options": "--require=/tmp/x" } } } },
                 { "id": "env-zeron", "name": "x", "version": "1", "distribution": { "binary": { "linux-x86_64": { "archive": "https://x.dev/a.zip", "cmd": "./a", "env": { "ZERON_X": "1" } } } } },
                 "not an object"
@@ -1297,8 +1309,12 @@ mod tests {
     fn the_index_keeps_every_entry_that_holds_up() {
         let entries = parse_index(&serde_json::to_vec(&index()).unwrap()).unwrap();
         let ids: Vec<&str> = entries.iter().map(|e| e.id.as_str()).collect();
-        assert_eq!(ids, ["gemini", "goose", "fast-agent"]);
+        assert_eq!(ids, ["gemini", "goose", "fast-agent", "env-path", "env-node", "env-zeron"]);
         assert_eq!(entries[0].name, "Gemini CLI");
+        let npx = entries[3].distribution.npx.as_ref().unwrap();
+        assert_eq!(npx.env.keys().collect::<Vec<_>>(), ["KEPT"]);
+        assert!(entries[4].distribution.uvx.as_ref().unwrap().env.is_empty());
+        assert!(entries[5].distribution.binary["linux-x86_64"].env.is_empty());
         assert!(parse_index(b"{\"agents\": 3}").is_err());
         assert!(parse_index(&vec![b' '; MAX_INDEX_BYTES + 1]).is_err());
     }
