@@ -616,7 +616,7 @@ impl LaunchStore {
         &self,
         id: HarnessId,
         patch: &LaunchPatch,
-        check: impl FnOnce(&StoredLaunch) -> Result<(), E>,
+        check: impl FnOnce(&mut StoredLaunch) -> Result<(), E>,
     ) -> UpdateOutcome<E> {
         let mut state = lock(&self.state);
         let recovered = match self.retry_read(&mut state) {
@@ -631,7 +631,7 @@ impl LaunchStore {
         let result = (|| -> Result<(), UpdateError<E>> {
             let current = state.agents.get(id.as_str()).cloned().unwrap_or_default();
             let mut next = apply_patch(current.clone(), patch).map_err(UpdateError::Patch)?;
-            check(&next).map_err(UpdateError::Check)?;
+            check(&mut next).map_err(UpdateError::Check)?;
             let written = self
                 .store_secrets(id, &current, &mut next.env)
                 .map_err(|(name, error)| UpdateError::Store(name, error))?;

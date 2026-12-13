@@ -164,11 +164,41 @@ async fn registry_and_own_agents_keep_their_settings_in_the_launch_store() {
     core.shutdown().await;
     drop(core);
     agent_launch::set(id, Default::default());
+    let secrets_file = dir.path().join("agent-secrets.json");
+    let mut secrets: Value = serde_json::from_slice(&std::fs::read(&secrets_file).unwrap()).unwrap();
+    secrets["agents"][slug].as_object_mut().unwrap().remove("TOKEN");
+    std::fs::write(&secrets_file, secrets.to_string()).unwrap();
     let core = assemble(dir.path());
     let client = zeron_rpc::memory_client(core.rpc_service());
     let table = agent_launch::get(id);
     assert_eq!(table.binary.as_deref(), Some(other.as_path()));
     assert_eq!(table.env.get("MODE").map(String::as_str), Some("other"));
+    assert!(table.unreadable.contains("TOKEN"));
+    let set = client
+        .call(methods::SET_ACP_AGENT_ENV, json!({ "id": record.id, "env": "MODE=again" }))
+        .await
+        .unwrap();
+    assert_eq!(set["env"], "MODE=again\n");
+    let file = saved(dir.path());
+    let kept: Vec<&str> = file["agents"][slug]["env"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|var| var["name"].as_str())
+        .collect();
+    assert_eq!(kept, ["TOKEN", "MODE"]);
+
+    let set = client
+        .call(
+            methods::SET_AGENT_LAUNCH,
+            json!({ "harness": slug, "patch": {"options": {"sign_in_method": "oauth"}} }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(set["ok"], true, "{set}");
+    let view = client.call(methods::GET_AGENT_LAUNCH, json!({ "harness": slug })).await.unwrap();
+    assert_eq!(view["options"][0]["choices"], json!([{"value": "oauth", "label": "oauth"}]), "{view}");
+    assert!(view["options"][0].get("problem").is_none(), "{view}");
 
     let error = client
         .call(methods::ADD_OWN_AGENT, json!({ "name": "Refused env", "command": program, "env": "PATH=/tmp/x" }))

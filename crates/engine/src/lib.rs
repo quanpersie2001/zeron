@@ -427,8 +427,8 @@ impl EngineCore {
         )));
         {
             let launches = agent_launches.clone();
-            agent_accounts.set_sign_in_method_hook(Arc::new(move |agent, method| {
-                acp_registry::remember_sign_in_method(&launches, agent, method)
+            agent_accounts.set_sign_in_method_hook(Arc::new(move |agent, generation, method| {
+                acp_registry::remember_sign_in_method(&launches, agent, generation, method)
             }));
         }
         {

@@ -79,6 +79,7 @@ static SERVICE: OnceLock<Arc<AcpRegistry>> = OnceLock::new();
 
 pub fn start(data_dir: &Path, registry: &HarnessRegistry) {
     reg::set_agents_root(data_dir.join("agents"));
+    reg::sweep_removed();
     let _ = SERVICE.set(Arc::new(AcpRegistry::new(data_dir.join("acp-registry"))));
     if crate::runner::is_cloud_platform() {
         return;
@@ -96,6 +97,13 @@ pub(crate) fn adopt_env(launches: &AgentLaunches) {
         let Some(agent) = RegistryAgent::new(&record.id) else {
             continue;
         };
+        let id = HarnessId::Registry(agent);
+        if launches.legacy_env_imported(id) {
+            if let Err(error) = reg::remove_legacy_env(agent) {
+                tracing::warn!(agent = agent.registry_id(), %error, "a registry agent's old variables file stayed");
+            }
+            continue;
+        }
         let legacy = match reg::legacy_env(agent) {
             Ok(Some(legacy)) => legacy,
             Ok(None) => continue,
@@ -104,7 +112,6 @@ pub(crate) fn adopt_env(launches: &AgentLaunches) {
                 continue;
             }
         };
-        let id = HarnessId::Registry(agent);
         let put = legacy
             .env
             .iter()
@@ -125,7 +132,7 @@ pub(crate) fn adopt_env(launches: &AgentLaunches) {
             })
             .collect();
         let patch = env_patch(Vec::new(), put);
-        if let Err(errors) = launches.set(id, &patch) {
+        if let Err(errors) = launches.import_legacy_env(id, &patch) {
             let codes: Vec<&str> = errors.iter().map(FieldError::code).collect();
             tracing::warn!(agent = agent.registry_id(), ?codes, "a registry agent's variables weren't moved");
             continue;
@@ -164,10 +171,17 @@ fn added(agent: RegistryAgent) -> Result<(), RpcError> {
 
 fn set_env_text(launches: &AgentLaunches, agent: RegistryAgent, text: &str) -> Result<String, RpcError> {
     let id = HarnessId::Registry(agent);
-    let launch = reg::parse_user_env(text, &zeron_harness::agent_launch::get(id))
-        .map_err(|e| RpcError::Failed(e.to_string()))?;
+    let generation = reg::generation(agent);
+    let saved = zeron_harness::agent_launch::get(id);
+    let launch = reg::parse_user_env(text, &saved).map_err(|e| RpcError::Failed(e.to_string()))?;
     added(agent)?;
-    let mut remove: Vec<String> = launches.stored(id).env.into_iter().map(|var| var.name).collect();
+    let mut remove: Vec<String> = launches
+        .stored(id)
+        .env
+        .into_iter()
+        .map(|var| var.name)
+        .filter(|name| !saved.unreadable.contains(name) || launch.env.contains_key(name))
+        .collect();
     remove.sort();
     remove.dedup();
     let put = launch
@@ -181,7 +195,9 @@ fn set_env_text(launches: &AgentLaunches, agent: RegistryAgent, text: &str) -> R
             add: false,
         })
         .collect();
-    launches.set(id, &env_patch(remove, put)).map_err(not_saved)?;
+    launches
+        .set_if_same_agent(id, &env_patch(remove, put), generation)
+        .map_err(not_saved)?;
     Ok(reg::masked_env(&launch))
 }
 
@@ -261,10 +277,12 @@ pub(crate) fn handles(method: &str) -> bool {
 
 const SIGN_IN_FRESH: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
+type Launched = [u8; 32];
+
 fn sign_ins()
--> &'static Mutex<std::collections::HashMap<RegistryAgent, (std::time::Instant, zeron_harness::acp::RegistrySignIn)>> {
+-> &'static Mutex<HashMap<RegistryAgent, (std::time::Instant, Launched, zeron_harness::acp::RegistrySignIn)>> {
     static SIGN_INS: OnceLock<
-        Mutex<std::collections::HashMap<RegistryAgent, (std::time::Instant, zeron_harness::acp::RegistrySignIn)>>,
+        Mutex<HashMap<RegistryAgent, (std::time::Instant, Launched, zeron_harness::acp::RegistrySignIn)>>,
     > = OnceLock::new();
     SIGN_INS.get_or_init(Default::default)
 }
@@ -273,30 +291,47 @@ pub(crate) fn forget_sign_in(agent: RegistryAgent) {
     sign_ins().lock().unwrap_or_else(PoisonError::into_inner).remove(&agent);
 }
 
-pub(crate) fn offered_sign_in_methods(agent: RegistryAgent) -> Vec<(String, String)> {
+fn kept_sign_in(
+    agent: RegistryAgent,
+    launched: Launched,
+) -> Option<(std::time::Instant, zeron_harness::acp::RegistrySignIn)> {
     sign_ins()
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .get(&agent)
-        .map(|(_, state)| {
-            state
-                .methods
-                .iter()
-                .filter(|method| matches!(method.kind.as_str(), "agent" | "terminal"))
-                .map(|method| (method.id.clone(), method.name.clone()))
-                .collect()
-        })
-        .unwrap_or_default()
+        .filter(|(_, kept, _)| *kept == launched)
+        .map(|(at, _, state)| (*at, state.clone()))
 }
 
-pub fn remember_sign_in_method(launches: &AgentLaunches, agent: RegistryAgent, method: &str) {
+fn keep_sign_in(agent: RegistryAgent, launched: Launched, state: zeron_harness::acp::RegistrySignIn) {
+    sign_ins()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(agent, (std::time::Instant::now(), launched, state));
+}
+
+fn offered_by(state: &zeron_harness::acp::RegistrySignIn) -> Vec<(String, String)> {
+    state
+        .methods
+        .iter()
+        .filter(|method| matches!(method.kind.as_str(), "agent" | "terminal"))
+        .map(|method| (method.id.clone(), method.name.clone()))
+        .collect()
+}
+
+pub(crate) fn offered_sign_in_methods(agent: RegistryAgent) -> Option<Vec<(String, String)>> {
+    let launched = harness_of(agent).ok()?.launch_identity();
+    kept_sign_in(agent, launched).map(|(_, state)| offered_by(&state))
+}
+
+pub fn remember_sign_in_method(launches: &AgentLaunches, agent: RegistryAgent, generation: u64, method: &str) {
     let patch = LaunchPatch {
         binary: None,
         args: None,
         env: None,
         options: Some([(SIGN_IN_METHOD.key.to_owned(), method.into())].into()),
     };
-    if let Err(errors) = launches.set(HarnessId::Registry(agent), &patch) {
+    if let Err(errors) = launches.set_if_same_agent(HarnessId::Registry(agent), &patch, generation) {
         let codes: Vec<&str> = errors.iter().map(FieldError::code).collect();
         tracing::warn!(agent = agent.registry_id(), ?codes, "the sign-in method wasn't remembered");
     }
@@ -408,7 +443,8 @@ pub(crate) async fn dispatch(
             if let Some(updates) = updates {
                 updates.untrack(harness);
             }
-            let removed = launches.forget_then(harness, || reg::remove(agent).map_err(std::io::Error::other));
+            let removed = reg::remove_with(agent, || launches.forget(harness));
+            forget_sign_in(agent);
             if let Err(error) = removed {
                 tracing::warn!(agent = agent.registry_id(), %error, "an agent wasn't removed");
                 if let Some(record) = reg::record(agent) {
@@ -419,6 +455,7 @@ pub(crate) async fn dispatch(
                 }
                 return Err(RpcError::Failed(format!("it wasn't removed ({error})")));
             }
+            registry.forget_preferences(harness);
             RpcReply::value(&json!({ "harnesses": registry.descriptors_for(true) }))
         }
         methods::GET_ACP_AGENT_ENV => {
@@ -434,19 +471,18 @@ pub(crate) async fn dispatch(
         methods::GET_ACP_AGENT_SIGN_IN => {
             let p: SignInParams = parse(params)?;
             let agent = agent_of(&p.id)?;
-            let kept = sign_ins().lock().unwrap_or_else(PoisonError::into_inner).get(&agent).cloned();
-            if let Some((at, state)) = kept.filter(|(at, _)| !p.refresh && at.elapsed() < SIGN_IN_FRESH) {
-                let _ = at;
+            let harness = harness_of(agent)?;
+            let launched = harness.launch_identity();
+            if let Some((_, state)) =
+                kept_sign_in(agent, launched).filter(|(at, _)| !p.refresh && at.elapsed() < SIGN_IN_FRESH)
+            {
                 return RpcReply::value(&state);
             }
-            let state = harness_of(agent)?
+            let state = harness
                 .registry_sign_in_state()
                 .await
                 .map_err(|e| RpcError::Failed(e.to_string()))?;
-            sign_ins()
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(agent, (std::time::Instant::now(), state.clone()));
+            keep_sign_in(agent, launched, state.clone());
             RpcReply::value(&state)
         }
         methods::SIGN_OUT_ACP_AGENT => {
@@ -487,8 +523,7 @@ pub(crate) async fn dispatch(
             if !env.env.is_empty()
                 && let Err(error) = set_env_text(launches, agent, &p.env)
             {
-                let _ = reg::remove(agent);
-                let _ = launches.forget(HarnessId::Registry(agent));
+                let _ = reg::remove_with(agent, || launches.forget(HarnessId::Registry(agent)));
                 return Err(error);
             }
             registry.register_registry_agent(&record);
@@ -749,23 +784,26 @@ mod tests {
             vars: Vec::new(),
             link: None,
         };
-        assert!(offered_sign_in_methods(agent).is_empty());
-        sign_ins().lock().unwrap().insert(
+        let launched = [1; 32];
+        assert!(kept_sign_in(agent, launched).is_none());
+        keep_sign_in(
             agent,
-            (
-                std::time::Instant::now(),
-                zeron_harness::acp::RegistrySignIn {
-                    signed_in: false,
-                    account: None,
-                    can_sign_out: false,
-                    methods: vec![method("browser", "agent"), method("key", "env_var"), method("cli", "terminal")],
-                },
-            ),
+            launched,
+            zeron_harness::acp::RegistrySignIn {
+                signed_in: false,
+                account: None,
+                can_sign_out: false,
+                methods: vec![method("browser", "agent"), method("key", "env_var"), method("cli", "terminal")],
+            },
         );
+        let (_, state) = kept_sign_in(agent, launched).unwrap();
         assert_eq!(
-            offered_sign_in_methods(agent),
+            offered_by(&state),
             [("browser".to_string(), "browser name".to_string()), ("cli".to_string(), "cli name".to_string())]
         );
+        assert!(kept_sign_in(agent, [2; 32]).is_none());
+        assert!(offered_sign_in_methods(agent).is_none());
         forget_sign_in(agent);
+        assert!(kept_sign_in(agent, launched).is_none());
     }
 }

@@ -54,5 +54,26 @@ fn a_registry_agent_reports_its_configured_program_and_waits_for_old_variables()
     reg::remove_legacy_env(agent).unwrap();
     assert_eq!(reg::launch(agent).unwrap().0, custom);
     assert!(reg::legacy_env(agent).unwrap().is_none());
+
+    let locked = AgentLaunch {
+        binary: Some(custom.clone()),
+        unreadable: ["TOKEN".to_owned()].into(),
+        ..Default::default()
+    };
+    agent_launch::set(id, locked.clone());
+    let error = reg::launch(agent).unwrap_err().to_string();
+    assert!(error.contains("TOKEN couldn't be read"), "{error}");
+
+    let captured = AgentLaunch {
+        binary: Some(custom.clone()),
+        env: [("TOKEN".to_owned(), "old-agent-secret".to_owned())].into(),
+        secrets: ["TOKEN".to_owned()].into(),
+        ..Default::default()
+    };
+    agent_launch::set(id, captured.clone());
+    assert!(reg::launch_with(agent, &captured, true).is_ok());
+    agent_launch::set(id, AgentLaunch::default());
+    let error = reg::launch_with(agent, &captured, true).unwrap_err().to_string();
+    assert!(error.contains("settings changed while it was starting"), "{error}");
     agent_launch::set(id, AgentLaunch::default());
 }
