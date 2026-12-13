@@ -1,0 +1,89 @@
+use std::sync::OnceLock;
+
+use serde_json::json;
+use zeron_engine::{AgentLaunches, LaunchPatch, acp_registry};
+use zeron_harness::acp_registry as reg;
+use zeron_harness::agent_launch;
+use zeron_proto::{HarnessId, RegistryAgent};
+
+fn added(name: &str) -> RegistryAgent {
+    static AGENTS: OnceLock<tempfile::TempDir> = OnceLock::new();
+    AGENTS.get_or_init(|| {
+        let dir = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("ZERON_AGENTS_DIR", dir.path()) };
+        dir
+    });
+    let command = format!("\"{}\"", std::env::current_exe().unwrap().display());
+    let record = reg::add_own(name, &command).unwrap();
+    RegistryAgent::new(&record.id).unwrap()
+}
+
+fn patch(value: serde_json::Value) -> LaunchPatch {
+    serde_json::from_value(value).unwrap()
+}
+
+#[test]
+fn a_sign_in_method_lists_the_methods_offered_when_viewed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let service = AgentLaunches::open(tmp.path());
+    let id = HarnessId::Registry(added("Offered methods"));
+    let offered = [
+        ("browser".to_string(), "Log in with browser".to_string()),
+        ("cli".to_string(), "Terminal".to_string()),
+    ];
+    let mut view = service.view(id, None);
+    let unknown = serde_json::to_value(&view).unwrap();
+    assert_eq!(
+        unknown["options"],
+        json!([{"key": "sign_in_method", "kind": "select", "choices": [], "value": null}])
+    );
+    view.offer("sign_in_method", &offered);
+    assert_eq!(
+        serde_json::to_value(&view).unwrap()["options"][0]["choices"],
+        json!([
+            {"value": "browser", "label": "Log in with browser"},
+            {"value": "cli", "label": "Terminal"}
+        ])
+    );
+
+    service
+        .set(id, &patch(json!({"options": {"sign_in_method": "cli"}})))
+        .unwrap();
+    let mut view = service.view(id, None);
+    assert_eq!(
+        serde_json::to_value(&view).unwrap()["options"][0]["choices"],
+        json!([{"value": "cli", "label": "cli"}])
+    );
+    view.offer("sign_in_method", &offered);
+    let view = serde_json::to_value(&view).unwrap();
+    assert_eq!(view["options"][0]["value"], json!("cli"));
+    assert!(view["options"][0].get("problem").is_none());
+
+    service
+        .set(id, &patch(json!({"options": {"sign_in_method": "gone"}})))
+        .unwrap();
+    let mut view = service.view(id, None);
+    view.offer("sign_in_method", &offered);
+    let view = serde_json::to_value(&view).unwrap();
+    assert_eq!(view["options"][0]["choices"][2], json!({"value": "gone", "label": "gone"}));
+    assert_eq!(view["options"][0]["problem"], json!("not_offered"));
+    service.forget(id).unwrap();
+}
+
+#[test]
+fn a_sign_in_that_worked_is_remembered() {
+    let agent = added("Remembered method");
+    let tmp = tempfile::tempdir().unwrap();
+    let launches = AgentLaunches::open(tmp.path());
+    acp_registry::remember_sign_in_method(&launches, agent, "cli");
+    let id = HarnessId::Registry(agent);
+    assert_eq!(
+        launches.stored(id).options,
+        [("sign_in_method".to_string(), json!("cli"))].into()
+    );
+    assert_eq!(
+        agent_launch::get(id).option(&agent_launch::SIGN_IN_METHOD),
+        Some(&json!("cli"))
+    );
+    launches.forget(id).unwrap();
+}

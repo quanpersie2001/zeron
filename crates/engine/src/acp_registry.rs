@@ -289,7 +289,7 @@ pub(crate) fn offered_sign_in_methods(agent: RegistryAgent) -> Vec<(String, Stri
         .unwrap_or_default()
 }
 
-pub(crate) fn remember_sign_in_method(launches: &AgentLaunches, agent: RegistryAgent, method: &str) {
+pub fn remember_sign_in_method(launches: &AgentLaunches, agent: RegistryAgent, method: &str) {
     let patch = LaunchPatch {
         binary: None,
         args: None,
@@ -739,7 +739,7 @@ mod tests {
     }
 
     #[test]
-    fn a_sign_in_that_worked_is_remembered_and_the_methods_it_can_use_are_offered() {
+    fn the_sign_in_methods_an_agent_can_use_are_offered() {
         let agent = RegistryAgent::new("remembered-method").unwrap();
         let method = |id: &str, kind: &str| zeron_harness::acp::AuthMethodInfo {
             id: id.into(),
@@ -767,13 +767,5 @@ mod tests {
             [("browser".to_string(), "browser name".to_string()), ("cli".to_string(), "cli name".to_string())]
         );
         forget_sign_in(agent);
-
-        let tmp = tempfile::tempdir().unwrap();
-        let launches = AgentLaunches::open(tmp.path());
-        remember_sign_in_method(&launches, agent, "cli");
-        let id = HarnessId::Registry(agent);
-        assert_eq!(launches.stored(id).options, BTreeMap::from([("sign_in_method".to_string(), json!("cli"))]));
-        assert_eq!(zeron_harness::agent_launch::get(id).option(&SIGN_IN_METHOD), Some(&json!("cli")));
-        launches.forget(id).unwrap();
     }
 }
