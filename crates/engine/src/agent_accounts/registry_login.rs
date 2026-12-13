@@ -55,7 +55,7 @@ impl AgentAccounts {
         let task_home = home.clone();
         tracing::info!(agent = agent.registry_id(), login_id = %login_id, "registry agent sign-in started");
         let log_id = login_id.clone();
-        let remember = lock(&self.inner.sign_in_method_hook).clone();
+        let remember = lock(&self.inner.sign_in_method_hook).clone().filter(|_| crate::rpc::keeps_sign_in_method());
         let handle = tokio::spawn(async move {
             let watch_state = task_state.clone();
             let watch_file = url_file.clone();
