@@ -26,8 +26,11 @@ impl AgentLaunches {
         launches
     }
 
-    pub fn open_in_background(device_root: &Path) -> Arc<Self> {
-        Self::read_in_background(LaunchStore::open(device_root))
+    pub fn open_in_background(device_root: &Path, device_id: &str) -> Arc<Self> {
+        Self::read_in_background(LaunchStore::open_with(
+            device_root,
+            super::default_secrets(device_root, Some(device_id)),
+        ))
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -187,6 +190,12 @@ impl AgentLaunches {
             }
             Err(UpdateError::Patch(error)) => Err(vec![patch_error(error)]),
             Err(UpdateError::Check(errors)) => Err(errors),
+            Err(UpdateError::Store(name, error)) => Err(vec![FieldError {
+                field: "env".into(),
+                name: Some(agent_launch::name_for_error(&name)),
+                code: "secret_not_stored".into(),
+                detail: Some(error.to_string()),
+            }]),
             Err(UpdateError::Io(error)) => Err(vec![FieldError {
                 field: "file".into(),
                 name: None,
@@ -1132,7 +1141,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         write_launch_file(
             tmp.path(),
-            json!({"version": 2, "agents": {"pi": {"args": "--newer"}}}),
+            json!({"version": 3, "agents": {"pi": {"args": "--newer"}}}),
         );
         let service = AgentLaunches::open(tmp.path());
         let view = serde_json::to_value(service.view(HarnessId::Pi, None)).unwrap();
@@ -2146,6 +2155,46 @@ mod tests {
             )
             .unwrap_err();
         assert!(errors.iter().any(|error| error.code == "duplicate"));
+    }
+
+    #[test]
+    fn a_secret_the_store_refuses_is_a_row_error() {
+        struct Locked;
+
+        impl SecretStore for Locked {
+            fn get(&self, _: &str, _: &str) -> std::io::Result<Option<String>> {
+                Ok(None)
+            }
+
+            fn set(&self, _: &str, _: &str, _: &str) -> std::io::Result<()> {
+                Err(std::io::Error::other("the secret store is locked"))
+            }
+
+            fn delete(&self, _: &str, _: &str) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let _test = table_guard();
+        let tmp = tempfile::tempdir().unwrap();
+        let service = AgentLaunches::open_with(tmp.path(), Arc::new(Locked));
+        let errors = service
+            .set(
+                HarnessId::Pi,
+                &patch(json!({"env": {"put": [
+                    {"name": "TOKEN", "value": "refused-secret-1234", "secret": true}
+                ]}})),
+            )
+            .unwrap_err();
+        assert_eq!(
+            codes(&errors),
+            vec![(
+                "env".to_string(),
+                Some("TOKEN".to_string()),
+                "secret_not_stored".to_string()
+            )]
+        );
+        assert!(!tmp.path().join(FILE_NAME).exists());
     }
 
     #[cfg(unix)]

@@ -21,11 +21,22 @@ pub fn use_platform_store() {
 }
 
 #[cfg_attr(test, allow(dead_code))]
-pub(super) fn for_device(device_root: &Path) -> Arc<dyn SecretStore> {
+pub(super) fn for_device(device_root: &Path, device_id: &str) -> Arc<dyn SecretStore> {
     #[cfg(target_os = "macos")]
-    if PLATFORM_STORE.load(Ordering::Relaxed) && !crate::runner::is_cloud_platform() {
-        return Arc::new(Keychain);
+    if PLATFORM_STORE.load(Ordering::Relaxed)
+        && !crate::runner::is_cloud_platform()
+        && !device_id.trim().is_empty()
+    {
+        if keychain::signed() {
+            tracing::info!("agent secrets are kept in the Keychain");
+            return Arc::new(Keychain::new(device_id));
+        }
+        tracing::info!(
+            "agent secrets are kept in agent-secrets.json because this Zeron has no signing identity"
+        );
     }
+    #[cfg(not(target_os = "macos"))]
+    let _ = device_id;
     Arc::new(FileStore::new(device_root))
 }
 
@@ -142,7 +153,22 @@ impl SecretStore for FileStore {
 }
 
 #[cfg(target_os = "macos")]
-pub struct Keychain;
+pub struct Keychain {
+    scope: String,
+}
+
+#[cfg(target_os = "macos")]
+impl Keychain {
+    pub fn new(scope: &str) -> Self {
+        Self {
+            scope: scope.to_string(),
+        }
+    }
+
+    fn account(&self, agent: &str, name: &str) -> String {
+        format!("{}/{agent}/{name}", self.scope)
+    }
+}
 
 #[cfg(target_os = "macos")]
 mod keychain {
@@ -151,6 +177,8 @@ mod keychain {
     use core_foundation::data::{CFData, CFDataRef};
     use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
     use core_foundation::string::{CFString, CFStringRef};
+    use std::ffi::c_void;
+    use std::sync::OnceLock;
 
     use super::{Keychain, SecretStore};
 
@@ -158,6 +186,9 @@ mod keychain {
     const ERR_SEC_SUCCESS: i32 = 0;
     const ERR_SEC_ITEM_NOT_FOUND: i32 = -25300;
     const ERR_SEC_DUPLICATE_ITEM: i32 = -25299;
+    const ERR_SEC_AUTH_FAILED: i32 = -25293;
+    const ERR_SEC_INTERACTION_NOT_ALLOWED: i32 = -25308;
+    const SIGNING_INFORMATION: u32 = 1 << 1;
 
     #[link(name = "Security", kind = "framework")]
     unsafe extern "C" {
@@ -175,17 +206,55 @@ mod keychain {
         fn SecItemAdd(attributes: CFDictionaryRef, result: *mut CFTypeRef) -> i32;
         fn SecItemUpdate(query: CFDictionaryRef, attributes: CFDictionaryRef) -> i32;
         fn SecItemDelete(query: CFDictionaryRef) -> i32;
+        static kSecCodeInfoCertificates: CFStringRef;
+        fn SecCodeCopySelf(flags: u32, code: *mut *const c_void) -> i32;
+        fn SecCodeCopyStaticCode(code: *const c_void, flags: u32, out: *mut *const c_void) -> i32;
+        fn SecCodeCopySigningInformation(
+            code: *const c_void,
+            flags: u32,
+            information: *mut CFDictionaryRef,
+        ) -> i32;
+    }
+
+    pub(super) fn signed() -> bool {
+        static SIGNED: OnceLock<bool> = OnceLock::new();
+        *SIGNED.get_or_init(|| unsafe {
+            let mut code = std::ptr::null();
+            if SecCodeCopySelf(0, &mut code) != ERR_SEC_SUCCESS || code.is_null() {
+                return false;
+            }
+            let code = CFType::wrap_under_create_rule(code as CFTypeRef);
+            let mut on_disk = std::ptr::null();
+            if SecCodeCopyStaticCode(code.as_CFTypeRef(), 0, &mut on_disk) != ERR_SEC_SUCCESS
+                || on_disk.is_null()
+            {
+                return false;
+            }
+            let on_disk = CFType::wrap_under_create_rule(on_disk as CFTypeRef);
+            let mut information = std::ptr::null();
+            if SecCodeCopySigningInformation(
+                on_disk.as_CFTypeRef(),
+                SIGNING_INFORMATION,
+                &mut information,
+            ) != ERR_SEC_SUCCESS
+                || information.is_null()
+            {
+                return false;
+            }
+            let information: CFDictionary<CFType, CFType> =
+                CFDictionary::wrap_under_create_rule(information);
+            information
+                .find(key(kSecCodeInfoCertificates))
+                .and_then(|certificates| certificates.downcast::<core_foundation::array::CFArray>())
+                .is_some_and(|certificates| !certificates.is_empty())
+        })
     }
 
     fn key(name: CFStringRef) -> CFType {
         unsafe { CFString::wrap_under_get_rule(name) }.as_CFType()
     }
 
-    fn item(
-        agent: &str,
-        name: &str,
-        extra: &[(CFStringRef, CFType)],
-    ) -> CFDictionary<CFType, CFType> {
+    fn item(account: &str, extra: &[(CFStringRef, CFType)]) -> CFDictionary<CFType, CFType> {
         let mut pairs = vec![
             (unsafe { key(kSecClass) }, unsafe {
                 key(kSecClassGenericPassword)
@@ -196,7 +265,7 @@ mod keychain {
             ),
             (
                 unsafe { key(kSecAttrAccount) },
-                CFString::new(&format!("{agent}/{name}")).as_CFType(),
+                CFString::new(account).as_CFType(),
             ),
         ];
         pairs.extend(
@@ -211,15 +280,22 @@ mod keychain {
         unsafe { (kSecUseAuthenticationUI, key(kSecUseAuthenticationUIFail)) }
     }
 
-    fn failed(action: &str, status: i32) -> std::io::Error {
-        std::io::Error::other(format!("Keychain {action} failed (OSStatus {status})"))
+    pub(super) fn failed(action: &str, status: i32) -> std::io::Error {
+        match status {
+            ERR_SEC_INTERACTION_NOT_ALLOWED | ERR_SEC_AUTH_FAILED => std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!(
+                    "the Keychain is locked or doesn't let this Zeron {action} its items (OSStatus {status})"
+                ),
+            ),
+            _ => std::io::Error::other(format!("Keychain {action} failed (OSStatus {status})")),
+        }
     }
 
     impl SecretStore for Keychain {
         fn get(&self, agent: &str, name: &str) -> std::io::Result<Option<String>> {
             let query = item(
-                agent,
-                name,
+                &self.account(agent, name),
                 &[
                     unsafe { (kSecReturnData, CFBoolean::true_value().as_CFType()) },
                     unsafe { (kSecMatchLimit, key(kSecMatchLimitOne)) },
@@ -248,7 +324,8 @@ mod keychain {
             let data = CFData::from_buffer(value.as_bytes()).as_CFType();
             let update =
                 CFDictionary::from_CFType_pairs(&[(unsafe { key(kSecValueData) }, data.clone())]);
-            let query = item(agent, name, &[no_prompt()]);
+            let account = self.account(agent, name);
+            let query = item(&account, &[no_prompt()]);
             for _ in 0..2 {
                 match unsafe {
                     SecItemUpdate(query.as_concrete_TypeRef(), update.as_concrete_TypeRef())
@@ -257,7 +334,7 @@ mod keychain {
                     ERR_SEC_ITEM_NOT_FOUND => {}
                     status => return Err(failed("write", status)),
                 }
-                let add = item(agent, name, &[unsafe { (kSecValueData, data.clone()) }]);
+                let add = item(&account, &[unsafe { (kSecValueData, data.clone()) }]);
                 match unsafe { SecItemAdd(add.as_concrete_TypeRef(), std::ptr::null_mut()) } {
                     ERR_SEC_SUCCESS => return Ok(()),
                     ERR_SEC_DUPLICATE_ITEM => continue,
@@ -268,7 +345,7 @@ mod keychain {
         }
 
         fn delete(&self, agent: &str, name: &str) -> std::io::Result<()> {
-            let query = item(agent, name, &[no_prompt()]);
+            let query = item(&self.account(agent, name), &[no_prompt()]);
             match unsafe { SecItemDelete(query.as_concrete_TypeRef()) } {
                 ERR_SEC_SUCCESS | ERR_SEC_ITEM_NOT_FOUND => Ok(()),
                 status => Err(failed("delete", status)),
@@ -375,10 +452,55 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
+    fn keychain_items_are_kept_apart_by_data_directory() {
+        assert_eq!(
+            Keychain::new("device-a").account("pi", "TOKEN"),
+            "device-a/pi/TOKEN"
+        );
+        assert_ne!(
+            Keychain::new("device-a").account("pi", "TOKEN"),
+            Keychain::new("device-b").account("pi", "TOKEN")
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_build_without_a_signing_identity_keeps_secrets_in_the_file() {
+        assert!(!keychain::signed());
+        let tmp = tempfile::tempdir().unwrap();
+        use_platform_store();
+        for_device(tmp.path(), "test-device")
+            .set("pi", "TOKEN", "unsigned-build-secret")
+            .unwrap();
+        assert_eq!(
+            FileStore::new(tmp.path())
+                .get("pi", "TOKEN")
+                .unwrap()
+                .as_deref(),
+            Some("unsigned-build-secret")
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_keychain_that_wont_let_zeron_in_says_so() {
+        for status in [-25308, -25293] {
+            let error = keychain::failed("read", status);
+            assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+            assert!(error.to_string().contains("locked"), "{error}");
+        }
+        assert_eq!(
+            keychain::failed("read", -1).kind(),
+            std::io::ErrorKind::Other
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
     #[ignore = "touches this computer's Keychain"]
     fn the_keychain_keeps_a_value_live() {
         let agent = format!("zeron-test-{}", std::process::id());
-        let store = Keychain;
+        let store = Keychain::new(&format!("zeron-test-scope-{}", std::process::id()));
         store.set(&agent, "TOKEN", "live-keychain-first").unwrap();
         store.set(&agent, "TOKEN", "live-keychain-second").unwrap();
         let value = store.get(&agent, "TOKEN");
