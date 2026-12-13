@@ -16,7 +16,9 @@ mod options;
 pub use args::check_args;
 pub use binary::{binary_path, check_binary, launchable_file};
 pub use env::{check_common_env_name, check_env_name, check_env_value, name_for_error};
-pub use options::{AUTO_COMPACT_WINDOW, AgentOption, CONFIG_DIR, OptionKind, TextRule};
+pub use options::{
+    AUTO_COMPACT_WINDOW, AgentOption, CONFIG_DIR, OptionKind, SIGN_IN_METHOD, TextRule,
+};
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct AgentLaunch {
@@ -176,7 +178,13 @@ const CODEX_FIELDS: &[Field] = &[
     Field::Env,
     Field::Option(&CONFIG_DIR),
 ];
-const BINARY_AND_ENV: &[Field] = &[Field::Binary, Field::Env];
+const OWN_FIELDS: &[Field] = &[
+    Field::Binary,
+    Field::Args,
+    Field::Env,
+    Field::Option(&SIGN_IN_METHOD),
+];
+const REGISTRY_FIELDS: &[Field] = &[Field::Binary, Field::Env, Field::Option(&SIGN_IN_METHOD)];
 const ENV_ONLY: &[Field] = &[Field::Env];
 
 pub fn fields(id: HarnessId) -> &'static [Field] {
@@ -196,9 +204,9 @@ pub fn fields(id: HarnessId) -> &'static [Field] {
                 .registry_id()
                 .starts_with(crate::acp_registry::OWN_PREFIX) =>
         {
-            ALL_FIELDS
+            OWN_FIELDS
         }
-        HarnessId::Registry(_) => BINARY_AND_ENV,
+        HarnessId::Registry(_) => REGISTRY_FIELDS,
         _ => &[],
     }
 }
@@ -1047,10 +1055,18 @@ mod tests {
         }
         assert!(fields(HarnessId::Mock).is_empty());
         let registry = |id| HarnessId::Registry(zeron_proto::RegistryAgent::new(id).unwrap());
-        assert_eq!(fields(registry("fields-test")), [Field::Binary, Field::Env]);
+        assert_eq!(
+            fields(registry("fields-test")),
+            [Field::Binary, Field::Env, Field::Option(&SIGN_IN_METHOD)]
+        );
         assert_eq!(
             fields(registry("own.fields-test")),
-            [Field::Binary, Field::Args, Field::Env]
+            [
+                Field::Binary,
+                Field::Args,
+                Field::Env,
+                Field::Option(&SIGN_IN_METHOD)
+            ]
         );
         for id in HarnessId::ALL {
             assert_eq!(supports(id), !fields(id).is_empty(), "{id:?}");

@@ -426,6 +426,12 @@ impl EngineCore {
             agent_accounts.clone(),
         )));
         {
+            let launches = agent_launches.clone();
+            agent_accounts.set_sign_in_method_hook(Arc::new(move |agent, method| {
+                acp_registry::remember_sign_in_method(&launches, agent, method)
+            }));
+        }
+        {
             let agents = plugins.agents().clone();
             agent_accounts.set_pin_hook(Arc::new(move |harness, chat| {
                 let agents = agents.clone();

@@ -1727,6 +1727,7 @@ pub const NEEDS_TERMINAL: &str = "needs a terminal: ";
 enum AuthMethod {
     Agent(String),
     Terminal {
+        id: String,
         command: Option<String>,
         args: Vec<String>,
         env: Vec<(String, String)>,
@@ -1844,6 +1845,14 @@ fn account_in(meta: Option<&Value>) -> Option<String> {
     find(meta?, 1)
 }
 
+impl AuthMethod {
+    fn id(&self) -> &str {
+        match self {
+            AuthMethod::Agent(id) | AuthMethod::Terminal { id, .. } => id,
+        }
+    }
+}
+
 fn choose_auth_method(initialized: &Value, wanted: Option<&str>) -> Option<AuthMethod> {
     let methods: Vec<&Value> = initialized
         .get("authMethods")
@@ -1883,7 +1892,7 @@ fn choose_auth_method(initialized: &Value, wanted: Option<&str>) -> Option<AuthM
                             .collect()
                     })
                     .unwrap_or_default();
-                Some(AuthMethod::Terminal { command, args, env })
+                Some(AuthMethod::Terminal { id: id.to_owned(), command, args, env })
             }
             _ => None,
         }
@@ -2643,10 +2652,14 @@ impl AcpHarness {
         &self,
         options: SignInOptions,
         on_progress: impl Fn(SignInProgress) + Send + Sync + 'static,
-    ) -> Result<(), HarnessError> {
+    ) -> Result<Option<String>, HarnessError> {
         let SignInOptions {
             browser, method, env, ..
         } = options;
+        let remembered = crate::agent_launch::get(self.spec.id)
+            .option(&crate::agent_launch::SIGN_IN_METHOD)
+            .and_then(Value::as_str)
+            .map(str::to_owned);
         let display_name = self.spec.display_name;
         let on_progress: std::sync::Arc<dyn Fn(SignInProgress) + Send + Sync> =
             std::sync::Arc::new(on_progress);
@@ -2723,7 +2736,13 @@ impl AcpHarness {
                 return Err(HarnessError::Protocol(format!("{display_name} didn't start its sign-in")));
             }
         };
-        let chosen = choose_auth_method(&initialized, method.as_deref());
+        let chosen = match method.as_deref() {
+            Some(method) => choose_auth_method(&initialized, Some(method)),
+            None => remembered
+                .as_deref()
+                .and_then(|remembered| choose_auth_method(&initialized, Some(remembered)))
+                .or_else(|| choose_auth_method(&initialized, None)),
+        };
         let Some(chosen) = chosen else {
             client.close_stdin_for_teardown();
             shutdown_child(&mut child, self.kill_grace).await;
@@ -2779,7 +2798,7 @@ impl AcpHarness {
                         Ok(Ok(_)) => {
                             client.close_stdin_for_teardown();
                             shutdown_child(&mut child, self.kill_grace).await;
-                            return Ok(());
+                            return Ok(None);
                         }
                         Ok(Err(error)) if still_signed_out(&error) => {
                             for line in error.to_string().lines().filter(|l| !l.trim().is_empty()) {
@@ -2839,10 +2858,12 @@ impl AcpHarness {
                 client.close_stdin_for_teardown();
                 shutdown_child(&mut child, self.kill_grace).await;
                 match verified {
-                    Ok(()) => Ok(()),
+                    Ok(()) => Ok(Some(id)),
                     Err(error) if still_signed_out(&error) => match terminal_method {
                         Some(method) => {
-                            self.terminal_sign_in(method, &exe, &args, &command, &on_progress).await
+                            let id = method.id().to_owned();
+                            self.terminal_sign_in(method, &exe, &args, &command, &on_progress).await?;
+                            Ok(Some(id))
                         }
                         None if signs_in_in_terminal => {
                             let line = own_cli().iter().map(|a| shell_quote(a)).collect::<Vec<_>>().join(" ");
@@ -2858,7 +2879,9 @@ impl AcpHarness {
             terminal @ AuthMethod::Terminal { .. } => {
                 client.close_stdin_for_teardown();
                 shutdown_child(&mut child, self.kill_grace).await;
-                self.terminal_sign_in(terminal, &exe, &args, &command, &on_progress).await
+                let id = terminal.id().to_owned();
+                self.terminal_sign_in(terminal, &exe, &args, &command, &on_progress).await?;
+                Ok(Some(id))
             }
         }
     }
@@ -2969,7 +2992,7 @@ impl AcpHarness {
         on_progress: &std::sync::Arc<dyn Fn(SignInProgress) + Send + Sync>,
     ) -> Result<(), HarnessError> {
         let display_name = self.spec.display_name;
-        let AuthMethod::Terminal { command: own, args: extra, env: extra_env } = method else {
+        let AuthMethod::Terminal { command: own, args: extra, env: extra_env, .. } = method else {
             return Err(HarnessError::Protocol("not a terminal sign-in".into()));
         };
         let (mut cmd, line): (Command, Vec<String>) = match own {
@@ -5594,14 +5617,24 @@ async fn open_session(
     Ok((session_id, new, recovered_prompt))
 }
 
-fn run_auth_method(init: &Value) -> Result<Option<String>, String> {
+fn run_auth_method(init: &Value, remembered: Option<&str>) -> Result<Option<String>, String> {
+    let advertised = |id: &str| {
+        init["authMethods"]
+            .as_array()
+            .and_then(|methods| methods.iter().find(|m| m["id"].as_str() == Some(id)))
+    };
+    if let Some(remembered) = remembered
+        && advertised(remembered).is_some_and(|m| {
+            matches!(m["type"].as_str(), None | Some("agent"))
+                && m.pointer("/_meta/terminal-auth").is_none()
+        })
+    {
+        return Ok(Some(remembered.to_owned()));
+    }
     let Some(default) = init["_meta"]["defaultAuthMethodId"].as_str() else {
         return Ok(None);
     };
-    let Some(method) = init["authMethods"]
-        .as_array()
-        .and_then(|methods| methods.iter().find(|m| m["id"].as_str() == Some(default)))
-    else {
+    let Some(method) = advertised(default) else {
         return Ok(None);
     };
     match method["type"].as_str() {
@@ -5616,9 +5649,14 @@ async fn authenticate_for_run(
     access: AccessMode,
     init: &Value,
     agent_name: &str,
+    harness: HarnessId,
     required: &HarnessError,
 ) -> Result<(), HarnessError> {
-    let method = match run_auth_method(init) {
+    let launch = crate::agent_launch::get(harness);
+    let remembered = launch
+        .option(&crate::agent_launch::SIGN_IN_METHOD)
+        .and_then(Value::as_str);
+    let method = match run_auth_method(init, remembered) {
         Ok(Some(method)) => method,
         Ok(None) => return Err(HarnessError::Protocol(signed_out(agent_name, required))),
         Err(kind) => {
@@ -6430,7 +6468,7 @@ async fn run_session(session: Session) {
                 }
                 Err(e) if is_auth_required(&e) && !authenticated => {
                     authenticated = true;
-                    authenticate_for_run(&client, &mut incoming, access, &init, agent_name, &e)
+                    authenticate_for_run(&client, &mut incoming, access, &init, agent_name, harness, &e)
                         .await?;
                 }
                 Err(e) if is_auth_required(&e) => {
@@ -9655,20 +9693,53 @@ mod tests {
             ],
             "_meta": { "defaultAuthMethodId": "cached_token" },
         });
-        assert_eq!(run_auth_method(&grok), Ok(Some("cached_token".into())));
+        assert_eq!(run_auth_method(&grok, None), Ok(Some("cached_token".into())));
         let devin = json!({
             "authMethods": [{ "id": "devin-browser", "name": "Log in with browser" }],
         });
-        assert_eq!(run_auth_method(&devin), Ok(None));
+        assert_eq!(run_auth_method(&devin, None), Ok(None));
         let stale = json!({ "authMethods": [], "_meta": { "defaultAuthMethodId": "gone" } });
-        assert_eq!(run_auth_method(&stale), Ok(None));
+        assert_eq!(run_auth_method(&stale, None), Ok(None));
         for (kind, named) in [("terminal", "terminal"), ("env_var", "env var")] {
             let init = json!({
                 "authMethods": [{ "id": "m", "name": "M", "type": kind }],
                 "_meta": { "defaultAuthMethodId": "m" },
             });
-            assert_eq!(run_auth_method(&init), Err(named.to_owned()));
+            assert_eq!(run_auth_method(&init, None), Err(named.to_owned()));
         }
+    }
+
+    #[test]
+    fn a_run_signs_in_with_the_remembered_method_when_it_is_an_offered_agent_method() {
+        let devin = json!({
+            "authMethods": [
+                { "id": "devin-browser", "name": "Log in with browser" },
+                { "id": "devin-cli", "name": "Terminal", "type": "terminal" },
+                { "id": "login", "name": "Login", "_meta": { "terminal-auth": { "command": "devin" } } },
+            ],
+        });
+        assert_eq!(
+            run_auth_method(&devin, Some("devin-browser")),
+            Ok(Some("devin-browser".into()))
+        );
+        assert_eq!(run_auth_method(&devin, Some("devin-cli")), Ok(None));
+        assert_eq!(run_auth_method(&devin, Some("login")), Ok(None));
+        assert_eq!(run_auth_method(&devin, Some("gone")), Ok(None));
+        let grok = json!({
+            "authMethods": [
+                { "id": "cached_token", "name": "cached_token" },
+                { "id": "grok.com", "name": "Grok" },
+            ],
+            "_meta": { "defaultAuthMethodId": "cached_token" },
+        });
+        assert_eq!(
+            run_auth_method(&grok, Some("grok.com")),
+            Ok(Some("grok.com".into()))
+        );
+        assert_eq!(
+            run_auth_method(&grok, Some("gone")),
+            Ok(Some("cached_token".into()))
+        );
     }
 
     #[test]

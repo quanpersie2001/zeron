@@ -419,7 +419,22 @@ fn view_options(id: HarnessId, stored: &BTreeMap<String, serde_json::Value>) -> 
             let (choices, min, max) = match option.kind {
                 OptionKind::Text(TextRule::WholeNumber { min, max }) => (None, Some(min), Some(max)),
                 OptionKind::Text(TextRule::Directory) => (None, None, None),
-                OptionKind::Select(choices) => (Some(choices.to_vec()), None, None),
+                OptionKind::Select(choices) => (
+                    Some(choices.iter().copied().map(Choice::Fixed).collect()),
+                    None,
+                    None,
+                ),
+                OptionKind::Offered => (
+                    Some(
+                        value
+                            .iter()
+                            .filter_map(serde_json::Value::as_str)
+                            .map(|value| Choice::offered(value, value))
+                            .collect(),
+                    ),
+                    None,
+                    None,
+                ),
                 OptionKind::Switch => (None, None, None),
             };
             LaunchOption {
@@ -659,7 +674,7 @@ struct LaunchOption {
     key: &'static str,
     kind: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
-    choices: Option<Vec<&'static str>>,
+    choices: Option<Vec<Choice>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     min: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -667,6 +682,41 @@ struct LaunchOption {
     value: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     problem: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+#[serde(untagged)]
+enum Choice {
+    Fixed(&'static str),
+    Offered { value: String, label: String },
+}
+
+impl Choice {
+    fn offered(value: &str, label: &str) -> Self {
+        Choice::Offered {
+            value: value.to_owned(),
+            label: label.to_owned(),
+        }
+    }
+}
+
+impl LaunchView {
+    pub fn offer(&mut self, key: &str, offered: &[(String, String)]) {
+        let Some(option) = self.options.iter_mut().find(|option| option.key == key) else {
+            return;
+        };
+        let mut choices: Vec<Choice> = offered
+            .iter()
+            .map(|(value, label)| Choice::offered(value, label))
+            .collect();
+        if let Some(value) = option.value.as_ref().and_then(serde_json::Value::as_str)
+            && !offered.iter().any(|(id, _)| id == value)
+        {
+            choices.push(Choice::offered(value, value));
+            option.problem.get_or_insert_with(|| "not_offered".to_string());
+        }
+        option.choices = Some(choices);
+    }
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -1472,6 +1522,54 @@ mod tests {
                 .unwrap()
                 .contains_key("claude-code")
         );
+    }
+
+    #[test]
+    fn a_sign_in_method_lists_the_methods_offered_when_viewed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let service = AgentLaunches::open(tmp.path());
+        let id = HarnessId::Registry(zeron_proto::RegistryAgent::new("offered-methods").unwrap());
+        let offered = [
+            ("browser".to_string(), "Log in with browser".to_string()),
+            ("cli".to_string(), "Terminal".to_string()),
+        ];
+        let mut view = service.view(id, None);
+        let unknown = serde_json::to_value(&view).unwrap();
+        assert_eq!(
+            unknown["options"],
+            json!([{"key": "sign_in_method", "kind": "select", "choices": [], "value": null}])
+        );
+        view.offer("sign_in_method", &offered);
+        assert_eq!(
+            serde_json::to_value(&view).unwrap()["options"][0]["choices"],
+            json!([
+                {"value": "browser", "label": "Log in with browser"},
+                {"value": "cli", "label": "Terminal"}
+            ])
+        );
+
+        service
+            .set(id, &patch(json!({"options": {"sign_in_method": "cli"}})))
+            .unwrap();
+        let mut view = service.view(id, None);
+        assert_eq!(
+            serde_json::to_value(&view).unwrap()["options"][0]["choices"],
+            json!([{"value": "cli", "label": "cli"}])
+        );
+        view.offer("sign_in_method", &offered);
+        let view = serde_json::to_value(&view).unwrap();
+        assert_eq!(view["options"][0]["value"], json!("cli"));
+        assert!(view["options"][0].get("problem").is_none());
+
+        service
+            .set(id, &patch(json!({"options": {"sign_in_method": "gone"}})))
+            .unwrap();
+        let mut view = service.view(id, None);
+        view.offer("sign_in_method", &offered);
+        let view = serde_json::to_value(&view).unwrap();
+        assert_eq!(view["options"][0]["choices"][2], json!({"value": "gone", "label": "gone"}));
+        assert_eq!(view["options"][0]["problem"], json!("not_offered"));
+        service.forget(id).unwrap();
     }
 
     #[test]
