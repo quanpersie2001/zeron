@@ -53,6 +53,7 @@ fn registry_variables_refuse_reserved_names_and_stored_ones_are_left_out() {
         "PATH": "/tmp/record-path",
         "node_options": "--require=/tmp/record-hook",
         "RECORD_MODE": "kept",
+        "PASTED=pasted-test-value": "x",
     });
     std::fs::write(&stored, serde_json::to_vec(&json).unwrap()).unwrap();
     let sink = LogSink::default();
@@ -72,6 +73,7 @@ fn registry_variables_refuse_reserved_names_and_stored_ones_are_left_out() {
     let logs = String::from_utf8_lossy(&sink.0.lock().unwrap()).into_owned();
     assert!(logs.contains("PATH") && logs.contains("node_options"), "{logs}");
     assert!(!logs.contains("/tmp/record-"), "{logs}");
+    assert!(logs.contains("PASTED") && !logs.contains("pasted-test-value"), "{logs}");
 }
 
 #[derive(Clone, Default)]
