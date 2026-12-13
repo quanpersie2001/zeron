@@ -376,6 +376,7 @@ async fn a_chat_run_gets_the_configured_args_last_and_the_configured_env() {
             env: BTreeMap::from([("ZERON_TEST_SETTING_ENV".into(), "from-settings".into())]),
             secrets: Default::default(),
             options: Default::default(),
+            unreadable: Default::default(),
         },
     );
 
@@ -471,6 +472,7 @@ async fn discovery_gets_the_configured_env_but_not_the_configured_args() {
             env: BTreeMap::from([("ZERON_TEST_SETTING_ENV".into(), "from-settings".into())]),
             secrets: Default::default(),
             options: Default::default(),
+            unreadable: Default::default(),
         },
     );
 
