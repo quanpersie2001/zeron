@@ -343,3 +343,62 @@ async fn the_login_command_gets_the_configured_binary_and_env() {
         Some(&Some(std::ffi::OsStr::new("configured-value")))
     );
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn configured_args_follow_zeron_s_own_at_runs_warm_starts_and_discovery_but_not_login() {
+    let _guard = launch_guard().await;
+    let dir = tempfile::tempdir().unwrap();
+    let wrapper = write_wrapper(dir.path());
+    agent_launch::set(
+        HarnessId::Grok,
+        AgentLaunch {
+            args: vec!["--log-level".into(), "debug".into()],
+            ..configured(&wrapper)
+        },
+    );
+    let harness = harness();
+    let events = collect(harness.run(request(dir.path(), "hello"), controls()).await).await;
+    assert!(completed(&events), "{events:?}");
+    harness
+        .prewarm("chat", request(dir.path(), "warm"))
+        .await
+        .unwrap();
+    let _ = harness.models().await;
+    let _ = harness.commands().await;
+    let expected = serde_json::json!([
+        "--no-auto-update",
+        "agent",
+        "--no-leader",
+        "stdio",
+        "--log-level",
+        "debug"
+    ]);
+    let spawned = || -> Vec<_> {
+        invocations(dir.path())
+            .into_iter()
+            .filter(|call| call["argv"] != serde_json::json!(["--version"]))
+            .collect()
+    };
+    let _ = tokio::time::timeout(Duration::from_secs(10), async {
+        while spawned().len() < 4 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    let invocations = spawned();
+    assert_eq!(invocations.len(), 4, "{invocations:?}");
+    assert!(
+        invocations.iter().all(|call| call["argv"] == expected),
+        "{invocations:?}"
+    );
+    harness.discard_warm("chat").await;
+
+    let command = harness
+        .cli_command(&["--no-auto-update", "login", "--device-auth"])
+        .await
+        .unwrap();
+    assert_eq!(
+        command.as_std().get_args().collect::<Vec<_>>(),
+        ["--no-auto-update", "login", "--device-auth"]
+    );
+}
