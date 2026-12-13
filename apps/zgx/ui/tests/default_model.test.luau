@@ -48,6 +48,51 @@ test("default model outranks a model a plugin asks new chats to use", function()
 	expect(app:error()).to_be(nil)
 end)
 
+local function codex_arrives(app: any, device: string?, claude_default: string?)
+	local c = table.clone(app:state("chat.catalog") :: any)
+	local models = {}
+	for _, m in c.models do
+		local row = table.clone(m)
+		row.user_default = if m.value == claude_default then true else nil
+		table.insert(models, row)
+	end
+	table.insert(models, { value = "codex/gpt-a", label = "GPT A", harness = "codex" })
+	table.insert(models, { value = "codex/gpt-b", label = "GPT B", harness = "codex", user_default = true })
+	app:set_state("chat.catalog", { state = "ready", complete = true, device = device, harnesses = c.harnesses, models = models })
+	settle(app)
+end
+
+local function saved_default(app: any, value: string)
+	local d = table.clone((app:state("chat_new_defaults") or {}) :: any)
+	d.model = value
+	app:set_state("chat_new_defaults", d)
+end
+
+test("default model waits for the new chat's agent and device before applying", function()
+	local app = chat_app("go_s2")
+	saved_default(app, "codex/gpt-a")
+	app:command("go_home")
+	settle(app)
+	expect(app:state("chat_model")).to_be("codex/gpt-a")
+	codex_arrives(app, "box")
+	expect(app:state("chat_model")).to_be("codex/gpt-a")
+	codex_arrives(app, nil)
+	expect(app:state("chat_model")).to_be("codex/gpt-b")
+	expect(app:error()).to_be(nil)
+end)
+
+test("default model leaves a model picked while its agent is still loading", function()
+	local app = chat_app("go_s2")
+	saved_default(app, "codex/gpt-a")
+	app:command("go_home")
+	settle(app)
+	app:set_state("chat_model", "sonnet")
+	settle(app)
+	codex_arrives(app, nil, "fusion")
+	expect(app:state("chat_model")).to_be("sonnet")
+	expect(app:error()).to_be(nil)
+end)
+
 test("default model hidden models kept on this computer move to the engine once", function()
 	local app = mount("shell_fixture.luau")
 	app:resize(1200, 900)
