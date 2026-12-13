@@ -1,0 +1,388 @@
+use super::*;
+use serde_json::json;
+
+fn patch(value: serde_json::Value) -> ModelsPatch {
+    serde_json::from_value(value).unwrap()
+}
+
+fn file_json(root: &Path) -> serde_json::Value {
+    serde_json::from_slice(&std::fs::read(root.join(FILE_NAME)).unwrap()).unwrap()
+}
+
+fn write_raw(root: &Path, value: serde_json::Value) {
+    std::fs::write(root.join(FILE_NAME), serde_json::to_vec(&value).unwrap()).unwrap();
+}
+
+fn codes(result: Result<(), Vec<FieldError>>) -> Vec<(&'static str, Option<String>, &'static str)> {
+    result
+        .unwrap_err()
+        .into_iter()
+        .map(|error| (error.field, error.id, error.code))
+        .collect()
+}
+
+fn row(id: &str) -> Model {
+    Model {
+        id: id.into(),
+        label: id.to_uppercase(),
+        description: None,
+        provider: None,
+        reasoning_levels: vec![zeron_proto::ReasoningLevel::High],
+        options: vec![],
+        default: false,
+    }
+}
+
+fn ids(models: &[Model]) -> Vec<&str> {
+    models.iter().map(|model| model.id.as_str()).collect()
+}
+
+#[test]
+fn settings_round_trip_through_an_owner_only_versioned_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = AgentModels::open(tmp.path());
+    store
+        .set(
+            HarnessId::Codex,
+            &patch(json!({
+                "default": "gpt-a",
+                "custom": {"put": [{"id": " gw/preview[1m] ", "label": " Preview "}, {"id": "plain"}]},
+                "order": ["plain", "gpt-a"],
+                "hidden": {"add": ["gpt-old"]}
+            })),
+        )
+        .unwrap();
+    assert_eq!(
+        file_json(tmp.path()),
+        json!({"version": 1, "agents": {"codex": {
+            "default": "gpt-a",
+            "custom": [{"id": "gw/preview[1m]", "label": "Preview"}, {"id": "plain"}],
+            "order": ["plain", "gpt-a"],
+            "hidden": ["gpt-old"]
+        }}})
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(tmp.path().join(FILE_NAME)).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    let reopened = AgentModels::open(tmp.path());
+    let view = serde_json::to_value(reopened.view(HarnessId::Codex)).unwrap();
+    assert_eq!(
+        view,
+        json!({
+            "customSupported": true,
+            "default": "gpt-a",
+            "custom": [{"id": "gw/preview[1m]", "label": "Preview"}, {"id": "plain"}],
+            "order": ["plain", "gpt-a"],
+            "hidden": ["gpt-old"]
+        })
+    );
+    assert_eq!(
+        serde_json::to_value(reopened.view(HarnessId::Pi)).unwrap(),
+        json!({"customSupported": false, "default": null, "custom": [], "order": [], "hidden": []})
+    );
+}
+
+#[test]
+fn fields_patch_independently_and_an_empty_agent_leaves_the_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = AgentModels::open(tmp.path());
+    let id = HarnessId::ClaudeCode;
+    store
+        .set(id, &patch(json!({"default": "opus", "order": ["a", "b"], "hidden": {"add": ["x", "y"]}})))
+        .unwrap();
+    store
+        .set(id, &patch(json!({"hidden": {"add": ["z", "x"], "remove": ["y"]}})))
+        .unwrap();
+    let stored = store.get(id);
+    assert_eq!(stored.default.as_deref(), Some("opus"));
+    assert_eq!(stored.order, ["a", "b"]);
+    assert_eq!(stored.hidden, ["x", "z"]);
+    store.set(id, &patch(json!({"order": ["b"]}))).unwrap();
+    assert_eq!(store.get(id).order, ["b"]);
+    assert_eq!(store.get(id).default.as_deref(), Some("opus"));
+    store
+        .set(id, &patch(json!({"default": null, "order": [], "hidden": {"remove": ["x", "z"]}})))
+        .unwrap();
+    assert_eq!(file_json(tmp.path()), json!({"version": 1, "agents": {}}));
+}
+
+#[test]
+fn unknown_keys_at_every_level_survive_a_save() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_raw(
+        tmp.path(),
+        json!({
+            "version": 1,
+            "future": {"a": 1},
+            "agents": {
+                "codex": {"favorites": ["f"], "custom": [{"id": "c1", "efforts": ["low"]}]},
+                "registry:someone.agent": {"default": "m", "later": true}
+            }
+        }),
+    );
+    let store = AgentModels::open(tmp.path());
+    store
+        .set(HarnessId::Codex, &patch(json!({"custom": {"put": [{"id": "c2"}]}})))
+        .unwrap();
+    assert_eq!(
+        file_json(tmp.path()),
+        json!({
+            "version": 1,
+            "future": {"a": 1},
+            "agents": {
+                "codex": {"favorites": ["f"], "custom": [{"id": "c1", "efforts": ["low"]}, {"id": "c2"}]},
+                "registry:someone.agent": {"default": "m", "later": true}
+            }
+        })
+    );
+}
+
+#[test]
+fn a_newer_file_is_kept_and_blocks_saving() {
+    let tmp = tempfile::tempdir().unwrap();
+    let newer = json!({"version": 2, "agents": {"codex": {"default": "m"}}});
+    write_raw(tmp.path(), newer.clone());
+    let store = AgentModels::open(tmp.path());
+    assert_eq!(store.view(HarnessId::Codex).file, Some(FileState::Newer));
+    assert_eq!(store.get(HarnessId::Codex), StoredModels::default());
+    assert_eq!(
+        codes(store.set(HarnessId::Codex, &patch(json!({"default": "x"})))),
+        [("file", None, "newer_file")]
+    );
+    assert_eq!(file_json(tmp.path()), newer);
+}
+
+#[test]
+fn a_file_that_is_not_json_is_moved_aside_and_the_store_starts_empty() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join(FILE_NAME), b"{not json").unwrap();
+    let store = AgentModels::open(tmp.path());
+    let bad = tmp.path().join(format!("{FILE_NAME}.bad"));
+    assert_eq!(std::fs::read(&bad).unwrap(), b"{not json");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&bad).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    assert!(!tmp.path().join(FILE_NAME).exists());
+    assert_eq!(store.view(HarnessId::Codex).file, Some(FileState::Reset));
+    store.set(HarnessId::Codex, &patch(json!({"default": "m"}))).unwrap();
+    assert_eq!(store.view(HarnessId::Codex).file, None);
+    assert_eq!(store.view(HarnessId::Pi).file, Some(FileState::Reset));
+    std::fs::write(tmp.path().join(FILE_NAME), b"[]").unwrap();
+    AgentModels::open(tmp.path());
+    assert!(tmp.path().join(format!("{FILE_NAME}.bad.1")).exists());
+}
+
+#[test]
+fn one_bad_agent_entry_is_left_out_and_the_original_survives_a_write() {
+    let tmp = tempfile::tempdir().unwrap();
+    let original = json!({
+        "version": 1,
+        "agents": {"codex": {"order": "not a list"}, "pi": {"default": "p"}}
+    });
+    write_raw(tmp.path(), original.clone());
+    let store = AgentModels::open(tmp.path());
+    assert_eq!(store.get(HarnessId::Pi).default.as_deref(), Some("p"));
+    assert_eq!(store.view(HarnessId::Codex).file, Some(FileState::Reset));
+    assert_eq!(store.view(HarnessId::Pi).file, None);
+    store.set(HarnessId::Pi, &patch(json!({"order": ["p"]}))).unwrap();
+    let kept: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(tmp.path().join(format!("{FILE_NAME}.bad"))).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(kept, original);
+    store.set(HarnessId::Pi, &patch(json!({"order": []}))).unwrap();
+    assert!(!tmp.path().join(format!("{FILE_NAME}.bad.1")).exists());
+    assert_eq!(
+        file_json(tmp.path()),
+        json!({"version": 1, "agents": {"pi": {"default": "p"}}})
+    );
+}
+
+#[test]
+fn ids_are_checked_and_a_refused_patch_changes_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = AgentModels::open(tmp.path());
+    let id = HarnessId::ClaudeCode;
+    store.set(id, &patch(json!({"default": "keep"}))).unwrap();
+    let before = std::fs::read(tmp.path().join(FILE_NAME)).unwrap();
+    let long = "m".repeat(MAX_ID + 1);
+    let refused = [
+        (json!({"custom": {"put": [{"id": "a\tb"}]}}), ("custom", Some("a\tb"), "control")),
+        (json!({"custom": {"put": [{"id": "  "}]}}), ("custom", Some(""), "empty")),
+        (json!({"custom": {"put": [{"id": long}]}}), ("custom", Some(long.as_str()), "too_long")),
+        (json!({"custom": {"put": [{"id": "--model"}]}}), ("custom", Some("--model"), "dash")),
+        (
+            json!({"custom": {"put": [{"id": "x", "label": "a\nb"}]}}),
+            ("custom", Some("x"), "label_control"),
+        ),
+        (
+            json!({"custom": {"put": [{"id": "x", "label": "l".repeat(MAX_LABEL + 1)}]}}),
+            ("custom", Some("x"), "label_too_long"),
+        ),
+        (
+            json!({"custom": {"put": [{"id": "x"}, {"id": " x "}]}}),
+            ("custom", Some("x"), "duplicate"),
+        ),
+        (json!({"order": ["a", "b", "a"]}), ("order", Some("a"), "duplicate")),
+        (json!({"order": ["a\u{7f}"]}), ("order", Some("a\u{7f}"), "control")),
+        (json!({"hidden": {"add": [""]}}), ("hidden", Some(""), "empty")),
+        (json!({"default": "a\u{1b}[31m"}), ("default", Some("a\u{1b}[31m"), "control")),
+        (json!({"hidden": {"add": ["keep"]}}), ("default", Some("keep"), "hidden")),
+    ];
+    for (value, (field, bad, code)) in refused {
+        assert_eq!(
+            codes(store.set(id, &patch(value.clone()))),
+            [(field, bad.map(str::to_string), code)],
+            "{value}"
+        );
+    }
+    let many: Vec<_> = (0..=MAX_CUSTOM).map(|n| json!({"id": format!("m{n}")})).collect();
+    assert_eq!(
+        codes(store.set(id, &patch(json!({"custom": {"put": many}})))),
+        [("custom", None, "too_many")]
+    );
+    let many: Vec<_> = (0..=MAX_IDS).map(|n| format!("m{n}")).collect();
+    assert_eq!(
+        codes(store.set(id, &patch(json!({"order": many})))),
+        [("order", None, "too_many")]
+    );
+    assert_eq!(std::fs::read(tmp.path().join(FILE_NAME)).unwrap(), before);
+    assert_eq!(store.get(id).default.as_deref(), Some("keep"));
+}
+
+#[test]
+fn custom_models_are_only_for_claude_code_and_codex() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = AgentModels::open(tmp.path());
+    for id in [HarnessId::Pi, HarnessId::Cursor, HarnessId::Antigravity, HarnessId::Devin] {
+        assert_eq!(
+            codes(store.set(id, &patch(json!({"custom": {"put": [{"id": "m"}]}})))),
+            [("custom", None, "unsupported")]
+        );
+        store.set(id, &patch(json!({"default": "m", "order": ["m"]}))).unwrap();
+    }
+    for id in [HarnessId::ClaudeCode, HarnessId::Codex] {
+        store.set(id, &patch(json!({"custom": {"put": [{"id": "m"}]}}))).unwrap();
+    }
+}
+
+#[test]
+fn removing_a_custom_model_drops_it_from_order_hidden_and_default() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = AgentModels::open(tmp.path());
+    let id = HarnessId::Codex;
+    store
+        .set(
+            id,
+            &patch(json!({
+                "custom": {"put": [{"id": "c1"}, {"id": "c2"}]},
+                "order": ["c1", "c2", "gpt"],
+                "hidden": {"add": ["c2", "old"]},
+                "default": "c1"
+            })),
+        )
+        .unwrap();
+    store
+        .set(id, &patch(json!({"custom": {"remove": ["c1", " c2 ", "gpt"]}})))
+        .unwrap();
+    let stored = store.get(id);
+    assert!(stored.custom.is_empty());
+    assert_eq!(stored.order, ["gpt"]);
+    assert_eq!(stored.hidden, ["old"]);
+    assert_eq!(stored.default, None);
+}
+
+#[test]
+fn custom_models_follow_the_catalog_and_order_sorts_the_list() {
+    let stored: StoredModels = serde_json::from_value(json!({
+        "custom": [
+            {"id": "gw/new", "label": "Gateway new"},
+            {"id": "live-b", "label": "Shadowed"},
+            {"id": "-bad"},
+            {"id": "bad\u{0}id"},
+            {"id": "nolabel"}
+        ],
+        "order": ["nolabel", "live-c", "unknown"]
+    }))
+    .unwrap();
+    let catalog = vec![row("live-a"), row("live-b"), row("live-c")];
+    let merged = apply(HarnessId::Codex, catalog.clone(), &stored);
+    assert_eq!(ids(&merged), ["nolabel", "live-c", "live-a", "live-b", "gw/new"]);
+    assert_eq!(merged[0].label, "nolabel");
+    assert!(merged[0].reasoning_levels.is_empty() && !merged[0].default);
+    assert_eq!(merged[3].label, "LIVE-B");
+    assert_eq!(merged[4].label, "Gateway new");
+    assert_eq!(listed_custom(HarnessId::Codex, &stored, &merged), ["gw/new", "live-b", "nolabel"]);
+
+    let pi = apply(HarnessId::Pi, catalog.clone(), &stored);
+    assert_eq!(ids(&pi), ["live-c", "live-a", "live-b"]);
+    assert!(listed_custom(HarnessId::Pi, &stored, &pi).is_empty());
+
+    let unordered = StoredModels {
+        order: vec![],
+        ..stored.clone()
+    };
+    assert_eq!(
+        ids(&apply(HarnessId::ClaudeCode, catalog, &unordered)),
+        ["live-a", "live-b", "live-c", "gw/new", "nolabel"]
+    );
+}
+
+#[test]
+fn hosted_hiding_happens_before_custom_models_join() {
+    let hosted = crate::hosted_models::validate(
+        &serde_json::to_vec(&json!({
+            "schema": 1,
+            "harnesses": {"codex": {"models": [
+                {"id": "gw-new", "hidden": true},
+                {"id": "live-a", "hidden": true}
+            ]}}
+        }))
+        .unwrap(),
+    )
+    .unwrap()
+    .harnesses
+    .remove("codex")
+    .unwrap();
+    let overlaid = crate::hosted_models::apply(
+        vec![row("live-a"), row("live-b")],
+        &hosted,
+        None,
+        crate::hosted_models::Source::Cli,
+    );
+    assert_eq!(ids(&overlaid), ["live-b"]);
+    let stored: StoredModels =
+        serde_json::from_value(json!({"custom": [{"id": "gw-new"}, {"id": "live-a"}]})).unwrap();
+    assert_eq!(
+        ids(&apply(HarnessId::Codex, overlaid, &stored)),
+        ["live-b", "gw-new", "live-a"]
+    );
+}
+
+#[test]
+fn the_default_is_reported_only_when_the_catalog_lists_it() {
+    let stored = StoredModels {
+        default: Some("live-b".into()),
+        ..Default::default()
+    };
+    assert_eq!(
+        listed_default(&stored, &[row("live-a"), row("live-b")]).as_deref(),
+        Some("live-b")
+    );
+    assert_eq!(listed_default(&stored, &[row("live-a")]), None);
+}
+
+#[test]
+fn shared_stores_are_one_per_folder() {
+    let one = tempfile::tempdir().unwrap();
+    let two = tempfile::tempdir().unwrap();
+    let first = AgentModels::shared(one.path());
+    first.set(HarnessId::Codex, &patch(json!({"default": "m"}))).unwrap();
+    assert_eq!(AgentModels::shared(one.path()).get(HarnessId::Codex).default.as_deref(), Some("m"));
+    assert_eq!(AgentModels::shared(two.path()).get(HarnessId::Codex).default, None);
+}
