@@ -54,18 +54,39 @@ local FIELDS = { "model", "effort", "fast", "options", "access", "plan" }
 local WHERE = { "checkout", "device", "project", "branch" }
 local DRAFTED: { [string]: boolean } = { model = true, effort = true, fast = true, options = true }
 local function default_of(models: { any }, harness: string?): any
-	local first = nil
+	local first, marked = nil, nil
 	for _, m in models do
 		local h = harness or m.harness
 		harness = h
 		if m.harness == h then
-			if m.default then
+			if m.user_default then
 				return m
+			end
+			if m.default then
+				marked = marked or m
 			end
 			first = first or m
 		end
 	end
-	return first
+	return marked or first
+end
+local function user_default_for(models: { any }, value: string?): any
+	if value == nil then
+		return nil
+	end
+	local harness = string.match(value, "^([^/]+)/")
+	for _, m in models do
+		if m.value == value then
+			harness = m.harness
+			break
+		end
+	end
+	for _, m in models do
+		if harness ~= nil and m.harness == harness and m.user_default then
+			return m
+		end
+	end
+	return nil
 end
 local function replacement_default(models: { any }, picked: string?): any
 	local found: any = nil
@@ -79,7 +100,7 @@ local function replacement_default(models: { any }, picked: string?): any
 	if not found then
 		return default_of(visible)
 	end
-	if not Hidden.is(picked) then
+	if not Hidden.is(picked, models) then
 		return nil
 	end
 	for _, m in visible do
@@ -242,15 +263,18 @@ local function Composer(): Node
 			return
 		end
 		plugin_default_seen:set(seq)
+		local chosen = user_default_for((store.catalog:peek() :: any).models, asked.model)
+		local want = if chosen then chosen.value else asked.model
+		local want_effort = if chosen then chosen.effort else asked.effort
 		local d = table.clone(defaults:peek()) :: any
-		d.model = asked.model
-		d.effort = asked.effort
+		d.model = want
+		d.effort = want_effort
 		defaults:set(d)
 		if session_id:peek() == nil then
 			ui.batch(function()
-				locals.model:set(asked.model)
-				if asked.effort ~= nil then
-					locals.effort:set(asked.effort)
+				locals.model:set(want)
+				if want_effort ~= nil then
+					locals.effort:set(want_effort)
 				end
 			end)
 		end
@@ -690,6 +714,28 @@ local function Composer(): Node
 			model:set(first.value)
 			effort:set(first.effort)
 		end
+	end)
+	local default_due = ui.state("chat_composer_default_due", true)
+	ui.effect(function()
+		if session_id:get() ~= nil or was:get() ~= nil then
+			default_due:set(true)
+			return
+		end
+		local c = store.catalog:get()
+		if not default_due:get() or c.state ~= "ready" then
+			return
+		end
+		default_due:set(false)
+		local chosen = user_default_for(c.models, model:peek())
+		if chosen and chosen.value ~= model:peek() then
+			ui.batch(function()
+				model:set(chosen.value)
+				effort:set(chosen.effort)
+			end)
+		end
+	end)
+	ui.effect(function()
+		Hidden.move(store.catalog:get())
 	end)
 
 	local function agent(): string?

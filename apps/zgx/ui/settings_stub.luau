@@ -576,7 +576,7 @@ local function answer_models_now(params: any): any
 end
 
 local function answer_models(params: any): any
-	log(`settings.engine:ListModels:{params.harness or ""}:{params.targetDeviceId or "here"}`)
+	log(`settings.engine:ListModels:{params.harness or ""}:{params.targetDeviceId or "here"}{if params.force then ":force" else ""}`)
 	if models_wait:peek() then
 		models_wait:set(false)
 		local answer = answer_models_now(params)
@@ -587,6 +587,106 @@ local function answer_models(params: any): any
 		return p
 	end
 	return answer_models_now(params)
+end
+
+local agent_models = ui.state("settings_stub_agent_models", {} :: { [string]: any })
+local agent_models_mode = ui.state("settings_stub_agent_models_mode", "ok")
+
+local function models_view(params: any): any
+	local key = `{params.targetDeviceId or ""}|{params.harness or ""}`
+	local v = agent_models:peek()[key]
+	local custom_ok = params.harness == "claude-code" or params.harness == "codex"
+	return {
+		customSupported = custom_ok,
+		default = if v then v.default else nil,
+		custom = table.clone(if v and v.custom then v.custom else {}),
+		order = table.clone(if v and v.order then v.order else {}),
+		hidden = table.clone(if v and v.hidden then v.hidden else {}),
+	}
+end
+
+local function answer_agent_models(method: string, params: any): any
+	local target = params.targetDeviceId or "here"
+	local mode = agent_models_mode:peek()
+	if mode ~= "ok" then
+		log(`settings.engine:{method}:{params.harness or ""}:{target}`)
+		return settled(nil, mode)
+	end
+	if method == "GetAgentModels" then
+		log(`settings.engine:GetAgentModels:{params.harness or ""}:{target}`)
+		return settled(models_view(params))
+	end
+	local patch = params.patch or {}
+	local v = models_view(params)
+	local errors = {}
+	local parts: { string } = {}
+	if patch.custom then
+		if not v.customSupported then
+			return settled({ ok = false, errors = { { field = "custom", code = "unsupported" } } })
+		end
+		for _, id in patch.custom.remove or {} do
+			table.insert(parts, `custom-remove={id}`)
+			for i, m in v.custom do
+				if m.id == id then
+					table.remove(v.custom, i)
+					break
+				end
+			end
+			local at = table.find(v.order, id)
+			if at then
+				table.remove(v.order, at)
+			end
+			if v.default == id then
+				v.default = nil
+			end
+		end
+		for _, put in patch.custom.put or {} do
+			table.insert(parts, `custom-put={put.id}`)
+			if string.sub(put.id, 1, 1) == "-" then
+				table.insert(errors, { field = "custom", id = put.id, code = "dash" })
+			else
+				local known = false
+				for _, m in v.custom do
+					known = known or m.id == put.id
+				end
+				if not known then
+					table.insert(v.custom, { id = put.id, label = put.label })
+				end
+			end
+		end
+	end
+	if patch.order then
+		table.insert(parts, `order={table.concat(patch.order, ",")}`)
+		v.order = table.clone(patch.order)
+	end
+	if patch.hidden then
+		for _, id in patch.hidden.remove or {} do
+			table.insert(parts, `hidden-remove={id}`)
+			local at = table.find(v.hidden, id)
+			if at then
+				table.remove(v.hidden, at)
+			end
+		end
+		for _, id in patch.hidden.add or {} do
+			table.insert(parts, `hidden-add={id}`)
+			if not table.find(v.hidden, id) then
+				table.insert(v.hidden, id)
+			end
+		end
+	end
+	if patch.default ~= nil then
+		table.insert(parts, `default={patch.default}`)
+		v.default = if patch.default == "" then nil else patch.default
+	end
+	if v.default and table.find(v.hidden, v.default) then
+		table.insert(errors, { field = "default", id = v.default, code = "hidden" })
+	end
+	log(`settings.engine:SetAgentModels:{params.harness or ""}:{table.concat(parts, "&")}:{target}`)
+	if #errors > 0 then
+		return settled({ ok = false, errors = errors })
+	end
+	agent_models:set_key({ `{params.targetDeviceId or ""}|{params.harness or ""}` }, { default = v.default, custom = v.custom, order = v.order, hidden = v.hidden })
+	return settled({ ok = true, view = models_view(params) })
 end
 
 local function find(list: { any }, id: string): number?
@@ -752,6 +852,9 @@ local answers: { [string]: (arg: any) -> any } = {
 		local m = arg.method
 		if m == "ListModels" then
 			return answer_models(arg.params or {})
+		end
+		if m == "GetAgentModels" or m == "SetAgentModels" then
+			return answer_agent_models(m, arg.params or {})
 		end
 		if m == "GetAgentLaunch" or m == "SetAgentLaunch" then
 			log_launch(m, arg.params or {})
