@@ -144,16 +144,15 @@ end
 
 local ALL_FIELDS = { "binary", "args", "env" }
 local CLAUDE_FIELDS = { "binary", "args", "env", "auto_compact_window" }
-local BINARY_AND_ENV = { "binary", "env" }
 local LAUNCH_FIELDS: { [string]: { string } } = {
 	["claude-code"] = CLAUDE_FIELDS,
 	codex = ALL_FIELDS,
 	pi = ALL_FIELDS,
-	fx = BINARY_AND_ENV,
-	hermes = BINARY_AND_ENV,
-	devin = BINARY_AND_ENV,
-	grok = BINARY_AND_ENV,
-	muse = BINARY_AND_ENV,
+	fx = ALL_FIELDS,
+	hermes = ALL_FIELDS,
+	devin = ALL_FIELDS,
+	grok = ALL_FIELDS,
+	muse = ALL_FIELDS,
 }
 
 local function automatic_launch(harness: string): any
