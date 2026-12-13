@@ -520,12 +520,14 @@ fn table_launch_with(
             }
             Err(error) => {
                 log_left_out(log, id, option.key, error.code);
-                if error.code == "dir_not_found"
-                    && let Some(dir) = value.as_str().and_then(agent_launch::binary_path)
-                {
-                    launch
-                        .options
-                        .insert(option.key, dir.to_string_lossy().into_owned().into());
+                if option.kind == OptionKind::Text(TextRule::Directory) {
+                    let dir = match value.as_str() {
+                        Some(text) => agent_launch::binary_path(text)
+                            .map(|dir| dir.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| text.trim().to_owned()),
+                        None => value.to_string(),
+                    };
+                    launch.options.insert(option.key, dir.into());
                 }
             }
         }
@@ -1661,9 +1663,22 @@ mod tests {
             log.contains("config_dir") && log.contains("dir_not_found"),
             "{log}"
         );
-        assert_eq!(agent_launch::get(HarnessId::Codex).config_dir(), Some(dir));
+        assert_eq!(agent_launch::get(HarnessId::Codex).config_dir(), Some(dir.clone()));
         let view = serde_json::to_value(reopened.view(HarnessId::Codex, None)).unwrap();
         assert_eq!(view["options"][0]["problem"], json!("dir_not_found"));
+        assert_eq!(agent_launch::get(HarnessId::Codex).config_dir_problem(), None);
+
+        std::fs::write(&dir, "").unwrap();
+        let reopened = AgentLaunches::open(tmp.path());
+        assert_eq!(agent_launch::get(HarnessId::Codex).config_dir(), Some(dir.clone()));
+        assert_eq!(
+            agent_launch::get(HarnessId::Codex).config_dir_problem(),
+            Some("not_a_dir")
+        );
+        assert_eq!(agent_launch::config_dir(HarnessId::Codex), Some(dir.clone()));
+        let view = serde_json::to_value(reopened.view(HarnessId::Codex, None)).unwrap();
+        assert_eq!(view["options"][0]["problem"], json!("not_a_dir"));
+        std::fs::remove_file(&dir).unwrap();
 
         reopened
             .set(
@@ -1672,6 +1687,16 @@ mod tests {
             )
             .unwrap();
         assert!(agent_launch::get(HarnessId::Codex).is_empty());
+
+        write_launch_file(
+            tmp.path(),
+            json!({"version": 1, "agents": {"codex": {"options": {"config_dir": "codex-home"}}}}),
+        );
+        AgentLaunches::open(tmp.path());
+        assert_eq!(
+            agent_launch::get(HarnessId::Codex).config_dir_problem(),
+            Some("not_absolute_dir")
+        );
     }
 
     #[test]

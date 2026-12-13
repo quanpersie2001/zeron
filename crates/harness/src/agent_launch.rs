@@ -67,10 +67,27 @@ impl AgentLaunch {
             .map(PathBuf::from)
     }
 
-    pub fn apply_config_dir(&self, id: HarnessId, cmd: &mut crate::process::Command) {
+    pub fn config_dir_problem(&self) -> Option<&'static str> {
+        match CONFIG_DIR.check(self.option(&CONFIG_DIR)?) {
+            Err(error) if error.code != "dir_not_found" => Some(error.code),
+            _ => None,
+        }
+    }
+
+    pub fn apply_config_dir(
+        &self,
+        id: HarnessId,
+        cmd: &mut crate::process::Command,
+    ) -> Result<(), crate::HarnessError> {
         if let (Some(name), Some(dir)) = (config_dir_variable(id), self.config_dir()) {
+            if self.config_dir_problem().is_some() {
+                return Err(crate::HarnessError::Protocol(
+                    "the config directory in the agent's settings isn't a folder Zeron can use, so the agent didn't start. Fix it in the agent's settings.".into(),
+                ));
+            }
             cmd.env(name, dir);
         }
+        Ok(())
     }
 
     pub fn fingerprint(&self) -> [u8; 32] {
@@ -954,8 +971,8 @@ mod tests {
         assert_eq!(config_dir(HarnessId::Pi), None);
 
         let mut cmd = crate::process::Command::new("codex");
-        configured.apply_config_dir(id, &mut cmd);
-        configured.apply_config_dir(HarnessId::Pi, &mut cmd);
+        configured.apply_config_dir(id, &mut cmd).unwrap();
+        configured.apply_config_dir(HarnessId::Pi, &mut cmd).unwrap();
         let envs: Vec<_> = cmd.as_std().get_envs().collect();
         assert_eq!(
             envs,
@@ -964,6 +981,29 @@ mod tests {
                 Some(std::ffi::OsStr::new("/tmp/zeron-codex-home"))
             )]
         );
+    }
+
+    #[test]
+    fn a_config_dir_that_isnt_a_folder_refuses_the_spawn() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("codex-home");
+        std::fs::write(&file, "").unwrap();
+        for (value, problem) in [
+            (file.to_string_lossy().into_owned(), Some("not_a_dir")),
+            ("codex-home".to_owned(), Some("not_absolute_dir")),
+            (temp.path().join("missing").to_string_lossy().into_owned(), None),
+        ] {
+            let launch = AgentLaunch {
+                options: BTreeMap::from([(CONFIG_DIR.key, value.clone().into())]),
+                ..Default::default()
+            };
+            assert_eq!(launch.config_dir_problem(), problem, "{value}");
+            let mut cmd = crate::process::Command::new("codex");
+            let applied = launch.apply_config_dir(HarnessId::Codex, &mut cmd);
+            assert_eq!(applied.is_err(), problem.is_some(), "{value}");
+            let envs = cmd.as_std().get_envs().count();
+            assert_eq!(envs, usize::from(problem.is_none()), "{value}");
+        }
     }
 
     #[test]
