@@ -243,7 +243,12 @@ function M.Section(props: Props): Node
 			form_busy:set(false)
 			if reply == nil then
 				form_open:set(false)
-			elseif reply.code == "bad_value" or reply.code == "value_needed" or reply.code == "too_long" then
+			elseif
+				reply.code == "bad_value"
+				or reply.code == "value_needed"
+				or reply.code == "too_long"
+				or reply.code == "secret_not_stored"
+			then
 				value_error:set(reply.text)
 			else
 				name_error:set(reply.text)
