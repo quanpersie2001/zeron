@@ -854,6 +854,7 @@ impl Agents {
             .filter(|h| h["enabled"].as_bool().unwrap_or(true) && h["installed"].as_bool().unwrap_or(true))
             .filter_map(|h| h["id"].as_str().filter(|id| id.starts_with("acp.")).map(str::to_owned))
             .collect();
+        self.sign_ins.borrow_mut().retain(|id, _| registry.contains(id));
         for id in registry {
             let agents = self.clone();
             engine::get().spawn(async move { agents.load_sign_in(id, false).await });
@@ -869,23 +870,11 @@ impl Agents {
         if *self.target.borrow() != asked_of {
             return;
         }
-        match said {
-            Ok(state) => {
-                let signing_out = self.sign_ins.borrow().get(&id).is_some_and(|s| s.signing_out);
-                self.sign_ins.borrow_mut().insert(
-                    id,
-                    SignIn {
-                        signed_in: state["signedIn"].as_bool().unwrap_or(false),
-                        account: state["account"].as_str().map(str::to_owned),
-                        can_sign_out: state["canSignOut"].as_bool().unwrap_or(false),
-                        signing_out,
-                        methods: state["methods"].as_array().cloned().unwrap_or_default(),
-                    },
-                );
-                self.publish();
-            }
-            Err(error) => eprintln!("zeron-zgx: agents: {id} didn't say whether it's signed in: {error}"),
+        if let Err(error) = &said {
+            eprintln!("zeron-zgx: agents: {id} didn't say whether it's signed in: {error}");
         }
+        took_sign_in(&mut self.sign_ins.borrow_mut(), id, said.ok().as_ref());
+        self.publish();
     }
 
     async fn set_key(self: Rc<Self>, id: String, var: String, value: String) -> Result<Value, Outcome> {
@@ -2145,9 +2134,38 @@ fn launch_fields(h: &Json) -> Value {
     })
 }
 
+fn took_sign_in(sign_ins: &mut HashMap<String, SignIn>, id: String, said: Option<&Json>) {
+    let Some(state) = said else {
+        sign_ins.remove(&id);
+        return;
+    };
+    let signing_out = sign_ins.get(&id).is_some_and(|s| s.signing_out);
+    sign_ins.insert(
+        id,
+        SignIn {
+            signed_in: state["signedIn"].as_bool().unwrap_or(false),
+            account: state["account"].as_str().map(str::to_owned),
+            can_sign_out: state["canSignOut"].as_bool().unwrap_or(false),
+            signing_out,
+            methods: state["methods"].as_array().cloned().unwrap_or_default(),
+        },
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sign_in_that_cant_be_read_drops_what_was_shown_before() {
+        let mut sign_ins = HashMap::new();
+        let said = json!({ "signedIn": true, "account": "ada@example.com", "methods": [{ "id": "browser" }] });
+        took_sign_in(&mut sign_ins, "acp.x".into(), Some(&said));
+        assert_eq!(sign_ins["acp.x"].account.as_deref(), Some("ada@example.com"));
+        assert_eq!(sign_ins["acp.x"].methods.len(), 1);
+        took_sign_in(&mut sign_ins, "acp.x".into(), None);
+        assert!(sign_ins.get("acp.x").is_none());
+    }
 
     #[test]
     fn launch_fields_come_from_the_descriptor_and_stay_unknown_on_older_engines() {

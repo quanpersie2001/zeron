@@ -184,9 +184,10 @@ async fn an_agent_signed_in_already_says_so_and_signs_out_by_its_logout() {
     assert!(state.signed_in, "{state:?}");
     assert!(state.can_sign_out);
     assert_eq!(state.account, None, "it doesn't say who");
-    let ids: Vec<(&str, &str)> = state.methods.iter().map(|m| (m.id.as_str(), m.kind.as_str())).collect();
+    let methods = state.methods.as_deref().expect("it names its methods");
+    let ids: Vec<(&str, &str)> = methods.iter().map(|m| (m.id.as_str(), m.kind.as_str())).collect();
     assert_eq!(ids, [("device-pairing", "agent"), ("api-key", "env_var")]);
-    assert_eq!(state.methods[1].vars, ["FACTORY_API_KEY"]);
+    assert_eq!(methods[1].vars, ["FACTORY_API_KEY"]);
     let (run, url_file) = sign_in("droid-signed-in", |url, _| panic!("no page to open: {url}")).await;
     assert_eq!(run.outcome.expect("signed in already"), None, "no method was used");
     assert!(std::fs::read_to_string(url_file).unwrap().trim().is_empty());

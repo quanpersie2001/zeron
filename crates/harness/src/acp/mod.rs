@@ -1741,7 +1741,8 @@ pub struct RegistrySignIn {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
     pub can_sign_out: bool,
-    pub methods: Vec<AuthMethodInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub methods: Option<Vec<AuthMethodInfo>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -1758,12 +1759,10 @@ pub struct AuthMethodInfo {
     pub link: Option<String>,
 }
 
-fn auth_methods(initialized: &Value) -> Vec<AuthMethodInfo> {
-    initialized
-        .get("authMethods")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
+fn auth_methods(initialized: &Value) -> Option<Vec<AuthMethodInfo>> {
+    let methods = initialized.get("authMethods").and_then(Value::as_array)?;
+    let methods = methods
+        .iter()
         .filter_map(|m| {
             let id = m.get("id").and_then(Value::as_str).filter(|id| !id.is_empty() && id.len() <= 128)?;
             let kind = m
@@ -1804,7 +1803,8 @@ fn auth_methods(initialized: &Value) -> Vec<AuthMethodInfo> {
                     .map(str::to_owned),
             })
         })
-        .collect()
+        .collect();
+    Some(methods)
 }
 
 fn env_var_named(description: &str) -> Option<String> {
@@ -8752,6 +8752,14 @@ async fn run_session(session: Session) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_agent_that_names_no_sign_in_methods_offers_none_at_all() {
+        assert_eq!(auth_methods(&json!({})), None);
+        assert_eq!(auth_methods(&json!({ "authMethods": [] })), Some(Vec::new()));
+        let offered = auth_methods(&json!({ "authMethods": [{ "id": "browser" }] })).unwrap();
+        assert_eq!(offered[0].id, "browser");
+    }
 
     #[test]
     fn unix_browser_suppression_falls_back_to_zerons_noop_mode() {
