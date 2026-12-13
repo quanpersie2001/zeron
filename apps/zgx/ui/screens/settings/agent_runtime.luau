@@ -204,6 +204,9 @@ local function error_text(e: any, extra: { [string]: any }?): string
 		not_a_choice = true,
 		unsupported = true,
 		not_added = true,
+		not_absolute_dir = true,
+		dir_not_found = true,
+		not_a_dir = true,
 	}
 	if not known[code] then
 		code = "couldnt_save"
@@ -433,6 +436,7 @@ local function env_error_text(e: any): string
 		bad_name = true,
 		reserved_name = true,
 		use_accounts = true,
+		use_config_dir = true,
 		duplicate = true,
 		changed = true,
 		bad_value = true,

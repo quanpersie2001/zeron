@@ -144,10 +144,11 @@ local function copy_launch(v: any): any
 end
 
 local ALL_FIELDS = { "binary", "args", "env" }
-local CLAUDE_FIELDS = { "binary", "args", "env", "auto_compact_window" }
+local CLAUDE_FIELDS = { "binary", "args", "env", "config_dir", "auto_compact_window" }
+local CODEX_FIELDS = { "binary", "args", "env", "config_dir" }
 local LAUNCH_FIELDS: { [string]: { string } } = {
 	["claude-code"] = CLAUDE_FIELDS,
-	codex = ALL_FIELDS,
+	codex = CODEX_FIELDS,
 	pi = ALL_FIELDS,
 	opencode = ALL_FIELDS,
 	fx = ALL_FIELDS,
@@ -177,6 +178,7 @@ local function automatic_launch(harness: string): any
 		binary = "",
 		args = "",
 		env = {},
+		options = if table.find(fields, "config_dir") then { { key = "config_dir", kind = "text", value = nil } } else nil,
 		resolved = { path = `/usr/local/bin/{program}`, version = "2.1.0", source = "found" },
 	}
 end
@@ -186,6 +188,7 @@ local launch_views: { [string]: any } = {
 		supported = true,
 		fields = CLAUDE_FIELDS,
 		options = {
+			{ key = "config_dir", kind = "text", value = nil },
 			{ key = "auto_compact_window", kind = "text", min = 100000, max = 1000000, value = nil },
 		},
 		binary = "",
@@ -298,8 +301,10 @@ local function args_problem(text: string): (string?, string?)
 	return nil, nil
 end
 
-local function env_name_code(_harness: string, name: string): string?
-	if name == "BAD_NAME" then
+local function env_name_code(harness: string, name: string): string?
+	if (harness == "claude-code" and name == "CLAUDE_CONFIG_DIR") or (harness == "codex" and name == "CODEX_HOME") then
+		return "use_config_dir"
+	elseif name == "BAD_NAME" then
 		return "bad_name"
 	elseif name == "RESERVED_NAME" then
 		return "reserved_name"
@@ -467,6 +472,13 @@ local function save_option_launch(view: any, options: any): any
 		local text = if type(value) == "string" then string.match(value, "^%s*(.-)%s*$") else value
 		if text == "" then
 			option.value = nil
+		elseif option.kind == "text" and option.min == nil then
+			if string.sub(text, 1, 1) ~= "/" then
+				return settled({ ok = false, errors = { { field = key, code = "not_absolute_dir" } } })
+			elseif string.find(text, "missing", 1, true) then
+				return settled({ ok = false, errors = { { field = key, code = "dir_not_found" } } })
+			end
+			option.value = text
 		elseif option.kind == "text" then
 			local n = if string.match(text, "^%d+$") then tonumber(text) else nil
 			if not n then
@@ -1288,8 +1300,8 @@ ui.command {
 	title = "Claude's saved auto-compact window is refused",
 	run = function()
 		local view = claude_launch()
-		view.options[1].value = "50"
-		view.options[1].problem = "out_of_range"
+		view.options[2].value = "50"
+		view.options[2].problem = "out_of_range"
 	end,
 }
 
