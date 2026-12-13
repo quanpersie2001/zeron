@@ -24,7 +24,6 @@ local function agent(fields: any): registry.Agent
 end
 
 local model: { registry.Agent } = {
-	agent { id = "claude-acp", name = "Claude Agent", by = "Anthropic", version = "0.99.1", about = "Anthropic's Claude, through its ACP wrapper.", kind = "npx", host = "npmjs.com", built_in = "claude-code" },
 	agent { id = "fast-agent", name = "fast-agent", by = "fast-agent.ai", version = "0.10.1", about = "Code and build agents with multi-provider support.", kind = "uvx", readiness = "needs-uv", host = "pypi.org", license = "Apache-2.0" },
 	agent {
 		id = "gemini",

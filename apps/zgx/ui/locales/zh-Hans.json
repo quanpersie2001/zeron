@@ -1676,7 +1676,6 @@
         "description": "{n, plural, other {所有支持 Agent Client Protocol 的智能体：目前共 # 个}}。",
         "description_none": "所有支持 Agent Client Protocol 的智能体。",
         "search": "搜索智能体",
-        "built_in": "内置",
         "added": "已添加",
         "update_badge": "可更新",
         "no_match_title": "没有名为“{q}”的智能体",

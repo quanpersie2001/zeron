@@ -1676,7 +1676,6 @@
         "description": "Every agent that speaks the Agent Client Protocol: {n, plural, one {# today} other {# today}}.",
         "description_none": "Every agent that speaks the Agent Client Protocol.",
         "search": "Search agents",
-        "built_in": "Built in",
         "added": "Added",
         "update_badge": "Update",
         "no_match_title": "Nothing called “{q}”",

@@ -60,13 +60,10 @@ test("Add an agent: a row on Providers, the registry listed, the built-in ones s
 	app:click(`{PAGE} >> "Add another agent"`)
 	app:frames(40)
 	expect(shows(app, "Add an agent")).to_be(true)
-	expect(shows(app, "Every agent that speaks the Agent Client Protocol: 5 today.")).to_be(true)
-	for _, name in { "Claude Agent", "fast-agent", "Gemini CLI", "Kimi CLI", "Poolside" } do
+	expect(shows(app, "Every agent that speaks the Agent Client Protocol: 4 today.")).to_be(true)
+	for _, name in { "fast-agent", "Gemini CLI", "Kimi CLI", "Poolside" } do
 		expect(shows(app, name)).to_be(true)
 	end
-	expect(shows(app, "Built in")).to_be(true)
-	open(app, "Claude Agent")
-	expect(shows(app, "Every agent that speaks")).to_be(true)
 	app:click(`{PAGE} >> "Providers"`)
 	app:frames(40)
 	expect(shows(app, "Your agents") or shows(app, "More agents")).to_be(true)
@@ -77,7 +74,7 @@ test("Add an agent: an added copy of a built-in agent is left off the list and i
 	local app = registry()
 	app:command("registry_stub.added_built_in")
 	app:frames(20)
-	expect(shows(app, "Every agent that speaks the Agent Client Protocol: 5 today.")).to_be(true)
+	expect(shows(app, "Every agent that speaks the Agent Client Protocol: 4 today.")).to_be(true)
 	expect(shows(app, "Muse Code")).to_be(false)
 	app:click(`{PAGE} >> "Providers"`)
 	app:frames(40)
