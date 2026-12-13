@@ -3477,15 +3477,6 @@ impl AcpHarness {
         Ok((guards, child, stderr_tail, sign_in_prompted))
     }
 
-    async fn discover_commands(
-        &self,
-        cwd: Option<&std::path::Path>,
-    ) -> Result<Vec<SlashCommand>, HarnessError> {
-        self.discover_commands_as_started(cwd)
-            .await
-            .map(|(_, commands)| commands)
-    }
-
     async fn discover_commands_as_started(
         &self,
         cwd: Option<&std::path::Path>,
@@ -4123,10 +4114,10 @@ impl Harness for AcpHarness {
         }
         let (skills, commands) = tokio::join!(
             crate::skills::discover(self.id(), cwd),
-            self.workspace_commands.get_with_fingerprint(
+            self.workspace_commands.get_as_started(
                 cwd,
-                crate::agent_launch::fingerprint(self.id()),
-                self.discover_commands(Some(cwd)),
+                || self.launch_identity(),
+                self.discover_commands_as_started(Some(cwd)),
             ),
         );
         let mut skills = skills?;
@@ -4177,10 +4168,10 @@ impl Harness for AcpHarness {
     async fn commands_for(&self, cwd: &std::path::Path) -> Result<Vec<SlashCommand>, HarnessError> {
         let discovered = self
             .workspace_commands
-            .get_with_fingerprint(
+            .get_as_started(
                 cwd,
-                crate::agent_launch::fingerprint(self.id()),
-                self.discover_commands(Some(cwd)),
+                || self.launch_identity(),
+                self.discover_commands_as_started(Some(cwd)),
             )
             .await;
         let skills = skill_commands(&(self.spec.skill_dirs)());

@@ -353,6 +353,65 @@ async fn overlapping_command_discovery_is_shared_only_until_the_launch_changes()
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn commands_in_a_folder_waiting_on_a_discovery_are_kept_for_the_launch_that_found_them() {
+    let _guard = launch_guard().await;
+    let dir = tempfile::tempdir().unwrap();
+    let wrapper = write_wrapper(dir.path());
+    let harness = harness();
+    agent_launch::set(
+        HarnessId::Fx,
+        with_env(
+            &wrapper,
+            &[
+                ("FX_LAUNCH_TEST", "configured-value"),
+                ("FX_PROBE_DELAY", "1"),
+            ],
+        ),
+    );
+    let log = dir.path();
+    let started = |n: usize| async move {
+        for _ in 0..500 {
+            if invocations(log).len() >= n {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let waiting = async {
+        started(1).await;
+        agent_launch::set(
+            HarnessId::Fx,
+            with_env(&wrapper, &[("FX_LAUNCH_TEST", "run-value")]),
+        );
+        let (waited, ()) = tokio::join!(harness.commands_for(dir.path()), async {
+            agent_launch::set(
+                HarnessId::Fx,
+                with_env(&wrapper, &[("FX_PROBE_DELAY", "1")]),
+            );
+        });
+        waited
+    };
+    let later = async {
+        started(2).await;
+        agent_launch::set(
+            HarnessId::Fx,
+            with_env(&wrapper, &[("FX_LAUNCH_TEST", "run-value")]),
+        );
+        harness.commands_for(dir.path()).await
+    };
+    let (first, second, third) =
+        tokio::join!(harness.commands_for(dir.path()), waiting, later);
+    first.unwrap();
+    second.unwrap();
+    third.unwrap();
+    let invocations = invocations(dir.path());
+    assert_eq!(invocations.len(), 3, "{invocations:?}");
+    assert_eq!(invocations[0]["env_state"], "configured");
+    assert_eq!(invocations[1]["env_state"], "missing");
+    assert_eq!(invocations[2]["env_state"], "run");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn commands_without_a_folder_are_found_again_after_the_launch_changes() {
     let _guard = launch_guard().await;
     let dir = tempfile::tempdir().unwrap();
