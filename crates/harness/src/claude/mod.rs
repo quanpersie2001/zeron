@@ -254,6 +254,13 @@ fn caps_context_at_200k(request: &RunRequest) -> bool {
         .is_some_and(|window| window.eq_ignore_ascii_case("200k"))
 }
 
+fn auto_compact_window(launch: &AgentLaunch) -> Option<u64> {
+    launch
+        .option(&crate::agent_launch::AUTO_COMPACT_WINDOW)
+        .and_then(Value::as_str)
+        .and_then(|window| window.parse().ok())
+}
+
 fn flag_settings(request: &RunRequest) -> Value {
     let on = |set: bool| if set { Value::Bool(true) } else { Value::Null };
     serde_json::json!({
@@ -436,6 +443,10 @@ impl ClaudeHarness {
     }
 
     fn launch_args(request: &RunRequest) -> Vec<String> {
+        Self::launch_args_with(request, None)
+    }
+
+    fn launch_args_with(request: &RunRequest, auto_compact_window: Option<u64>) -> Vec<String> {
         let mut args: Vec<String> = [
             "--print",
             "--input-format",
@@ -477,6 +488,9 @@ impl ClaudeHarness {
         if request.reasoning == Some(ReasoningLevel::Ultracode) {
             settings.insert("ultracode".into(), Value::Bool(true));
         }
+        if let Some(window) = auto_compact_window {
+            settings.insert("autoCompactWindow".into(), window.into());
+        }
         if !settings.is_empty() {
             args.push("--settings".into());
             args.push(Value::Object(settings).to_string());
@@ -505,12 +519,16 @@ impl ClaudeHarness {
         if caps_context_at_200k(request) {
             cmd.env("CLAUDE_CODE_DISABLE_1M_CONTEXT", "1");
         }
+        let auto_compact_window = auto_compact_window(launch);
+        if let Some(window) = auto_compact_window {
+            cmd.env("CLAUDE_CODE_AUTO_COMPACT_WINDOW", window.to_string());
+        }
         crate::apply_run_env(&mut cmd, &request.env);
         if request.env.contains_key("ANTHROPIC_API_KEY") && request.env.contains_key("ANTHROPIC_BASE_URL") {
             cmd.env_remove("ANTHROPIC_AUTH_TOKEN");
             cmd.env_remove("CLAUDE_CODE_OAUTH_TOKEN");
         }
-        cmd.args(Self::launch_args(request));
+        cmd.args(Self::launch_args_with(request, auto_compact_window));
         if let Some(resume) = &request.resume {
             cmd.arg(format!("--resume={resume}"));
         }
@@ -2892,6 +2910,52 @@ mod mcp_injection_tests {
                     .collect(),
             }),
         }
+    }
+
+    #[test]
+    fn the_auto_compact_window_goes_into_the_one_settings_flag_and_the_env() {
+        let mut request = access_tests_request();
+        request
+            .model_options
+            .insert("fastMode".into(), Value::Bool(true));
+        let launch = AgentLaunch {
+            options: std::collections::BTreeMap::from([(
+                crate::agent_launch::AUTO_COMPACT_WINDOW.key,
+                serde_json::json!("300000"),
+            )]),
+            ..Default::default()
+        };
+        let parts = |launch: &AgentLaunch| {
+            let (cmd, _dir) = ClaudeHarness::build_command_with_config(
+                std::path::Path::new("claude"),
+                &request,
+                false,
+                launch,
+            );
+            let args: Vec<String> = cmd
+                .as_std()
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect();
+            let window = cmd
+                .as_std()
+                .get_envs()
+                .find(|(key, _)| *key == "CLAUDE_CODE_AUTO_COMPACT_WINDOW")
+                .and_then(|(_, value)| value.map(|value| value.to_string_lossy().into_owned()));
+            (args, window)
+        };
+        let (args, window) = parts(&launch);
+        assert_eq!(args.iter().filter(|arg| *arg == "--settings").count(), 1);
+        let at = args.iter().position(|arg| arg == "--settings").unwrap();
+        let settings: Value = serde_json::from_str(&args[at + 1]).unwrap();
+        assert_eq!(settings, serde_json::json!({"fastMode": true, "autoCompactWindow": 300000}));
+        assert_eq!(window.as_deref(), Some("300000"));
+
+        let (args, window) = parts(&AgentLaunch::default());
+        let at = args.iter().position(|arg| arg == "--settings").unwrap();
+        let settings: Value = serde_json::from_str(&args[at + 1]).unwrap();
+        assert_eq!(settings, serde_json::json!({"fastMode": true}));
+        assert_eq!(window, None);
     }
 
     #[test]

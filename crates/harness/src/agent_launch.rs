@@ -10,10 +10,12 @@ use zeron_proto::HarnessId;
 mod args;
 mod binary;
 mod env;
+mod options;
 
 pub use args::check_args;
 pub use binary::{binary_path, check_binary, launchable_file};
 pub use env::{check_common_env_name, check_env_name, check_env_value, name_for_error};
+pub use options::{AUTO_COMPACT_WINDOW, AgentOption, OptionKind, TextRule};
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct AgentLaunch {
@@ -21,11 +23,16 @@ pub struct AgentLaunch {
     pub args: Vec<String>,
     pub env: BTreeMap<String, String>,
     pub secrets: BTreeSet<String>,
+    pub options: BTreeMap<&'static str, serde_json::Value>,
 }
 
 impl AgentLaunch {
     pub fn is_empty(&self) -> bool {
-        self.binary.is_none() && self.args.is_empty() && self.env.is_empty()
+        self.binary.is_none() && self.args.is_empty() && self.env.is_empty() && self.options.is_empty()
+    }
+
+    pub fn option(&self, option: &AgentOption) -> Option<&serde_json::Value> {
+        self.options.get(option.key)
     }
 
     pub fn apply_env(&self, cmd: &mut crate::process::Command) {
@@ -63,6 +70,11 @@ impl AgentLaunch {
             field(key.as_bytes());
             field(value.as_bytes());
         }
+        for (key, value) in &self.options {
+            field(b"option");
+            field(key.as_bytes());
+            field(value.to_string().as_bytes());
+        }
     }
 }
 
@@ -72,6 +84,7 @@ impl std::fmt::Debug for AgentLaunch {
             .field("binary", &self.binary)
             .field("args", &self.args.len())
             .field("env", &self.env.keys().collect::<Vec<_>>())
+            .field("options", &self.options)
             .finish()
     }
 }
@@ -100,6 +113,7 @@ pub enum Field {
     Binary,
     Args,
     Env,
+    Option(&'static AgentOption),
 }
 
 impl Field {
@@ -108,16 +122,24 @@ impl Field {
             Field::Binary => "binary",
             Field::Args => "args",
             Field::Env => "env",
+            Field::Option(option) => option.key,
         }
     }
 }
 
 const ALL_FIELDS: &[Field] = &[Field::Binary, Field::Args, Field::Env];
 const BINARY_AND_ENV: &[Field] = &[Field::Binary, Field::Env];
+const CLAUDE_FIELDS: &[Field] = &[
+    Field::Binary,
+    Field::Args,
+    Field::Env,
+    Field::Option(&AUTO_COMPACT_WINDOW),
+];
 
 pub fn fields(id: HarnessId) -> &'static [Field] {
     match id {
-        HarnessId::ClaudeCode | HarnessId::Codex | HarnessId::Pi => ALL_FIELDS,
+        HarnessId::ClaudeCode => CLAUDE_FIELDS,
+        HarnessId::Codex | HarnessId::Pi => ALL_FIELDS,
         HarnessId::Fx
         | HarnessId::Hermes
         | HarnessId::Devin
@@ -129,6 +151,13 @@ pub fn fields(id: HarnessId) -> &'static [Field] {
 
 pub fn supports(id: HarnessId) -> bool {
     !fields(id).is_empty()
+}
+
+pub fn option_field(id: HarnessId, key: &str) -> Option<&'static AgentOption> {
+    fields(id).iter().find_map(|field| match field {
+        Field::Option(option) if option.key == key => Some(*option),
+        _ => None,
+    })
 }
 
 pub(super) fn has_bad_control(value: &str) -> bool {
@@ -720,7 +749,25 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert!(![none, two, binary].contains(&fingerprint(id)));
+        let env = fingerprint(id);
+        assert!(![none, two, binary].contains(&env));
+        set(
+            id,
+            AgentLaunch {
+                options: BTreeMap::from([(AUTO_COMPACT_WINDOW.key, "300000".into())]),
+                ..Default::default()
+            },
+        );
+        let option = fingerprint(id);
+        assert!(![none, two, binary, env].contains(&option));
+        set(
+            id,
+            AgentLaunch {
+                options: BTreeMap::from([(AUTO_COMPACT_WINDOW.key, "400000".into())]),
+                ..Default::default()
+            },
+        );
+        assert!(![none, two, binary, env, option].contains(&fingerprint(id)));
         set(id, AgentLaunch::default());
         assert_eq!(fingerprint(id), none);
         assert!(get(id).is_empty());
@@ -766,7 +813,21 @@ mod tests {
 
     #[test]
     fn fields_follow_each_agent() {
-        for id in [HarnessId::ClaudeCode, HarnessId::Codex, HarnessId::Pi] {
+        assert_eq!(
+            fields(HarnessId::ClaudeCode),
+            [
+                Field::Binary,
+                Field::Args,
+                Field::Env,
+                Field::Option(&AUTO_COMPACT_WINDOW)
+            ]
+        );
+        assert_eq!(
+            option_field(HarnessId::ClaudeCode, "auto_compact_window"),
+            Some(&AUTO_COMPACT_WINDOW)
+        );
+        assert_eq!(option_field(HarnessId::Codex, "auto_compact_window"), None);
+        for id in [HarnessId::Codex, HarnessId::Pi] {
             assert_eq!(fields(id), [Field::Binary, Field::Args, Field::Env]);
         }
         for id in [
