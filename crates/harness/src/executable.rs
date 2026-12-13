@@ -40,15 +40,21 @@ fn expand_home_with(text: &str, home: &Path, platform: Platform) -> PathBuf {
     if text == "~" {
         return home.to_path_buf();
     }
-    if let Some(rest) = text.strip_prefix("~/") {
-        return home.join(rest);
+    let windows = platform == Platform::Windows;
+    let Some(rest) = text
+        .strip_prefix("~/")
+        .or_else(|| text.strip_prefix("~\\").filter(|_| windows))
+    else {
+        return PathBuf::from(text);
+    };
+    let rest = rest.trim_start_matches(|c| c == '/' || (windows && c == '\\'));
+    if matches!(
+        Path::new(rest).components().next(),
+        Some(std::path::Component::Prefix(_))
+    ) {
+        return PathBuf::from(text);
     }
-    if platform == Platform::Windows
-        && let Some(rest) = text.strip_prefix("~\\")
-    {
-        return home.join(rest);
-    }
-    PathBuf::from(text)
+    home.join(rest)
 }
 
 fn home_or_current_dir_with(
@@ -787,7 +793,15 @@ mod tests {
             assert_eq!(expand_home_with("~/x", &home, platform), home.join("x"));
             assert_eq!(expand_home_with("~x", &home, platform), PathBuf::from("~x"));
             assert_eq!(expand_home_with("/x", &home, platform), PathBuf::from("/x"));
+            assert_eq!(
+                expand_home_with("~//tmp/x", &home, platform),
+                home.join("tmp/x")
+            );
         }
+        assert_eq!(
+            expand_home_with("~/\\tmp\\x", &home, Platform::Windows),
+            home.join("tmp\\x")
+        );
         assert_eq!(
             expand_home_with("~\\bin\\x.exe", &home, Platform::Windows),
             home.join("bin\\x.exe")
