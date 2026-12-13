@@ -1,5 +1,6 @@
 use zeron_harness::acp_registry as reg;
-use zeron_proto::RegistryAgent;
+use zeron_harness::agent_launch;
+use zeron_proto::{HarnessId, RegistryAgent};
 
 #[test]
 fn a_repeated_or_left_out_stored_variable_is_logged_once_and_the_last_one_is_used() {
@@ -22,13 +23,17 @@ fn a_repeated_or_left_out_stored_variable_is_logged_once_and_the_last_one_is_use
         .with_ansi(false)
         .with_writer(move || writer.clone())
         .finish();
-    let env = tracing::subscriber::with_default(subscriber, || {
+    let (legacy, env) = tracing::subscriber::with_default(subscriber, || {
         reg::legacy_env(agent).unwrap();
+        let legacy = reg::legacy_env(agent).unwrap().unwrap();
+        reg::remove_legacy_env(agent).unwrap();
+        agent_launch::set(HarnessId::Registry(agent), legacy.clone());
         reg::launch(agent).unwrap();
-        reg::launch(agent).unwrap();
-        reg::legacy_env(agent).unwrap().unwrap().env
+        (legacy.env, reg::launch(agent).unwrap().2)
     });
-    assert_eq!(env.into_iter().collect::<Vec<_>>(), [("MODE".to_owned(), "last-value".to_owned())]);
+    let last = [("MODE".to_owned(), "last-value".to_owned())];
+    assert_eq!(legacy.into_iter().collect::<Vec<_>>(), last);
+    assert_eq!(env, last);
     let logs = String::from_utf8_lossy(&sink.0.lock().unwrap()).into_owned();
     for line in [
         "a stored agent variable is repeated; the last one is used",
