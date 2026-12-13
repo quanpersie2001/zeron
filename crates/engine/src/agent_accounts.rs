@@ -181,6 +181,35 @@ impl AgentAccountsConfig {
         }
     }
 
+    fn pinned(&self) -> Pinned {
+        let mut config = self.clone();
+        let mut problems = Vec::new();
+        if self.follow_agent_launch {
+            for id in [HarnessId::ClaudeCode, HarnessId::Codex] {
+                let launch = zeron_harness::agent_launch::get(id);
+                let Some(dir) = launch.config_dir() else {
+                    continue;
+                };
+                if let Some(code) = launch.config_dir_problem() {
+                    problems.push((id, code));
+                }
+                let real = std::fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+                if id == HarnessId::Codex {
+                    config.codex_home = real;
+                    continue;
+                }
+                config.claude_keychain_service = self
+                    .claude_keychain_service
+                    .as_ref()
+                    .map(|_| claude_keychain_service(Some(&dir)));
+                config.claude_config_file = real.join(".claude.json");
+                config.claude_config_dir = real;
+            }
+            config.follow_agent_launch = false;
+        }
+        Pinned { config, problems }
+    }
+
     fn launch_dir(&self, id: HarnessId) -> Option<PathBuf> {
         self.follow_agent_launch
             .then(|| zeron_harness::agent_launch::get(id).config_dir())
@@ -646,7 +675,13 @@ impl Default for ProbeEndpoints {
     }
 }
 
+struct Pinned {
+    config: AgentAccountsConfig,
+    problems: Vec<(HarnessId, &'static str)>,
+}
+
 struct CachedClaudeCredentials {
+    scope: (PathBuf, Option<String>),
     account_key: String,
     org_uuid: Option<String>,
     read: (Option<serde_json::Value>, Option<String>),
@@ -701,6 +736,7 @@ impl Drop for InflightGuard<'_> {
 #[derive(Clone)]
 pub struct AgentAccounts {
     inner: Arc<Inner>,
+    pinned: Option<Arc<Pinned>>,
 }
 
 impl AgentAccounts {
@@ -745,6 +781,7 @@ impl AgentAccounts {
             .map(|file| retry_format_errors(file.entries))
             .unwrap_or_default();
         let accounts = Self {
+            pinned: None,
             inner: Arc::new(Inner {
                 config,
                 http,
@@ -773,10 +810,51 @@ impl AgentAccounts {
         accounts
     }
 
+    fn config(&self) -> &AgentAccountsConfig {
+        match &self.pinned {
+            Some(pinned) => &pinned.config,
+            None => &self.inner.config,
+        }
+    }
+
+    fn scoped(&self) -> Self {
+        Self {
+            inner: Arc::clone(&self.inner),
+            pinned: Some(match &self.pinned {
+                Some(pinned) => Arc::clone(pinned),
+                None => Arc::new(self.inner.config.pinned()),
+            }),
+        }
+    }
+
+    fn check_config_dir(&self, harness: HarnessId) -> Result<(), EngineError> {
+        let problem = match &self.pinned {
+            Some(pinned) => pinned.problems.iter().any(|(id, _)| *id == harness),
+            None => {
+                self.inner.config.follow_agent_launch
+                    && zeron_harness::agent_launch::get(harness)
+                        .config_dir_problem()
+                        .is_some()
+            }
+        };
+        if problem {
+            return Err(EngineError::Other(format!(
+                "{}'s config directory in its settings isn't a folder Zeron can use. Fix it \
+                 there, then try again.",
+                stores::cli_name(harness)
+            )));
+        }
+        Ok(())
+    }
+
+    fn claude_scope(&self) -> (PathBuf, Option<String>) {
+        (self.config().claude_dir(), self.config().keychain_service())
+    }
+
     fn restore_verified_claude_bindings(&self) {
         let _ = seed_verified_claude_bindings_for(
             &self.inner.config.data_dir,
-            &self.inner.config.claude_file(),
+            &self.config().claude_file(),
         );
     }
 
@@ -854,7 +932,8 @@ impl AgentAccounts {
 
     pub async fn list(&self, force_usage: bool) -> Result<AgentAccountsSnapshot, EngineError> {
         let _ops = self.inner.ops.lock().await;
-        let listed = self.list_locked(force_usage).await;
+        let accounts = self.scoped();
+        let listed = accounts.list_locked(force_usage).await;
         self.published(listed)
     }
 
@@ -1077,10 +1156,10 @@ impl AgentAccounts {
         account_id: &str,
     ) -> Result<AgentAccountsSnapshot, EngineError> {
         if harness != HarnessId::ClaudeCode {
-            let activated = self.activate_unpublished(harness, account_id).await;
+            let activated = self.scoped().activate_unpublished(harness, account_id).await;
             return self.published(activated);
         }
-        let accounts = self.clone();
+        let accounts = self.scoped();
         let account_id = account_id.to_owned();
         tokio::spawn(async move {
             let activated = accounts.activate_unpublished(harness, &account_id).await;
@@ -1182,8 +1261,9 @@ impl AgentAccounts {
     async fn claude_refresh_lock(
         &self,
     ) -> Result<zeron_harness::claude::refresh_lock::RefreshLock, EngineError> {
+        self.check_config_dir(HarnessId::ClaudeCode)?;
         zeron_harness::claude::refresh_lock::RefreshLock::acquire(
-            &self.inner.config.claude_dir(),
+            &self.config().claude_dir(),
             CLAUDE_REFRESH_LOCK_WAIT,
         )
         .await
@@ -1305,7 +1385,7 @@ impl AgentAccounts {
                 StoreWriteError::StoreChanged => ActivateClaudeError::StoreChanged(live_oauth),
                 StoreWriteError::Failed(err) => ActivateClaudeError::Failed(err),
             })?;
-        let file = &self.inner.config.claude_file();
+        let file = &self.config().claude_file();
         let cfg = read_json(file);
         if cfg.is_none() && file.exists() {
             return Err(ActivateClaudeError::Failed(EngineError::Other(
@@ -1360,10 +1440,11 @@ impl AgentAccounts {
     }
 
     fn activate_codex(&self, slot: &Slot) -> Result<(), EngineError> {
-        std::fs::create_dir_all(&self.inner.config.codex_dir())?;
+        self.check_config_dir(HarnessId::Codex)?;
+        std::fs::create_dir_all(&self.config().codex_dir())?;
         let json = serde_json::to_string_pretty(&slot.credentials)
             .map_err(|e| EngineError::Other(format!("serialize codex auth: {e}")))?;
-        write_file_atomic(&self.inner.config.codex_auth_file(), json.as_bytes(), true)
+        write_file_atomic(&self.config().codex_auth_file(), json.as_bytes(), true)
     }
 
     async fn live_account_key(
@@ -1373,7 +1454,7 @@ impl AgentAccounts {
     ) -> Option<String> {
         match harness {
             HarnessId::ClaudeCode => {
-                let cfg = read_json(&self.inner.config.claude_file())?;
+                let cfg = read_json(&self.config().claude_file())?;
                 let oauth = cfg.get("oauthAccount")?;
                 str_field(oauth, "accountUuid").or_else(|| str_field(oauth, "emailAddress"))
             }
@@ -1547,7 +1628,7 @@ impl AgentAccounts {
                     }
                     break;
                 }
-                let file = &self.inner.config.claude_file();
+                let file = &self.config().claude_file();
                 if let Some(mut cfg) = read_json(file)
                     && let Some(map) = cfg.as_object_mut()
                     && map.remove("oauthAccount").is_some()
@@ -1556,7 +1637,10 @@ impl AgentAccounts {
                 }
                 *lock(&self.inner.claude_credentials) = None;
             }
-            HarnessId::Codex => remove_if_exists(&self.inner.config.codex_auth_file())?,
+            HarnessId::Codex => {
+                self.check_config_dir(HarnessId::Codex)?;
+                remove_if_exists(&self.config().codex_auth_file())?
+            }
             HarnessId::Cursor => remove_if_exists(&self.inner.config.cursor_sdk_auth_file)?,
             HarnessId::Grok => {
                 let map_key = self
@@ -1591,10 +1675,10 @@ impl AgentAccounts {
         account_id: &str,
     ) -> Result<AgentAccountsSnapshot, EngineError> {
         if harness != HarnessId::ClaudeCode {
-            let forgotten = self.forget_unpublished(harness, account_id).await;
+            let forgotten = self.scoped().forget_unpublished(harness, account_id).await;
             return self.published(forgotten);
         }
-        let accounts = self.clone();
+        let accounts = self.scoped();
         let account_id = account_id.to_owned();
         tokio::spawn(async move {
             let forgotten = accounts.forget_unpublished(harness, &account_id).await;
@@ -3323,7 +3407,7 @@ impl AgentAccounts {
             &slot.account_key,
             org_uuid.as_deref(),
         );
-        let accounts = self.clone();
+        let accounts = self.scoped();
         tokio::spawn(async move {
             let _ops = accounts.inner.ops.lock().await;
             accounts.write_slot(&slot)?;
@@ -3389,7 +3473,7 @@ impl AgentAccounts {
             SpawnedCompletion::ExitSuccess => None,
         };
         if let Some(detected) = detected {
-            let accounts = self.clone();
+            let accounts = self.scoped();
             let login_id = login_id.to_owned();
             tokio::spawn(async move {
                 let _ops = accounts.inner.ops.lock().await;
@@ -3678,10 +3762,13 @@ impl AgentAccounts {
     }
 
     async fn detect_claude(&self) -> (Option<Detected>, Option<String>) {
+        if let Err(err) = self.check_config_dir(HarnessId::ClaudeCode) {
+            return (None, Some(err.to_string()));
+        }
         for attempt in 0..4 {
-            let cfg = read_json(&self.inner.config.claude_file());
+            let cfg = read_json(&self.config().claude_file());
             let Some(cfg) = cfg else {
-                if self.inner.config.claude_file().exists() && attempt < 3 {
+                if self.config().claude_file().exists() && attempt < 3 {
                     tokio::time::sleep(Duration::from_millis(50)).await;
                     continue;
                 }
@@ -3692,7 +3779,7 @@ impl AgentAccounts {
             };
             let org_uuid = str_field(&oauth, "organizationUuid");
             let reread_scope = || {
-                read_json(&self.inner.config.claude_file()).and_then(|c| {
+                read_json(&self.config().claude_file()).and_then(|c| {
                     claude_identity(&c).map(|(key, _, oa)| (key, str_field(&oa, "organizationUuid")))
                 })
             };
@@ -3702,7 +3789,7 @@ impl AgentAccounts {
             if !cached_hit
                 && credentials.is_none()
                 && warning.is_none()
-                && self.inner.config.claude_creds_file().exists()
+                && self.config().claude_creds_file().exists()
                 && attempt < 3
             {
                 tokio::time::sleep(Duration::from_millis(50)).await;
@@ -3774,6 +3861,7 @@ impl AgentAccounts {
                         org_uuid.as_deref(),
                     );
                     *lock(&self.inner.claude_credentials) = Some(CachedClaudeCredentials {
+                        scope: self.claude_scope(),
                         account_key: account_key.clone(),
                         org_uuid: org_uuid.clone(),
                         read: (credentials.clone(), None),
@@ -4077,7 +4165,8 @@ impl AgentAccounts {
     }
 
     fn detect_codex(&self) -> Option<Detected> {
-        read_json(&self.inner.config.codex_auth_file()).and_then(parse_codex_auth)
+        self.check_config_dir(HarnessId::Codex).ok()?;
+        read_json(&self.config().codex_auth_file()).and_then(parse_codex_auth)
     }
 
     fn migrate_codex_slot_keys(&self) -> Result<(), EngineError> {
@@ -4458,6 +4547,7 @@ impl AgentAccounts {
         Option<KeychainItemTarget>,
     ) {
         if let Some(cached) = lock(&self.inner.claude_credentials).as_ref()
+            && cached.scope == self.claude_scope()
             && cached.account_key == account_key
             && cached.org_uuid.as_deref() == org_uuid
             && cached.at.elapsed() < CLAUDE_CREDENTIALS_TTL
@@ -4476,26 +4566,26 @@ impl AgentAccounts {
         Option<KeychainItemTarget>,
     ) {
         #[cfg(target_os = "macos")]
-        if let Some(service) = &self.inner.config.keychain_service() {
+        if let Some(service) = &self.config().keychain_service() {
             let (creds, warning, target) = keychain::read_credentials(service).await;
             if creds.is_some() {
                 return (creds, None, target);
             }
             return (
-                read_json(&self.inner.config.claude_creds_file()),
+                read_json(&self.config().claude_creds_file()),
                 warning,
                 None,
             );
         }
-        (read_json(&self.inner.config.claude_creds_file()), None, None)
+        (read_json(&self.config().claude_creds_file()), None, None)
     }
 
     async fn read_claude_credentials_with_source(
         &self,
     ) -> (Option<serde_json::Value>, Option<String>, CredentialSource) {
-        let file = self.inner.config.claude_creds_file();
+        let file = self.config().claude_creds_file();
         #[cfg(target_os = "macos")]
-        if let Some(service) = &self.inner.config.keychain_service() {
+        if let Some(service) = &self.config().keychain_service() {
             let (creds, warning, target) = keychain::read_credentials(service).await;
             if let (Some(creds), Some(target)) = (creds, target) {
                 return (Some(creds), None, CredentialSource::Keychain(target));
@@ -4568,13 +4658,13 @@ impl AgentAccounts {
             )));
         }
         if matches!(source, CredentialSource::Missing)
-            && self.inner.config.claude_creds_file().exists()
+            && self.config().claude_creds_file().exists()
         {
             return Err(StoreWriteError::StoreChanged);
         }
         let json = credentials.to_string();
         #[cfg(target_os = "macos")]
-        if let Some(service) = &self.inner.config.keychain_service() {
+        if let Some(service) = &self.config().keychain_service() {
             match source {
                 CredentialSource::Keychain(target) => {
                     match keychain::write_credentials(service, target, &json).await {
@@ -4647,7 +4737,7 @@ impl AgentAccounts {
                         )));
                     }
                     keychain::TargetLookup::Absent => {
-                        if self.inner.config.claude_creds_file().exists() {
+                        if self.config().claude_creds_file().exists() {
                             return Err(StoreWriteError::StoreChanged);
                         }
                         match keychain::write_new_credentials(service, &json).await {
@@ -4706,9 +4796,9 @@ impl AgentAccounts {
                 CredentialSource::UnreadableFile => unreachable!(),
             }
         }
-        std::fs::create_dir_all(&self.inner.config.claude_dir())
+        std::fs::create_dir_all(&self.config().claude_dir())
             .map_err(|e| StoreWriteError::Failed(e.into()))?;
-        let file = self.inner.config.claude_creds_file();
+        let file = self.config().claude_creds_file();
         if matches!(source, CredentialSource::Missing) {
             return write_file_create_new(&file, json.as_bytes(), true);
         }
@@ -5172,7 +5262,7 @@ impl AgentAccounts {
     }
 
     async fn claude_slot_is_not_live(&self, slot: &Slot) -> bool {
-        let file = &self.inner.config.claude_file();
+        let file = &self.config().claude_file();
         let cfg = read_json(file);
         if cfg.is_none() && file.exists() {
             return false;

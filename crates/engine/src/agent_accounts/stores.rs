@@ -953,10 +953,11 @@ impl AgentAccounts {
         harness: HarnessId,
         detected: &Detected,
     ) -> Result<(), EngineError> {
-        self.snapshot_detected(harness, detected)?;
+        let accounts = self.scoped();
+        accounts.snapshot_detected(harness, detected)?;
         let id = slot_id_for(harness, &detected.account_key);
-        if let Some(slot) = self.read_slot(harness, &id) {
-            self.adopt_if_live(&slot).await?;
+        if let Some(slot) = accounts.read_slot(harness, &id) {
+            accounts.adopt_if_live(&slot).await?;
         }
         Ok(())
     }

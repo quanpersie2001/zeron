@@ -3629,7 +3629,6 @@ echo 'Successfully logged in'
     let renamed = rows(&renamed, HarnessId::Codex);
     assert_eq!(renamed[0].email.as_deref(), Some("API key ···WXYZ"));
     assert_eq!(renamed[0].plan_label.as_deref(), Some("OpenAI"));
-
     let loud = script(
         tmp.path(),
         "codex-loud",
@@ -3648,6 +3647,7 @@ exit 1
     assert!(err.contains("OpenAI refused"), "{err}");
     assert!(!err.contains("ZEROTEST"), "{err}");
     assert!(!every_file(tmp.path()).contains(".login-"));
+
 }
 
 #[tokio::test]
@@ -3697,4 +3697,108 @@ async fn accounts_follow_the_configured_config_dirs() {
     let isolated = AgentAccountsConfig::isolated(tmp.path());
     assert_eq!(isolated.claude_dir(), isolated.claude_config_dir);
     assert_eq!(isolated.codex_dir(), isolated.codex_home);
+}
+
+fn set_config_dir(id: HarnessId, dir: &Path) {
+    zeron_harness::agent_launch::set(
+        id,
+        zeron_harness::agent_launch::AgentLaunch {
+            options: std::collections::BTreeMap::from([(
+                zeron_harness::agent_launch::CONFIG_DIR.key,
+                dir.to_string_lossy().into_owned().into(),
+            )]),
+            ..Default::default()
+        },
+    );
+}
+
+#[tokio::test]
+async fn a_configured_dir_that_isnt_a_folder_refuses_account_changes() {
+    let _table = crate::agent_launch::test_table();
+    let server = MockServer::start(|_, _, _| (404, String::new())).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let config = AgentAccountsConfig {
+        follow_agent_launch: true,
+        ..AgentAccountsConfig::isolated(tmp.path())
+    };
+    let accounts =
+        AgentAccounts::with_endpoints(config.clone(), mocked(&server.base), Default::default());
+    let default_auth = config.codex_home.join("auth.json");
+    write(&default_auth, &codex_auth("ada@example.com", "acct-ada"));
+    let ada = rows(&accounts.list(false).await.unwrap(), HarnessId::Codex);
+    assert_eq!(ada.len(), 1);
+
+    let not_a_dir = tmp.path().join("configured");
+    std::fs::write(&not_a_dir, "").unwrap();
+    set_config_dir(HarnessId::Codex, &not_a_dir);
+    set_config_dir(HarnessId::ClaudeCode, &not_a_dir);
+    write(&default_auth, &codex_auth("bob@example.com", "acct-bob"));
+    let codex = rows(&accounts.list(false).await.unwrap(), HarnessId::Codex);
+    assert!(codex.iter().all(|row| !row.active), "{codex:?}");
+
+    let err = accounts
+        .activate(HarnessId::Codex, &ada[0].id)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("config directory"), "{err}");
+    let err = accounts
+        .activate(HarnessId::ClaudeCode, "0123456789abcdef")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("config directory"), "{err}");
+    assert!(std::fs::read_to_string(&default_auth).unwrap().contains("acct-bob"));
+    assert_eq!(std::fs::read(&not_a_dir).unwrap(), b"");
+}
+
+#[tokio::test]
+async fn claude_credentials_read_in_one_config_dir_are_not_reused_for_another() {
+    let _table = crate::agent_launch::test_table();
+    let server = MockServer::start(|_, path, _| match path {
+        "/api/oauth/profile" => (
+            200,
+            serde_json::json!({ "account": { "uuid": "u-a", "email_address": "a@example.com" } })
+                .to_string(),
+        ),
+        _ => (404, String::new()),
+    })
+    .await;
+    let tmp = tempfile::tempdir().unwrap();
+    let config = AgentAccountsConfig {
+        follow_agent_launch: true,
+        ..AgentAccountsConfig::isolated(tmp.path())
+    };
+    let accounts =
+        AgentAccounts::with_endpoints(config, mocked(&server.base), Default::default());
+    let seed = |dir: &Path, token: &str, expires: i64| {
+        write(
+            &dir.join(".claude.json"),
+            &serde_json::json!({ "oauthAccount": { "accountUuid": "u-a", "emailAddress": "a@example.com" } })
+                .to_string(),
+        );
+        write(
+            &dir.join(".credentials.json"),
+            &serde_json::json!({ "claudeAiOauth": {
+                "accessToken": token, "refreshToken": format!("r-{token}"), "expiresAt": expires,
+            }})
+            .to_string(),
+        );
+    };
+    let first = tmp.path().join("first");
+    let second = tmp.path().join("second");
+    seed(&first, "at-first", 1000);
+    seed(&second, "at-second", 2000);
+    let slot_token = || {
+        accounts
+            .read_slot(HarnessId::ClaudeCode, &slot_id_for(HarnessId::ClaudeCode, "u-a"))
+            .and_then(|slot| slot.credentials["claudeAiOauth"]["accessToken"].as_str().map(str::to_owned))
+    };
+
+    set_config_dir(HarnessId::ClaudeCode, &first);
+    accounts.list(false).await.unwrap();
+    assert_eq!(slot_token().as_deref(), Some("at-first"));
+    set_config_dir(HarnessId::ClaudeCode, &second);
+    accounts.list(false).await.unwrap();
+    assert_eq!(slot_token().as_deref(), Some("at-second"));
 }
