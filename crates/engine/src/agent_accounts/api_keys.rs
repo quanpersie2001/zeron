@@ -246,6 +246,7 @@ impl AgentAccounts {
         &self, harness: HarnessId, provider: &str, key: &str, name: Option<&str>, base_url: Option<&str>,
     ) -> Result<AgentAccountsSnapshot, EngineError> {
         let added = self
+            .scoped()
             .add_api_key_unpublished(harness, provider, key, name, base_url)
             .await;
         self.published(added)
@@ -313,6 +314,7 @@ impl AgentAccounts {
                 self.list_locked(false).await
             }
             HarnessId::Codex => {
+                self.check_config_dir(harness)?;
                 let mut detected = self.add_codex_key(key).await?;
                 name_key_profile(&mut detected.profile, option.label, Some(key), name.as_deref());
                 self.save_new_login(harness, &detected).await?;
@@ -532,6 +534,7 @@ impl AgentAccounts {
         name: &str,
     ) -> Result<AgentAccountsSnapshot, EngineError> {
         let renamed = self
+            .scoped()
             .rename_account_unpublished(harness, account_id, name)
             .await;
         self.published(renamed)
