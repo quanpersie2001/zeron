@@ -1816,7 +1816,7 @@
       },
       "models": {
         "tab": "模型",
-        "terms": "models picker show hide opus sonnet 模型 选择器 显示 隐藏",
+        "terms": "models picker show hide opus sonnet default custom order refresh 模型 选择器 显示 隐藏 默认 自定义 顺序 刷新",
         "search": "搜索模型",
         "show_in_picker": "在模型选择器中显示 {name}",
         "hidden_count": "已隐藏 {n} 个",
@@ -1824,9 +1824,35 @@
         "hide_all": "全部隐藏",
         "no_match": "没有匹配的模型。",
         "last_stays": "选择器中至少保留一个模型。",
-        "note": "在此电脑上隐藏。已在使用某个模型的对话会保留该模型。",
+        "note": "保存在此设备上。已在使用某个模型的对话会保留该模型。",
         "empty": "此智能体未列出任何模型。",
-        "couldnt_load": "无法载入模型。"
+        "couldnt_load": "无法载入模型。",
+        "prefs_couldnt_load": "无法载入已保存的模型选择。",
+        "refresh": "刷新模型",
+        "default_label": "默认模型",
+        "default_description": "使用此智能体的新对话从这个模型开始。",
+        "default_agent": "智能体自己的默认模型",
+        "default_stays": "默认模型会保留在选择器中。",
+        "add_custom": "自定义模型",
+        "custom_note": "任何此智能体接受的模型 ID。网关请在账户中设置。",
+        "custom_id": "模型 ID",
+        "add": "添加",
+        "custom": "自定义",
+        "remove_custom": "移除 {name}",
+        "move_up": "上移 {name}",
+        "move_down": "下移 {name}",
+        "errors": {
+          "empty": "请输入模型 ID。",
+          "too_long": "这个 ID 太长了。",
+          "control": "只能使用可打印字符。",
+          "dash": "模型 ID 不能以短横线开头。",
+          "spaces": "请去掉 ID 前后的空格。",
+          "duplicate": "这个模型已经添加过了。",
+          "too_many": "此智能体的自定义模型已达上限。",
+          "listed": "此智能体已经列出了这个模型。",
+          "newer_file": "这些设置由较新版本的 Zeron 保存。请更新 Zeron 后再修改。",
+          "couldnt_save": "无法保存更改。"
+        }
       }
     },
     "devices": {
