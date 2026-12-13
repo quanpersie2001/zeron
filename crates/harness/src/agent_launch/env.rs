@@ -108,12 +108,14 @@ pub fn check_env_name(id: HarnessId, name: &str) -> Result<(), LaunchError> {
     let sign_in: &[&str] = match id {
         HarnessId::ClaudeCode => CLAUDE_SIGN_IN,
         HarnessId::Codex => CODEX_SIGN_IN,
-        HarnessId::Cursor => CURSOR_SIGN_IN,
         HarnessId::Opencode => OPENCODE_SIGN_IN,
         _ => &[],
     };
     if sign_in.contains(&upper.as_str()) || delivered_by_accounts(id, &upper) {
         return Err(LaunchError::about("use_accounts", name));
+    }
+    if id == HarnessId::Cursor && CURSOR_SIGN_IN.contains(&upper.as_str()) {
+        return Err(LaunchError::about("use_sign_in", name));
     }
     Ok(())
 }
@@ -323,7 +325,7 @@ mod tests {
             &["OPENAI_API_KEY", "CODEX_API_KEY"],
             "use_accounts",
         );
-        assert_rejected_in_both_cases(HarnessId::Cursor, &["CURSOR_API_KEY"], "use_accounts");
+        assert_rejected_in_both_cases(HarnessId::Cursor, &["CURSOR_API_KEY"], "use_sign_in");
         assert_rejected_in_both_cases(
             HarnessId::Opencode,
             &["OPENCODE_AUTH_CONTENT"],

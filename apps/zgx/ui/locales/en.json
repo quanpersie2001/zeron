@@ -1812,6 +1812,7 @@
           "bad_name": "“{name}” isn't a variable name.",
           "reserved_name": "Zeron sets {name} itself.",
           "use_accounts": "Add {name} in Accounts instead.",
+          "use_sign_in": "This agent signs in through Accounts. {name} can't be set here.",
           "use_config_dir": "Set {name} with Config directory instead, so Accounts and skills use the same folder.",
           "duplicate": "There's already a {name}.",
           "changed": "This variable changed somewhere else. Reload to see it.",

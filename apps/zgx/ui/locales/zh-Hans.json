@@ -1812,6 +1812,7 @@
           "bad_name": "“{name}”不是有效的变量名。",
           "reserved_name": "{name} 由 Zeron 自行设置。",
           "use_accounts": "请改为在账户中添加 {name}。",
+          "use_sign_in": "此智能体通过账户登录。无法在这里设置 {name}。",
           "use_config_dir": "请改用“配置目录”设置 {name}，让账户和技能使用同一个文件夹。",
           "duplicate": "已经存在 {name}。",
           "changed": "这个变量已在其他地方更改。重新加载即可查看。",

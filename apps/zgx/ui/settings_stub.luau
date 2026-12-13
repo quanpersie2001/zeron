@@ -323,6 +323,8 @@ local function env_name_code(harness: string, name: string): string?
 		return "reserved_name"
 	elseif name == "SIGN_IN_NAME" then
 		return "use_accounts"
+	elseif name == "SIGNED_IN_NAME" then
+		return "use_sign_in"
 	end
 	return nil
 end
