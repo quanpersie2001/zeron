@@ -3629,6 +3629,14 @@ echo 'Successfully logged in'
     let renamed = rows(&renamed, HarnessId::Codex);
     assert_eq!(renamed[0].email.as_deref(), Some("API key ···WXYZ"));
     assert_eq!(renamed[0].plan_label.as_deref(), Some("OpenAI"));
+    let named = accounts
+        .add_api_key(HarnessId::Codex, "openai", OPENAI_KEY, Some("Home"))
+        .await
+        .unwrap();
+    let named = rows(&named, HarnessId::Codex);
+    assert_eq!(named.len(), 1);
+    assert_eq!(named[0].email.as_deref(), Some("Home"));
+
     let loud = script(
         tmp.path(),
         "codex-loud",
@@ -3648,6 +3656,27 @@ exit 1
     assert!(!err.contains("ZEROTEST"), "{err}");
     assert!(!every_file(tmp.path()).contains(".login-"));
 
+    let split = script(
+        tmp.path(),
+        "codex-split",
+        r#"#!/bin/sh
+IFS= read -r key
+head=$(printf '%s' "$key" | cut -c1-12)
+tail=$(printf '%s' "$key" | cut -c13-)
+printf 'rejected:%s\033[0m%s\n' "$head" "$tail" >&2
+exit 1
+"#,
+    );
+    accounts.override_cli(HarnessId::Codex, split);
+    let plain_key = "proj~0123456789abcdef~ZEROTESTkey~WXYZ";
+    let err = accounts
+        .add_api_key(HarnessId::Codex, "openai", plain_key, None)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("rejected:"), "{err}");
+    assert!(!err.contains(plain_key), "{err}");
+    assert!(!err.contains(&plain_key[12..]), "{err}");
 }
 
 #[tokio::test]
