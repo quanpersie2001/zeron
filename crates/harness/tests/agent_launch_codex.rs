@@ -143,6 +143,7 @@ fn launch(binary: &Path, args: &[&str], env: &[(&str, &str)]) -> AgentLaunch {
             .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
             .collect(),
         secrets: Default::default(),
+        options: Default::default(),
     }
 }
 
