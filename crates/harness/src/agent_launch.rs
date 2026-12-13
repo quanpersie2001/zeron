@@ -135,6 +135,7 @@ const CLAUDE_FIELDS: &[Field] = &[
     Field::Env,
     Field::Option(&AUTO_COMPACT_WINDOW),
 ];
+const ENV_ONLY: &[Field] = &[Field::Env];
 
 pub fn fields(id: HarnessId) -> &'static [Field] {
     match id {
@@ -145,6 +146,7 @@ pub fn fields(id: HarnessId) -> &'static [Field] {
         | HarnessId::Devin
         | HarnessId::Grok
         | HarnessId::Muse => BINARY_AND_ENV,
+        HarnessId::Cursor | HarnessId::Antigravity => ENV_ONLY,
         _ => &[],
     }
 }
@@ -839,12 +841,10 @@ mod tests {
         ] {
             assert_eq!(fields(id), [Field::Binary, Field::Env], "{id:?}");
         }
-        for id in [
-            HarnessId::Opencode,
-            HarnessId::Cursor,
-            HarnessId::Antigravity,
-            HarnessId::Mock,
-        ] {
+        for id in [HarnessId::Cursor, HarnessId::Antigravity] {
+            assert_eq!(fields(id), [Field::Env], "{id:?}");
+        }
+        for id in [HarnessId::Opencode, HarnessId::Mock] {
             assert!(fields(id).is_empty(), "{id:?}");
         }
         for id in HarnessId::ALL {

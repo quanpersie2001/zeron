@@ -33,7 +33,7 @@ impl AgentLaunches {
 
     pub fn view(&self, id: HarnessId, found: Option<PathBuf>) -> LaunchView {
         let stored = self.store.get(id);
-        let found = found.filter(|_| agent_launch::supports(id));
+        let found = found.filter(|_| agent_launch::fields(id).contains(&Field::Binary));
         let mut resolved = resolve(id, &agent_launch::get(id), found);
         let problem = custom_problem(&stored, resolved.as_ref());
         let args_problem = stored_args_problem(id, &stored);
@@ -1135,16 +1135,65 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn the_view_of_an_agent_without_fields_does_not_run_its_executable() {
+    fn the_view_of_an_agent_without_a_binary_field_does_not_run_its_executable() {
         let _test = table_guard();
         let tmp = tempfile::tempdir().unwrap();
         let marker = tmp.path().join("ran-marker");
         let marker_text = marker.to_string_lossy().replace('\'', "'\\''");
         let found = executable(tmp.path(), &format!("#!/bin/sh\ntouch '{marker_text}'\necho 1.2.3\n"));
         let service = AgentLaunches::open(tmp.path());
-        let view = serde_json::to_value(service.view(HarnessId::Cursor, Some(found))).unwrap();
-        assert_eq!(view["resolved"], serde_json::Value::Null);
+        for id in [HarnessId::Cursor, HarnessId::Antigravity, HarnessId::Mock] {
+            let view = serde_json::to_value(service.view(id, Some(found.clone()))).unwrap();
+            assert_eq!(view["resolved"], serde_json::Value::Null, "{id:?}");
+        }
         assert!(!marker.exists());
+    }
+
+    #[test]
+    fn cursor_and_antigravity_take_env_only_and_refuse_names_zeron_sets() {
+        let _test = table_guard();
+        let tmp = tempfile::tempdir().unwrap();
+        let service = AgentLaunches::open(tmp.path());
+        for id in [HarnessId::Cursor, HarnessId::Antigravity] {
+            service
+                .set(id, &patch(json!({"env": {"put": [
+                    {"name": "HTTPS_PROXY", "value": "http://proxy.test", "secret": false}
+                ]}})))
+                .unwrap();
+            assert_eq!(
+                agent_launch::get(id).env.get("HTTPS_PROXY").map(String::as_str),
+                Some("http://proxy.test"),
+                "{id:?}"
+            );
+            let errors = service
+                .set(id, &patch(json!({"binary": "/bin/sh", "args": "--verbose"})))
+                .unwrap_err();
+            assert_eq!(
+                codes(&errors),
+                vec![
+                    ("binary".to_string(), None, "unsupported".to_string()),
+                    ("args".to_string(), None, "unsupported".to_string()),
+                ],
+                "{id:?}"
+            );
+        }
+        for (id, name, code) in [
+            (HarnessId::Cursor, "CURSOR_API_KEY", "use_accounts"),
+            (HarnessId::Cursor, "CURSOR_SDK_SHIM_EXECUTABLE", "reserved_name"),
+            (HarnessId::Antigravity, "GEMINI_HOME", "reserved_name"),
+            (HarnessId::Antigravity, "CLOUD_CODE_URL", "reserved_name"),
+        ] {
+            let errors = service
+                .set(id, &patch(json!({"env": {"put": [
+                    {"name": name, "value": "x", "secret": false}
+                ]}})))
+                .unwrap_err();
+            assert_eq!(
+                codes(&errors),
+                vec![("env".to_string(), Some(name.to_string()), code.to_string())],
+                "{id:?} {name}"
+            );
+        }
     }
 
     #[test]
