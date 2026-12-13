@@ -572,6 +572,9 @@ fn agent_models_method(method: &str) -> bool {
 }
 
 fn no_cloud_launch_settings(method: &str) -> RpcError {
+    if method == methods::REMOVE_ACP_AGENT {
+        return RpcError::Failed("A Cloud machine can't remove agents.".into());
+    }
     if agent_models_method(method) {
         return RpcError::Failed("Agents on Cloud have no model settings.".into());
     }
@@ -588,6 +591,14 @@ fn ensure_agent_launch_not_on_cloud(method: &str) -> Result<(), RpcError> {
         return Err(no_cloud_launch_settings(method));
     }
     Ok(())
+}
+
+tokio::task_local! {
+    static KEEPS_SIGN_IN_METHOD: bool;
+}
+
+pub(crate) fn keeps_sign_in_method() -> bool {
+    KEEPS_SIGN_IN_METHOD.try_with(|keeps| *keeps).unwrap_or(true)
 }
 
 #[derive(Deserialize)]
@@ -626,6 +637,8 @@ struct StartAgentLoginParams {
     requester_device_id: Option<String>,
     #[serde(default)]
     provider: Option<String>,
+    #[serde(default)]
+    keep_sign_in_method: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1669,6 +1682,9 @@ impl EngineRpc {
                 "requesterDeviceId".into(),
                 serde_json::json!(self.doc_host.device_id()),
             );
+            if !zeron_rpc::caller().is_local() {
+                object.insert("keepSignInMethod".into(), serde_json::json!(false));
+            }
         }
         let reply = self.forward(target, method, params).await;
         let Some(previews) = &self.previews else {
@@ -1830,6 +1846,11 @@ impl EngineRpc {
         params: serde_json::Value,
     ) -> Result<RpcReply, RpcError> {
         if !zeron_rpc::caller().is_local() {
+            if method == methods::REMOVE_ACP_AGENT {
+                return Err(RpcError::Failed(
+                    "An agent is removed from another device only from this computer's own Zeron.".into(),
+                ));
+            }
             let settings = if agent_models_method(method) { "model" } else { "launch" };
             return Err(RpcError::Failed(format!(
                 "An agent's {settings} settings are read or changed on another device only from this computer's own Zeron."
@@ -3400,6 +3421,7 @@ impl RpcService for EngineRpc {
                     | methods::SET_ACP_AGENT_ENV
                     | methods::SET_ACP_AGENT_KEY
                     | methods::ADD_OWN_AGENT
+                    | methods::REMOVE_ACP_AGENT
             )
         {
             ensure_agent_launch_not_on_cloud(method)?;
@@ -3456,6 +3478,7 @@ impl RpcService for EngineRpc {
                         | methods::SET_ACP_AGENT_ENV
                         | methods::SET_ACP_AGENT_KEY
                         | methods::ADD_OWN_AGENT
+                        | methods::REMOVE_ACP_AGENT
                 )
             {
                 return self.forward_agent_launch(&target, method, params).await;
@@ -6126,9 +6149,10 @@ impl RpcService for EngineRpc {
                     .requester_device_id
                     .as_deref()
                     .filter(|requester| !requester.is_empty() && *requester != own_id);
-                let start = self
-                    .agent_accounts
-                    .start_login_with(p.harness, p.provider.as_deref(), requester)
+                let keeps = p.keep_sign_in_method != Some(false)
+                    && ensure_agent_launch_not_on_cloud(methods::SET_AGENT_LAUNCH).is_ok();
+                let start = KEEPS_SIGN_IN_METHOD
+                    .scope(keeps, self.agent_accounts.start_login_with(p.harness, p.provider.as_deref(), requester))
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&start)
