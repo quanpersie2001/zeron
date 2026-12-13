@@ -70,6 +70,7 @@ async fn registry_agents_are_listed_added_as_harnesses_and_removed() {
     let build = fake_agent();
     let sha = format!("{:x}", Sha256::digest(&build));
     let platform = zeron_harness::acp_registry::platform().unwrap();
+    let elsewhere = if platform == "linux-x86_64" { "darwin-aarch64" } else { "linux-x86_64" };
     let index = json!({
         "version": "1.0.0",
         "agents": [
@@ -82,7 +83,11 @@ async fn registry_agents_are_listed_added_as_harnesses_and_removed() {
             { "id": "muse-code", "name": "Muse", "version": "1.1.0", "description": "Built in now.",
               "distribution": { "binary": { platform: { "archive": "http://127.0.0.1:PORT/fake.tar.gz", "cmd": "./agent", "sha256": sha } } } },
             { "id": "opencode-v2", "name": "OpenCode", "version": "1.0.0", "description": "Built in.",
-              "distribution": { "npx": { "package": "opencode-acp@1.0.0" } } }
+              "distribution": { "npx": { "package": "opencode-acp@1.0.0" } } },
+            { "id": "elsewhere-agent", "name": "Elsewhere", "version": "1.0.0", "description": "No build here.",
+              "distribution": { "binary": { elsewhere: { "archive": "http://127.0.0.1:PORT/fake.tar.gz", "cmd": "./agent" } } } },
+            { "id": "elsewhere-added", "name": "Elsewhere Added", "version": "1.0.0", "description": "No build here, added earlier.",
+              "distribution": { "binary": { elsewhere: { "archive": "http://127.0.0.1:PORT/fake.tar.gz", "cmd": "./agent" } } } }
         ]
     });
     let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../harness/tests/fixtures/fake-acp.sh");
@@ -90,6 +95,12 @@ async fn registry_agents_are_listed_added_as_harnesses_and_removed() {
     std::fs::write(
         dir.path().join("agents/muse-code/agent.json"),
         json!({ "id": "muse-code", "name": "Muse", "version": "1.0.0", "kind": "binary", "program": fixture }).to_string(),
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.path().join("agents/elsewhere-added")).unwrap();
+    std::fs::write(
+        dir.path().join("agents/elsewhere-added/agent.json"),
+        json!({ "id": "elsewhere-added", "name": "Elsewhere Added", "version": "1.0.0", "kind": "binary", "program": fixture }).to_string(),
     )
     .unwrap();
     let mut newer = index.clone();
@@ -118,6 +129,9 @@ async fn registry_agents_are_listed_added_as_harnesses_and_removed() {
     assert!(fake.get("added").is_none());
     assert!(find(&listed["agents"], "id", "claude-acp").is_none());
     assert!(find(&listed["agents"], "id", "opencode-v2").is_none());
+    assert!(find(&listed["agents"], "id", "elsewhere-agent").is_none(), "{listed}");
+    let elsewhere = find(&listed["agents"], "id", "elsewhere-added").expect("an added agent stays listed");
+    assert_eq!(elsewhere["readiness"], "no-build", "{elsewhere}");
     assert!(client.call(methods::ADD_ACP_AGENT, json!({ "id": "claude-acp" })).await.is_err());
     assert!(client.call(methods::ADD_ACP_AGENT, json!({ "id": "opencode-v2" })).await.is_err());
 
