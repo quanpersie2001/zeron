@@ -1601,7 +1601,19 @@
           "bad_value": "无法使用该值。",
           "too_long": "内容太长。",
           "couldnt_save": "无法保存。",
-          "newer_file": "由较新版本的 Zeron 保存。请更新 Zeron 后再更改。"
+          "newer_file": "由较新版本的 Zeron 保存。请更新 Zeron 后再更改。",
+          "not_a_number": "请使用整数，例如 300000。",
+          "out_of_range": "请使用 {min} 到 {max} 之间的数字。",
+          "not_a_choice": "该选项不可用。",
+          "unsupported": "此智能体没有该设置。"
+        },
+        "options": {
+          "auto_compact_window": {
+            "label": "自动压缩窗口",
+            "terms": "compact compaction context tokens window autocompact 压缩 上下文 令牌 窗口",
+            "placeholder": "Claude 默认值",
+            "description": "对话达到这么多 tokens 时，Claude 会压缩对话。请使用 100000 到 1000000，或留空以使用 Claude 默认值。"
+          }
         }
       },
       "agents": {

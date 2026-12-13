@@ -78,10 +78,49 @@ local function args_error(id: string): State<string>
 	return ui.state(`settings_agent_runtime_args_error_{id}`, "")
 end
 
+local function option_text(id: string, key: string): State<string>
+	return ui.state(`settings_agent_runtime_option_{key}_{id}`, "")
+end
+
+local function option_saved(id: string, key: string): State<string>
+	return ui.state(`settings_agent_runtime_option_saved_{key}_{id}`, "")
+end
+
+local function option_error(id: string, key: string): State<string>
+	return ui.state(`settings_agent_runtime_option_error_{key}_{id}`, "")
+end
+
 local FIELD_STATES = {
 	binary = { binary, binary_saved, binary_error },
 	args = { args, args_saved, args_error },
 }
+
+local function option_value_text(value: any): string
+	if type(value) == "boolean" then
+		return tostring(value)
+	end
+	return if type(value) == "string" then value else ""
+end
+
+local function option_of(v: any, key: string): any
+	if type(v) ~= "table" or type(v.options) ~= "table" then
+		return nil
+	end
+	for _, o in v.options do
+		if type(o) == "table" and o.key == key then
+			return o
+		end
+	end
+	return nil
+end
+
+local function field_text(v: any, name: string): string
+	if FIELD_STATES[name] then
+		return if type(v) == "table" and type(v[name]) == "string" then v[name] else ""
+	end
+	local o = option_of(v, name)
+	return if o then option_value_text(o.value) else ""
+end
 
 local field_states: { [string]: any } = {}
 local load_generations: { [string]: number } = {}
@@ -119,6 +158,11 @@ local function reset(id: string)
 	args(id):set("")
 	args_saved(id):set("")
 	args_error(id):set("")
+	for _, key in agent_fields.OPTIONS do
+		option_text(id, key):set("")
+		option_saved(id, key):set("")
+		option_error(id, key):set("")
+	end
 end
 
 local function on_device(id: string, c: Context, device: string): boolean
@@ -140,7 +184,7 @@ local function save_failed()
 	toast.show { title = ui.t("settings.engine.couldnt_save"):get(), tone = "danger" }
 end
 
-local function error_text(e: any): string
+local function error_text(e: any, extra: { [string]: any }?): string
 	local code = if type(e) == "table" then e.code or "" else ""
 	local detail = if type(e) == "table" then (e.detail or e.name or "") else ""
 	local known = {
@@ -155,11 +199,17 @@ local function error_text(e: any): string
 		too_long = true,
 		couldnt_save = true,
 		newer_file = true,
+		not_a_number = true,
+		out_of_range = true,
+		not_a_choice = true,
+		unsupported = true,
 	}
 	if not known[code] then
 		code = "couldnt_save"
 	end
-	return ui.t(`settings.providers.runtime.errors.{code}`, { detail = detail }):get()
+	local params: { [string]: any } = if extra then table.clone(extra) else {}
+	params.detail = detail
+	return ui.t(`settings.providers.runtime.errors.{code}`, params):get()
 end
 
 local function error_for(list: any, name: string): any
@@ -188,6 +238,9 @@ end
 
 local function states_for(id: string, name: string): (State<string>, State<string>, State<string>)
 	local states = FIELD_STATES[name]
+	if not states then
+		return option_text(id, name), option_saved(id, name), option_error(id, name)
+	end
 	return states[1](id), states[2](id), states[3](id)
 end
 
@@ -234,9 +287,11 @@ local function merge_launch(id: string, name: string, next: any)
 		merged.binary = next.binary
 		merged.resolved = next.resolved
 		merged.problem = next.problem
-	else
+	elseif name == "args" then
 		merged.args = next.args
 		merged.argsProblem = next.argsProblem
+	else
+		merged.options = next.options
 	end
 	launch(id):set(merged)
 end
@@ -253,7 +308,7 @@ local function apply_view(id: string, name: string, v: any, sent: string)
 	local value, saved, problem = states_for(id, name)
 	local next = if type(v) == "table" and type(v.view) == "table" then v.view else v
 	merge_launch(id, name, next)
-	local text = if type(next) == "table" and type(next[name]) == "string" then next[name] else ""
+	local text = field_text(next, name)
 	if value:peek() == sent then
 		value:set(text)
 	end
@@ -292,7 +347,7 @@ local function send_field(id: string, c: Context, name: string, device: string, 
 			state.saved += 1
 		end
 		if type(v) == "table" and v.ok == false then
-			local message = error_text(error_for(v.errors, name))
+			local message = error_text(error_for(v.errors, name), option_of(launch(id):peek(), name))
 			if same_device and state.wanted == text then
 				problem:set(message)
 			end
@@ -328,7 +383,16 @@ local function save(id: string, c: Context, name: string, text: string)
 		return
 	end
 	local patch: { [string]: any } = {}
-	patch[name] = text
+	if FIELD_STATES[name] then
+		patch[name] = text
+	else
+		local o = option_of(launch(id):peek(), name)
+		local value: any = text
+		if o and o.kind == "switch" and text ~= "" then
+			value = text == "true"
+		end
+		patch.options = { [name] = value }
+	end
 	local params = c.engine_params({ harness = id, patch = patch })
 	state.wanted = text
 	state.params = params
@@ -486,7 +550,7 @@ local function env_section(id: string, c: Context): Node
 	}
 end
 
-local function merge_quiet_launch(id: string, next: any, binary_backed: boolean, args_backed: boolean)
+local function merge_quiet_launch(id: string, next: any, binary_backed: boolean, args_backed: boolean, options_backed: boolean)
 	local current = launch(id):peek()
 	local merged = if type(current) == "table" then table.clone(current) else {}
 	merged.supported = next.supported
@@ -501,6 +565,9 @@ local function merge_quiet_launch(id: string, next: any, binary_backed: boolean,
 	if args_backed then
 		merged.args = next.args
 		merged.argsProblem = next.argsProblem
+	end
+	if options_backed then
+		merged.options = next.options
 	end
 	launch(id):set(merged)
 end
@@ -541,6 +608,10 @@ local function load(id: string, c: Context, device: string, quiet: boolean?)
 		return { ticket = state.ticket, saved = state.saved, flying = state.in_flight > 0 }
 	end
 	local binary_sent, args_sent = sent_of("binary"), sent_of("args")
+	local options_sent = {}
+	for _, key in agent_fields.OPTIONS do
+		options_sent[key] = sent_of(key)
+	end
 	local env_saved = env_save_queue(id, device).saved
 	host.call("settings.engine", { method = "GetAgentLaunch", params = c.engine_params({ harness = id }) }):after(function(v: any)
 		if load_generations[id] ~= generation or not fresh(id, c, device) then
@@ -551,8 +622,13 @@ local function load(id: string, c: Context, device: string, quiet: boolean?)
 			return
 		end
 		local env_changed = env_save_queue(id, device).saved ~= env_saved
+		local options_saved = true
+		for key, sent in options_sent do
+			options_saved = options_saved and field_state(id, device, key).saved == sent.saved
+		end
 		local file_backed = field_state(id, device, "binary").saved == binary_sent.saved
 			and field_state(id, device, "args").saved == args_sent.saved
+			and options_saved
 			and not env_changed
 		if env_changed or not file_backed then
 			v = table.clone(v)
@@ -567,8 +643,12 @@ local function load(id: string, c: Context, device: string, quiet: boolean?)
 		local args_text = if type(v.args) == "string" then v.args else ""
 		local binary_backed = quiet_field(id, device, "binary", binary_text, binary_sent)
 		local args_backed = quiet_field(id, device, "args", args_text, args_sent)
+		local options_backed = true
+		for key, sent in options_sent do
+			options_backed = quiet_field(id, device, key, field_text(v, key), sent) and options_backed
+		end
 		if quiet then
-			merge_quiet_launch(id, v, binary_backed, args_backed)
+			merge_quiet_launch(id, v, binary_backed, args_backed, options_backed)
 		else
 			launch(id):set(v)
 		end
@@ -711,6 +791,82 @@ local function args_row(id: string, c: Context, f: agent_fields.Field): Node
 	}
 end
 
+local function option_problem_text(id: string, key: string): string
+	local o = option_of(launch(id):get(), key)
+	if o and type(o.problem) == "string" then
+		return error_text({ code = o.problem }, o)
+	end
+	return ""
+end
+
+local function option_control(id: string, c: Context, f: agent_fields.Field, o: any): Node
+	local value, _saved, problem = states_for(id, f.name)
+	local function error(): string?
+		local e = problem:get()
+		if e ~= "" then
+			return e
+		end
+		local stored = option_problem_text(id, f.name)
+		return if stored == "" then nil else stored
+	end
+	if o.kind == "select" then
+		local choices = { { value = "", label = ui.t(f.placeholder or f.label) } }
+		for _, choice in (if type(o.choices) == "table" then o.choices else {}) do
+			table.insert(choices, { value = choice, label = choice })
+		end
+		return ds.Select {
+			value = value,
+			name = ui.t(f.label),
+			options = choices,
+			error = error,
+			on_change = function(choice: any)
+				save(id, c, f.name, if type(choice) == "string" then choice else "")
+			end,
+		}
+	elseif o.kind == "switch" then
+		local on = ui.state(`settings_agent_runtime_option_on_{f.name}_{id}`, false)
+		ui.effect(function()
+			on:set(value:get() == "true")
+		end)
+		return ds.Switch {
+			value = on,
+			label = ui.t(f.label),
+			on_change = function(next: boolean)
+				value:set(tostring(next))
+				save(id, c, f.name, tostring(next))
+			end,
+		}
+	end
+	return ds.TextField {
+		value = value,
+		name = ui.t(f.label),
+		placeholder = if f.placeholder then ui.t(f.placeholder) else nil,
+		clearable = true,
+		w_full = true,
+		error = error,
+		on_commit = function(text: string)
+			save(id, c, f.name, text)
+		end,
+		on_clear = function()
+			save(id, c, f.name, "")
+		end,
+		on_blur = function()
+			save_changed(id, c, f.name)
+		end,
+	}
+end
+
+local function option_row(id: string, c: Context, f: agent_fields.Field): Node
+	clear_saved_error(id, f.name)
+	local o = option_of(launch(id):peek(), f.name) or { kind = "text" }
+	return ds.Settings.Row {
+		label = ui.t(f.label),
+		description = if f.description then ui.t(f.description) else nil,
+		stacked = o.kind == "text",
+		control = option_control(id, c, f, o),
+	}
+end
+
 local function notes(id: string, c: Context, has_env: boolean): Node
 	return ui.column {
 		w_full = true,
@@ -764,6 +920,8 @@ local function ready(id: string, c: Context): Node
 			table.insert(rows, search.anchor(f.key, args_row(id, c, f)))
 		elseif f.kind == "env" then
 			env = search.anchor(f.key, env_section(id, c))
+		elseif f.kind == "option" then
+			table.insert(rows, search.anchor(f.key, option_row(id, c, f)))
 		end
 	end
 	local body: { any } = {
@@ -808,6 +966,9 @@ local function watch(id: string, c: Context)
 			reset(id)
 			restore_wanted(id, device, "binary")
 			restore_wanted(id, device, "args")
+			for _, key in agent_fields.OPTIONS do
+				restore_wanted(id, device, key)
+			end
 			loaded_device(id):set(device)
 			reload_seen(id):set(ticket)
 			load(id, c, device)

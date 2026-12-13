@@ -123,6 +123,12 @@ local function copy_launch(v: any): any
 	local out = table.clone(v)
 	if launch_old:peek() then
 		out.fields = nil
+		out.options = nil
+	elseif type(v.options) == "table" then
+		out.options = {}
+		for i, o in v.options do
+			out.options[i] = table.clone(o)
+		end
 	end
 	if type(v.resolved) == "table" then
 		out.resolved = table.clone(v.resolved)
@@ -137,9 +143,10 @@ local function copy_launch(v: any): any
 end
 
 local ALL_FIELDS = { "binary", "args", "env" }
+local CLAUDE_FIELDS = { "binary", "args", "env", "auto_compact_window" }
 local BINARY_AND_ENV = { "binary", "env" }
 local LAUNCH_FIELDS: { [string]: { string } } = {
-	["claude-code"] = ALL_FIELDS,
+	["claude-code"] = CLAUDE_FIELDS,
 	codex = ALL_FIELDS,
 	pi = ALL_FIELDS,
 	fx = BINARY_AND_ENV,
@@ -165,7 +172,10 @@ end
 local launch_views: { [string]: any } = {
 	["|claude-code"] = {
 		supported = true,
-		fields = ALL_FIELDS,
+		fields = CLAUDE_FIELDS,
+		options = {
+			{ key = "auto_compact_window", kind = "text", min = 100000, max = 1000000, value = nil },
+		},
 		binary = "",
 		args = "",
 		env = {
@@ -230,6 +240,12 @@ local function log_launch(method: string, params: any)
 	local patch = params.patch or {}
 	if patch.env ~= nil then
 		log(`settings.engine:SetAgentLaunch:{params.harness}:env:{encode_env_patch(patch.env)}:{target}`)
+		return
+	end
+	if patch.options ~= nil then
+		for key, value in patch.options do
+			log(`settings.engine:SetAgentLaunch:{params.harness}:option:{key}={tostring(value)}:{target}`)
+		end
 		return
 	end
 	local name = if patch.binary ~= nil then "binary" else "args"
@@ -425,6 +441,37 @@ local function answer_launch(params: any): any
 	}
 end
 
+local function save_option_launch(view: any, options: any): any
+	for key, value in options do
+		local option = nil
+		for _, o in view.options or {} do
+			if o.key == key then
+				option = o
+			end
+		end
+		if not option then
+			return settled({ ok = false, errors = { { field = key, code = "unsupported" } } })
+		end
+		local text = if type(value) == "string" then string.match(value, "^%s*(.-)%s*$") else value
+		if text == "" then
+			option.value = nil
+		elseif option.kind == "text" then
+			local n = if string.match(text, "^%d+$") then tonumber(text) else nil
+			if not n then
+				return settled({ ok = false, errors = { { field = key, code = "not_a_number" } } })
+			elseif n < option.min or n > option.max then
+				return settled({ ok = false, errors = { { field = key, code = "out_of_range" } } })
+			end
+			option.value = tostring(n)
+		else
+			option.value = text
+		end
+		option.problem = nil
+	end
+	launch_file:set(nil)
+	return settled({ ok = true, view = copy_launch(view), warnings = {} })
+end
+
 local function save_launch_now(params: any): any
 	local mode = launch_mode:peek()
 	if mode ~= "ok" then
@@ -441,6 +488,9 @@ local function save_launch_now(params: any): any
 	local patch = params.patch or {}
 	if patch.env ~= nil then
 		return save_env_launch(params, view, patch.env)
+	end
+	if patch.options ~= nil then
+		return save_option_launch(view, patch.options)
 	end
 	local name = if patch.binary ~= nil then "binary" else "args"
 	local text = patch[name] or ""
@@ -1107,6 +1157,16 @@ ui.command {
 	title = "Claude's saved binary cannot run",
 	run = function()
 		launch_problem("not_executable", "/noexec/claude")
+	end,
+}
+
+ui.command {
+	id = "settings_stub.launch_option_problem",
+	title = "Claude's saved auto-compact window is refused",
+	run = function()
+		local view = claude_launch()
+		view.options[1].value = "50"
+		view.options[1].problem = "out_of_range"
 	end,
 }
 

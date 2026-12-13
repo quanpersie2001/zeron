@@ -9,6 +9,7 @@ export type Field = {
 	label: string,
 	terms: string,
 	placeholder: string?,
+	description: string?,
 }
 
 M.LIST = {
@@ -35,6 +36,21 @@ M.LIST = {
 		terms = "settings.providers.env_vars.terms",
 	},
 } :: { Field }
+
+M.OPTIONS = { "auto_compact_window" }
+
+for _, key in M.OPTIONS do
+	local base = `settings.providers.runtime.options.{key}`
+	table.insert(M.LIST, {
+		name = key,
+		key = key,
+		kind = "option",
+		label = `{base}.label`,
+		terms = `{base}.terms`,
+		placeholder = `{base}.placeholder`,
+		description = `{base}.description`,
+	})
+end
 
 function M.named(name: string): Field?
 	for _, f in M.LIST do
@@ -64,7 +80,7 @@ function M.of_view(v: any): { string }?
 			if table.find(v.fields, f.name) then
 				table.insert(out, f.name)
 			end
-		elseif v.supported == true then
+		elseif v.supported == true and f.kind ~= "option" then
 			table.insert(out, f.name)
 		end
 	end
