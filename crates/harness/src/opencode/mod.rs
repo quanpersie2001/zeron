@@ -15,6 +15,7 @@ use zeron_proto::{
     UserInputAnswer, UserInputQuestion,
 };
 
+use crate::agent_launch::AgentLaunch;
 use crate::process::{Child, Command, Stdio};
 use crate::{Harness, HarnessError, RunControls};
 
@@ -283,10 +284,20 @@ impl OpencodeHarness {
     }
 
     fn resolve_executable(&self) -> Result<PathBuf, HarnessError> {
-        if let Some(exe) = &self.executable {
-            return Ok(exe.clone());
-        }
-        resolve_opencode_executable().ok_or_else(|| HarnessError::NotInstalled(INSTALL_HINT.into()))
+        self.resolve_launch().map(|(exe, _)| exe)
+    }
+
+    fn resolve_launch(&self) -> Result<(PathBuf, Arc<AgentLaunch>), HarnessError> {
+        let launch = crate::agent_launch::get(HarnessId::Opencode);
+        let exe = if let Some(exe) = &self.executable {
+            exe.clone()
+        } else if let Some(path) = &launch.binary {
+            crate::agent_launch::validate_configured_binary(HarnessId::Opencode, path)?
+        } else {
+            resolve_opencode_executable()
+                .ok_or_else(|| HarnessError::NotInstalled(INSTALL_HINT.into()))?
+        };
+        Ok((exe, launch))
     }
 
     async fn server(
@@ -322,9 +333,10 @@ impl OpencodeHarness {
             }
             Server::attached(base.clone())
         } else {
-            let exe = self.resolve_executable()?;
+            let (exe, launch) = self.resolve_launch()?;
             Server::spawn_with_extras(
                 &exe,
+                &launch,
                 cwd,
                 self.startup_timeout,
                 mcp,
@@ -405,9 +417,7 @@ impl Harness for OpencodeHarness {
         REASONING_LEVELS
     }
     fn installed(&self) -> bool {
-        self.executable.is_some()
-            || self.base_url.is_some()
-            || resolve_opencode_executable().is_some()
+        self.executable.is_some() || self.base_url.is_some() || self.resolve_executable().is_ok()
     }
     fn executable_path(&self) -> Option<PathBuf> {
         self.resolve_executable().ok()
@@ -675,11 +685,14 @@ impl Server {
         run_env: &std::collections::BTreeMap<String, String>,
         access: AccessMode,
     ) -> Result<Self, HarnessError> {
-        Self::spawn_with_extras(exe, cwd, startup, mcp, &[], run_env, access).await
+        let launch = AgentLaunch::default();
+        Self::spawn_with_extras(exe, &launch, cwd, startup, mcp, &[], run_env, access).await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn spawn_with_extras(
         exe: &std::path::Path,
+        launch: &AgentLaunch,
         cwd: Option<&str>,
         startup: Duration,
         mcp: Option<&zeron_proto::McpServer>,
@@ -692,6 +705,7 @@ impl Server {
         loop {
             match Self::spawn_once(
                 exe,
+                launch,
                 cwd,
                 startup,
                 mcp,
@@ -723,6 +737,7 @@ impl Server {
     #[allow(clippy::too_many_arguments)]
     async fn spawn_once(
         exe: &std::path::Path,
+        launch: &AgentLaunch,
         cwd: Option<&str>,
         startup: Duration,
         mcp: Option<&zeron_proto::McpServer>,
@@ -750,8 +765,10 @@ impl Server {
             .arg("--port")
             .arg(port.to_string())
             .arg("--hostname")
-            .arg("127.0.0.1");
+            .arg("127.0.0.1")
+            .args(&launch.args);
         crate::compose_child_path(&mut cmd, exe);
+        launch.apply_env(&mut cmd);
         crate::apply_run_env(&mut cmd, run_env);
         let restricted = !access.is_full_access();
         if mcp.is_some() || !extra_mcp.is_empty() || restricted {

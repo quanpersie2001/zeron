@@ -141,6 +141,7 @@ pub fn fields(id: HarnessId) -> &'static [Field] {
         HarnessId::ClaudeCode => CLAUDE_FIELDS,
         HarnessId::Codex
         | HarnessId::Pi
+        | HarnessId::Opencode
         | HarnessId::Fx
         | HarnessId::Hermes
         | HarnessId::Devin
@@ -184,6 +185,7 @@ pub fn validate_configured_binary(
         HarnessId::Devin => "Devin",
         HarnessId::Grok => "Grok",
         HarnessId::Muse => "Muse Code",
+        HarnessId::Opencode => "OpenCode",
         _ => id.as_str(),
     };
     Err(crate::HarnessError::NotInstalled(format!(
@@ -832,6 +834,7 @@ mod tests {
         for id in [
             HarnessId::Codex,
             HarnessId::Pi,
+            HarnessId::Opencode,
             HarnessId::Fx,
             HarnessId::Hermes,
             HarnessId::Devin,
@@ -847,9 +850,7 @@ mod tests {
         for id in [HarnessId::Cursor, HarnessId::Antigravity] {
             assert_eq!(fields(id), [Field::Env], "{id:?}");
         }
-        for id in [HarnessId::Opencode, HarnessId::Mock] {
-            assert!(fields(id).is_empty(), "{id:?}");
-        }
+        assert!(fields(HarnessId::Mock).is_empty());
         for id in HarnessId::ALL {
             assert_eq!(supports(id), !fields(id).is_empty(), "{id:?}");
         }
@@ -864,6 +865,7 @@ mod tests {
             (HarnessId::Devin, "Devin"),
             (HarnessId::Grok, "Grok"),
             (HarnessId::Muse, "Muse Code"),
+            (HarnessId::Opencode, "OpenCode"),
         ] {
             let error = validate_configured_binary(id, missing).unwrap_err();
             assert_eq!(
