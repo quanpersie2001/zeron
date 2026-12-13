@@ -73,3 +73,58 @@ test("default model hidden models kept on this computer move to the engine once"
 	app:set_state("settings_stub_agent_models", {})
 	expect(app:error()).to_be(nil)
 end)
+
+local function migrate(app: any, stored: any, legacy: { [string]: boolean })
+	app:set_state("settings_stub_agent_models", { ["|claude-code"] = stored })
+	app:set_state("model_hidden", legacy)
+	app:set_state("chat.catalog", {
+		state = "ready",
+		complete = true,
+		harnesses = { { id = "claude-code", label = "Claude", mark = "claude" } },
+		models = {
+			{ value = "claude-code/opus", label = "Opus", harness = "claude-code" },
+			{ value = "claude-code/sonnet", label = "Sonnet", harness = "claude-code" },
+		},
+	})
+	settle(app)
+end
+
+local function moves(app: any): number
+	local n = 0
+	for _, c in ((app:state("settings_stub_calls") :: any) or {}) do
+		if string.find(c, "settings.engine:SetAgentModels:", 1, true) == 1 then
+			n += 1
+		end
+	end
+	return n
+end
+
+test("default model hidden models kept on this computer never hide the saved default", function()
+	local app = mount("shell_fixture.luau")
+	app:resize(1200, 900)
+	settle(app)
+	migrate(app, { default = "gone" }, { ["claude-code/gone"] = true, ["claude-code/sonnet"] = true })
+	expect(next((app:state("model_hidden") or {}) :: any)).to_be(nil)
+	local saved = ((app:state("settings_stub_agent_models") :: any) or {})["|claude-code"]
+	expect(saved.default).to_be("gone")
+	expect(#saved.hidden).to_be(1)
+	expect(saved.hidden[1]).to_be("sonnet")
+	app:set_state("settings_stub_agent_models", {})
+	expect(app:error()).to_be(nil)
+end)
+
+test("default model hidden models the engine refuses are forgotten, not sent again", function()
+	local app = mount("shell_fixture.luau")
+	app:resize(1200, 900)
+	settle(app)
+	migrate(app, {}, { ["claude-code/-bad"] = true })
+	expect(next((app:state("model_hidden") or {}) :: any)).to_be(nil)
+	local sent = moves(app)
+	expect(sent).to_be(1)
+	local catalog = table.clone(app:state("chat.catalog") :: any)
+	app:set_state("chat.catalog", catalog)
+	settle(app)
+	expect(moves(app)).to_be(sent)
+	app:set_state("settings_stub_agent_models", {})
+	expect(app:error()).to_be(nil)
+end)

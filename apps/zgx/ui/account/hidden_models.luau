@@ -71,7 +71,7 @@ function M.to_move(harness: string, models: { any }, legacy: { [string]: boolean
 	if visible == 0 then
 		for _, flag in { "user_default", "default", "harness" } do
 			for _, m in models do
-				if m.harness == harness and m[flag] then
+				if m.harness == harness and m[flag] and not hides(m) then
 					keep = m
 					break
 				end
@@ -128,15 +128,42 @@ function M.move(catalog: any)
 			continue
 		end
 		moving[harness] = true
-		host.call("settings.engine", { method = "SetAgentModels", params = { harness = harness, patch = { hidden = { add = add } } } }):after(function(v: any)
-			if type(v) == "table" and v.ok == true then
-				forget()
-			else
+		local function send(ids: { string })
+			host.call("settings.engine", { method = "SetAgentModels", params = { harness = harness, patch = { hidden = { add = ids } } } }):after(function(v: any)
+				if type(v) == "table" and v.ok == true then
+					forget()
+					return
+				end
+				local errors = if type(v) == "table" and type(v.errors) == "table" then v.errors else {}
+				local default, lasting = nil, false
+				for _, e in errors do
+					if type(e) ~= "table" or e.field == "file" then
+						continue
+					end
+					if e.field == "default" and e.code == "hidden" and table.find(ids, e.id) then
+						default = e.id
+					else
+						lasting = true
+					end
+				end
+				if default and not lasting then
+					local rest = table.clone(ids)
+					table.remove(rest, table.find(rest, default) :: number)
+					if #rest > 0 then
+						send(rest)
+						return
+					end
+				end
+				if default or lasting then
+					forget()
+				else
+					moving[harness] = nil
+				end
+			end, function()
 				moving[harness] = nil
-			end
-		end, function()
-			moving[harness] = nil
-		end)
+			end)
+		end
+		send(add)
 	end
 end
 

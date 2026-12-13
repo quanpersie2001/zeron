@@ -154,7 +154,7 @@ end)
 test("hidden models kept on this computer move to the engine, never hiding a whole agent", function()
 	local app = probe_app()
 	app:command("hidden_models_move_probe")
-	expect(app:state("hidden_model_move_probe")).to_be("claude-code:3:gone,opus,sonnet|pi:3:moonshot/kimi,zai/air|codex:0:")
+	expect(app:state("hidden_model_move_probe")).to_be("claude-code:3:gone,opus,sonnet|pi:3:moonshot/kimi,zai/air|codex:0:|grok:1:")
 	clear(app)
 end)
 
