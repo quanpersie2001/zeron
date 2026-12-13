@@ -45,6 +45,8 @@ for line in sys.stdin:
         elif mode == "kimi":
             methods = [{"id": "login", "name": "Login with Kimi account", "_meta": {"terminal-auth": {
                 "command": os.path.abspath(sys.argv[0]), "args": ["login"], "label": "Login", "env": {}, "type": "terminal"}}}]
+        elif mode == "two-ways":
+            methods = [{"id": "first", "name": "First"}, {"id": "second", "name": "Second"}]
         else:
             methods = [{"id": "oauth-personal", "name": "Log in with Google"}]
         send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1, "agentCapabilities": caps, "authMethods": methods}})
@@ -63,6 +65,11 @@ for line in sys.stdin:
                     "url": "https://auth.example.com/approve?device=fake"}})
                 answer = json.loads(sys.stdin.readline())
                 signed_in = answer.get("id") == "e-1" and (answer.get("result") or {}).get("action") == "accept"
+            send({"jsonrpc": "2.0", "id": mid, "result": {}})
+        elif mode == "two-ways":
+            with open(os.path.join(state, "method"), "w") as used:
+                used.write((message.get("params") or {}).get("methodId", ""))
+            signed_in = True
             send({"jsonrpc": "2.0", "id": mid, "result": {}})
         elif mode == "gemini":
             server = socket.socket()
@@ -89,7 +96,7 @@ for line in sys.stdin:
             send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32000, "message": f"Authentication required: \n\nYour code: {code}\n\nClick the \"Login\" button to authenticate."}})
         elif mode == "droid-cli":
             send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32000, "message": "Authentication required: Please log in using /login"}})
-        elif mode in ("gemini", "elicit") and not signed_in:
+        elif mode in ("gemini", "elicit", "two-ways") and not signed_in:
             send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32000, "message": "Authentication required"}})
         elif mode == "signed-in-email":
             send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "s-1", "_meta": {"account": {"email": "ada@example.com"}}}})

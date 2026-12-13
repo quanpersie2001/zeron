@@ -38,6 +38,7 @@ mod provider_tests;
 pub(crate) use api_keys::{HERMES_KEY_TIMEOUT, key_name, name_holds_key};
 pub use muse::MuseRunEnvironment;
 pub use pins::{ChatPin, PinHook, PinRunEnvironment};
+pub use registry_login::SignInMethodHook;
 mod stores;
 mod usage;
 
@@ -669,6 +670,7 @@ struct Inner {
     snapshots: tokio::sync::watch::Sender<Option<AgentAccountsSnapshot>>,
     pins: Mutex<pins::PinState>,
     pin_hook: Mutex<Option<PinHook>>,
+    sign_in_method_hook: Mutex<Option<SignInMethodHook>>,
     #[cfg(test)]
     antigravity_forget_before_lock_hook: Mutex<Option<AntigravityForgetTestHook>>,
     #[cfg(test)]
@@ -760,6 +762,7 @@ impl AgentAccounts {
                 snapshots: tokio::sync::watch::channel(None).0,
                 pins: Mutex::new(pins),
                 pin_hook: Mutex::new(None),
+                sign_in_method_hook: Mutex::new(None),
                 #[cfg(test)]
                 antigravity_forget_before_lock_hook: Mutex::new(None),
                 #[cfg(test)]

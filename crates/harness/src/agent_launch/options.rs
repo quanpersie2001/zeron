@@ -6,6 +6,7 @@ use super::LaunchError;
 pub enum OptionKind {
     Text(TextRule),
     Select(&'static [&'static str]),
+    Offered,
     Switch,
 }
 
@@ -13,7 +14,7 @@ impl OptionKind {
     pub fn as_str(self) -> &'static str {
         match self {
             OptionKind::Text(_) => "text",
-            OptionKind::Select(_) => "select",
+            OptionKind::Select(_) | OptionKind::Offered => "select",
             OptionKind::Switch => "switch",
         }
     }
@@ -42,6 +43,11 @@ pub const AUTO_COMPACT_WINDOW: AgentOption = AgentOption {
 pub const CONFIG_DIR: AgentOption = AgentOption {
     key: "config_dir",
     kind: OptionKind::Text(TextRule::Directory),
+};
+
+pub const SIGN_IN_METHOD: AgentOption = AgentOption {
+    key: "sign_in_method",
+    kind: OptionKind::Offered,
 };
 
 impl AgentOption {
@@ -74,6 +80,16 @@ impl AgentOption {
                 Some(choice) if choices.contains(&choice) => Ok(Value::String(choice.to_owned())),
                 Some(_) => Err(LaunchError::new("not_a_choice")),
                 None => Err(LaunchError::new("bad_value")),
+            },
+            OptionKind::Offered => match value.as_str().map(str::trim) {
+                Some(choice)
+                    if !choice.is_empty()
+                        && choice.len() <= 128
+                        && !choice.chars().any(char::is_control) =>
+                {
+                    Ok(Value::String(choice.to_owned()))
+                }
+                _ => Err(LaunchError::new("bad_value")),
             },
             OptionKind::Switch => match value {
                 Value::Bool(on) => Ok(Value::Bool(*on)),
@@ -166,5 +182,16 @@ mod tests {
         };
         assert_eq!(switch.check(&json!(false)).unwrap(), json!(false));
         assert_eq!(code(&switch, json!("true")), "bad_value");
+    }
+
+    #[test]
+    fn a_sign_in_method_takes_any_short_method_id() {
+        let option = &SIGN_IN_METHOD;
+        assert_eq!(option.kind.as_str(), "select");
+        assert_eq!(option.check(&json!(" oauth ")).unwrap(), json!("oauth"));
+        let long = "m".repeat(129);
+        for value in [json!(""), json!("a\u{7}b"), json!(long), json!(1)] {
+            assert_eq!(code(option, value.clone()), "bad_value", "{value}");
+        }
     }
 }

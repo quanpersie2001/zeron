@@ -72,7 +72,7 @@ async fn registry_and_own_agents_keep_their_settings_in_the_launch_store() {
     let got = client.call(methods::GET_ACP_AGENT_ENV, json!({ "id": record.id })).await.unwrap();
     assert_eq!(got["env"], "MODE=plain\nsecret TOKEN\n");
     let view = client.call(methods::GET_AGENT_LAUNCH, json!({ "harness": slug })).await.unwrap();
-    assert_eq!(view["fields"], json!(["binary", "args", "env"]));
+    assert_eq!(view["fields"], json!(["binary", "args", "env", "sign_in_method"]));
     assert_eq!(
         view["env"],
         json!([{"name": "MODE", "secret": false, "value": "plain"}, {"name": "TOKEN", "secret": true}])

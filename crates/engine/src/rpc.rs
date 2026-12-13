@@ -546,7 +546,14 @@ fn agent_launch_view(
         .then(|| registry.resolve(harness).ok())
         .flatten()
         .and_then(|harness| harness.executable_path());
-    launches.view(harness, found)
+    let mut view = launches.view(harness, found);
+    if let HarnessId::Registry(agent) = harness {
+        view.offer(
+            zeron_harness::agent_launch::SIGN_IN_METHOD.key,
+            &crate::acp_registry::offered_sign_in_methods(agent),
+        );
+    }
+    view
 }
 
 fn bad_agent_launch_params<T>(result: Result<T, serde_json::Error>) -> Result<T, RpcError> {
