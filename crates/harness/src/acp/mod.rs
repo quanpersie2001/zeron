@@ -5641,11 +5641,13 @@ fn run_auth_method(init: &Value, remembered: Option<&str>) -> Result<Option<Stri
             .as_array()
             .and_then(|methods| methods.iter().find(|m| m["id"].as_str() == Some(id)))
     };
+    let kind = |m: &Value| match m["type"].as_str() {
+        _ if m.pointer("/_meta/terminal-auth").is_some() => "terminal".to_owned(),
+        None | Some("agent") => "agent".to_owned(),
+        Some(kind) => kind.replace('_', " "),
+    };
     if let Some(remembered) = remembered
-        && advertised(remembered).is_some_and(|m| {
-            matches!(m["type"].as_str(), None | Some("agent"))
-                && m.pointer("/_meta/terminal-auth").is_none()
-        })
+        && advertised(remembered).is_some_and(|m| kind(m) == "agent")
     {
         return Ok(Some(remembered.to_owned()));
     }
@@ -5655,9 +5657,9 @@ fn run_auth_method(init: &Value, remembered: Option<&str>) -> Result<Option<Stri
     let Some(method) = advertised(default) else {
         return Ok(None);
     };
-    match method["type"].as_str() {
-        None | Some("agent") => Ok(Some(default.to_owned())),
-        Some(kind) => Err(kind.replace('_', " ")),
+    match kind(method) {
+        kind if kind == "agent" => Ok(Some(default.to_owned())),
+        kind => Err(kind),
     }
 }
 
@@ -9725,6 +9727,12 @@ mod tests {
             });
             assert_eq!(run_auth_method(&init, None), Err(named.to_owned()));
         }
+        let legacy = json!({
+            "authMethods": [{ "id": "login", "name": "Login", "_meta": { "terminal-auth": { "command": "devin" } } }],
+            "_meta": { "defaultAuthMethodId": "login" },
+        });
+        assert_eq!(run_auth_method(&legacy, None), Err("terminal".to_owned()));
+        assert_eq!(run_auth_method(&legacy, Some("login")), Err("terminal".to_owned()));
     }
 
     #[test]
