@@ -50,6 +50,8 @@ pub const BLOCKED: &[&str] = &[
     "agents.remove",
     "acp_registry.add",
     "acp_registry.add_own",
+    "acp_registry.remove",
+    "acp_registry.env_get",
     "acp_registry.env_set",
     "home.run_action",
     "home.save_action",
@@ -61,6 +63,7 @@ pub const BLOCKED: &[&str] = &[
     "github.forget",
     "engine.restart",
     "settings.agent_launch",
+    "settings.agent_models",
     "billing.checkout",
     "cloud.wake",
     "cloud.sleep",
@@ -1808,6 +1811,8 @@ return ui.column {{
             crate::agents::install(host);
             crate::sessions::delete_action_for_tests(host);
             super::super::set_off_action_for_tests(host);
+            crate::acp_registry::actions_for_tests(host);
+            crate::settings::engine_action_for_tests(host);
         };
         for (action, arg) in [
             ("sessions.delete", r#""s1""#),
@@ -1815,6 +1820,11 @@ return ui.column {{
             ("agents.remove", r#"{ id = "claude", account = "a1" }"#),
             ("agents.sign_out", r#""acp.tool""#),
             ("plugins.set_off", r#"{ id = "focus", off = true }"#),
+            ("acp_registry.remove", r#""own.helper""#),
+            ("acp_registry.env_get", r#""own.helper""#),
+            ("settings.engine", r#"{ method = "GetAgentModels", params = { harness = "codex" } }"#),
+            ("settings.engine", r#"{ method = "SetAgentModels", params = { harness = "codex", patch = {} } }"#),
+            ("settings.engine", r#"{ method = "GetAgentLaunch", params = { harness = "codex" } }"#),
         ] {
             let body = format!(r#"ui.call("{action}", {arg}):after(function() say("ok") end, function(e) say(`rejected {{e}}`) end)"#);
             set(Some(sleek()));
