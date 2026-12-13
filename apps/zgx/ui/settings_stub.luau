@@ -618,6 +618,9 @@ end
 
 local agent_models = ui.state("settings_stub_agent_models", {} :: { [string]: any })
 local agent_models_mode = ui.state("settings_stub_agent_models_mode", "ok")
+local agent_models_file = ui.state("settings_stub_agent_models_file", nil :: string?)
+local agent_models_wait = ui.state("settings_stub_agent_models_wait", false)
+local pending_agent_models: { any } = {}
 
 local function models_view(params: any): any
 	local key = `{params.targetDeviceId or ""}|{params.harness or ""}`
@@ -629,10 +632,11 @@ local function models_view(params: any): any
 		custom = table.clone(if v and v.custom then v.custom else {}),
 		order = table.clone(if v and v.order then v.order else {}),
 		hidden = table.clone(if v and v.hidden then v.hidden else {}),
+		file = agent_models_file:peek(),
 	}
 end
 
-local function answer_agent_models(method: string, params: any): any
+local function answer_agent_models_now(method: string, params: any): any
 	local target = params.targetDeviceId or "here"
 	local mode = agent_models_mode:peek()
 	if mode ~= "ok" then
@@ -685,6 +689,9 @@ local function answer_agent_models(method: string, params: any): any
 	if patch.order then
 		table.insert(parts, `order={table.concat(patch.order, ",")}`)
 		v.order = table.clone(patch.order)
+		if #v.order > 500 then
+			table.insert(errors, { field = "order", code = "too_many" })
+		end
 	end
 	if patch.hidden then
 		for _, id in patch.hidden.remove or {} do
@@ -703,6 +710,9 @@ local function answer_agent_models(method: string, params: any): any
 			end
 		end
 	end
+	if patch.hidden and #v.hidden > 500 then
+		table.insert(errors, { field = "hidden", code = "too_many" })
+	end
 	if patch.default ~= nil then
 		table.insert(parts, `default={patch.default}`)
 		v.default = if patch.default == "" then nil else patch.default
@@ -716,6 +726,18 @@ local function answer_agent_models(method: string, params: any): any
 	end
 	agent_models:set_key({ `{params.targetDeviceId or ""}|{params.harness or ""}` }, { default = v.default, custom = v.custom, order = v.order, hidden = v.hidden })
 	return settled({ ok = true, view = models_view(params) })
+end
+
+local function answer_agent_models(method: string, params: any): any
+	local answer = answer_agent_models_now(method, params)
+	if not agent_models_wait:peek() then
+		return answer
+	end
+	local p = { done = false }
+	function p.after(_self: any, ok: ((any) -> ())?, bad: ((any) -> ())?)
+		table.insert(pending_agent_models, { answer = answer, ok = ok, bad = bad })
+	end
+	return p
 end
 
 local function find(list: { any }, id: string): number?
@@ -1225,6 +1247,26 @@ ui.command {
 	title = "Answer the newest waiting launch save",
 	run = function()
 		answer_launch_save_at(#pending_launch_saves)
+	end,
+}
+ui.command {
+	id = "settings_stub.answer_agent_models",
+	title = "Answer the oldest waiting model choices call",
+	run = function()
+		local pending = table.remove(pending_agent_models, 1)
+		if pending then
+			answer_pending(pending, pending.answer)
+		end
+	end,
+}
+ui.command {
+	id = "settings_stub.answer_last_agent_models",
+	title = "Answer the newest waiting model choices call",
+	run = function()
+		local pending = table.remove(pending_agent_models)
+		if pending then
+			answer_pending(pending, pending.answer)
+		end
 	end,
 }
 ui.command {
