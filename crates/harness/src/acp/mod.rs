@@ -2149,6 +2149,13 @@ type Spawned = (ChildGuards, Child, crate::StderrTail, CancellationToken);
 
 type RegistryLaunch = (PathBuf, Vec<String>, Vec<(String, String)>);
 
+#[derive(Clone, Copy)]
+enum SpawnKind {
+    Run,
+    Discovery,
+    Other,
+}
+
 fn registry_identity((program, args, env): &RegistryLaunch) -> [u8; 32] {
     use sha2::Digest;
     let mut hash = sha2::Sha256::new();
@@ -2389,7 +2396,7 @@ impl AcpHarness {
         env.insert("ZERON_ANTIGRAVITY_THOUGHTS_PROXY".into(), "0".into());
 
         let (_guards, mut child, stderr_tail, sign_in_prompted) = self
-            .spawn_agent(None, false, &[], None, &env, false, None)
+            .spawn_agent(None, false, SpawnKind::Other, None, &env, false, None)
             .await?;
         let (client, incoming) = match (child.stdin.take(), child.stdout.take()) {
             (Some(stdin), Some(stdout)) => {
@@ -2449,7 +2456,7 @@ impl AcpHarness {
             .spawn_agent(
                 home.as_deref(),
                 false,
-                &[],
+                SpawnKind::Other,
                 None,
                 &Default::default(),
                 false,
@@ -2555,7 +2562,7 @@ impl AcpHarness {
             self.configure_antigravity_cli(&mut cmd, &exe, home, None, false)
                 .await?;
         }
-        self.registry_environment(&mut cmd);
+        self.registry_environment(&mut cmd, &launch);
         if let Some(browser) = browser {
             cmd.env("BROWSER", browser);
         }
@@ -2663,7 +2670,8 @@ impl AcpHarness {
         let display_name = self.spec.display_name;
         let on_progress: std::sync::Arc<dyn Fn(SignInProgress) + Send + Sync> =
             std::sync::Arc::new(on_progress);
-        let (exe, args) = self.resolve_program(false).await?;
+        let launch = self.launch_settings();
+        let (exe, args) = self.resolve_program_with(false, &launch).await?;
         let openers = env
             .iter()
             .find(|(k, _)| k == "ZERON_LOGIN_URL_FILE")
@@ -2675,7 +2683,7 @@ impl AcpHarness {
             if let Some(home) = std::env::var_os("HOME") {
                 cmd.current_dir(home);
             }
-            self.registry_environment(&mut cmd);
+            self.registry_environment(&mut cmd, &launch);
             if let Some(browser) = &browser {
                 cmd.env("BROWSER", browser);
             }
@@ -2943,14 +2951,15 @@ impl AcpHarness {
 
     async fn start_registry(&self) -> Result<(crate::process::Child, RpcClient, mpsc::Receiver<Incoming>, Value), HarnessError> {
         let display_name = self.spec.display_name;
-        let (exe, args) = self.resolve_program(false).await?;
+        let launch = self.launch_settings();
+        let (exe, args) = self.resolve_program_with(false, &launch).await?;
         let mut cmd = Command::new(&exe);
         cmd.args(&args);
         crate::compose_child_path(&mut cmd, &exe);
         if let Some(home) = std::env::var_os("HOME") {
             cmd.current_dir(home);
         }
-        self.registry_environment(&mut cmd);
+        self.registry_environment(&mut cmd, &launch);
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -3012,7 +3021,6 @@ impl AcpHarness {
                 if let Some(home) = std::env::var_os("HOME") {
                     replaced.current_dir(home);
                 }
-                self.registry_environment(&mut replaced);
                 for (key, value) in cmd.as_std().get_envs() {
                     if let Some(value) = value {
                         replaced.env(key, value);
@@ -3156,11 +3164,12 @@ impl AcpHarness {
         }
     }
 
-    fn user_args(&self, discovery: bool) -> Vec<String> {
-        if discovery && self.id() == HarnessId::Devin {
-            return Vec::new();
+    fn gets_user_args(&self, kind: SpawnKind) -> bool {
+        match kind {
+            SpawnKind::Run => true,
+            SpawnKind::Discovery => self.id() != HarnessId::Devin,
+            SpawnKind::Other => false,
         }
-        self.launch_settings().args.clone()
     }
 
     fn resolve_launch(&self) -> Result<Launch, HarnessError> {
@@ -3173,7 +3182,8 @@ impl AcpHarness {
     ) -> Result<Launch, HarnessError> {
         let spec_args: Vec<String> = self.spec.args.iter().map(|a| a.to_string()).collect();
         if let (HarnessId::Registry(agent), None) = (self.spec.id, &self.executable) {
-            let (program, args, _env) = crate::acp_registry::launch(agent).map_err(crate::redacted_error)?;
+            let (program, args, _env) =
+                crate::acp_registry::launch_with(agent, launch, false).map_err(crate::redacted_error)?;
             return Ok(Launch::Program(program, args));
         }
         if let Some(p) = &self.executable {
@@ -3375,8 +3385,8 @@ impl AcpHarness {
         }
     }
 
-    fn registry_environment(&self, cmd: &mut Command) {
-        let Some(launch) = self.registry_launch() else {
+    fn registry_environment(&self, cmd: &mut Command, settings: &crate::agent_launch::AgentLaunch) {
+        let Some(launch) = self.registry_launch(settings, false) else {
             return;
         };
         for (key, value) in launch.map(|(_, _, env)| env).unwrap_or_default() {
@@ -3384,17 +3394,22 @@ impl AcpHarness {
         }
     }
 
-    fn registry_launch(&self) -> Option<Result<RegistryLaunch, HarnessError>> {
+    fn registry_launch(
+        &self,
+        settings: &crate::agent_launch::AgentLaunch,
+        user_args: bool,
+    ) -> Option<Result<RegistryLaunch, HarnessError>> {
         let (HarnessId::Registry(agent), None) = (self.spec.id, &self.executable) else {
             return None;
         };
-        Some(crate::acp_registry::launch(agent))
+        Some(crate::acp_registry::launch_with(agent, settings, user_args))
     }
 
     fn launch_identity(&self) -> [u8; 32] {
-        match self.registry_launch() {
-            Some(launch) => launch.map(|l| registry_identity(&l)).unwrap_or_default(),
-            None => self.launch_settings().fingerprint(),
+        let launch = self.launch_settings();
+        match self.registry_launch(&launch, true) {
+            Some(registry) => registry.map(|l| registry_identity(&l)).unwrap_or_default(),
+            None => launch.fingerprint(),
         }
     }
 
@@ -3408,15 +3423,16 @@ impl AcpHarness {
         &self,
         cwd: Option<&str>,
         block_on_install: bool,
-        extra_args: &[String],
+        kind: SpawnKind,
         _mcp: Option<&zeron_proto::McpServer>,
         run_env: &std::collections::BTreeMap<String, String>,
         enable_thoughts_proxy: bool,
         access: Option<AccessMode>,
     ) -> Result<Spawned, HarnessError> {
         let launch = self.launch_settings();
+        let user_args = self.gets_user_args(kind);
         let registry = self
-            .registry_launch()
+            .registry_launch(&launch, user_args)
             .transpose()
             .map_err(crate::redacted_error)?;
         let resolved = match &registry {
@@ -3427,7 +3443,9 @@ impl AcpHarness {
         let (exe, args) = self.program_for(block_on_install, resolved).await?;
         let mut cmd = Command::new(&exe);
         cmd.args(args);
-        cmd.args(extra_args);
+        if user_args && registry.is_none() {
+            cmd.args(&launch.args);
+        }
         child::configure(&mut cmd);
         crate::compose_child_path(&mut cmd, &exe);
         launch.apply_env(&mut cmd)?;
@@ -3536,7 +3554,7 @@ impl AcpHarness {
             .spawn_agent(
                 cwd.and_then(|p| p.to_str()),
                 false,
-                &self.user_args(true),
+                SpawnKind::Discovery,
                 None,
                 &env,
                 false,
@@ -3608,7 +3626,7 @@ impl AcpHarness {
     async fn discover_models(&self) -> Result<Vec<Model>, HarnessError> {
         let env = crate::catalog_env::get(self.id());
         let (_guards, mut child, stderr_tail, sign_in_prompted) = self
-            .spawn_agent(None, false, &self.user_args(true), None, &env, false, None)
+            .spawn_agent(None, false, SpawnKind::Discovery, None, &env, false, None)
             .await?;
         let (client, incoming) = match (child.stdin.take(), child.stdout.take()) {
             (Some(stdin), Some(stdout)) => {
@@ -4258,7 +4276,7 @@ impl Harness for AcpHarness {
             .spawn_agent(
                 Some(&request.cwd),
                 false,
-                &self.user_args(false),
+                SpawnKind::Run,
                 request.mcp.as_ref(),
                 &request.env,
                 true,
@@ -4338,7 +4356,7 @@ impl AcpHarness {
                 self.spawn_agent(
                     Some(&request.cwd),
                     true,
-                    &self.user_args(false),
+                    SpawnKind::Run,
                     request.mcp.as_ref(),
                     &request.env,
                     true,

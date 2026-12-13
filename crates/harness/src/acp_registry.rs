@@ -433,10 +433,17 @@ pub fn installed(agent: RegistryAgent) -> bool {
 }
 
 pub fn launch(agent: RegistryAgent) -> Result<(PathBuf, Vec<String>, Vec<(String, String)>), HarnessError> {
+    launch_with(agent, &agent_launch::get(HarnessId::Registry(agent)), true)
+}
+
+pub fn launch_with(
+    agent: RegistryAgent,
+    settings: &AgentLaunch,
+    user_args: bool,
+) -> Result<(PathBuf, Vec<String>, Vec<(String, String)>), HarnessError> {
     let record = record(agent).ok_or_else(|| {
         HarnessError::NotInstalled(format!("{} isn't added on this device", agent.registry_id()))
     })?;
-    let settings = agent_launch::get(HarnessId::Registry(agent));
     let (program, mut args) = match &settings.binary {
         Some(binary) if !agent_launch::launchable_file(binary) => {
             return Err(HarnessError::NotInstalled(format!(
@@ -459,7 +466,9 @@ pub fn launch(agent: RegistryAgent) -> Result<(PathBuf, Vec<String>, Vec<(String
         },
     };
     args.extend(record.args.iter().cloned());
-    args.extend(settings.args.iter().cloned());
+    if user_args {
+        args.extend(settings.args.iter().cloned());
+    }
     let mut env = record.env;
     leave_out_reserved(agent.registry_id(), &mut env);
     env.extend(settings.env.iter().map(|(name, value)| (name.clone(), value.clone())));
