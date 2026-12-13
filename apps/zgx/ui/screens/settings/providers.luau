@@ -12,6 +12,7 @@ local registry = require("@account/registry")
 local add_agent = require("@app/screens/settings/add_agent")
 local agent_settings = require("@app/screens/settings/agent_settings")
 local agent_fields = require("@app/screens/settings/agent_fields")
+local agent_runtime = require("@app/screens/settings/agent_runtime")
 local sign_in_terminal = require("@app/screens/settings/sign_in_terminal")
 local cloud = require("@account/cloud")
 
@@ -435,7 +436,9 @@ local function card(row: State<agents.Agent>): Node
 			agents.sign_in_with(id, method)
 		end,
 		on_key = function(var: string, value: string)
-			agents.set_key(id, var, value)
+			agents.set_key(id, var, value, function()
+				agent_runtime.reload(id)
+			end)
 		end,
 		on_terminal = function()
 			local command = (row:peek() :: any).login_command

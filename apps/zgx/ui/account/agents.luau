@@ -95,8 +95,12 @@ function M.sign_in_with(id: string, method: string)
 	ui.call("agents.sign_in", { id = id, method = method }):after(function() end, quietly())
 end
 
-function M.set_key(id: string, var: string, value: string)
-	ui.call("agents.set_key", { id = id, var = var, value = value }):after(function() end, quietly())
+function M.set_key(id: string, var: string, value: string, done: (() -> ())?)
+	ui.call("agents.set_key", { id = id, var = var, value = value }):after(function()
+		if done then
+			done()
+		end
+	end, quietly())
 end
 
 function M.sign_out(id: string)

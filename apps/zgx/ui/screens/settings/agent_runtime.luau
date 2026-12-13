@@ -203,6 +203,7 @@ local function error_text(e: any, extra: { [string]: any }?): string
 		out_of_range = true,
 		not_a_choice = true,
 		unsupported = true,
+		not_added = true,
 	}
 	if not known[code] then
 		code = "couldnt_save"
@@ -442,7 +443,7 @@ local function env_error_text(id: string, e: any): string
 		value_needed = true,
 		too_many = true,
 	}
-	if code == "newer_file" then
+	if code == "newer_file" or code == "not_added" then
 		return error_text(e)
 	end
 	if not known[code] then
@@ -694,6 +695,23 @@ local function quiet(text: any): Node
 	}
 end
 
+local function registry_agent(id: string): boolean
+	return string.sub(id, 1, 4) == "acp."
+end
+
+local function own_agent(id: string): boolean
+	return string.sub(id, 1, 8) == "acp.own."
+end
+
+local function binary_description(id: string): any
+	if own_agent(id) then
+		return ui.t("settings.providers.runtime.binary_own")
+	elseif registry_agent(id) then
+		return ui.t("settings.providers.runtime.binary_registry")
+	end
+	return nil
+end
+
 local function binary_row(id: string, c: Context, f: agent_fields.Field): Node
 	clear_saved_error(id, "binary")
 	ui.effect(function()
@@ -705,6 +723,7 @@ local function binary_row(id: string, c: Context, f: agent_fields.Field): Node
 	end)
 	return ds.Settings.Row {
 		label = ui.t(f.label),
+		description = binary_description(id),
 		stacked = true,
 		control = ui.column {
 			w_full = true,
@@ -767,11 +786,18 @@ end
 
 local ARGS_AFTER_ZERON = { fx = true, hermes = true, devin = true, grok = true, muse = true, opencode = true }
 
+local function args_description(id: string): any
+	if own_agent(id) then
+		return ui.t("settings.providers.runtime.args_own")
+	end
+	return if ARGS_AFTER_ZERON[id] then ui.t("settings.providers.runtime.args_after") else nil
+end
+
 local function args_row(id: string, c: Context, f: agent_fields.Field): Node
 	clear_saved_error(id, "args")
 	return ds.Settings.Row {
 		label = ui.t(f.label),
-		description = if ARGS_AFTER_ZERON[id] then ui.t("settings.providers.runtime.args_after") else nil,
+		description = args_description(id),
 		stacked = true,
 		control = ui.column {
 			w_full = true,

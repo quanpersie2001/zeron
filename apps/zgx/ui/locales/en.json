@@ -1589,6 +1589,9 @@
         "args_placeholder_other": "e.g. --flag value",
         "args_after": "Added after Zeron's own arguments.",
         "args_placeholder_opencode": "e.g. --log-level DEBUG",
+        "binary_registry": "Runs this file instead of the registry's. The registry's arguments and environment are kept.",
+        "binary_own": "Runs this file instead of the program in your command. Its arguments are kept.",
+        "args_own": "Added after the command you added this agent with.",
         "applies": "Applies from each chat's next message, once its background tasks are done.",
         "claude_settings": "Values in Claude's own settings.json win over environment variables set here.",
         "precedence": "Accounts and Zeron's own variables win over the ones set here.",
@@ -1614,7 +1617,8 @@
           "not_a_number": "Use a whole number, like 300000.",
           "out_of_range": "Use a number from {min} to {max}.",
           "not_a_choice": "That choice isn't available.",
-          "unsupported": "This agent doesn't have that setting."
+          "unsupported": "This agent doesn't have that setting.",
+          "not_added": "This agent isn't added on this device."
         },
         "options": {
           "auto_compact_window": {
@@ -1760,11 +1764,6 @@
           "env": "Environment",
           "env_hint": "One a line. Kept on {device}, never synced.",
           "failed": "Couldn't add your agent"
-        },
-        "env": {
-          "failed": "Couldn't load the environment.",
-          "label": "Environment",
-          "description": "Enter KEY=VALUE or secret KEY=VALUE, one per line. Saved secrets show only secret KEY. Kept on {device}, never synced."
         },
         "terminal": {
           "title": "Sign in to {name}",

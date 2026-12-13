@@ -43,6 +43,7 @@ local photo_word = ui.state("settings_stub_photo_word", "ok")
 local launch_mode = ui.state("settings_stub_launch_mode", "ok")
 local launch_file = ui.state("settings_stub_launch_file", nil :: string?)
 local launch_get_wait = ui.state("settings_stub_launch_get_wait", false)
+local launch_not_added = ui.state("settings_stub_launch_not_added", false)
 local launch_save_wait = ui.state("settings_stub_launch_save_wait", false)
 local pending_launch_get: any = nil
 local pending_launch_saves: { any } = {}
@@ -156,9 +157,20 @@ local LAUNCH_FIELDS: { [string]: { string } } = {
 	muse = ALL_FIELDS,
 }
 
+local function launch_fields(harness: string): { string }
+	if LAUNCH_FIELDS[harness] then
+		return LAUNCH_FIELDS[harness]
+	elseif string.sub(harness, 1, 8) == "acp.own." then
+		return ALL_FIELDS
+	elseif string.sub(harness, 1, 4) == "acp." then
+		return { "binary", "env" }
+	end
+	return {}
+end
+
 local function automatic_launch(harness: string): any
 	local program = if harness == "claude-code" then "claude" else harness
-	local fields = LAUNCH_FIELDS[harness] or {}
+	local fields = launch_fields(harness)
 	return {
 		supported = #fields > 0,
 		fields = fields,
@@ -483,6 +495,9 @@ local function save_launch_now(params: any): any
 	local refused = change(nil)
 	if refused.error then
 		return refused
+	end
+	if launch_not_added:peek() then
+		return settled({ ok = false, errors = { { field = "agent", code = "not_added" } } })
 	end
 	local view = launch_view(params)
 	local patch = params.patch or {}
@@ -1083,7 +1098,7 @@ local function agents_of(target: string?): any
 			installing = false,
 			login = "idle",
 			accounts = {},
-			fields = LAUNCH_FIELDS[agent_id] or {},
+			fields = launch_fields(agent_id),
 		}
 	end
 	local list = { listed_agent(id, name, if target then "openai" else "claude") }
@@ -1497,5 +1512,22 @@ ui.command {
 
 require("./cloud_stub")
 require("./registry_stub")
+
+local set_key_before = agent_stub.set_key
+agent_stub.set_key = function(id: string, var: string, value: string, done: (() -> ())?)
+	set_key_before(id, var, value)
+	local view = launch_view({ harness = id, targetDeviceId = agents.now:peek().target })
+	local env = {}
+	for _, row in view.env or {} do
+		if row.name ~= var then
+			table.insert(env, row)
+		end
+	end
+	table.insert(env, { name = var, secret = true, value = value })
+	view.env = env
+	if done then
+		done()
+	end
+end
 
 return M

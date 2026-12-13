@@ -1589,6 +1589,9 @@
         "args_placeholder_other": "例如 --flag value",
         "args_after": "添加在 Zeron 自己的参数之后。",
         "args_placeholder_opencode": "例如 --log-level DEBUG",
+        "binary_registry": "运行此文件来代替注册表中的程序。保留注册表的参数和环境变量。",
+        "binary_own": "运行此文件来代替你命令中的程序。保留它的参数。",
+        "args_own": "添加在你添加此智能体时使用的命令之后。",
         "applies": "从每个对话的下一条消息开始生效，并等待其后台任务完成。",
         "claude_settings": "Claude 自己的 settings.json 中的值优先于此处设置的环境变量。",
         "precedence": "账户和 Zeron 自己的变量优先于此处设置的变量。",
@@ -1614,7 +1617,8 @@
           "not_a_number": "请使用整数，例如 300000。",
           "out_of_range": "请使用 {min} 到 {max} 之间的数字。",
           "not_a_choice": "该选项不可用。",
-          "unsupported": "此智能体没有该设置。"
+          "unsupported": "此智能体没有该设置。",
+          "not_added": "此设备上还没有添加这个智能体。"
         },
         "options": {
           "auto_compact_window": {
@@ -1760,11 +1764,6 @@
           "env": "环境变量",
           "env_hint": "每行一个。保存在 {device} 上，不会同步。",
           "failed": "无法添加你的智能体"
-        },
-        "env": {
-          "failed": "无法加载环境变量。",
-          "label": "环境变量",
-          "description": "每行输入 KEY=VALUE 或 secret KEY=VALUE。保存后，机密变量只显示 secret KEY。保存在 {device} 上，不会同步。"
         },
         "terminal": {
           "title": "登录 {name}",
