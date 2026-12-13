@@ -268,10 +268,15 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
             }
             let params = if params.is_object() { params } else { json!({}) };
             let target = params["targetDeviceId"].as_str().map(str::to_owned);
-            let answer = engine::get().call(&method, params).await;
+            let answer = engine::get().call(&method, params.clone()).await;
             if method == "SetAgentLaunch" && answer.as_ref().ok().is_some_and(|answer| answer["ok"].as_bool() == Some(true)) {
                 crate::chat::harnesses_changed(target.as_deref());
                 crate::agents::reload();
+            }
+            if let Ok(reply) = &answer
+                && let Some(harness) = models_refresh(&method, &params, reply)
+            {
+                crate::chat::models_changed(target.as_deref(), harness);
             }
             answer
                 .map(|answer| json_value(&answer))
@@ -284,6 +289,15 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
                 })
         }
     });
+}
+
+fn models_refresh<'a>(method: &str, params: &'a Json, reply: &Json) -> Option<&'a str> {
+    let changed = match method {
+        "SetAgentModels" => reply["ok"].as_bool() == Some(true),
+        "ListModels" => params["force"].as_bool() == Some(true),
+        _ => false,
+    };
+    changed.then(|| params["harness"].as_str()).flatten()
 }
 
 const WALLPAPER_MAX_BYTES: u64 = 64 * 1024 * 1024;
@@ -911,6 +925,17 @@ mod tests {
         assert!(ENGINE_METHODS.contains(&"ListModels"));
         assert!(ENGINE_METHODS.contains(&"GetAgentModels"));
         assert!(ENGINE_METHODS.contains(&"SetAgentModels"));
+    }
+
+    #[test]
+    fn a_saved_model_choice_or_a_forced_model_list_refreshes_the_composer() {
+        let set = json!({ "harness": "codex", "patch": {} });
+        assert_eq!(models_refresh("SetAgentModels", &set, &json!({ "ok": true })), Some("codex"));
+        assert_eq!(models_refresh("SetAgentModels", &set, &json!({ "ok": false, "errors": [] })), None);
+        let forced = json!({ "harness": "claude-code", "force": true });
+        assert_eq!(models_refresh("ListModels", &forced, &json!([])), Some("claude-code"));
+        assert_eq!(models_refresh("ListModels", &json!({ "harness": "codex" }), &json!([])), None);
+        assert_eq!(models_refresh("SetAgentLaunch", &set, &json!({ "ok": true })), None);
     }
 
     #[test]
