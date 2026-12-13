@@ -230,7 +230,17 @@ impl AgentLaunches {
             Err(UpdateError::Store(name, error)) => Err(vec![FieldError {
                 field: "env".into(),
                 name: Some(agent_launch::name_for_error(&name)),
-                code: "secret_not_stored".into(),
+                code: if super::secrets::locked(&error) {
+                    "secret_store_locked".into()
+                } else {
+                    "secret_not_stored".into()
+                },
+                detail: Some(error.to_string()),
+            }]),
+            Err(UpdateError::StoredNotSaved(name, error)) => Err(vec![FieldError {
+                field: "env".into(),
+                name: Some(agent_launch::name_for_error(&name)),
+                code: "stored_not_saved".into(),
                 detail: Some(error.to_string()),
             }]),
             Err(UpdateError::Io(error)) => Err(vec![FieldError {
@@ -814,7 +824,11 @@ impl FieldError {
         &self.code
     }
 
-    fn new(field: &'static str, code: &'static str) -> Self {
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+
+    pub(crate) fn new(field: &'static str, code: &'static str) -> Self {
         Self {
             field: field.into(),
             name: None,
@@ -2257,6 +2271,48 @@ mod tests {
             )]
         );
         assert!(!tmp.path().join(FILE_NAME).exists());
+    }
+
+    #[test]
+    fn a_locked_keychain_is_named_in_the_row_error() {
+        struct KeychainLocked;
+
+        impl SecretStore for KeychainLocked {
+            fn get(&self, _: &str, _: &str) -> std::io::Result<Option<String>> {
+                Ok(None)
+            }
+
+            fn set(&self, _: &str, _: &str, _: &str) -> std::io::Result<()> {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    super::super::secrets::Locked("the Keychain is locked".into()),
+                ))
+            }
+
+            fn delete(&self, _: &str, _: &str) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let _test = table_guard();
+        let tmp = tempfile::tempdir().unwrap();
+        let service = AgentLaunches::open_with(tmp.path(), Arc::new(KeychainLocked));
+        let errors = service
+            .set(
+                HarnessId::Pi,
+                &patch(json!({"env": {"put": [
+                    {"name": "TOKEN", "value": "refused-secret-1234", "secret": true}
+                ]}})),
+            )
+            .unwrap_err();
+        assert_eq!(
+            codes(&errors),
+            vec![(
+                "env".to_string(),
+                Some("TOKEN".to_string()),
+                "secret_store_locked".to_string()
+            )]
+        );
     }
 
     #[cfg(unix)]

@@ -248,6 +248,8 @@ function M.Section(props: Props): Node
 				or reply.code == "value_needed"
 				or reply.code == "too_long"
 				or reply.code == "secret_not_stored"
+				or reply.code == "secret_store_locked"
+				or reply.code == "stored_not_saved"
 			then
 				value_error:set(reply.text)
 			else

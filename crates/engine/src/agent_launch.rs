@@ -272,6 +272,8 @@ pub enum UpdateError<E> {
     Check(E),
     #[error("the secret store couldn't keep {0}")]
     Store(String, #[source] std::io::Error),
+    #[error("the new value of {0} was stored, but the launch settings file couldn't be saved")]
+    StoredNotSaved(String, #[source] std::io::Error),
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }
@@ -535,7 +537,13 @@ impl LaunchStore {
         Ok(written)
     }
 
-    fn restore_secrets(&self, id: HarnessId, before: &StoredLaunch, written: &[String]) {
+    fn restore_secrets(
+        &self,
+        id: HarnessId,
+        before: &StoredLaunch,
+        written: &[String],
+    ) -> Vec<String> {
+        let mut left = Vec::new();
         for name in written {
             let old = before
                 .env
@@ -546,13 +554,20 @@ impl LaunchStore {
                 Some(var) if var.kept == Kept::Store => {
                     self.secrets.set(id.as_str(), name, &var.value)
                 }
-                Some(var) if var.kept.maybe_in_store() => continue,
+                Some(var) if var.kept.maybe_in_store() => {
+                    left.push(name.clone());
+                    continue;
+                }
                 _ => self.secrets.delete(id.as_str(), name),
             };
             if let Err(error) = result {
                 tracing::warn!(agent = id.as_str(), name = name.as_str(), %error, "a secret agent variable couldn't be put back after a failed save");
+                if old.is_some_and(|var| var.kept == Kept::Store) {
+                    left.push(name.clone());
+                }
             }
         }
+        left
     }
 
     fn delete_leftovers(
@@ -654,7 +669,13 @@ impl LaunchStore {
             if let Err(error) = preserve_bad_entries(&self.path, &state)
                 .and_then(|()| write_file(&self.path, &agents, &leftovers, &state.extra))
             {
-                self.restore_secrets(id, &current, &written);
+                if let Some(name) = self
+                    .restore_secrets(id, &current, &written)
+                    .into_iter()
+                    .next()
+                {
+                    return Err(UpdateError::StoredNotSaved(name, error));
+                }
                 return Err(error.into());
             }
             state.agents = agents;
@@ -2357,6 +2378,69 @@ mod tests {
         );
         assert_eq!(secrets.value("pi", "ADDED"), None);
         assert_eq!(store.get(id).env, vec![var("TOKEN", "old-secret-1234", true)]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_save_says_when_a_new_value_replaced_an_unreadable_one() {
+        use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        write_launch_file(
+            tmp.path(),
+            json!({
+                "version": 2,
+                "agents": {"pi": {"env": [{"name": "TOKEN", "secret": true}]}}
+            }),
+        );
+        let secrets = Arc::new(secrets::MemoryStore::default());
+        let store = LaunchStore::open_with(tmp.path(), secrets.clone());
+        let id = HarnessId::Pi;
+        assert_eq!(store.get(id).env[0].kept, Kept::Unreadable);
+        std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+        let change = patch(json!({"env": {"put": [
+            {"name": "TOKEN", "value": "entered-again-1234", "secret": true}
+        ]}}));
+        let outcome = store.update(id, &change, |_| Ok::<(), &'static str>(()));
+        std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(matches!(
+            outcome.result,
+            Err(UpdateError::StoredNotSaved(ref name, _)) if name == "TOKEN"
+        ));
+        assert_eq!(
+            secrets.value("pi", "TOKEN").as_deref(),
+            Some("entered-again-1234")
+        );
+    }
+
+    #[test]
+    fn a_secret_kept_elsewhere_can_still_be_removed_without_the_keychain() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_launch_file(
+            tmp.path(),
+            json!({
+                "version": 2,
+                "agents": {"pi": {"env": [
+                    {"name": "TOKEN", "secret": true},
+                    {"name": "OTHER", "secret": true}
+                ]}}
+            }),
+        );
+        let store =
+            LaunchStore::open_with(tmp.path(), Arc::new(secrets::FileStore::new(tmp.path())));
+        let id = HarnessId::Pi;
+        assert_eq!(store.get(id).env[0].kept, Kept::Unreadable);
+        store
+            .update(id, &patch(json!({"env": {"remove": ["TOKEN"]}})), |_| {
+                Ok::<(), &'static str>(())
+            })
+            .result
+            .unwrap();
+        assert!(file_json(tmp.path()).get("leftoverSecrets").is_none());
+        store.remove(id).result.unwrap();
+        assert!(file_json(tmp.path())["agents"].get("pi").is_none());
     }
 
     #[test]

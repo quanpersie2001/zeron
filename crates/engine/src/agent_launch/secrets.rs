@@ -43,6 +43,22 @@ pub(super) fn for_device(device_root: &Path, device_id: &str) -> Arc<dyn SecretS
     Arc::new(FileStore::new(device_root))
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Debug)]
+pub struct Locked(pub(super) String);
+
+impl std::fmt::Display for Locked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Locked {}
+
+pub fn locked(error: &std::io::Error) -> bool {
+    error.get_ref().is_some_and(|inner| inner.is::<Locked>())
+}
+
 #[cfg(any(target_os = "macos", test))]
 pub struct Paired<S, F> {
     store: S,
@@ -247,7 +263,7 @@ mod keychain {
     use std::ffi::c_void;
     use std::sync::OnceLock;
 
-    use super::{Keychain, SecretStore};
+    use super::{Keychain, Locked, SecretStore};
 
     const SERVICE: &str = "Zeron agent settings";
     const ERR_SEC_SUCCESS: i32 = 0;
@@ -351,9 +367,9 @@ mod keychain {
         match status {
             ERR_SEC_INTERACTION_NOT_ALLOWED | ERR_SEC_AUTH_FAILED => std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
-                format!(
+                Locked(format!(
                     "the Keychain is locked or doesn't let this Zeron {action} its items (OSStatus {status})"
-                ),
+                )),
             ),
             _ => std::io::Error::other(format!("Keychain {action} failed (OSStatus {status})")),
         }
@@ -633,11 +649,13 @@ mod tests {
             let error = keychain::failed("read", status);
             assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
             assert!(error.to_string().contains("locked"), "{error}");
+            assert!(locked(&error));
         }
         assert_eq!(
             keychain::failed("read", -1).kind(),
             std::io::ErrorKind::Other
         );
+        assert!(!locked(&keychain::failed("read", -1)));
     }
 
     #[cfg(target_os = "macos")]
