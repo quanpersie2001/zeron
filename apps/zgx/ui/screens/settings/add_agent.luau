@@ -77,7 +77,7 @@ function M.registry_page(nav: Nav): Node
 		local needle = q()
 		local out = {}
 		for _, a in registry.now:get().agents do
-			if not a.delisted and not a.own and matches(a, needle) then
+			if not a.delisted and not a.own and not (a.built_in and a.added) and matches(a, needle) then
 				table.insert(out, a)
 			end
 		end
@@ -86,7 +86,7 @@ function M.registry_page(nav: Nav): Node
 	local function count(): number
 		local n = 0
 		for _, a in registry.now:get().agents do
-			if not a.delisted and not a.own then
+			if not a.delisted and not a.own and not (a.built_in and a.added) then
 				n += 1
 			end
 		end
