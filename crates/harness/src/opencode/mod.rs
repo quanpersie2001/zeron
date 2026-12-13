@@ -305,6 +305,14 @@ impl OpencodeHarness {
         cwd: Option<&str>,
         mcp: Option<&zeron_proto::McpServer>,
     ) -> Result<Server, HarnessError> {
+        self.keyed_server(cwd, mcp).await.map(|(server, _)| server)
+    }
+
+    async fn keyed_server(
+        &self,
+        cwd: Option<&str>,
+        mcp: Option<&zeron_proto::McpServer>,
+    ) -> Result<(Server, [u8; 32]), HarnessError> {
         let env = crate::catalog_env::get(self.id());
         self.server_with_env(cwd, mcp, &[], &env, AccessMode::FullAccess)
             .await
@@ -317,13 +325,13 @@ impl OpencodeHarness {
         extra_mcp: &[zeron_proto::McpServer],
         run_env: &std::collections::BTreeMap<String, String>,
         access: AccessMode,
-    ) -> Result<Server, HarnessError> {
+    ) -> Result<(Server, [u8; 32]), HarnessError> {
         let mut run_env = run_env.clone();
         let logins = run_env
             .remove(credentials::CREDENTIALS_ENV)
             .map(|raw| credentials::parse(&raw))
             .transpose()?;
-        let mut server = if let Some(base) = &self.base_url {
+        let (mut server, key) = if let Some(base) = &self.base_url {
             if !extra_mcp.is_empty() {
                 tracing::warn!(
                     target: "zeron_harness::opencode",
@@ -331,10 +339,13 @@ impl OpencodeHarness {
                     "attached to an existing opencode server; plugin MCP servers are skipped"
                 );
             }
-            Server::attached(base.clone())
+            (
+                Server::attached(base.clone()),
+                crate::agent_launch::fingerprint(HarnessId::Opencode),
+            )
         } else {
             let (exe, launch) = self.resolve_launch()?;
-            Server::spawn_with_extras(
+            let server = Server::spawn_with_extras(
                 &exe,
                 &launch,
                 cwd,
@@ -344,7 +355,8 @@ impl OpencodeHarness {
                 &run_env,
                 access,
             )
-            .await?
+            .await?;
+            (server, launch.fingerprint())
         };
         if let Some(logins) = logins
             && let Err(error) = credentials::install(&server, &logins).await
@@ -352,13 +364,12 @@ impl OpencodeHarness {
             server.shutdown(self.kill_grace).await;
             return Err(error);
         }
-        Ok(server)
+        Ok((server, key))
     }
 
     async fn probe_models(&self) -> Result<Vec<Model>, HarnessError> {
         let _guard = self.probe_lock.lock().await;
-        let launch = crate::agent_launch::fingerprint(HarnessId::Opencode);
-        let mut server = self.server(None, None).await?;
+        let (mut server, launch) = self.keyed_server(None, None).await?;
         let result = async {
             let providers = server.provider_catalog(None).await?;
             let mut models = models_from_providers(&providers);
@@ -398,7 +409,7 @@ impl OpencodeHarness {
         if let Some((_, commands)) = cached {
             return Ok(commands);
         }
-        let mut server = self.server(None, None).await?;
+        let (mut server, launch) = self.keyed_server(None, None).await?;
         let result = server
             .commands_wire(None)
             .await
@@ -520,7 +531,7 @@ impl Harness for OpencodeHarness {
         let initial_native_command_selected = selected_native_command(&request.prompt, self.id());
         request.prompt = zeron_proto::invocation::harness_prompt(&request.prompt, self.id());
         let cwd = (!request.cwd.is_empty()).then(|| request.cwd.clone());
-        let server = self
+        let (server, _) = self
             .server_with_env(
                 cwd.as_deref(),
                 request.mcp.as_ref(),
