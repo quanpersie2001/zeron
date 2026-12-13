@@ -360,18 +360,26 @@ fn keep_sign_in(agent: RegistryAgent, launched: Launched, state: zeron_harness::
         .insert(agent, (std::time::Instant::now(), launched, state));
 }
 
-fn offered_by(state: &zeron_harness::acp::RegistrySignIn) -> Vec<(String, String)> {
-    state
-        .methods
-        .iter()
-        .filter(|method| matches!(method.kind.as_str(), "agent" | "terminal"))
-        .map(|method| (method.id.clone(), method.name.clone()))
-        .collect()
+fn offered_by(state: &zeron_harness::acp::RegistrySignIn) -> Option<Vec<(String, String)>> {
+    let methods = state.methods.as_ref()?;
+    Some(
+        methods
+            .iter()
+            .filter(|method| matches!(method.kind.as_str(), "agent" | "terminal"))
+            .map(|method| (method.id.clone(), method.name.clone()))
+            .collect(),
+    )
 }
 
 pub(crate) fn offered_sign_in_methods(agent: RegistryAgent) -> Option<Vec<(String, String)>> {
     let launched = harness_of(agent).ok()?.launch_identity();
-    kept_sign_in(agent, launched).map(|(_, state)| offered_by(&state))
+    fresh_offer(agent, launched)
+}
+
+fn fresh_offer(agent: RegistryAgent, launched: Launched) -> Option<Vec<(String, String)>> {
+    kept_sign_in(agent, launched)
+        .filter(|(at, _)| at.elapsed() < SIGN_IN_FRESH)
+        .and_then(|(_, state)| offered_by(&state))
 }
 
 pub fn remember_sign_in_method(launches: &AgentLaunches, agent: RegistryAgent, generation: u64, method: &str) {
@@ -863,17 +871,31 @@ mod tests {
                 signed_in: false,
                 account: None,
                 can_sign_out: false,
-                methods: vec![method("browser", "agent"), method("key", "env_var"), method("cli", "terminal")],
+                methods: Some(vec![method("browser", "agent"), method("key", "env_var"), method("cli", "terminal")]),
             },
         );
         let (_, state) = kept_sign_in(agent, launched).unwrap();
         assert_eq!(
             offered_by(&state),
-            [("browser".to_string(), "browser name".to_string()), ("cli".to_string(), "cli name".to_string())]
+            Some(vec![("browser".to_string(), "browser name".to_string()), ("cli".to_string(), "cli name".to_string())])
         );
+        assert_eq!(fresh_offer(agent, launched), offered_by(&state));
         assert!(kept_sign_in(agent, [2; 32]).is_none());
         assert!(offered_sign_in_methods(agent).is_none());
         forget_sign_in(agent);
         assert!(kept_sign_in(agent, launched).is_none());
+
+        let none_named = zeron_harness::acp::RegistrySignIn {
+            signed_in: true,
+            account: None,
+            can_sign_out: false,
+            methods: None,
+        };
+        keep_sign_in(agent, launched, none_named);
+        assert_eq!(fresh_offer(agent, launched), None);
+        let old = std::time::Instant::now().checked_sub(SIGN_IN_FRESH * 2).unwrap();
+        sign_ins().lock().unwrap().insert(agent, (old, launched, state));
+        assert_eq!(fresh_offer(agent, launched), None, "an old probe offers nothing");
+        forget_sign_in(agent);
     }
 }
