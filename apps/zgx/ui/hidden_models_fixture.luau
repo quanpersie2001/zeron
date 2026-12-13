@@ -44,6 +44,8 @@ ui.command {
 			{ value = "pi/moonshot/kimi", harness = "pi" },
 			{ value = "pi/zai/glm", harness = "pi", user_default = true },
 			{ value = "pi/zai/air", harness = "pi" },
+			{ value = "grok/a", harness = "grok", default = true, hidden = true },
+			{ value = "grok/b", harness = "grok" },
 		}
 		local legacy = {
 			["claude-code/opus"] = true,
@@ -52,9 +54,10 @@ ui.command {
 			["pi/moonshot/kimi"] = true,
 			["pi/zai/glm"] = true,
 			["pi/zai/air"] = true,
+			["grok/b"] = true,
 		}
 		local parts: { string } = {}
-		for _, harness in { "claude-code", "pi", "codex" } do
+		for _, harness in { "claude-code", "pi", "codex", "grok" } do
 			local keys, add = Hidden.to_move(harness, list, legacy)
 			table.sort(keys)
 			table.insert(parts, `{harness}:{#keys}:{table.concat(add, ",")}`)

@@ -696,7 +696,9 @@ local function answer_agent_models(method: string, params: any): any
 		end
 		for _, id in patch.hidden.add or {} do
 			table.insert(parts, `hidden-add={id}`)
-			if not table.find(v.hidden, id) then
+			if string.sub(id, 1, 1) == "-" then
+				table.insert(errors, { field = "hidden", id = id, code = "dash" })
+			elseif not table.find(v.hidden, id) then
 				table.insert(v.hidden, id)
 			end
 		end
