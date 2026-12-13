@@ -1,13 +1,15 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Serialize};
 use zeron_proto::HarnessId;
 
+mod secrets;
 mod service;
 
+pub use secrets::{SecretStore, use_platform_store};
 pub use service::{AgentLaunches, FieldError, LaunchView, Warning};
 
 const FILE_NAME: &str = "agent-launch.json";
@@ -62,14 +64,79 @@ impl std::fmt::Debug for StoredLaunch {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(try_from = "WireVar", into = "WireVar")]
 pub struct StoredVar {
     pub name: String,
     pub value: String,
-    #[serde(default = "default_secret")]
     pub secret: bool,
-    #[serde(flatten)]
     pub extra: Extra,
+    pub(crate) kept: Kept,
+}
+
+impl PartialEq for StoredVar {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+            && self.value == other.value
+            && self.secret == other.secret
+            && self.extra == other.extra
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Kept {
+    #[default]
+    File,
+    Store,
+    NotRead,
+    Unreadable,
+}
+
+impl Kept {
+    fn maybe_in_store(self) -> bool {
+        self != Kept::File
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct WireVar {
+    name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    value: Option<String>,
+    #[serde(default = "default_secret")]
+    secret: bool,
+    #[serde(flatten)]
+    extra: Extra,
+}
+
+impl TryFrom<WireVar> for StoredVar {
+    type Error = &'static str;
+
+    fn try_from(wire: WireVar) -> Result<Self, Self::Error> {
+        let (value, kept) = match wire.value {
+            Some(value) => (value, Kept::File),
+            None if wire.secret => (String::new(), Kept::NotRead),
+            None => return Err("missing field `value`"),
+        };
+        Ok(StoredVar {
+            name: wire.name,
+            value,
+            secret: wire.secret,
+            extra: wire.extra,
+            kept,
+        })
+    }
+}
+
+impl From<StoredVar> for WireVar {
+    fn from(var: StoredVar) -> Self {
+        WireVar {
+            value: (!var.secret || !var.kept.maybe_in_store()).then_some(var.value),
+            name: var.name,
+            secret: var.secret,
+            extra: var.extra,
+        }
+    }
 }
 
 fn default_secret() -> bool {
@@ -223,6 +290,7 @@ struct LaunchState {
     bad_entries: BTreeSet<String>,
     reset_agents: BTreeSet<String>,
     bad_entries_kept: bool,
+    secrets_read: bool,
 }
 
 #[derive(Deserialize)]
@@ -261,10 +329,25 @@ struct LaunchFileRef<'a> {
 pub struct LaunchStore {
     path: PathBuf,
     state: Mutex<LaunchState>,
+    secrets: Arc<dyn SecretStore>,
+}
+
+#[cfg(not(test))]
+fn default_secrets(device_root: &Path) -> Arc<dyn SecretStore> {
+    secrets::for_device(device_root)
+}
+
+#[cfg(test)]
+fn default_secrets(device_root: &Path) -> Arc<dyn SecretStore> {
+    secrets::memory_for(device_root)
 }
 
 impl LaunchStore {
     pub fn open(device_root: &Path) -> LaunchStore {
+        Self::open_with(device_root, default_secrets(device_root))
+    }
+
+    pub fn open_with(device_root: &Path, secrets: Arc<dyn SecretStore>) -> LaunchStore {
         let path = device_root.join(FILE_NAME);
         let state = match std::fs::read(&path) {
             Ok(bytes) => match parse_launch_bytes(&bytes) {
@@ -276,6 +359,7 @@ impl LaunchStore {
                     bad_entries: file.bad_entries,
                     reset_agents: BTreeSet::new(),
                     bad_entries_kept: false,
+                    secrets_read: false,
                 },
                 LaunchFileParse::Newer => {
                     tracing::warn!("agent launch settings were saved by a newer Zeron");
@@ -332,11 +416,131 @@ impl LaunchStore {
         LaunchStore {
             path,
             state: Mutex::new(state),
+            secrets,
+        }
+    }
+
+    fn read_state(&self) -> MutexGuard<'_, LaunchState> {
+        let mut state = lock(&self.state);
+        self.read_secrets(&mut state);
+        state
+    }
+
+    pub(crate) fn unread(&self) -> BTreeMap<String, StoredLaunch> {
+        lock(&self.state).agents.clone()
+    }
+
+    fn read_secrets(&self, state: &mut LaunchState) {
+        if state.secrets_read {
+            return;
+        }
+        state.secrets_read = true;
+        let mut moved = false;
+        for (agent, launch) in &mut state.agents {
+            let mut seen = HashSet::new();
+            for var in &mut launch.env {
+                if !seen.insert(var.name.clone()) || !var.secret {
+                    continue;
+                }
+                let name = var.name.as_str();
+                match var.kept {
+                    Kept::NotRead => match self.secrets.get(agent, name) {
+                        Ok(Some(value)) => {
+                            var.value = value;
+                            var.kept = Kept::Store;
+                        }
+                        Ok(None) => {
+                            tracing::warn!(agent, name, "a secret agent variable is missing from the secret store");
+                            var.kept = Kept::Unreadable;
+                        }
+                        Err(error) => {
+                            tracing::warn!(agent, name, %error, "a secret agent variable couldn't be read");
+                            var.kept = Kept::Unreadable;
+                        }
+                    },
+                    Kept::File => match self.secrets.set(agent, name, &var.value) {
+                        Ok(()) => {
+                            var.kept = Kept::Store;
+                            moved = true;
+                        }
+                        Err(error) => {
+                            tracing::warn!(agent, name, %error, "a secret agent variable stays in the launch settings file because the secret store couldn't take it");
+                        }
+                    },
+                    Kept::Store | Kept::Unreadable => {}
+                }
+            }
+        }
+        if moved && !state.write_blocked {
+            match preserve_bad_entries(&self.path, state)
+                .and_then(|()| write_file(&self.path, &state.agents, &state.extra))
+            {
+                Ok(()) => state.bad_entries_kept = true,
+                Err(error) => {
+                    tracing::warn!(%error, "secret agent variables were copied to the secret store but stay in the launch settings file");
+                }
+            }
+        }
+    }
+
+    fn store_secrets(&self, id: HarnessId, env: &mut [StoredVar]) -> Vec<String> {
+        let mut seen = HashSet::new();
+        let mut written = Vec::new();
+        for var in env {
+            if !seen.insert(var.name.clone()) || !var.secret || var.kept != Kept::File {
+                continue;
+            }
+            match self.secrets.set(id.as_str(), &var.name, &var.value) {
+                Ok(()) => {
+                    var.kept = Kept::Store;
+                    written.push(var.name.clone());
+                }
+                Err(error) => {
+                    tracing::warn!(agent = id.as_str(), name = var.name.as_str(), %error, "a secret agent variable is kept in the launch settings file because the secret store couldn't take it");
+                }
+            }
+        }
+        written
+    }
+
+    fn restore_secrets(&self, id: HarnessId, before: &StoredLaunch, written: &[String]) {
+        for name in written {
+            let old = before
+                .env
+                .iter()
+                .find(|var| &var.name == name)
+                .filter(|var| var.secret && var.kept == Kept::Store);
+            let result = match old {
+                Some(var) => self.secrets.set(id.as_str(), name, &var.value),
+                None => self.secrets.delete(id.as_str(), name),
+            };
+            if let Err(error) = result {
+                tracing::warn!(agent = id.as_str(), name = name.as_str(), %error, "a secret agent variable couldn't be put back after a failed save");
+            }
+        }
+    }
+
+    fn drop_secrets(&self, id: HarnessId, before: &StoredLaunch, after: Option<&StoredLaunch>) {
+        for var in &before.env {
+            if !var.secret || !var.kept.maybe_in_store() {
+                continue;
+            }
+            let kept = after.is_some_and(|after| {
+                after.env.iter().any(|next| {
+                    next.secret && next.kept.maybe_in_store() && next.name == var.name
+                })
+            });
+            if kept {
+                continue;
+            }
+            if let Err(error) = self.secrets.delete(id.as_str(), &var.name) {
+                tracing::warn!(agent = id.as_str(), name = var.name.as_str(), %error, "a removed secret agent variable couldn't be deleted from the secret store");
+            }
         }
     }
 
     pub fn get(&self, id: HarnessId) -> StoredLaunch {
-        lock(&self.state)
+        self.read_state()
             .agents
             .get(id.as_str())
             .cloned()
@@ -344,7 +548,7 @@ impl LaunchStore {
     }
 
     pub fn ids(&self) -> Vec<HarnessId> {
-        lock(&self.state)
+        self.read_state()
             .agents
             .keys()
             .filter_map(|key| HarnessId::from_slug(key))
@@ -371,7 +575,7 @@ impl LaunchStore {
         check: impl FnOnce(&StoredLaunch) -> Result<(), E>,
     ) -> UpdateOutcome<E> {
         let mut state = lock(&self.state);
-        let recovered = match retry_read(&self.path, &mut state) {
+        let recovered = match self.retry_read(&mut state) {
             Ok(recovered) => recovered,
             Err(error) => {
                 return UpdateOutcome {
@@ -382,12 +586,18 @@ impl LaunchStore {
         };
         let result = (|| -> Result<(), UpdateError<E>> {
             let current = state.agents.get(id.as_str()).cloned().unwrap_or_default();
-            let next = apply_patch(current, patch).map_err(UpdateError::Patch)?;
+            let mut next = apply_patch(current.clone(), patch).map_err(UpdateError::Patch)?;
             check(&next).map_err(UpdateError::Check)?;
+            let written = self.store_secrets(id, &mut next.env);
             let mut agents = state.agents.clone();
             insert_or_remove(&mut agents, id, next);
-            preserve_bad_entries(&self.path, &state)?;
-            write_file(&self.path, &agents, &state.extra)?;
+            if let Err(error) = preserve_bad_entries(&self.path, &state)
+                .and_then(|()| write_file(&self.path, &agents, &state.extra))
+            {
+                self.restore_secrets(id, &current, &written);
+                return Err(error.into());
+            }
+            self.drop_secrets(id, &current, agents.get(id.as_str()));
             state.agents = agents;
             state.file = None;
             state.bad_entries.remove(id.as_str());
@@ -400,7 +610,7 @@ impl LaunchStore {
 
     pub fn remove(&self, id: HarnessId) -> UpdateOutcome<std::convert::Infallible> {
         let mut state = lock(&self.state);
-        let recovered = match retry_read(&self.path, &mut state) {
+        let recovered = match self.retry_read(&mut state) {
             Ok(recovered) => recovered,
             Err(error) => {
                 return UpdateOutcome {
@@ -410,18 +620,27 @@ impl LaunchStore {
             }
         };
         let result = (|| -> Result<(), UpdateError<std::convert::Infallible>> {
-            if !state.agents.contains_key(id.as_str()) {
-                return Ok(());
-            }
             let mut agents = state.agents.clone();
-            agents.remove(id.as_str());
+            let Some(current) = agents.remove(id.as_str()) else {
+                return Ok(());
+            };
             preserve_bad_entries(&self.path, &state)?;
             write_file(&self.path, &agents, &state.extra)?;
+            self.drop_secrets(id, &current, None);
             state.agents = agents;
             state.bad_entries_kept = true;
             Ok(())
         })();
         UpdateOutcome { result, recovered }
+    }
+
+    fn retry_read(
+        &self,
+        state: &mut LaunchState,
+    ) -> std::io::Result<Option<BTreeMap<String, StoredLaunch>>> {
+        let recovered = retry_read(&self.path, state)?;
+        self.read_secrets(state);
+        Ok(recovered.then(|| state.agents.clone()))
     }
 }
 
@@ -470,12 +689,9 @@ fn parse_launch_bytes(bytes: &[u8]) -> LaunchFileParse {
     })
 }
 
-fn retry_read(
-    path: &Path,
-    state: &mut LaunchState,
-) -> std::io::Result<Option<BTreeMap<String, StoredLaunch>>> {
+fn retry_read(path: &Path, state: &mut LaunchState) -> std::io::Result<bool> {
     if !state.write_blocked {
-        return Ok(None);
+        return Ok(false);
     }
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
@@ -486,7 +702,7 @@ fn retry_read(
             state.reset_agents.clear();
             state.write_blocked = false;
             state.file = None;
-            return Ok(None);
+            return Ok(false);
         }
         Err(error) => {
             state.file = Some(LaunchFileState::Unreadable);
@@ -517,7 +733,8 @@ fn retry_read(
     state.bad_entries_kept = false;
     state.write_blocked = false;
     state.file = None;
-    Ok(Some(state.agents.clone()))
+    state.secrets_read = false;
+    Ok(true)
 }
 
 fn bad_path(path: &Path) -> PathBuf {
@@ -686,10 +903,14 @@ fn apply_var(env: &mut Vec<StoredVar>, patch: &VarPatch) -> Result<(), PatchErro
     };
     if let Some(position) = position {
         let mut var = env[position].clone();
+        let unread = matches!(var.kept, Kept::NotRead | Kept::Unreadable);
         if let Some(value) = &patch.value {
             var.value = value.clone();
-        } else if var.secret && !patch.secret {
+            var.kept = Kept::File;
+        } else if var.secret && (!patch.secret || (unread && var.name != patch.name)) {
             return Err(PatchError::ValueNeeded(patch.name.clone()));
+        } else if var.name != patch.name || var.secret != patch.secret {
+            var.kept = Kept::File;
         }
         var.name = patch.name.clone();
         var.secret = patch.secret;
@@ -708,6 +929,7 @@ fn apply_var(env: &mut Vec<StoredVar>, patch: &VarPatch) -> Result<(), PatchErro
             value,
             secret: patch.secret,
             extra: Extra::new(),
+            kept: Kept::File,
         });
     }
     Ok(())
@@ -753,6 +975,7 @@ mod tests {
             value: value.into(),
             secret,
             extra: Extra::new(),
+            kept: Kept::File,
         }
     }
 
@@ -1553,6 +1776,216 @@ mod tests {
             std::fs::read(tmp.path().join(FILE_NAME)).unwrap(),
             before_disk
         );
+    }
+
+    struct FailingStore;
+
+    impl SecretStore for FailingStore {
+        fn get(&self, _: &str, _: &str) -> std::io::Result<Option<String>> {
+            Err(std::io::Error::other("the secret store is locked"))
+        }
+
+        fn set(&self, _: &str, _: &str, _: &str) -> std::io::Result<()> {
+            Err(std::io::Error::other("the secret store is locked"))
+        }
+
+        fn delete(&self, _: &str, _: &str) -> std::io::Result<()> {
+            Err(std::io::Error::other("the secret store is locked"))
+        }
+    }
+
+    fn raw_file(root: &Path) -> String {
+        std::fs::read_to_string(root.join(FILE_NAME)).unwrap()
+    }
+
+    #[test]
+    fn secret_values_move_out_of_the_file_and_come_back_from_the_store() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_launch_file(
+            tmp.path(),
+            json!({
+                "version": 1,
+                "agents": {"pi": {"env": [
+                    {"name": "PLAIN", "value": "plain-value-1234", "secret": false},
+                    {"name": "TOKEN", "value": "moved-secret-1234", "secret": true},
+                    {"name": "TOKEN", "value": "duplicate-secret-1234", "secret": true}
+                ]}}
+            }),
+        );
+        let secrets = Arc::new(secrets::MemoryStore::default());
+        let store = LaunchStore::open_with(tmp.path(), secrets.clone());
+        assert_eq!(
+            store.get(HarnessId::Pi).env,
+            vec![
+                var("PLAIN", "plain-value-1234", false),
+                var("TOKEN", "moved-secret-1234", true),
+                var("TOKEN", "duplicate-secret-1234", true)
+            ]
+        );
+        assert_eq!(
+            secrets.value("pi", "TOKEN").as_deref(),
+            Some("moved-secret-1234")
+        );
+        assert!(!raw_file(tmp.path()).contains("moved-secret-1234"));
+        let disk = file_json(tmp.path());
+        assert_eq!(disk["agents"]["pi"]["env"][0]["value"], json!("plain-value-1234"));
+        assert_eq!(
+            disk["agents"]["pi"]["env"][1],
+            json!({"name": "TOKEN", "secret": true})
+        );
+        assert_eq!(
+            disk["agents"]["pi"]["env"][2]["value"],
+            json!("duplicate-secret-1234")
+        );
+        let reopened = LaunchStore::open_with(tmp.path(), secrets);
+        assert_eq!(reopened.get(HarnessId::Pi), store.get(HarnessId::Pi));
+    }
+
+    #[test]
+    fn a_secret_stays_in_the_file_when_the_store_cant_take_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let secret = "kept-in-file-secret-1234";
+        write_launch_file(
+            tmp.path(),
+            json!({
+                "version": 1,
+                "agents": {"pi": {"env": [{"name": "TOKEN", "value": secret, "secret": true}]}}
+            }),
+        );
+        let before = std::fs::read(tmp.path().join(FILE_NAME)).unwrap();
+        let (store, log) = logged(|| {
+            let store = LaunchStore::open_with(tmp.path(), Arc::new(FailingStore));
+            store.get(HarnessId::Pi);
+            store
+        });
+        assert_eq!(store.get(HarnessId::Pi).env, vec![var("TOKEN", secret, true)]);
+        assert_eq!(std::fs::read(tmp.path().join(FILE_NAME)).unwrap(), before);
+        assert!(log.contains("stays in the launch settings file"), "{log}");
+        assert!(!log.contains(secret), "{log}");
+
+        update(
+            &store,
+            HarnessId::Pi,
+            json!({"env": {"put": [{"name": "OTHER", "value": "new-secret-1234", "secret": true}]}}),
+        );
+        let disk = file_json(tmp.path());
+        assert_eq!(disk["agents"]["pi"]["env"][0]["value"], json!(secret));
+        assert_eq!(disk["agents"]["pi"]["env"][1]["value"], json!("new-secret-1234"));
+    }
+
+    #[test]
+    fn a_secret_the_store_cant_give_back_is_marked_and_kept_until_entered_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_launch_file(
+            tmp.path(),
+            json!({
+                "version": 1,
+                "agents": {"pi": {"env": [{"name": "TOKEN", "secret": true}]}}
+            }),
+        );
+        let secrets = Arc::new(secrets::MemoryStore::default());
+        let store = LaunchStore::open_with(tmp.path(), secrets.clone());
+        let id = HarnessId::Pi;
+        assert_eq!(store.get(id).env[0].kept, Kept::Unreadable);
+        update(&store, id, json!({"args": "--other"}));
+        assert_eq!(
+            file_json(tmp.path())["agents"]["pi"]["env"],
+            json!([{"name": "TOKEN", "secret": true}])
+        );
+        let rename = patch(json!({"env": {"put": [{"name": "NEW", "was": "TOKEN", "secret": true}]}}));
+        let outcome = store.update(id, &rename, |_| Ok::<(), &'static str>(()));
+        assert!(matches!(
+            outcome.result,
+            Err(UpdateError::Patch(PatchError::ValueNeeded(name))) if name == "NEW"
+        ));
+        update(
+            &store,
+            id,
+            json!({"env": {"put": [{"name": "TOKEN", "value": "entered-again-1234", "secret": true}]}}),
+        );
+        assert_eq!(store.get(id).env[0].kept, Kept::Store);
+        assert_eq!(
+            secrets.value("pi", "TOKEN").as_deref(),
+            Some("entered-again-1234")
+        );
+    }
+
+    #[test]
+    fn saving_renaming_and_removing_secrets_keep_the_store_in_step() {
+        let tmp = tempfile::tempdir().unwrap();
+        let secrets = Arc::new(secrets::MemoryStore::default());
+        let store = LaunchStore::open_with(tmp.path(), secrets.clone());
+        let id = HarnessId::Pi;
+        let secret = "saved-secret-1234";
+        update(
+            &store,
+            id,
+            json!({"env": {"put": [{"name": "TOKEN", "value": secret, "secret": true}]}}),
+        );
+        assert_eq!(secrets.value("pi", "TOKEN").as_deref(), Some(secret));
+        assert!(!raw_file(tmp.path()).contains(secret));
+
+        update(
+            &store,
+            id,
+            json!({"env": {"put": [{"name": "NEW_TOKEN", "was": "TOKEN", "secret": true}]}}),
+        );
+        assert_eq!(secrets.value("pi", "NEW_TOKEN").as_deref(), Some(secret));
+        assert_eq!(secrets.value("pi", "TOKEN"), None);
+
+        update(
+            &store,
+            id,
+            json!({"env": {"put": [{"name": "NEW_TOKEN", "value": "now-plain-1234", "secret": false}]}}),
+        );
+        assert_eq!(secrets.len(), 0);
+        assert!(raw_file(tmp.path()).contains("now-plain-1234"));
+
+        update(
+            &store,
+            id,
+            json!({"env": {"put": [{"name": "NEW_TOKEN", "secret": true}]}}),
+        );
+        assert_eq!(
+            secrets.value("pi", "NEW_TOKEN").as_deref(),
+            Some("now-plain-1234")
+        );
+        assert!(!raw_file(tmp.path()).contains("now-plain-1234"));
+
+        store.remove(id).result.unwrap();
+        assert_eq!(secrets.len(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_save_puts_the_previous_secret_back() {
+        use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let secrets = Arc::new(secrets::MemoryStore::default());
+        let store = LaunchStore::open_with(tmp.path(), secrets.clone());
+        let id = HarnessId::Pi;
+        update(
+            &store,
+            id,
+            json!({"env": {"put": [{"name": "TOKEN", "value": "old-secret-1234", "secret": true}]}}),
+        );
+        std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+        let change = patch(json!({"env": {"put": [
+            {"name": "TOKEN", "value": "new-secret-1234", "secret": true},
+            {"name": "ADDED", "value": "added-secret-1234", "secret": true}
+        ]}}));
+        let outcome = store.update(id, &change, |_| Ok::<(), &'static str>(()));
+        std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(outcome.result.is_err());
+        assert_eq!(
+            secrets.value("pi", "TOKEN").as_deref(),
+            Some("old-secret-1234")
+        );
+        assert_eq!(secrets.value("pi", "ADDED"), None);
+        assert_eq!(store.get(id).env, vec![var("TOKEN", "old-secret-1234", true)]);
     }
 
     #[test]

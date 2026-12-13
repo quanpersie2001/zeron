@@ -1,14 +1,14 @@
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 use zeron_harness::agent_launch::{self, AgentLaunch, Field, LaunchError, OptionKind, TextRule};
 use zeron_proto::HarnessId;
 
 use super::{
-    LaunchFileState, LaunchPatch, LaunchStore, PatchError, StoredLaunch, StoredVar, UpdateError,
-    lock,
+    Kept, LaunchFileState, LaunchPatch, LaunchStore, PatchError, SecretStore, StoredLaunch,
+    StoredVar, UpdateError, lock,
 };
 
 pub struct AgentLaunches {
@@ -18,16 +18,59 @@ pub struct AgentLaunches {
 
 impl AgentLaunches {
     pub fn open(device_root: &Path) -> Self {
-        let store = LaunchStore::open(device_root);
-        for id in store.ids() {
-            let stored = store.get(id);
+        let launches = Self {
+            store: LaunchStore::open(device_root),
+            updates: Mutex::new(()),
+        };
+        launches.publish_all();
+        launches
+    }
+
+    pub fn open_in_background(device_root: &Path) -> Arc<Self> {
+        Self::read_in_background(LaunchStore::open(device_root))
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn open_with(device_root: &Path, secrets: Arc<dyn SecretStore>) -> Arc<Self> {
+        Self::read_in_background(LaunchStore::open_with(device_root, secrets))
+    }
+
+    fn read_in_background(store: LaunchStore) -> Arc<Self> {
+        for (key, stored) in store.unread() {
+            if let Some(id) = HarnessId::from_slug(&key)
+                && agent_launch::supports(id)
+                && stored != StoredLaunch::default()
+            {
+                let launch = table_launch(id, &stored, false);
+                if launch.unreadable.is_empty() {
+                    agent_launch::set(id, launch);
+                } else {
+                    agent_launch::set_pending(id, launch);
+                }
+            }
+        }
+        let launches = Arc::new(Self {
+            store,
+            updates: Mutex::new(()),
+        });
+        let reading = launches.clone();
+        let spawned = std::thread::Builder::new()
+            .name("agent-launch-secrets".into())
+            .spawn(move || reading.publish_all());
+        if let Err(error) = spawned {
+            tracing::warn!(%error, "agent launch secrets are read before starting");
+            launches.publish_all();
+        }
+        launches
+    }
+
+    fn publish_all(&self) {
+        let _update = lock(&self.updates);
+        for id in self.store.ids() {
+            let stored = self.store.get(id);
             if agent_launch::supports(id) && stored != StoredLaunch::default() {
                 agent_launch::set(id, table_launch(id, &stored, true));
             }
-        }
-        Self {
-            store,
-            updates: Mutex::new(()),
         }
     }
 
@@ -348,6 +391,10 @@ fn view_env(id: HarnessId, env: Vec<StoredVar>) -> Vec<LaunchEnvVar> {
                 accepted += 1;
             }
             if var.secret {
+                let problem = problem.or_else(|| {
+                    matches!(var.kept, Kept::NotRead | Kept::Unreadable)
+                        .then(|| "secret_unreadable".to_string())
+                });
                 LaunchEnvVar::secret(var.name, problem)
             } else {
                 LaunchEnvVar::plain(var.name, var.value, problem)
@@ -452,6 +499,10 @@ fn table_launch_with(
     for var in &stored.env {
         if let Some(code) = stored_env_problem(id, var, launch.env.len(), &mut seen) {
             log_left_out(log, id, "env", code);
+            continue;
+        }
+        if var.secret && matches!(var.kept, Kept::NotRead | Kept::Unreadable) {
+            launch.unreadable.insert(var.name.clone());
             continue;
         }
         launch.env.insert(var.name.clone(), var.value.clone());
@@ -775,7 +826,13 @@ mod tests {
         assert_eq!(stored["binary"], json!(binary_text));
         assert_eq!(stored["args"], json!("--append-system-prompt \"be brief\""));
         assert_eq!(stored["env"][0]["value"], json!(plain));
-        assert_eq!(stored["env"][1]["value"], json!(secret));
+        assert_eq!(stored["env"][1], json!({"name": "TOKEN", "secret": true}));
+        assert_eq!(
+            super::super::secrets::memory_for(tmp.path())
+                .value("pi", "TOKEN")
+                .as_deref(),
+            Some(secret)
+        );
 
         let view = service.view(HarnessId::Pi, None);
         let view_json = serde_json::to_value(&view).unwrap();
@@ -804,6 +861,90 @@ mod tests {
         let debug = format!("{view:?}");
         assert!(!debug.contains(plain), "{debug}");
         assert!(!debug.contains(secret), "{debug}");
+    }
+
+    #[test]
+    fn a_secret_that_cant_be_read_is_a_row_problem_and_refuses_the_spawn() {
+        let _test = table_guard();
+        let tmp = tempfile::tempdir().unwrap();
+        write_launch_file(
+            tmp.path(),
+            json!({
+                "version": 1,
+                "agents": {"pi": {"env": [
+                    {"name": "PLAIN", "value": "plain-value-for-tests", "secret": false},
+                    {"name": "TOKEN", "secret": true}
+                ]}}
+            }),
+        );
+        let service = AgentLaunches::open(tmp.path());
+        let view_json = serde_json::to_value(service.view(HarnessId::Pi, None)).unwrap();
+        assert_eq!(
+            view_json["env"],
+            json!([
+                {"name": "PLAIN", "secret": false, "value": "plain-value-for-tests"},
+                {"name": "TOKEN", "secret": true, "problem": "secret_unreadable"}
+            ])
+        );
+        let table = agent_launch::get(HarnessId::Pi);
+        assert!(table.unreadable.contains("TOKEN"));
+        assert!(!table.env.contains_key("TOKEN"));
+        let mut cmd = zeron_harness::process::Command::new("pi");
+        let error = table.apply_env(&mut cmd).unwrap_err().to_string();
+        assert!(error.contains("TOKEN"), "{error}");
+
+        service
+            .set(
+                HarnessId::Pi,
+                &patch(json!({"env": {"put": [
+                    {"name": "TOKEN", "value": "entered-again-for-tests", "secret": true}
+                ]}})),
+            )
+            .unwrap();
+        let table = agent_launch::get(HarnessId::Pi);
+        assert!(table.unreadable.is_empty());
+        assert!(table.apply_env(&mut cmd).is_ok());
+        let view_json = serde_json::to_value(service.view(HarnessId::Pi, None)).unwrap();
+        assert_eq!(view_json["env"][1], json!({"name": "TOKEN", "secret": true}));
+    }
+
+    #[test]
+    fn secrets_read_in_the_background_reach_the_table_before_a_spawn_reads_it() {
+        struct SlowStore(super::super::secrets::MemoryStore);
+
+        impl SecretStore for SlowStore {
+            fn get(&self, agent: &str, name: &str) -> std::io::Result<Option<String>> {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                self.0.get(agent, name)
+            }
+
+            fn set(&self, agent: &str, name: &str, value: &str) -> std::io::Result<()> {
+                self.0.set(agent, name, value)
+            }
+
+            fn delete(&self, agent: &str, name: &str) -> std::io::Result<()> {
+                self.0.delete(agent, name)
+            }
+        }
+
+        let _test = table_guard();
+        let tmp = tempfile::tempdir().unwrap();
+        let secret = "background-secret-for-tests";
+        write_launch_file(
+            tmp.path(),
+            json!({
+                "version": 1,
+                "agents": {"pi": {"args": "--from-settings", "env": [{"name": "TOKEN", "secret": true}]}}
+            }),
+        );
+        let store = SlowStore(Default::default());
+        store.0.set("pi", "TOKEN", secret).unwrap();
+        let _service = AgentLaunches::open_with(tmp.path(), Arc::new(store));
+        let table = agent_launch::get(HarnessId::Pi);
+        assert_eq!(table.args, ["--from-settings"]);
+        assert_eq!(table.env.get("TOKEN").map(String::as_str), Some(secret));
+        assert!(table.unreadable.is_empty());
+        assert_eq!(agent_launch::redact(secret).as_ref(), "[redacted]");
     }
 
     #[test]
@@ -1556,6 +1697,7 @@ mod tests {
                 value: "1".into(),
                 secret: false,
                 extra: Default::default(),
+                kept: Default::default(),
             }],
             ..Default::default()
         };
@@ -1817,6 +1959,7 @@ mod tests {
             value: "x".to_string(),
             secret: true,
             extra: Default::default(),
+            kept: Default::default(),
         };
         let errors = duplicate_errors(&[var(&pasted), var(&pasted)]);
         assert_eq!(errors.len(), 1);
