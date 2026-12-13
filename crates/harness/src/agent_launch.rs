@@ -403,12 +403,31 @@ pub fn redact(text: &str) -> Cow<'_, str> {
         .unwrap_or_else(PoisonError::into_inner);
     let mut redacted = Cow::Borrowed(text);
     for redaction in &remembered.ready {
-        if redaction.whole_word {
-            if let Some(replaced) = replace_whole_word(redacted.as_ref(), &redaction.value) {
-                redacted = Cow::Owned(replaced);
-            }
-        } else if redacted.contains(&redaction.value) {
-            redacted = Cow::Owned(redacted.as_ref().replace(&redaction.value, REDACTED));
+        if !redacted.contains(&redaction.value) {
+            continue;
+        }
+        let mut changed = false;
+        let parts: Vec<Cow<'_, str>> = redacted
+            .split(REDACTED)
+            .map(|part| {
+                let replaced = if redaction.whole_word {
+                    replace_whole_word(part, &redaction.value)
+                } else if part.contains(&redaction.value) {
+                    Some(part.replace(&redaction.value, REDACTED))
+                } else {
+                    None
+                };
+                match replaced {
+                    Some(replaced) => {
+                        changed = true;
+                        Cow::Owned(replaced)
+                    }
+                    None => Cow::Borrowed(part),
+                }
+            })
+            .collect();
+        if changed {
+            redacted = Cow::Owned(parts.join(REDACTED));
         }
     }
     redacted
@@ -577,6 +596,17 @@ mod tests {
         }
         let harmless = "could not connect to http://fixture:8080";
         assert_eq!(redact(harmless), harmless);
+        set(id, AgentLaunch::default());
+    }
+
+    #[test]
+    fn redacting_again_leaves_an_earlier_mark_alone() {
+        let id = HarnessId::Registry(zeron_proto::RegistryAgent::new("mark-redaction").unwrap());
+        let launch = env_only(&[("FIRST", "redacted"), ("SECOND", "first-long-secret")]);
+        set(id, launch);
+        let once = redact("token redacted and first-long-secret failed").into_owned();
+        assert_eq!(once, "token [redacted] and [redacted] failed");
+        assert_eq!(redact(&once), once);
         set(id, AgentLaunch::default());
     }
 
