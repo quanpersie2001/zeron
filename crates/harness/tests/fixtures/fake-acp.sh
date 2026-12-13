@@ -13,6 +13,7 @@ xnotify() {
 }
 
 [ -n "$FAKE_LAUNCH_LOG" ] && echo "launch $$" >> "$FAKE_LAUNCH_LOG"
+[ -n "$FAKE_ARGV_LOG" ] && echo "argv: $* snapshot: ${SNAPSHOT-}" >> "$FAKE_ARGV_LOG"
 
 read -r line || exit 1
 has "$line" '"method":"initialize"' || exit 1
