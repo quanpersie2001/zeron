@@ -213,16 +213,6 @@ test("a variable row shows a stored problem", function()
 	expect(app:error()).to_be_nil()
 end)
 
-test("a variable row shows a stored own login problem", function()
-	local app = open()
-	app:set_state("agent_env_items", {
-		{ name = "OPENAI_API_KEY", secret = true, problem = "own_login" },
-	})
-	app:frames(10)
-	expect(shows(app, PAGE, "Codex signs in with its own login. OPENAI_API_KEY")).to_be(true)
-	expect(app:error()).to_be_nil()
-end)
-
 test("a secret variable's row shows only fixed dots", function()
 	local app = open()
 	local dialog = open_add(app)
@@ -411,15 +401,15 @@ test("runtime variable sign-in name refusal uses the variable's name", function(
 	expect_add_refusal("SIGN_IN_NAME", "x", "Add SIGN_IN_NAME in Accounts instead.")
 end)
 
-test("runtime variable sign-in name refusal on Codex says it has its own login", function()
+test("runtime variable sign-in name refusal on Codex points to Accounts", function()
 	local app = open_settings()
 	put_shell_agents(app, { shell_agent("codex", "Codex", "openai") })
 	open_runtime(app, "Codex")
 	local dialog = open_runtime_add(app)
 	fill_add(app, dialog, "SIGN_IN_NAME", "x")
 	expect(dialog_open(app, "Add variable")).to_be(true)
-	expect(shows(app, dialog, "Codex signs in with its own login. SIGN_IN_NAME")).to_be(true)
-	expect(shows(app, dialog, "Add SIGN_IN_NAME in Accounts instead.")).to_be(false)
+	expect(shows(app, dialog, "Add SIGN_IN_NAME in Accounts instead.")).to_be(true)
+	expect(shows(app, dialog, "its own login")).to_be(false)
 	expect(app:error()).to_be_nil()
 end)
 

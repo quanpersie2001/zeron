@@ -1791,7 +1791,6 @@
           "bad_name": "“{name}” isn't a variable name.",
           "reserved_name": "Zeron sets {name} itself.",
           "use_accounts": "Add {name} in Accounts instead.",
-          "own_login": "Codex signs in with its own login. {name} can't be set here.",
           "duplicate": "There's already a {name}.",
           "changed": "This variable changed somewhere else. Reload to see it.",
           "bad_value": "That value can't be used.",

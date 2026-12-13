@@ -32,7 +32,6 @@ local function stored_problem(v: Variable): string?
 		bad_name = true,
 		reserved_name = true,
 		use_accounts = true,
-		own_login = true,
 		duplicate = true,
 		changed = true,
 		bad_value = true,
