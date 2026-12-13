@@ -213,6 +213,16 @@ test("a variable row shows a stored problem", function()
 	expect(app:error()).to_be_nil()
 end)
 
+test("a variable row shows a stored signed-in problem", function()
+	local app = open()
+	app:set_state("agent_env_items", {
+		{ name = "CURSOR_API_KEY", secret = true, problem = "use_sign_in" },
+	})
+	app:frames(10)
+	expect(shows(app, PAGE, "This agent signs in through Accounts. CURSOR_API_KEY")).to_be(true)
+	expect(app:error()).to_be_nil()
+end)
+
 test("a variable row shows a secret that couldn't be read", function()
 	local app = open()
 	app:set_state("agent_env_items", {
@@ -409,6 +419,10 @@ end)
 
 test("runtime variable sign-in name refusal uses the variable's name", function()
 	expect_add_refusal("SIGN_IN_NAME", "x", "Add SIGN_IN_NAME in Accounts instead.")
+end)
+
+test("runtime variable signed-in name refusal says the agent signs in through Accounts", function()
+	expect_add_refusal("SIGNED_IN_NAME", "x", "This agent signs in through Accounts. SIGNED_IN_NAME")
 end)
 
 test("runtime variable sign-in name refusal on Codex points to Accounts", function()

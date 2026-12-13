@@ -1402,7 +1402,7 @@ mod tests {
             );
         }
         for (id, name, code) in [
-            (HarnessId::Cursor, "CURSOR_API_KEY", "use_accounts"),
+            (HarnessId::Cursor, "CURSOR_API_KEY", "use_sign_in"),
             (HarnessId::Cursor, "CURSOR_SDK_SHIM_EXECUTABLE", "reserved_name"),
             (HarnessId::Antigravity, "GEMINI_HOME", "reserved_name"),
             (HarnessId::Antigravity, "CLOUD_CODE_URL", "reserved_name"),
