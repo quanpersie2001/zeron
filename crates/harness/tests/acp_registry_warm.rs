@@ -167,7 +167,7 @@ async fn a_registry_agent_starts_afresh_when_its_program_or_arguments_change() {
 }
 
 #[tokio::test]
-async fn a_registry_spawn_takes_its_program_arguments_and_variables_from_one_snapshot() {
+async fn a_registry_spawn_never_mixes_two_snapshots_of_its_settings() {
     let _root = ROOT.lock().await;
     let root = tempfile::tempdir().unwrap();
     unsafe { std::env::set_var("ZERON_AGENTS_DIR", root.path()) };
@@ -208,9 +208,12 @@ async fn a_registry_spawn_takes_its_program_arguments_and_variables_from_one_sna
         std::fs::rename(&file, &fifo).unwrap();
     });
     let log = root.path().join("launches.log");
-    harness.prewarm("chat", request(&log, "")).await.unwrap();
+    let refused = harness.prewarm("chat", request(&log, "")).await.unwrap_err();
     served.join().unwrap();
+    assert!(refused.to_string().contains("settings changed"), "{refused}");
     let argv = log.with_extension("argv");
+    assert!(!argv.exists());
+    harness.prewarm("chat", request(&log, "")).await.unwrap();
     for _ in 0..200 {
         if argv.exists() {
             break;
@@ -218,6 +221,6 @@ async fn a_registry_spawn_takes_its_program_arguments_and_variables_from_one_sna
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     let argv = std::fs::read_to_string(argv).unwrap();
-    assert_eq!(argv.lines().next(), Some("argv: first snapshot: "));
+    assert_eq!(argv.lines().next(), Some("argv: second snapshot: second"));
     agent_launch::set(id, AgentLaunch::default());
 }
