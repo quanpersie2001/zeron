@@ -55,6 +55,8 @@ pub mod methods {
     pub const SET_ZERON_MCP_ONLY: &str = "SetZeronMcpOnly";
     pub const GET_AGENT_LAUNCH: &str = "GetAgentLaunch";
     pub const SET_AGENT_LAUNCH: &str = "SetAgentLaunch";
+    pub const GET_AGENT_MODELS: &str = "GetAgentModels";
+    pub const SET_AGENT_MODELS: &str = "SetAgentModels";
     pub const SET_HARNESS_ENABLED: &str = "SetHarnessEnabled";
     pub const LIST_MODELS: &str = "ListModels";
     pub const LIST_SKILLS: &str = "ListSkills";
@@ -1055,6 +1057,8 @@ mod tests {
             methods::READ_TOOL_OUTPUT,
             methods::GET_AGENT_LAUNCH,
             methods::SET_AGENT_LAUNCH,
+            methods::GET_AGENT_MODELS,
+            methods::SET_AGENT_MODELS,
         ] {
             assert!(!agent_allowed(method), "{method}");
             match agent.call(method, serde_json::json!({})).await {

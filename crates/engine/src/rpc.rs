@@ -50,6 +50,8 @@ struct ListModelsParams {
     harness: HarnessId,
     #[serde(default)]
     force: bool,
+    #[serde(default)]
+    with_prefs: bool,
 }
 
 fn is_context_changed_error(error: &zeron_harness::HarnessError) -> bool {
@@ -551,18 +553,32 @@ fn bad_agent_launch_params<T>(result: Result<T, serde_json::Error>) -> Result<T,
     result.map_err(|_| RpcError::BadParams("expected {harness, patch}".into()))
 }
 
-fn no_cloud_launch_settings() -> RpcError {
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetAgentModelsParams {
+    harness: HarnessId,
+    patch: crate::agent_models::ModelsPatch,
+}
+
+fn agent_models_method(method: &str) -> bool {
+    matches!(method, methods::GET_AGENT_MODELS | methods::SET_AGENT_MODELS)
+}
+
+fn no_cloud_launch_settings(method: &str) -> RpcError {
+    if agent_models_method(method) {
+        return RpcError::Failed("Agents on Cloud have no model settings.".into());
+    }
     RpcError::Failed("Agents on Cloud have no launch settings.".into())
 }
 
-fn ensure_agent_launch_not_on_cloud() -> Result<(), RpcError> {
+fn ensure_agent_launch_not_on_cloud(method: &str) -> Result<(), RpcError> {
     if crate::runner::is_cloud_platform() {
-        return Err(no_cloud_launch_settings());
+        return Err(no_cloud_launch_settings(method));
     }
     if let zeron_rpc::Caller::Peer { device: Some(sender) } = zeron_rpc::caller()
         && sender.starts_with(zeron_proto::CLOUD_DEVICE_PREFIX)
     {
-        return Err(no_cloud_launch_settings());
+        return Err(no_cloud_launch_settings(method));
     }
     Ok(())
 }
@@ -1787,9 +1803,10 @@ impl EngineRpc {
         params: serde_json::Value,
     ) -> Result<RpcReply, RpcError> {
         if !zeron_rpc::caller().is_local() {
-            return Err(RpcError::Failed(
-                "An agent's launch settings are read or changed on another device only from this computer's own Zeron.".into(),
-            ));
+            let settings = if agent_models_method(method) { "model" } else { "launch" };
+            return Err(RpcError::Failed(format!(
+                "An agent's {settings} settings are read or changed on another device only from this computer's own Zeron."
+            )));
         }
         self.forward(target, method, params).await
     }
@@ -2599,6 +2616,8 @@ fn forwardable(method: &str) -> bool {
             | methods::SET_ZERON_MCP_ONLY
             | methods::GET_AGENT_LAUNCH
             | methods::SET_AGENT_LAUNCH
+            | methods::GET_AGENT_MODELS
+            | methods::SET_AGENT_MODELS
             | methods::SET_HARNESS_ENABLED
             | methods::LIST_MODELS
             | methods::LIST_SKILLS
@@ -3345,7 +3364,8 @@ impl EngineRpc {
 impl RpcService for EngineRpc {
     async fn handle(&self, method: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
         let mut params = self.agent_gate(method, params)?;
-        let agent_launch = matches!(method, methods::GET_AGENT_LAUNCH | methods::SET_AGENT_LAUNCH);
+        let agent_launch = agent_models_method(method)
+            || matches!(method, methods::GET_AGENT_LAUNCH | methods::SET_AGENT_LAUNCH);
         if agent_launch
             || matches!(
                 method,
@@ -3355,7 +3375,7 @@ impl RpcService for EngineRpc {
                     | methods::ADD_OWN_AGENT
             )
         {
-            ensure_agent_launch_not_on_cloud()?;
+            ensure_agent_launch_not_on_cloud(method)?;
         }
         if agent_launch || method == methods::ADD_AGENT_API_KEY {
             match params.get("targetDeviceId") {
@@ -3375,7 +3395,7 @@ impl RpcService for EngineRpc {
             && (target.starts_with(zeron_proto::CLOUD_DEVICE_PREFIX)
                 || crate::cloud_accounts::is_cloud_accounts_target(target))
         {
-            return Err(no_cloud_launch_settings());
+            return Err(no_cloud_launch_settings(method));
         }
         if forwardable(method)
             && let Some(target) = params.get("targetDeviceId").and_then(|v| v.as_str())
@@ -3650,6 +3670,26 @@ impl RpcService for EngineRpc {
                     })),
                 }
             }
+            methods::GET_AGENT_MODELS => {
+                let p: GetAgentLaunchParams = parse_params(params)?;
+                let store = crate::agent_models::AgentModels::shared(self.repos.data_dir());
+                RpcReply::value(&store.view(p.harness))
+            }
+            methods::SET_AGENT_MODELS => {
+                let p: SetAgentModelsParams = bad_agent_launch_params(serde_json::from_value(params))?;
+                let store = crate::agent_models::AgentModels::shared(self.repos.data_dir());
+                let harness = p.harness;
+                let (result, view) = tokio::task::spawn_blocking(move || {
+                    let result = store.set(harness, &p.patch);
+                    (result, store.view(harness))
+                })
+                .await
+                .map_err(|e| RpcError::Failed(e.to_string()))?;
+                match result {
+                    Ok(()) => RpcReply::value(&serde_json::json!({"ok": true, "view": view})),
+                    Err(errors) => RpcReply::value(&serde_json::json!({"ok": false, "errors": errors})),
+                }
+            }
             methods::SET_CODE_MODE => {
                 let p: SetHarnessEnabledParams = parse_params(params)?;
                 self.registry
@@ -3696,6 +3736,15 @@ impl RpcService for EngineRpc {
                 })?;
                 if let Some(plugins) = &self.plugins {
                     plugins.agents().observe_models(p.harness, &models);
+                }
+                if p.with_prefs {
+                    let stored = crate::agent_models::AgentModels::shared(self.repos.data_dir())
+                        .get(p.harness);
+                    return RpcReply::value(&serde_json::json!({
+                        "default": crate::agent_models::listed_default(&stored, &models),
+                        "custom": crate::agent_models::listed_custom(p.harness, &stored, &models),
+                        "models": models,
+                    }));
                 }
                 RpcReply::value(&models)
             }
