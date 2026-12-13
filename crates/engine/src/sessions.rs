@@ -382,7 +382,7 @@ struct Inner {
     fresh_start_notices: Mutex<std::collections::HashSet<String>>,
     legacy_mcp_notice_sent: Mutex<std::collections::HashSet<String>>,
     titles: OnceLock<crate::titles::TitleGenerator>,
-    generated_images: OnceLock<(crate::uploads::Uploads, std::path::PathBuf)>,
+    generated_images: OnceLock<(crate::uploads::Uploads, GeneratedRoot)>,
     scratch_root: OnceLock<std::path::PathBuf>,
     turn_listener: OnceLock<TurnListener>,
     plugins: OnceLock<crate::plugins::Plugins>,
@@ -527,6 +527,8 @@ static IPC_EXPECTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 pub fn expect_ipc_port(expected: bool) {
     IPC_EXPECTED.store(expected, std::sync::atomic::Ordering::Release);
 }
+
+type GeneratedRoot = Arc<dyn Fn() -> std::path::PathBuf + Send + Sync>;
 
 #[derive(Clone)]
 pub struct SessionsEngine {
@@ -802,7 +804,18 @@ impl SessionsEngine {
         uploads: crate::uploads::Uploads,
         allowed_root: std::path::PathBuf,
     ) {
-        let _ = self.inner.generated_images.set((uploads, allowed_root));
+        self.set_generated_images_with(uploads, move || allowed_root.clone());
+    }
+
+    pub fn set_generated_images_with(
+        &self,
+        uploads: crate::uploads::Uploads,
+        allowed_root: impl Fn() -> std::path::PathBuf + Send + Sync + 'static,
+    ) {
+        let _ = self
+            .inner
+            .generated_images
+            .set((uploads, Arc::new(allowed_root)));
     }
 
     pub fn set_titles(&self, titles: crate::titles::TitleGenerator) {
@@ -2867,7 +2880,7 @@ impl Inner {
                 }
                 let result = if let Some((uploads, allowed_root)) = self.generated_images.get() {
                     let uploads = uploads.clone();
-                    let root = allowed_root.clone();
+                    let root = allowed_root();
                     let stable_key = key.clone();
                     tokio::task::spawn_blocking(move || {
                         uploads.import_generated_image(
@@ -8818,6 +8831,40 @@ mod tests {
             serde_json::to_string(&sessions.inner.journal.replay("chat", 0).unwrap()).unwrap();
         assert!(!journal.contains(source));
         assert!(!journal.contains("secret"));
+    }
+
+    #[tokio::test]
+    async fn generated_images_are_taken_from_the_root_as_it_is_now() {
+        use super::*;
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = SessionsEngine::new(
+            "host".into(),
+            Arc::new(RunJournal::open(dir.path().join("journals")).unwrap()),
+            Arc::new(HarnessRegistry::new()),
+        );
+        let uploads = crate::uploads::Uploads::from_root(&dir.path().join("uploads"));
+        let root = Arc::new(Mutex::new(dir.path().join("first")));
+        let current = root.clone();
+        sessions.set_generated_images_with(uploads, move || lock(&current).clone());
+        let moved = dir.path().join("moved");
+        std::fs::create_dir_all(&moved).unwrap();
+        let image = moved.join("image.png");
+        std::fs::write(&image, b"\x89PNG\r\n\x1a\n0000").unwrap();
+        *lock(&root) = moved;
+        let event = AgentEvent::GeneratedImage {
+            id: "i:image".into(),
+            path: image.to_string_lossy().into_owned(),
+            name: "image".into(),
+            mime_type: "image/png".into(),
+        };
+        let events = sessions
+            .inner
+            .prepare_generated_image("chat", event, &mut std::collections::HashSet::new())
+            .await;
+        assert!(
+            matches!(events.as_slice(), [AgentEvent::GeneratedImage { .. }]),
+            "{events:?}"
+        );
     }
 
     #[test]

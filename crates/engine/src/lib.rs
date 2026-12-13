@@ -399,12 +399,15 @@ impl EngineCore {
         }
         doc_host.set_uploads(uploads.clone());
         let agent_accounts_config = AgentAccountsConfig::detect(data_dir);
-        let codex_home = if runner::is_cloud_platform() {
-            credentials::managed_codex_home(data_dir)
+        if runner::is_cloud_platform() {
+            let codex_home = credentials::managed_codex_home(data_dir);
+            sessions.set_generated_images(uploads.clone(), codex_home.join("generated_images"));
         } else {
-            agent_accounts_config.codex_home.clone()
-        };
-        sessions.set_generated_images(uploads.clone(), codex_home.join("generated_images"));
+            let config = agent_accounts_config.clone();
+            sessions.set_generated_images_with(uploads.clone(), move || {
+                config.codex_dir().join("generated_images")
+            });
+        }
         let local_import = (profile.scope() == WorkspaceScope::Synced).then(|| {
             local_import::LocalImporter::new(
                 data_dir,

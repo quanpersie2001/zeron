@@ -3649,3 +3649,52 @@ exit 1
     assert!(!err.contains("ZEROTEST"), "{err}");
     assert!(!every_file(tmp.path()).contains(".login-"));
 }
+
+#[tokio::test]
+async fn accounts_follow_the_configured_config_dirs() {
+    let _table = crate::agent_launch::test_table();
+    let server = MockServer::start(|_, _, _| (404, String::new())).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let claude = tmp.path().join("configured-claude");
+    let codex = tmp.path().join("configured-codex");
+    std::fs::create_dir_all(&claude).unwrap();
+    std::fs::create_dir_all(&codex).unwrap();
+    let config = AgentAccountsConfig {
+        follow_agent_launch: true,
+        claude_keychain_service: Some("Claude Code-credentials".into()),
+        ..AgentAccountsConfig::isolated(tmp.path())
+    };
+    assert_eq!(config.claude_dir(), config.claude_config_dir);
+    assert_eq!(config.codex_dir(), config.codex_home);
+    assert_eq!(
+        config.keychain_service().as_deref(),
+        Some("Claude Code-credentials")
+    );
+    let accounts =
+        AgentAccounts::with_endpoints(config.clone(), mocked(&server.base), Default::default());
+    write(&codex.join("auth.json"), &codex_auth("ada@example.com", "acct-ada"));
+    assert!(rows(&accounts.list(false).await.unwrap(), HarnessId::Codex).is_empty());
+
+    for (id, dir) in [(HarnessId::ClaudeCode, &claude), (HarnessId::Codex, &codex)] {
+        zeron_harness::agent_launch::set(
+            id,
+            zeron_harness::agent_launch::AgentLaunch {
+                options: std::collections::BTreeMap::from([(
+                    zeron_harness::agent_launch::CONFIG_DIR.key,
+                    dir.to_string_lossy().into_owned().into(),
+                )]),
+                ..Default::default()
+            },
+        );
+    }
+    assert_eq!(config.claude_creds_file(), claude.join(".credentials.json"));
+    assert_eq!(config.claude_file(), claude.join(".claude.json"));
+    assert_eq!(config.keychain_service(), Some(claude_keychain_service(Some(&claude))));
+    assert_eq!(config.codex_auth_file(), codex.join("auth.json"));
+    let codex_rows = rows(&accounts.list(false).await.unwrap(), HarnessId::Codex);
+    assert_eq!(codex_rows.len(), 1);
+
+    let isolated = AgentAccountsConfig::isolated(tmp.path());
+    assert_eq!(isolated.claude_dir(), isolated.claude_config_dir);
+    assert_eq!(isolated.codex_dir(), isolated.codex_home);
+}
