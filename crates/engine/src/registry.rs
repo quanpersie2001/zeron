@@ -117,8 +117,10 @@ impl HarnessPrefsFile {
                 _ => prefs.zeron_mcp_only_on = ids,
             }
         }
-        if map.contains_key("enabled") {
+        if let Some(serde_json::Value::Array(_)) = map.get("enabled") {
             prefs.enabled = Some(prefs.take_ids(&mut map, "enabled", false));
+        } else {
+            map.remove("enabled");
         }
         if let Some(titles) = map.remove("titles") {
             prefs.titles = parse_title_settings(titles.clone());
@@ -2014,6 +2016,24 @@ mod tests {
             std::fs::read_to_string(&path).unwrap(),
             r#"{ "disabled": ["grok"] }"#
         );
+    }
+
+    #[test]
+    fn null_legacy_allow_list_keeps_modern_prefs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("harness-prefs.json");
+        let text = r#"{ "disabled": ["codex"], "enabled": null }"#;
+        std::fs::write(&path, text).unwrap();
+        let registry = HarnessRegistry::new();
+        test_slot(&registry, HarnessId::ClaudeCode, true);
+        test_slot(&registry, HarnessId::Codex, true);
+        test_slot(&registry, HarnessId::Grok, true);
+        registry.load_prefs(dir.path());
+        assert_eq!(
+            registry.enabled_set(),
+            vec![HarnessId::ClaudeCode, HarnessId::Grok]
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
     }
 
     #[test]
