@@ -2138,14 +2138,23 @@ struct ChildGuards {
 
 type Spawned = (ChildGuards, Child, crate::StderrTail, CancellationToken);
 
-fn env_identity(env: &[(String, String)]) -> [u8; 32] {
+type RegistryLaunch = (PathBuf, Vec<String>, Vec<(String, String)>);
+
+fn registry_identity((program, args, env): &RegistryLaunch) -> [u8; 32] {
     use sha2::Digest;
     let mut hash = sha2::Sha256::new();
+    let mut field = |bytes: &[u8]| {
+        hash.update((bytes.len() as u64).to_le_bytes());
+        hash.update(bytes);
+    };
+    field(program.as_os_str().as_encoded_bytes());
+    field(&(args.len() as u64).to_le_bytes());
+    for arg in args {
+        field(arg.as_bytes());
+    }
     for (key, value) in env {
-        for field in [key, value] {
-            hash.update((field.len() as u64).to_le_bytes());
-            hash.update(field.as_bytes());
-        }
+        field(key.as_bytes());
+        field(value.as_bytes());
     }
     hash.finalize().into()
 }
@@ -3335,28 +3344,25 @@ impl AcpHarness {
         }
     }
 
-    fn registry_environment(&self, cmd: &mut Command) -> Option<[u8; 32]> {
-        let env = self.registry_env()?;
-        for (key, value) in &env {
+    fn registry_environment(&self, cmd: &mut Command) {
+        let Some(launch) = self.registry_launch() else {
+            return;
+        };
+        for (key, value) in launch.map(|(_, _, env)| env).unwrap_or_default() {
             cmd.env(key, value);
         }
-        Some(env_identity(&env))
     }
 
-    fn registry_env(&self) -> Option<Vec<(String, String)>> {
+    fn registry_launch(&self) -> Option<Result<RegistryLaunch, HarnessError>> {
         let (HarnessId::Registry(agent), None) = (self.spec.id, &self.executable) else {
             return None;
         };
-        Some(
-            crate::acp_registry::launch(agent)
-                .map(|(_, _, env)| env)
-                .unwrap_or_default(),
-        )
+        Some(crate::acp_registry::launch(agent))
     }
 
     fn launch_identity(&self) -> [u8; 32] {
-        match self.registry_env() {
-            Some(env) => env_identity(&env),
+        match self.registry_launch() {
+            Some(launch) => launch.map(|l| registry_identity(&l)).unwrap_or_default(),
             None => self.launch_settings().fingerprint(),
         }
     }
@@ -3378,7 +3384,14 @@ impl AcpHarness {
         access: Option<AccessMode>,
     ) -> Result<Spawned, HarnessError> {
         let launch = self.launch_settings();
-        let resolved = self.resolve_launch_with(&launch)?;
+        let registry = self
+            .registry_launch()
+            .transpose()
+            .map_err(crate::redacted_error)?;
+        let resolved = match &registry {
+            Some((program, args, _)) => Launch::Program(program.clone(), args.clone()),
+            None => self.resolve_launch_with(&launch)?,
+        };
         let scratch = self.adapter_scratch(&resolved)?;
         let (exe, args) = self.program_for(block_on_install, resolved).await?;
         let mut cmd = Command::new(&exe);
@@ -3391,9 +3404,15 @@ impl AcpHarness {
         if let Some(cwd) = cwd.filter(|c| !c.is_empty()) {
             cmd.current_dir(cwd);
         }
-        let identity = self
-            .registry_environment(&mut cmd)
-            .unwrap_or_else(|| launch.fingerprint());
+        let identity = match &registry {
+            Some(registry) => {
+                for (key, value) in &registry.2 {
+                    cmd.env(key, value);
+                }
+                registry_identity(registry)
+            }
+            None => launch.fingerprint(),
+        };
         let mut effective_antigravity_home = None;
         if self.spec.id == HarnessId::Antigravity {
             let effective_home = resolve_antigravity_home(run_env)?;

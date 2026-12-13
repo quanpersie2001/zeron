@@ -8,6 +8,8 @@ use tokio::sync::{mpsc, oneshot};
 use zeron_harness::{AcpHarness, CancellationToken, Harness, RunControls, acp_registry as reg};
 use zeron_proto::{AgentEvent, DoneStatus, RegistryAgent, RunRequest, SandboxLevel};
 
+static ROOT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 fn fixture() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-acp.sh")
 }
@@ -92,6 +94,7 @@ async fn warm_then_run(harness: &AcpHarness, log: &Path, change: impl FnOnce()) 
 
 #[tokio::test]
 async fn a_registry_agent_reuses_its_warm_start_until_its_variables_change() {
+    let _root = ROOT.lock().await;
     let root = tempfile::tempdir().unwrap();
     unsafe { std::env::set_var("ZERON_AGENTS_DIR", root.path()) };
     let command = format!("/bin/sh \"{}\"", fixture().display());
@@ -110,5 +113,34 @@ async fn a_registry_agent_reuses_its_warm_start_until_its_variables_change() {
         reg::set_user_env(agent, "").unwrap();
     };
     assert_eq!(warm_then_run(&harness, &log, cleared).await, 2, "cleared");
+    assert_eq!(warm_then_run(&harness, &log, || {}).await, 1, "unchanged again");
+}
+
+#[tokio::test]
+async fn a_registry_agent_starts_afresh_when_its_program_or_arguments_change() {
+    let _root = ROOT.lock().await;
+    let root = tempfile::tempdir().unwrap();
+    unsafe { std::env::set_var("ZERON_AGENTS_DIR", root.path()) };
+    let command = format!("/bin/sh \"{}\"", fixture().display());
+    let record = reg::add_own("Warm program", &command, "").unwrap();
+    let agent = RegistryAgent::new(&record.id).unwrap();
+    let harness = AcpHarness::registry(agent, &record.name)
+        .with_graces(Duration::from_millis(100), Duration::from_millis(100));
+    let log = root.path().join("launches.log");
+    let stored = root.path().join(&record.id).join("agent.json");
+    let edit = |change: &dyn Fn(&mut serde_json::Value)| {
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&stored).unwrap()).unwrap();
+        change(&mut json);
+        std::fs::write(&stored, serde_json::to_vec(&json).unwrap()).unwrap();
+    };
+
+    assert_eq!(warm_then_run(&harness, &log, || {}).await, 1, "unchanged");
+    let shell = root.path().join("sh");
+    std::os::unix::fs::symlink("/bin/sh", &shell).unwrap();
+    let program = || edit(&|json| json["program"] = shell.to_string_lossy().into_owned().into());
+    assert_eq!(warm_then_run(&harness, &log, program).await, 2, "program changed");
+    let args = || edit(&|json| json["args"].as_array_mut().unwrap().push("extra".into()));
+    assert_eq!(warm_then_run(&harness, &log, args).await, 2, "arguments changed");
     assert_eq!(warm_then_run(&harness, &log, || {}).await, 1, "unchanged again");
 }
