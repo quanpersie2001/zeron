@@ -2224,7 +2224,6 @@ impl AcpHarness {
     }
 
     pub fn registry(agent: zeron_proto::RegistryAgent, name: &str) -> Self {
-        let _ = crate::acp_registry::load_env(agent);
         Self::with_spec(registry_spec(agent, name))
     }
 

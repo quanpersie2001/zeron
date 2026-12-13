@@ -262,7 +262,6 @@ async fn local_get_and_set_are_forwarded_with_their_params() {
     let own = zeron_harness::acp_registry::add_own(
         "Remote env",
         &format!("\"{}\"", custom.display()),
-        "",
     )
     .unwrap();
     let env_params = json!({"targetDeviceId": "device-b", "id": own.id, "env": "MODE=remote"});

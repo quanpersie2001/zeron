@@ -343,6 +343,14 @@ impl LaunchStore {
             .unwrap_or_default()
     }
 
+    pub fn ids(&self) -> Vec<HarnessId> {
+        lock(&self.state)
+            .agents
+            .keys()
+            .filter_map(|key| HarnessId::from_slug(key))
+            .collect()
+    }
+
     pub fn file(&self, id: HarnessId) -> Option<LaunchFileState> {
         let state = lock(&self.state);
         if state.write_blocked {
@@ -384,6 +392,32 @@ impl LaunchStore {
             state.file = None;
             state.bad_entries.remove(id.as_str());
             state.reset_agents.remove(id.as_str());
+            state.bad_entries_kept = true;
+            Ok(())
+        })();
+        UpdateOutcome { result, recovered }
+    }
+
+    pub fn remove(&self, id: HarnessId) -> UpdateOutcome<std::convert::Infallible> {
+        let mut state = lock(&self.state);
+        let recovered = match retry_read(&self.path, &mut state) {
+            Ok(recovered) => recovered,
+            Err(error) => {
+                return UpdateOutcome {
+                    result: Err(UpdateError::Io(error)),
+                    recovered: None,
+                };
+            }
+        };
+        let result = (|| -> Result<(), UpdateError<std::convert::Infallible>> {
+            if !state.agents.contains_key(id.as_str()) {
+                return Ok(());
+            }
+            let mut agents = state.agents.clone();
+            agents.remove(id.as_str());
+            preserve_bad_entries(&self.path, &state)?;
+            write_file(&self.path, &agents, &state.extra)?;
+            state.agents = agents;
             state.bad_entries_kept = true;
             Ok(())
         })();
