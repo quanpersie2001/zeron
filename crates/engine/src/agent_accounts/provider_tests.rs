@@ -3798,6 +3798,10 @@ async fn a_configured_dir_that_isnt_a_folder_refuses_account_changes() {
         .unwrap_err()
         .to_string();
     assert!(err.contains("config directory"), "{err}");
+    for harness in [HarnessId::Codex, HarnessId::ClaudeCode] {
+        let err = accounts.start_login(harness).await.unwrap_err().to_string();
+        assert!(err.contains("config directory"), "{err}");
+    }
     assert!(std::fs::read_to_string(&default_auth).unwrap().contains("acct-bob"));
     assert_eq!(std::fs::read(&not_a_dir).unwrap(), b"");
 }
