@@ -2,7 +2,8 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock, PoisonError, RwLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError, RwLock};
+use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 use zeron_proto::HarnessId;
@@ -24,21 +25,38 @@ pub struct AgentLaunch {
     pub env: BTreeMap<String, String>,
     pub secrets: BTreeSet<String>,
     pub options: BTreeMap<&'static str, serde_json::Value>,
+    pub unreadable: BTreeSet<String>,
 }
 
 impl AgentLaunch {
     pub fn is_empty(&self) -> bool {
-        self.binary.is_none() && self.args.is_empty() && self.env.is_empty() && self.options.is_empty()
+        self.binary.is_none()
+            && self.args.is_empty()
+            && self.env.is_empty()
+            && self.options.is_empty()
+            && self.unreadable.is_empty()
     }
 
     pub fn option(&self, option: &AgentOption) -> Option<&serde_json::Value> {
         self.options.get(option.key)
     }
 
-    pub fn apply_env(&self, cmd: &mut crate::process::Command) {
+    pub fn check_secrets(&self) -> Result<(), crate::HarnessError> {
+        match self.unreadable.first() {
+            Some(name) => Err(crate::HarnessError::Protocol(format!(
+                "the secret variable {} couldn't be read, so the agent didn't start. Enter its value again in the agent's settings.",
+                name_for_error(name)
+            ))),
+            None => Ok(()),
+        }
+    }
+
+    pub fn apply_env(&self, cmd: &mut crate::process::Command) -> Result<(), crate::HarnessError> {
+        self.check_secrets()?;
         for (key, value) in &self.env {
             cmd.env(key, value);
         }
+        Ok(())
     }
 
     pub fn config_dir(&self) -> Option<PathBuf> {
@@ -87,6 +105,10 @@ impl AgentLaunch {
             field(key.as_bytes());
             field(value.to_string().as_bytes());
         }
+        for name in &self.unreadable {
+            field(b"unreadable");
+            field(name.as_bytes());
+        }
     }
 }
 
@@ -97,6 +119,7 @@ impl std::fmt::Debug for AgentLaunch {
             .field("args", &self.args.len())
             .field("env", &self.env.keys().collect::<Vec<_>>())
             .field("options", &self.options)
+            .field("unreadable", &self.unreadable)
             .finish()
     }
 }
@@ -429,7 +452,42 @@ fn remembered_values() -> &'static RwLock<RememberedValues> {
     })
 }
 
+const PENDING_WAIT: Duration = Duration::from_secs(10);
+
+fn pending() -> &'static (Mutex<HashSet<HarnessId>>, Condvar) {
+    static PENDING: OnceLock<(Mutex<HashSet<HarnessId>>, Condvar)> = OnceLock::new();
+    PENDING.get_or_init(Default::default)
+}
+
+pub fn set_pending(id: HarnessId, launch: AgentLaunch) {
+    let (ids, _) = pending();
+    let mut ids = ids.lock().unwrap_or_else(PoisonError::into_inner);
+    publish(id, launch);
+    ids.insert(id);
+}
+
 pub fn set(id: HarnessId, launch: AgentLaunch) {
+    let (ids, ready) = pending();
+    let mut ids = ids.lock().unwrap_or_else(PoisonError::into_inner);
+    publish(id, launch);
+    if ids.remove(&id) {
+        ready.notify_all();
+    }
+}
+
+fn wait_until_read(id: HarnessId) {
+    let (ids, ready) = pending();
+    let ids = ids.lock().unwrap_or_else(PoisonError::into_inner);
+    if ids.contains(&id) {
+        drop(
+            ready
+                .wait_timeout_while(ids, PENDING_WAIT, |ids| ids.contains(&id))
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+    }
+}
+
+fn publish(id: HarnessId, launch: AgentLaunch) {
     let mut table = table().write().unwrap_or_else(PoisonError::into_inner);
     let mut remembered = remembered_values()
         .write()
@@ -520,6 +578,7 @@ pub fn redact(text: &str) -> Cow<'_, str> {
 }
 
 pub fn get(id: HarnessId) -> Arc<AgentLaunch> {
+    wait_until_read(id);
     table()
         .read()
         .unwrap_or_else(PoisonError::into_inner)
@@ -1019,6 +1078,49 @@ mod tests {
                 .to_string()
             );
         }
+    }
+
+    #[test]
+    fn an_unreadable_secret_refuses_the_spawn_and_names_only_the_variable() {
+        let launch = AgentLaunch {
+            env: BTreeMap::from([("PLAIN".into(), "plain-value-1234".into())]),
+            unreadable: BTreeSet::from(["TOKEN".into()]),
+            ..Default::default()
+        };
+        assert!(!launch.is_empty());
+        assert_ne!(launch.fingerprint(), AgentLaunch::default().fingerprint());
+        let mut cmd = crate::process::Command::new("agent");
+        let error = launch.apply_env(&mut cmd).unwrap_err().to_string();
+        assert!(error.contains("TOKEN"), "{error}");
+        assert!(!error.contains("plain-value-1234"), "{error}");
+        let readable = AgentLaunch {
+            unreadable: BTreeSet::new(),
+            ..launch
+        };
+        assert!(readable.apply_env(&mut cmd).is_ok());
+    }
+
+    #[test]
+    fn get_waits_while_an_agents_secrets_are_being_read() {
+        let id = HarnessId::Registry(zeron_proto::RegistryAgent::new("pending-secrets").unwrap());
+        let value = "pending-secret-value-12345";
+        set_pending(
+            id,
+            AgentLaunch {
+                unreadable: BTreeSet::from(["TOKEN".into()]),
+                ..Default::default()
+            },
+        );
+        let reader = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            set(id, env_only(&[("TOKEN", value)]));
+        });
+        let launch = get(id);
+        reader.join().unwrap();
+        assert_eq!(launch.env.get("TOKEN").map(String::as_str), Some(value));
+        assert!(launch.unreadable.is_empty());
+        assert_eq!(redact(value).as_ref(), "[redacted]");
+        set(id, AgentLaunch::default());
     }
 
     #[test]

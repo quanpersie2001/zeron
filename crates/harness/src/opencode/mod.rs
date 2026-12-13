@@ -778,7 +778,7 @@ impl Server {
             .arg("127.0.0.1")
             .args(&launch.args);
         crate::compose_child_path(&mut cmd, exe);
-        launch.apply_env(&mut cmd);
+        launch.apply_env(&mut cmd).map_err(fatal)?;
         crate::apply_run_env(&mut cmd, run_env);
         let restricted = !access.is_full_access();
         if mcp.is_some() || !extra_mcp.is_empty() || restricted {

@@ -513,7 +513,9 @@ impl ClaudeHarness {
 
     #[cfg(test)]
     fn build_command(exe: &std::path::Path, request: &RunRequest, title_only: bool) -> Command {
-        Self::build_command_with_config(exe, request, title_only, &AgentLaunch::default()).0
+        Self::build_command_with_config(exe, request, title_only, &AgentLaunch::default())
+            .unwrap()
+            .0
     }
 
     fn build_command_with_config(
@@ -521,12 +523,12 @@ impl ClaudeHarness {
         request: &RunRequest,
         title_only: bool,
         launch: &AgentLaunch,
-    ) -> (Command, Option<crate::scratch::ScratchDir>) {
+    ) -> Result<(Command, Option<crate::scratch::ScratchDir>), HarnessError> {
         let mut mcp_config_dir = None;
         let mut cmd = Command::new(exe);
         crate::process::owned::configure(&mut cmd);
         crate::compose_child_path(&mut cmd, exe);
-        launch.apply_env(&mut cmd);
+        launch.apply_env(&mut cmd)?;
         launch.apply_config_dir(HarnessId::ClaudeCode, &mut cmd);
         cmd.env("CLAUDE_CODE_FORWARD_SUBAGENT_TEXT", "1");
         cmd.env("CLAUDE_CODE_DISABLE_TERMINAL_TITLE", "1");
@@ -606,7 +608,7 @@ impl ClaudeHarness {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        (cmd, mcp_config_dir)
+        Ok((cmd, mcp_config_dir))
     }
 
     fn launch(
@@ -616,7 +618,7 @@ impl ClaudeHarness {
         launch: &Arc<AgentLaunch>,
     ) -> Result<Runtime, HarnessError> {
         let (mut command, mcp_config) =
-            Self::build_command_with_config(exe, request, title_only, launch);
+            Self::build_command_with_config(exe, request, title_only, launch)?;
         tracing::debug!(target: "first_word", title_only, "claude spawning");
         let mut child = crate::process::spawn_agent(&mut command).map_err(|e| {
             let cwd = (!request.cwd.is_empty()).then(|| std::path::Path::new(&request.cwd));
@@ -762,7 +764,7 @@ impl ClaudeHarness {
         }
         crate::process::owned::configure(&mut cmd);
         crate::compose_child_path(&mut cmd, &exe);
-        launch.apply_env(&mut cmd);
+        launch.apply_env(&mut cmd)?;
         launch.apply_config_dir(HarnessId::ClaudeCode, &mut cmd);
         cmd.args([
             "--print",
@@ -2955,7 +2957,8 @@ mod mcp_injection_tests {
                 &request,
                 false,
                 launch,
-            );
+            )
+            .unwrap();
             let args: Vec<String> = cmd
                 .as_std()
                 .get_args()
@@ -3002,7 +3005,8 @@ mod mcp_injection_tests {
             &request,
             false,
             &AgentLaunch::default(),
-        );
+        )
+        .unwrap();
         let args: Vec<String> = cmd
             .as_std()
             .get_args()
