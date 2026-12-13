@@ -211,8 +211,5 @@ impl Host {
 }
 
 pub(super) fn failed(method: &str, failure: &Failure) -> HarnessError {
-    HarnessError::Protocol(format!(
-        "Muse {method} failed: {}",
-        crate::redacted_log_text(&failure.message)
-    ))
+    HarnessError::Protocol(format!("Muse {method} failed: {}", failure.message))
 }
