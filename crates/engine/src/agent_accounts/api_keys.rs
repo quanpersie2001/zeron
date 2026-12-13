@@ -431,7 +431,7 @@ impl AgentAccounts {
         if output.status.success() {
             return Ok(());
         }
-        let said = String::from_utf8_lossy(&output.stderr);
+        let said = zeron_harness::redact::strip_ansi(&String::from_utf8_lossy(&output.stderr));
         let said = without(said.trim(), key);
         let last = said
             .lines()
