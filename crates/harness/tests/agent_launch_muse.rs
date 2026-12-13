@@ -381,6 +381,33 @@ fn remember_secret(wrapper: &Path, secret: &str, scenario: &Path) {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn a_muse_failure_is_redacted_once() {
+    let _guard = launch_guard().await;
+    let dir = tempfile::tempdir().unwrap();
+    let wrapper = write_wrapper(dir.path());
+    let scenario = dir.path().join("failure.ndjson");
+    write_scenario(
+        &scenario,
+        &[
+            serde_json::json!({"expect": "initialize", "bind": {"$ID:init": ["id"]}}),
+            serde_json::json!({"emit": {"jsonrpc": "2.0", "id": "$ID:init", "result": {
+                "schema": {"version": 1, "fingerprint": "sha256:fake"},
+                "grantedCapabilities": []}}}),
+            serde_json::json!({"expect": "account/read", "bind": {"$ID:account": ["id"]}}),
+            serde_json::json!({"emit": {"jsonrpc": "2.0", "id": "$ID:account", "error": {
+                "code": -32000, "message": "token redacted was refused"}}}),
+        ],
+    );
+    remember_secret(&wrapper, "redacted", &scenario);
+    let (exe, launch) = MuseHarness::new().resolve_launch().unwrap();
+    let error = zeron_harness::muse::account::read(&exe, &launch, &BTreeMap::new())
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("token [redacted] was refused"), "{error}");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn a_secret_in_a_failed_muse_sign_in_is_redacted_in_logs_and_the_message() {
     let _guard = launch_guard().await;
     let dir = tempfile::tempdir().unwrap();
