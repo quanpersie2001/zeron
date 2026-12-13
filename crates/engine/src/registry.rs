@@ -87,6 +87,99 @@ struct HarnessPrefsFile {
     zeron_mcp_only_on: Vec<HarnessId>,
     #[serde(skip_serializing)]
     enabled: Option<Vec<HarnessId>>,
+    #[serde(flatten)]
+    extra: serde_json::Map<String, serde_json::Value>,
+    #[serde(skip)]
+    unparsed: Vec<(&'static str, serde_json::Value)>,
+}
+
+const PREFS_ID_LISTS: [&str; 4] = [
+    "disabled",
+    "nativeSubagentsOff",
+    "codeModeOn",
+    "zeronMcpOnlyOn",
+];
+
+impl HarnessPrefsFile {
+    fn parse(bytes: &[u8]) -> Option<HarnessPrefsFile> {
+        let serde_json::Value::Object(mut map) = serde_json::from_slice(bytes).ok()? else {
+            return None;
+        };
+        let mut prefs = HarnessPrefsFile::default();
+        for key in PREFS_ID_LISTS {
+            let ids = prefs.take_ids(&mut map, key, true);
+            match key {
+                "disabled" => prefs.disabled = ids,
+                "nativeSubagentsOff" => prefs.native_subagents_off = ids,
+                "codeModeOn" => prefs.code_mode_on = ids,
+                _ => prefs.zeron_mcp_only_on = ids,
+            }
+        }
+        if map.contains_key("enabled") {
+            prefs.enabled = Some(prefs.take_ids(&mut map, "enabled", false));
+        }
+        if let Some(titles) = map.remove("titles") {
+            prefs.titles = parse_title_settings(titles);
+        }
+        prefs.extra = map;
+        Some(prefs)
+    }
+
+    fn take_ids(
+        &mut self,
+        map: &mut serde_json::Map<String, serde_json::Value>,
+        key: &'static str,
+        keep: bool,
+    ) -> Vec<HarnessId> {
+        let entries = match map.remove(key) {
+            None | Some(serde_json::Value::Null) => return Vec::new(),
+            Some(serde_json::Value::Array(entries)) => entries,
+            Some(_) => {
+                tracing::warn!(key, "harness-prefs entry is not a list and was skipped");
+                return Vec::new();
+            }
+        };
+        let mut ids = Vec::new();
+        for entry in entries {
+            match serde_json::from_value::<HarnessId>(entry.clone()) {
+                Ok(id) => ids.push(id),
+                Err(err) => {
+                    tracing::warn!(key, error = %err, "harness-prefs entry skipped");
+                    if keep {
+                        self.unparsed.push((key, entry));
+                    }
+                }
+            }
+        }
+        ids
+    }
+
+    fn to_json(&self) -> serde_json::Result<String> {
+        let mut value = serde_json::to_value(self)?;
+        for (key, entry) in &self.unparsed {
+            if let Some(serde_json::Value::Array(list)) = value.get_mut(*key) {
+                list.push(entry.clone());
+            }
+        }
+        serde_json::to_string_pretty(&value)
+    }
+}
+
+fn bad_prefs_path(path: &Path) -> PathBuf {
+    (0usize..)
+        .map(|index| match index {
+            0 => path.with_extension("json.bad"),
+            _ => path.with_extension(format!("json.bad.{index}")),
+        })
+        .find(|candidate| !candidate.exists())
+        .unwrap()
+}
+
+fn parse_title_settings(value: serde_json::Value) -> TitleSettings {
+    serde_json::from_value(value).unwrap_or_else(|err| {
+        tracing::warn!(error = %err, "harness-prefs title settings skipped");
+        TitleSettings::default()
+    })
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -491,15 +584,28 @@ impl HarnessRegistry {
 
     pub fn load_prefs(&self, data_dir: &Path) {
         let path = data_dir.join("harness-prefs.json");
-        let loaded = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|text| serde_json::from_str::<HarnessPrefsFile>(&text).ok())
-            .unwrap_or_default();
+        let mut writable = true;
+        let loaded = match std::fs::read(&path) {
+            Ok(bytes) => HarnessPrefsFile::parse(&bytes).unwrap_or_else(|| {
+                match std::fs::rename(&path, bad_prefs_path(&path)) {
+                    Ok(()) => tracing::warn!("harness-prefs did not parse and was moved aside"),
+                    Err(error) => {
+                        writable = false;
+                        tracing::warn!(
+                            %error,
+                            "harness-prefs did not parse and could not be moved aside"
+                        );
+                    }
+                }
+                HarnessPrefsFile::default()
+            }),
+            Err(_) => HarnessPrefsFile::default(),
+        };
         *self.prefs() = loaded;
         *self
             .prefs_path
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(path);
+            .unwrap_or_else(PoisonError::into_inner) = writable.then_some(path);
         self.migrate_legacy_prefs();
     }
 
@@ -570,7 +676,7 @@ impl HarnessRegistry {
         else {
             return;
         };
-        let json = match serde_json::to_string_pretty(&*self.prefs()) {
+        let json = match self.prefs().to_json() {
             Ok(json) => json,
             Err(err) => {
                 tracing::warn!(error = %err, "harness-prefs serialize failed");
@@ -1775,6 +1881,77 @@ mod tests {
             .expect("mock slot");
         assert!(mock.installed);
         assert_eq!(mock.enabled, Some(false));
+    }
+
+    #[test]
+    fn prefs_keep_entries_that_parse_and_unknown_ones_on_rewrite() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("harness-prefs.json");
+        std::fs::write(
+            &path,
+            r#"{
+                "disabled": ["codex", "future-agent"],
+                "codeModeOn": ["future-agent", "claude-code"],
+                "titles": { "harness": "claude-code", "model": "haiku" },
+                "futureKey": { "on": true }
+            }"#,
+        )
+        .unwrap();
+        let registry = HarnessRegistry::new();
+        test_slot(&registry, HarnessId::ClaudeCode, true);
+        test_slot(&registry, HarnessId::Codex, true);
+        test_slot(&registry, HarnessId::Grok, true);
+        registry.load_prefs(dir.path());
+        assert_eq!(
+            registry.enabled_set(),
+            vec![HarnessId::ClaudeCode, HarnessId::Grok]
+        );
+        assert_eq!(registry.prefs().code_mode_on, vec![HarnessId::ClaudeCode]);
+        assert_eq!(
+            registry.title_settings(),
+            TitleSettings {
+                harness: Some(HarnessId::ClaudeCode),
+                model: Some("haiku".into()),
+            }
+        );
+
+        registry.set_enabled(HarnessId::Grok, false).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            saved["disabled"],
+            serde_json::json!(["codex", "grok", "future-agent"])
+        );
+        assert_eq!(
+            saved["codeModeOn"],
+            serde_json::json!(["claude-code", "future-agent"])
+        );
+        assert_eq!(saved["futureKey"], serde_json::json!({ "on": true }));
+        assert_eq!(saved["titles"]["model"], "haiku");
+    }
+
+    #[test]
+    fn prefs_that_are_not_json_are_moved_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("harness-prefs.json");
+        std::fs::write(&path, "{ not json").unwrap();
+        std::fs::write(dir.path().join("harness-prefs.json.bad"), "older").unwrap();
+        let registry = HarnessRegistry::new();
+        test_slot(&registry, HarnessId::ClaudeCode, true);
+        test_slot(&registry, HarnessId::Codex, true);
+        registry.load_prefs(dir.path());
+        assert!(!path.exists());
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("harness-prefs.json.bad.1")).unwrap(),
+            "{ not json"
+        );
+
+        registry.set_enabled(HarnessId::Codex, false).unwrap();
+        assert!(std::fs::read_to_string(&path).unwrap().contains("codex"));
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("harness-prefs.json.bad")).unwrap(),
+            "older"
+        );
     }
 
     #[test]
