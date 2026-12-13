@@ -1606,7 +1606,19 @@
           "bad_value": "That value can't be used.",
           "too_long": "That's too long.",
           "couldnt_save": "Couldn't save that.",
-          "newer_file": "Saved by a newer Zeron. Update Zeron to change this."
+          "newer_file": "Saved by a newer Zeron. Update Zeron to change this.",
+          "not_a_number": "Use a whole number, like 300000.",
+          "out_of_range": "Use a number from {min} to {max}.",
+          "not_a_choice": "That choice isn't available.",
+          "unsupported": "This agent doesn't have that setting."
+        },
+        "options": {
+          "auto_compact_window": {
+            "label": "Auto-compact window",
+            "terms": "compact compaction context tokens window autocompact",
+            "placeholder": "Claude's default",
+            "description": "Claude compacts the chat when it reaches this many tokens. Use 100000 to 1000000, or leave it empty for Claude's default."
+          }
         }
       },
       "agents": {
