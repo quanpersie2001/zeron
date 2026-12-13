@@ -39,16 +39,30 @@ impl CommandDiscovery {
             Output = Result<Vec<zeron_proto::SlashCommand>, HarnessError>,
         >,
     ) -> Result<Vec<zeron_proto::SlashCommand>, HarnessError> {
+        self.get_as_started(cwd, || fingerprint, async {
+            discover.await.map(|commands| (fingerprint, commands))
+        })
+        .await
+    }
+
+    pub(crate) async fn get_as_started(
+        &self,
+        cwd: &Path,
+        current: impl FnOnce() -> [u8; 32],
+        discover: impl std::future::Future<
+            Output = Result<([u8; 32], Vec<zeron_proto::SlashCommand>), HarnessError>,
+        >,
+    ) -> Result<Vec<zeron_proto::SlashCommand>, HarnessError> {
         let requested = std::time::Instant::now();
         let mut latest = self.latest.lock().await;
         if let Some((root, completed, cached, commands)) = latest.as_ref()
             && root == cwd
-            && *cached == fingerprint
             && *completed >= requested
+            && *cached == current()
         {
             return Ok(commands.clone());
         }
-        let commands = discover.await?;
+        let (fingerprint, commands) = discover.await?;
         *latest = Some((
             cwd.to_owned(),
             std::time::Instant::now(),
