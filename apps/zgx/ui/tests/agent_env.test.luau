@@ -413,6 +413,10 @@ test("runtime variable sign-in name refusal on Codex points to Accounts", functi
 	expect(app:error()).to_be_nil()
 end)
 
+test("runtime variable for the config directory points to its field", function()
+	expect_add_refusal("CLAUDE_CONFIG_DIR", "/x", "Set CLAUDE_CONFIG_DIR with Config directory")
+end)
+
 test("runtime variable bad value refusal uses its text", function()
 	expect_add_refusal("LONG_VALUE", "bad_value", "That value can't be used.")
 end)

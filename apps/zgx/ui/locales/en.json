@@ -1613,9 +1613,18 @@
           "out_of_range": "Use a number from {min} to {max}.",
           "not_a_choice": "That choice isn't available.",
           "unsupported": "This agent doesn't have that setting.",
-          "not_added": "This agent isn't added on this device."
+          "not_added": "This agent isn't added on this device.",
+          "not_absolute_dir": "Use the full path to a folder.",
+          "dir_not_found": "There's no folder there.",
+          "not_a_dir": "That's a file, not a folder."
         },
         "options": {
+          "config_dir": {
+            "label": "Config directory",
+            "terms": "config directory folder home profile claude_config_dir codex_home",
+            "placeholder": "The agent's default",
+            "description": "Where the agent keeps its login, settings and chats. Accounts and skills use this folder too. Leave it empty for the agent's default."
+          },
           "auto_compact_window": {
             "label": "Auto-compact window",
             "terms": "compact compaction context tokens window autocompact",
@@ -1791,6 +1800,7 @@
           "bad_name": "“{name}” isn't a variable name.",
           "reserved_name": "Zeron sets {name} itself.",
           "use_accounts": "Add {name} in Accounts instead.",
+          "use_config_dir": "Set {name} with Config directory instead, so Accounts and skills use the same folder.",
           "duplicate": "There's already a {name}.",
           "changed": "This variable changed somewhere else. Reload to see it.",
           "bad_value": "That value can't be used.",
