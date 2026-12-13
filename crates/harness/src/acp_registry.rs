@@ -444,6 +444,13 @@ pub fn launch_with(
     let record = record(agent).ok_or_else(|| {
         HarnessError::NotInstalled(format!("{} isn't added on this device", agent.registry_id()))
     })?;
+    if let Some(file) = legacy_env_left(agent) {
+        return Err(HarnessError::NotInstalled(format!(
+            "{}'s saved variables weren't moved to Settings. Restart Zeron to try again, or delete {}.",
+            record.name,
+            file.display()
+        )));
+    }
     let (program, mut args) = match &settings.binary {
         Some(binary) if !agent_launch::launchable_file(binary) => {
             return Err(HarnessError::NotInstalled(format!(
@@ -583,9 +590,26 @@ fn env_text(launch: &AgentLaunch, masked: bool) -> String {
     text
 }
 
+fn importing_env_file(agent: RegistryAgent) -> Option<PathBuf> {
+    agent_dir(agent).map(|d| d.join("env.importing"))
+}
+
+fn legacy_env_left(agent: RegistryAgent) -> Option<PathBuf> {
+    [env_file(agent), importing_env_file(agent)]
+        .into_iter()
+        .flatten()
+        .find(|file| file.exists())
+}
+
 pub fn legacy_env(agent: RegistryAgent) -> Result<Option<AgentLaunch>, HarnessError> {
-    let file = env_file(agent).ok_or_else(|| HarnessError::Install("no data directory for agents".into()))?;
-    match std::fs::read_to_string(file) {
+    let (Some(file), Some(importing)) = (env_file(agent), importing_env_file(agent)) else {
+        return Err(HarnessError::Install("no data directory for agents".into()));
+    };
+    match std::fs::rename(&file, &importing) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+        _ => {}
+    }
+    match std::fs::read_to_string(importing) {
         Ok(text) => parse_launch_env(&text, None, Some(agent)).map(Some).map_err(HarnessError::Install),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.into()),
@@ -593,7 +617,7 @@ pub fn legacy_env(agent: RegistryAgent) -> Result<Option<AgentLaunch>, HarnessEr
 }
 
 pub fn remove_legacy_env(agent: RegistryAgent) -> std::io::Result<()> {
-    let Some(file) = env_file(agent) else {
+    let Some(file) = importing_env_file(agent) else {
         return Ok(());
     };
     match std::fs::remove_file(file) {
