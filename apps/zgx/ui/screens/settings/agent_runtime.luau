@@ -444,6 +444,7 @@ local function env_error_text(e: any): string
 		bad_value = true,
 		value_needed = true,
 		too_many = true,
+		secret_not_stored = true,
 	}
 	if code == "newer_file" or code == "not_added" then
 		return error_text(e)

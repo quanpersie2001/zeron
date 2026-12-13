@@ -1814,6 +1814,7 @@
           "bad_value": "That value can't be used.",
           "value_needed": "Enter the value again to show it.",
           "too_many": "That's as many as an agent takes.",
+          "secret_not_stored": "Zeron couldn't store {name} securely, so nothing was saved. Try again.",
           "secret_unreadable": "Zeron couldn't read {name}, so this agent won't start. Enter its value again."
         }
       },
