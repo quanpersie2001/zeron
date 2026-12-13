@@ -1621,7 +1621,8 @@
           "not_added": "此设备上还没有添加这个智能体。",
           "not_absolute_dir": "请使用文件夹的完整路径。",
           "dir_not_found": "那里没有文件夹。",
-          "not_a_dir": "那是文件，不是文件夹。"
+          "not_a_dir": "那是文件，不是文件夹。",
+          "not_offered": "智能体现在不提供这种登录方式。"
         },
         "options": {
           "config_dir": {
@@ -1635,6 +1636,12 @@
             "terms": "compact compaction context tokens window autocompact 压缩 上下文 令牌 窗口",
             "placeholder": "Claude 默认值",
             "description": "对话达到这么多 tokens 时，Claude 会压缩对话。请使用 100000 到 1000000，或留空以使用 Claude 默认值。"
+          },
+          "sign_in_method": {
+            "label": "登录方式",
+            "terms": "sign in login auth authenticate method 登录 认证 方式",
+            "placeholder": "自动",
+            "description": "用于登录，以及对话需要重新登录时。Zeron 会记住上次成功的方式。"
           }
         }
       },
