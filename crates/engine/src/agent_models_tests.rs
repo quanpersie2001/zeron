@@ -103,6 +103,9 @@ fn fields_patch_independently_and_an_empty_agent_leaves_the_file() {
     store.set(id, &patch(json!({"order": ["b"]}))).unwrap();
     assert_eq!(store.get(id).order, ["b"]);
     assert_eq!(store.get(id).default.as_deref(), Some("opus"));
+    store.set(id, &patch(json!({"default": ""}))).unwrap();
+    assert_eq!(store.get(id).default, None);
+    store.set(id, &patch(json!({"default": "opus"}))).unwrap();
     store
         .set(id, &patch(json!({"default": null, "order": [], "hidden": {"remove": ["x", "z"]}})))
         .unwrap();
@@ -375,6 +378,17 @@ fn the_default_is_reported_only_when_the_catalog_lists_it() {
         Some("live-b")
     );
     assert_eq!(listed_default(&stored, &[row("live-a")]), None);
+}
+
+#[test]
+fn hidden_is_reported_only_for_listed_models_that_are_not_custom() {
+    let stored: StoredModels = serde_json::from_value(json!({
+        "custom": [{"id": "mine"}],
+        "hidden": ["live-a", "gone", "mine"]
+    }))
+    .unwrap();
+    let merged = apply(HarnessId::Codex, vec![row("live-a"), row("live-b")], &stored);
+    assert_eq!(listed_hidden(HarnessId::Codex, &stored, &merged), ["live-a"]);
 }
 
 #[test]

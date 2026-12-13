@@ -403,6 +403,16 @@ pub fn listed_custom(id: HarnessId, stored: &StoredModels, models: &[Model]) -> 
         .collect()
 }
 
+pub fn listed_hidden(id: HarnessId, stored: &StoredModels, models: &[Model]) -> Vec<String> {
+    let custom = listed_custom(id, stored, models);
+    stored
+        .hidden
+        .iter()
+        .filter(|hidden| !custom.contains(hidden) && models.iter().any(|model| model.id == **hidden))
+        .cloned()
+        .collect()
+}
+
 fn check_id(id: &str) -> Result<(), &'static str> {
     if id.trim().is_empty() {
         Err("empty")
@@ -514,6 +524,7 @@ fn apply_patch(mut stored: StoredModels, patch: &ModelsPatch) -> Result<StoredMo
     }
     if let Some(default) = &patch.default {
         match default {
+            Some(id) if id.is_empty() => stored.default = None,
             Some(id) => match check_id(id) {
                 Ok(()) => stored.default = Some(id.clone()),
                 Err(code) => errors.push(FieldError::new("default", Some(id), code)),
