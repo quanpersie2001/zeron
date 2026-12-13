@@ -91,6 +91,8 @@ struct HarnessPrefsFile {
     extra: serde_json::Map<String, serde_json::Value>,
     #[serde(skip)]
     unparsed: Vec<(&'static str, serde_json::Value)>,
+    #[serde(skip)]
+    titles_raw: Option<serde_json::Value>,
 }
 
 const PREFS_ID_LISTS: [&str; 4] = [
@@ -119,7 +121,8 @@ impl HarnessPrefsFile {
             prefs.enabled = Some(prefs.take_ids(&mut map, "enabled", false));
         }
         if let Some(titles) = map.remove("titles") {
-            prefs.titles = parse_title_settings(titles);
+            prefs.titles = parse_title_settings(titles.clone());
+            prefs.titles_raw = Some(titles);
         }
         prefs.extra = map;
         Some(prefs)
@@ -160,6 +163,9 @@ impl HarnessPrefsFile {
             if let Some(serde_json::Value::Array(list)) = value.get_mut(*key) {
                 list.push(entry.clone());
             }
+        }
+        if let (Some(raw), serde_json::Value::Object(map)) = (&self.titles_raw, &mut value) {
+            map.insert("titles".into(), raw.clone());
         }
         serde_json::to_string_pretty(&value)
     }
@@ -599,7 +605,13 @@ impl HarnessRegistry {
                 }
                 HarnessPrefsFile::default()
             }),
-            Err(_) => HarnessPrefsFile::default(),
+            Err(error) => {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    writable = false;
+                    tracing::warn!(%error, "harness-prefs could not be read");
+                }
+                HarnessPrefsFile::default()
+            }
         };
         *self.prefs() = loaded;
         *self
@@ -702,7 +714,16 @@ impl HarnessRegistry {
             return Err("Choose a title harness before choosing a model".into());
         }
         settings.model = settings.model.filter(|model| !model.trim().is_empty());
-        self.prefs().titles = settings;
+        let mut prefs = self.prefs();
+        prefs.titles_raw = match (prefs.titles_raw.take(), serde_json::to_value(&settings)) {
+            (Some(serde_json::Value::Object(mut raw)), Ok(serde_json::Value::Object(fields))) => {
+                raw.extend(fields);
+                Some(serde_json::Value::Object(raw))
+            }
+            _ => None,
+        };
+        prefs.titles = settings;
+        drop(prefs);
         self.persist_prefs();
         Ok(())
     }
@@ -1933,6 +1954,66 @@ mod tests {
         );
         assert_eq!(saved["futureKey"], serde_json::json!({ "on": true }));
         assert_eq!(saved["titles"]["model"], "haiku");
+    }
+
+    #[test]
+    fn prefs_keep_titles_this_build_cannot_read_until_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("harness-prefs.json");
+        std::fs::write(
+            &path,
+            r#"{ "titles": { "harness": "future-agent", "model": "x", "style": "short" } }"#,
+        )
+        .unwrap();
+        let registry = HarnessRegistry::new();
+        test_slot(&registry, HarnessId::ClaudeCode, true);
+        test_slot(&registry, HarnessId::Codex, true);
+        registry.load_prefs(dir.path());
+        assert_eq!(registry.title_settings(), TitleSettings::default());
+
+        registry.set_enabled(HarnessId::Codex, false).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            saved["titles"],
+            serde_json::json!({ "harness": "future-agent", "model": "x", "style": "short" })
+        );
+
+        registry
+            .set_title_settings(TitleSettings {
+                harness: Some(HarnessId::ClaudeCode),
+                model: None,
+            })
+            .unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            saved["titles"],
+            serde_json::json!({ "harness": "claude-code", "model": null, "style": "short" })
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn prefs_that_cannot_be_read_are_not_overwritten() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("harness-prefs.json");
+        std::fs::write(&path, r#"{ "disabled": ["grok"] }"#).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&path).is_ok() {
+            return;
+        }
+        let registry = HarnessRegistry::new();
+        test_slot(&registry, HarnessId::ClaudeCode, true);
+        test_slot(&registry, HarnessId::Codex, true);
+        registry.load_prefs(dir.path());
+        registry.set_enabled(HarnessId::Codex, false).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            r#"{ "disabled": ["grok"] }"#
+        );
     }
 
     #[test]
