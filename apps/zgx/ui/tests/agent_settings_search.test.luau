@@ -410,3 +410,37 @@ test("settings search opens the Add an agent and Run your own agent pages", func
 	choose(app, "run your own agent")
 	expect(page(app)).to_contain('heading "Run your own agent"')
 end)
+
+local function offered(app: any, query: string, title: string): boolean
+	app:fill(FIELD, query)
+	app:frames(10)
+	return app:has(`#settings-search-results >> role:option "{title}"`)
+end
+
+test("settings search lists a runtime row only when an agent on the device has it", function()
+	local app = open()
+	providers(app)
+	app:set_state("agents", { state = "ready", list = { listed("fx", "Fx", "fx", { "binary", "env" }) } })
+	app:frames(20)
+	expect(offered(app, "sign-in method", "Sign-in method")).to_be(false)
+	expect(offered(app, "binary path", "Binary path")).to_be(true)
+	local gemini = listed("acp.gemini", "Gemini CLI", nil :: any, { "binary", "env", "sign_in_method" })
+	gemini.registry = true
+	app:set_state("agents", { state = "ready", list = { listed("fx", "Fx", "fx", { "binary", "env" }), gemini } })
+	app:frames(20)
+	expect(offered(app, "sign-in method", "Sign-in method")).to_be(true)
+end)
+
+test("settings search lists no runtime rows on Cloud", function()
+	local app = open(true)
+	providers(app)
+	expect(offered(app, "binary path", "Binary path")).to_be(true)
+	app:fill(FIELD, "")
+	app:frames(10)
+	app:click(`{PAGE} >> role:button "Device"`)
+	app:frames(10)
+	app:click('role:menuitem "Cloud"')
+	app:frames(30)
+	expect(offered(app, "binary path", "Binary path")).to_be(false)
+	expect(offered(app, "config directory", "Config directory")).to_be(false)
+end)
