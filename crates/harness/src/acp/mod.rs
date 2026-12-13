@@ -1964,6 +1964,7 @@ async fn report_lines(
 ) {
     let mut lines = crate::lossy_lines::lossy_lines(stream);
     while let Ok(Some(line)) = lines.next_line().await {
+        let line = crate::redact::strip_ansi(&line);
         tracing::debug!(
             target: "zeron_harness::acp",
             "sign-in output: {}",
@@ -8759,6 +8760,58 @@ mod tests {
         assert_eq!(auth_methods(&json!({ "authMethods": [] })), Some(Vec::new()));
         let offered = auth_methods(&json!({ "authMethods": [{ "id": "browser" }] })).unwrap();
         assert_eq!(offered[0].id, "browser");
+    }
+
+    #[tokio::test]
+    async fn sign_in_output_hides_a_secret_split_by_colour_codes() {
+        let secret = "split-sign-in-secret-4821";
+        crate::agent_launch::set(
+            HarnessId::Registry(zeron_proto::RegistryAgent::new("split-secret-output").unwrap()),
+            crate::agent_launch::AgentLaunch {
+                env: [("TOKEN".to_owned(), secret.to_owned())].into(),
+                secrets: ["TOKEN".to_owned()].into(),
+                ..Default::default()
+            },
+        );
+        let logs = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+        let writer = logs.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(move || Sink(writer.clone()))
+            .finish();
+        let _logging = tracing::subscriber::set_default(subscriber);
+        let shown = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = shown.clone();
+        let line = "token split-sign-in\u{1b}[0m-secret-4821\n";
+        report_lines(
+            line.as_bytes(),
+            std::sync::Arc::new(move |progress| {
+                if let SignInProgress::Output(text) = progress {
+                    seen.lock().unwrap().push(text);
+                }
+            }),
+        )
+        .await;
+        let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+        assert!(logs.contains("sign-in output"), "{logs}");
+        assert!(!crate::redact::strip_ansi(&logs).contains(secret), "{logs}");
+        let shown = shown.lock().unwrap().join("\n");
+        assert!(shown.contains("token"), "{shown}");
+        assert!(!crate::redact::strip_ansi(&shown).contains(secret), "{shown}");
+    }
+
+    struct Sink(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Sink {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
     }
 
     #[test]

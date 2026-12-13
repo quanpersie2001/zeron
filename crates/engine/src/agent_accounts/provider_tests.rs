@@ -3113,6 +3113,27 @@ exit 1
         .to_string();
     assert!(err.contains("provider refused"), "{err}");
     assert!(!err.contains(OR_KEY) && !err.contains("ZEROTEST"), "{err}");
+    let split = script(
+        tmp.path(),
+        "hermes-split",
+        r#"#!/bin/sh
+IFS= read -r key
+head=$(printf '%s' "$key" | cut -c1-12)
+tail=$(printf '%s' "$key" | cut -c13-)
+printf 'rejected:%s\033[0m%s\n' "$head" "$tail" >&2
+exit 1
+"#,
+    );
+    accounts.override_cli(HarnessId::Hermes, split);
+    let plain_key = "proj~0123456789abcdef~ZEROTESTkey~WXYZ";
+    let err = accounts
+        .add_api_key(HarnessId::Hermes, "openrouter", plain_key, None)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("rejected:"), "{err}");
+    assert!(!err.contains(plain_key), "{err}");
+    assert!(!err.contains(&plain_key[12..]), "{err}");
 }
 
 #[cfg(unix)]
