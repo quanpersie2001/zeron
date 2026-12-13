@@ -175,16 +175,26 @@ fn env_ok(env: &BTreeMap<String, String>) -> bool {
         })
 }
 
+fn first_time(agent: &str, name: &str, what: &'static str) -> bool {
+    static SEEN: std::sync::Mutex<std::collections::BTreeSet<(String, String, &str)>> =
+        std::sync::Mutex::new(std::collections::BTreeSet::new());
+    SEEN.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert((agent.to_owned(), name.to_owned(), what))
+}
+
 fn leave_out_reserved(agent: &str, env: &mut BTreeMap<String, String>) {
     env.retain(|name, _| match agent_launch::check_common_env_name(name) {
         Ok(()) => true,
         Err(error) => {
-            tracing::warn!(
-                agent,
-                name = error.detail.as_deref().unwrap_or_default(),
-                code = error.code,
-                "a registry agent variable was left out"
-            );
+            if first_time(agent, name, "left out") {
+                tracing::warn!(
+                    agent,
+                    name = error.detail.as_deref().unwrap_or_default(),
+                    code = error.code,
+                    "a registry agent variable was left out"
+                );
+            }
             false
         }
     });
@@ -482,11 +492,13 @@ fn parse_launch_env(
         }
         if let Err(error) = agent_launch::check_common_env_name(key) {
             if let Some(agent) = stored {
-                tracing::warn!(
-                    agent = agent.registry_id(),
-                    code = error.code,
-                    "a stored agent variable was left out"
-                );
+                if first_time(agent.registry_id(), key, "stored left out") {
+                    tracing::warn!(
+                        agent = agent.registry_id(),
+                        code = error.code,
+                        "a stored agent variable was left out"
+                    );
+                }
                 continue;
             }
             return Err(format!("line {}: Zeron sets {key} itself", n + 1));
