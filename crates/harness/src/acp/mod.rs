@@ -4077,13 +4077,13 @@ impl Harness for AcpHarness {
     }
 
     fn executable_path(&self) -> Option<PathBuf> {
-        if let (HarnessId::Registry(agent), None) = (self.spec.id, &self.executable) {
-            return crate::acp_registry::record(agent).map(|r| r.program);
-        }
         if self.executable.is_none()
             && let Some(path) = &self.launch_settings().binary
         {
             return crate::agent_launch::validate_configured_binary(self.spec.id, path).ok();
+        }
+        if let (HarnessId::Registry(agent), None) = (self.spec.id, &self.executable) {
+            return crate::acp_registry::record(agent).map(|r| r.program);
         }
         if self.spec.id == HarnessId::Antigravity {
             return match self.resolve_launch().ok()? {
