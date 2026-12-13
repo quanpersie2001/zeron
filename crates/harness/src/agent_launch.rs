@@ -134,6 +134,7 @@ const CLAUDE_FIELDS: &[Field] = &[
     Field::Env,
     Field::Option(&AUTO_COMPACT_WINDOW),
 ];
+const BINARY_AND_ENV: &[Field] = &[Field::Binary, Field::Env];
 const ENV_ONLY: &[Field] = &[Field::Env];
 
 pub fn fields(id: HarnessId) -> &'static [Field] {
@@ -148,6 +149,14 @@ pub fn fields(id: HarnessId) -> &'static [Field] {
         | HarnessId::Grok
         | HarnessId::Muse => ALL_FIELDS,
         HarnessId::Cursor | HarnessId::Antigravity => ENV_ONLY,
+        HarnessId::Registry(agent)
+            if agent
+                .registry_id()
+                .starts_with(crate::acp_registry::OWN_PREFIX) =>
+        {
+            ALL_FIELDS
+        }
+        HarnessId::Registry(_) => BINARY_AND_ENV,
         _ => &[],
     }
 }
@@ -851,6 +860,12 @@ mod tests {
             assert_eq!(fields(id), [Field::Env], "{id:?}");
         }
         assert!(fields(HarnessId::Mock).is_empty());
+        let registry = |id| HarnessId::Registry(zeron_proto::RegistryAgent::new(id).unwrap());
+        assert_eq!(fields(registry("fields-test")), [Field::Binary, Field::Env]);
+        assert_eq!(
+            fields(registry("own.fields-test")),
+            [Field::Binary, Field::Args, Field::Env]
+        );
         for id in HarnessId::ALL {
             assert_eq!(supports(id), !fields(id).is_empty(), "{id:?}");
         }
