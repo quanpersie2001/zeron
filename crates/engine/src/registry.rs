@@ -908,6 +908,12 @@ impl HarnessRegistry {
         }
         self.slots().remove(&id);
         self.order().retain(|h| *h != id);
+    }
+
+    pub fn forget_preferences(&self, id: HarnessId) {
+        if id.registry().is_none() {
+            return;
+        }
         let changed = {
             let mut prefs = self.prefs();
             let before =

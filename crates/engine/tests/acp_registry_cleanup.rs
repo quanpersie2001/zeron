@@ -103,4 +103,68 @@ async fn removed_agents_and_old_variables_files_never_leak_settings() {
     assert!(reg::record(failed).is_none());
     assert!(saved(dir.path())["agents"].get(HarnessId::Registry(failed).as_str()).is_none());
     core.shutdown().await;
+    drop(core);
+
+    let imported = own("Imported once", &program);
+    let imported_id = HarnessId::Registry(imported);
+    let imported_dir = agents.join(imported.registry_id());
+    std::fs::write(imported_dir.join("env"), "MODE=plain\nKEEP=1\n").unwrap();
+    let core = assemble(dir.path());
+    let client = zeron_rpc::memory_client(core.rpc_service());
+    assert!(!imported_dir.join("env").exists());
+    assert_eq!(agent_launch::get(imported_id).env.get("MODE").map(String::as_str), Some("plain"));
+    std::fs::write(imported_dir.join("env.importing"), "MODE=plain\nKEEP=1\n").unwrap();
+    let set = client
+        .call(
+            methods::SET_AGENT_LAUNCH,
+            json!({ "harness": imported_id.as_str(), "patch": {"env": {"remove": ["MODE", "KEEP"]}} }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(set["ok"], true, "{set}");
+    core.shutdown().await;
+    drop(core);
+    let registry = Arc::new(HarnessRegistry::new());
+    let core = EngineCore::assemble(dir.path(), registry.clone(), HarnessId::Mock, None).unwrap();
+    let client = zeron_rpc::memory_client(core.rpc_service());
+    assert!(!imported_dir.join("env.importing").exists());
+    assert!(agent_launch::get(imported_id).env.is_empty());
+    assert!(reg::launch(imported).unwrap().2.is_empty());
+
+    registry.set_enabled(imported_id, false).unwrap();
+    std::fs::set_permissions(&agents, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let refused = client
+        .call(methods::REMOVE_ACP_AGENT, json!({ "id": imported.registry_id() }))
+        .await;
+    std::fs::set_permissions(&agents, std::fs::Permissions::from_mode(0o755)).unwrap();
+    if !is_root {
+        assert!(refused.is_err());
+        assert!(reg::record(imported).is_some());
+        assert!(registry.descriptors_for(true).iter().any(|d| d.id == imported_id));
+        assert!(!registry.enabled_set().contains(&imported_id));
+    }
+
+    let locked = own("Locked files", &program);
+    let locked_dir = agents.join(locked.registry_id());
+    std::fs::write(locked_dir.join("notes"), "kept").unwrap();
+    std::fs::set_permissions(&locked_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let removed = client.call(methods::REMOVE_ACP_AGENT, json!({ "id": locked.registry_id() })).await;
+    let left: Vec<PathBuf> = std::fs::read_dir(&agents)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|d| d.path())
+        .filter(|p| p.file_name().unwrap().to_string_lossy().starts_with(".removing-"))
+        .collect();
+    for dir in left.iter().chain([&locked_dir]).filter(|d| d.exists()) {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    removed.unwrap();
+    assert!(reg::record(locked).is_none());
+    assert!(!reg::records().iter().any(|r| r.id == locked.registry_id()));
+    assert!(!locked_dir.exists());
+    core.shutdown().await;
+    drop(core);
+    let core = assemble(dir.path());
+    assert!(left.iter().all(|dir| !dir.exists()), "{left:?}");
+    core.shutdown().await;
 }

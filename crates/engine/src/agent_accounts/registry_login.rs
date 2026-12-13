@@ -5,7 +5,7 @@ use zeron_proto::{AgentLoginMode, AgentLoginStart, HarnessId, RegistryAgent};
 
 use super::{AgentAccounts, EngineError, LoginFlow, TaskLoginState, lock, new_id};
 
-pub type SignInMethodHook = Arc<dyn Fn(RegistryAgent, &str) + Send + Sync>;
+pub type SignInMethodHook = Arc<dyn Fn(RegistryAgent, u64, &str) + Send + Sync>;
 
 pub(crate) const TERMINAL_PREFIX: &str = "This sign-in asks for something only a terminal can answer. Run it there: ";
 
@@ -22,6 +22,7 @@ impl AgentAccounts {
     ) -> Result<AgentLoginStart, EngineError> {
         let harness = HarnessId::Registry(agent);
         self.reap_spawned_flows(harness);
+        let generation = zeron_harness::acp_registry::generation(agent);
         let record = zeron_harness::acp_registry::record(agent)
             .ok_or_else(|| EngineError::Other(format!("{} isn't added on this device", agent.registry_id())))?;
         let acp = match lock(&self.inner.cli_overrides).get(&harness) {
@@ -134,7 +135,7 @@ impl AgentAccounts {
             crate::acp_registry::forget_sign_in(agent);
             let _ = std::fs::remove_dir_all(&task_home);
             if let (Ok(Some(method)), Some(remember)) = (&outcome, &remember) {
-                remember(agent, method);
+                remember(agent, generation, method);
             }
             lock(&task_state).outcome = Some(outcome.map(drop));
         });

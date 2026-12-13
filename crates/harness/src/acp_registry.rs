@@ -444,6 +444,12 @@ pub fn launch_with(
     let record = record(agent).ok_or_else(|| {
         HarnessError::NotInstalled(format!("{} isn't added on this device", agent.registry_id()))
     })?;
+    if *agent_launch::get(HarnessId::Registry(agent)) != *settings {
+        return Err(HarnessError::Protocol(format!(
+            "{}'s settings changed while it was starting. Try again.",
+            record.name
+        )));
+    }
     if let Some(file) = legacy_env_left(agent) {
         return Err(HarnessError::NotInstalled(format!(
             "{}'s saved variables weren't moved to Settings. Restart Zeron to try again, or delete {}.",
@@ -451,6 +457,7 @@ pub fn launch_with(
             file.display()
         )));
     }
+    settings.check_secrets()?;
     let (program, mut args) = match &settings.binary {
         Some(binary) if !agent_launch::launchable_file(binary) => {
             return Err(HarnessError::NotInstalled(format!(
@@ -809,22 +816,91 @@ pub fn add_own(name: &str, command: &str) -> Result<Record, HarnessError> {
         icon_svg: None,
         verified: false,
     };
+    next_generation(agent);
     write_record(&dir, &record)?;
     Ok(record)
 }
 
+fn generations() -> &'static std::sync::Mutex<std::collections::HashMap<RegistryAgent, u64>> {
+    static GENERATIONS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<RegistryAgent, u64>>> =
+        std::sync::OnceLock::new();
+    GENERATIONS.get_or_init(Default::default)
+}
+
+pub fn generation(agent: RegistryAgent) -> u64 {
+    generations()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&agent)
+        .copied()
+        .unwrap_or_default()
+}
+
+fn next_generation(agent: RegistryAgent) {
+    *generations()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .entry(agent)
+        .or_default() += 1;
+}
+
 pub fn remove(agent: RegistryAgent) -> Result<(), HarnessError> {
-    agent_launch::set(HarnessId::Registry(agent), AgentLaunch::default());
-    let Some(dir) = agent_dir(agent) else {
-        return Ok(());
+    remove_with(agent, || {
+        agent_launch::set(HarnessId::Registry(agent), AgentLaunch::default());
+        Ok(())
+    })
+}
+
+pub fn remove_with(
+    agent: RegistryAgent,
+    forget: impl FnOnce() -> std::io::Result<()>,
+) -> Result<(), HarnessError> {
+    let removed = remove_out_of_sight(agent, forget);
+    next_generation(agent);
+    removed
+}
+
+fn remove_out_of_sight(
+    agent: RegistryAgent,
+    forget: impl FnOnce() -> std::io::Result<()>,
+) -> Result<(), HarnessError> {
+    let Some(root) = agents_root() else {
+        return Ok(forget()?);
     };
-    let _ = std::fs::remove_file(dir.join("agent.json"));
-    match std::fs::remove_dir_all(&dir) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => {
-            tracing::warn!(target: "zeron_harness::acp_registry", "{} left files behind: {e}", dir.display());
-            Ok(())
+    let dir = root.join(agent.registry_id());
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    let removing = root.join(format!("{REMOVING_PREFIX}{}-{}-{nanos}", agent.registry_id(), std::process::id()));
+    let moved = match std::fs::rename(&dir, &removing) {
+        Ok(()) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => return Err(e.into()),
+    };
+    if let Err(error) = forget() {
+        if moved && let Err(back) = std::fs::rename(&removing, &dir) {
+            tracing::warn!(target: "zeron_harness::acp_registry", "{} wasn't put back: {back}", dir.display());
+        }
+        return Err(error.into());
+    }
+    if moved && let Err(e) = std::fs::remove_dir_all(&removing) {
+        tracing::warn!(target: "zeron_harness::acp_registry", "{} left files behind: {e}", removing.display());
+    }
+    Ok(())
+}
+
+const REMOVING_PREFIX: &str = ".removing-";
+
+pub fn sweep_removed() {
+    let Some(Ok(dirs)) = agents_root().map(std::fs::read_dir) else {
+        return;
+    };
+    for dir in dirs.filter_map(Result::ok) {
+        if dir.file_name().to_string_lossy().starts_with(REMOVING_PREFIX)
+            && let Err(e) = std::fs::remove_dir_all(dir.path())
+        {
+            tracing::warn!(target: "zeron_harness::acp_registry", "{} left files behind: {e}", dir.path().display());
         }
     }
 }
@@ -887,6 +963,7 @@ pub async fn install(entry: &Entry, icon_svg: Option<String>) -> Result<Record, 
         verified,
     };
     let previous = record_in(&dir).map(|r| r.program);
+    next_generation(agent);
     write_record(&dir, &record)?;
     if let Ok(children) = std::fs::read_dir(&dir) {
         let running = crate::acp::running_command_lines();

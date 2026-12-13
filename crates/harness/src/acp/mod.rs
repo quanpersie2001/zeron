@@ -2533,7 +2533,14 @@ impl AcpHarness {
         };
         let accept_url = move |url: &str| url_filter.is_none_or(|accept| accept(url));
         let launch = self.launch_settings();
-        let resolved = self.resolve_launch_with(&launch)?;
+        let registry = self
+            .registry_launch(&launch, false)
+            .transpose()
+            .map_err(crate::redacted_error)?;
+        let resolved = match &registry {
+            Some((program, args, _)) => Launch::Program(program.clone(), args.clone()),
+            None => self.resolve_launch_with(&launch)?,
+        };
         let scratch = self.adapter_scratch(&resolved)?;
         let (exe, args) = self.program_for(false, resolved).await?;
         let gemini_home = (self.spec.id == HarnessId::Antigravity)
@@ -2562,7 +2569,9 @@ impl AcpHarness {
             self.configure_antigravity_cli(&mut cmd, &exe, home, None, false)
                 .await?;
         }
-        self.registry_environment(&mut cmd, &launch);
+        for (key, value) in registry.map(|(_, _, env)| env).unwrap_or_default() {
+            cmd.env(key, value);
+        }
         if let Some(browser) = browser {
             cmd.env("BROWSER", browser);
         }
@@ -2663,15 +2672,15 @@ impl AcpHarness {
         let SignInOptions {
             browser, method, env, ..
         } = options;
-        let remembered = crate::agent_launch::get(self.spec.id)
+        let launch = self.launch_settings();
+        let remembered = launch
             .option(&crate::agent_launch::SIGN_IN_METHOD)
             .and_then(Value::as_str)
             .map(str::to_owned);
         let display_name = self.spec.display_name;
         let on_progress: std::sync::Arc<dyn Fn(SignInProgress) + Send + Sync> =
             std::sync::Arc::new(on_progress);
-        let launch = self.launch_settings();
-        let (exe, args) = self.resolve_program_with(false, &launch).await?;
+        let (exe, args, registry_env) = self.registry_program(&launch).await?;
         let openers = env
             .iter()
             .find(|(k, _)| k == "ZERON_LOGIN_URL_FILE")
@@ -2683,7 +2692,9 @@ impl AcpHarness {
             if let Some(home) = std::env::var_os("HOME") {
                 cmd.current_dir(home);
             }
-            self.registry_environment(&mut cmd, &launch);
+            for (key, value) in &registry_env {
+                cmd.env(key, value);
+            }
             if let Some(browser) = &browser {
                 cmd.env("BROWSER", browser);
             }
@@ -2952,14 +2963,16 @@ impl AcpHarness {
     async fn start_registry(&self) -> Result<(crate::process::Child, RpcClient, mpsc::Receiver<Incoming>, Value), HarnessError> {
         let display_name = self.spec.display_name;
         let launch = self.launch_settings();
-        let (exe, args) = self.resolve_program_with(false, &launch).await?;
+        let (exe, args, registry_env) = self.registry_program(&launch).await?;
         let mut cmd = Command::new(&exe);
         cmd.args(&args);
         crate::compose_child_path(&mut cmd, &exe);
         if let Some(home) = std::env::var_os("HOME") {
             cmd.current_dir(home);
         }
-        self.registry_environment(&mut cmd, &launch);
+        for (key, value) in registry_env {
+            cmd.env(key, value);
+        }
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -3385,12 +3398,16 @@ impl AcpHarness {
         }
     }
 
-    fn registry_environment(&self, cmd: &mut Command, settings: &crate::agent_launch::AgentLaunch) {
-        let Some(launch) = self.registry_launch(settings, false) else {
-            return;
-        };
-        for (key, value) in launch.map(|(_, _, env)| env).unwrap_or_default() {
-            cmd.env(key, value);
+    async fn registry_program(
+        &self,
+        settings: &crate::agent_launch::AgentLaunch,
+    ) -> Result<RegistryLaunch, HarnessError> {
+        match self.registry_launch(settings, false) {
+            Some(launch) => launch.map_err(crate::redacted_error),
+            None => {
+                let (exe, args) = self.resolve_program_with(false, settings).await?;
+                Ok((exe, args, Vec::new()))
+            }
         }
     }
 
@@ -3405,7 +3422,8 @@ impl AcpHarness {
         Some(crate::acp_registry::launch_with(agent, settings, user_args))
     }
 
-    fn launch_identity(&self) -> [u8; 32] {
+    #[doc(hidden)]
+    pub fn launch_identity(&self) -> [u8; 32] {
         let launch = self.launch_settings();
         match self.registry_launch(&launch, true) {
             Some(registry) => registry.map(|l| registry_identity(&l)).unwrap_or_default(),

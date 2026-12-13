@@ -241,3 +241,45 @@ async fn a_sign_in_without_a_method_uses_the_remembered_one_and_says_which_worke
     assert_eq!(run.outcome.expect("signed in").as_deref(), Some("second"));
     assert_eq!(std::fs::read_to_string(state.join("method")).unwrap(), "second");
 }
+
+#[tokio::test]
+async fn an_agent_whose_secret_cant_be_read_isnt_started_to_sign_in_or_out() {
+    let dir = agents().join("fake-locked");
+    let state = dir.join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let record = serde_json::json!({
+        "id": "fake-locked", "name": "Fake locked", "version": "1.0.0", "kind": "binary",
+        "program": fixture(), "args": ["--acp"],
+        "env": { "FAKE_SIGNIN": "droid-signed-in", "FAKE_STATE": state }, "verified": true
+    });
+    std::fs::write(dir.join("agent.json"), record.to_string()).unwrap();
+    let agent = RegistryAgent::new("fake-locked").unwrap();
+    let id = HarnessId::Registry(agent);
+    agent_launch::set(
+        id,
+        AgentLaunch {
+            unreadable: ["TOKEN".to_owned()].into(),
+            ..Default::default()
+        },
+    );
+    let harness = harness("locked");
+    let error = harness.registry_sign_in_state().await.unwrap_err().to_string();
+    assert!(error.contains("TOKEN couldn't be read"), "{error}");
+    let error = harness.sign_out_registry().await.unwrap_err().to_string();
+    assert!(error.contains("TOKEN couldn't be read"), "{error}");
+    let error = harness
+        .sign_in_registry(
+            SignInOptions {
+                browser: None,
+                method: None,
+                env: Vec::new(),
+                url_filter: None,
+            },
+            |_| {},
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("TOKEN couldn't be read"), "{error}");
+    agent_launch::set(id, AgentLaunch::default());
+}

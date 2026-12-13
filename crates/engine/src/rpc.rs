@@ -547,11 +547,10 @@ fn agent_launch_view(
         .flatten()
         .and_then(|harness| harness.executable_path());
     let mut view = launches.view(harness, found);
-    if let HarnessId::Registry(agent) = harness {
-        view.offer(
-            zeron_harness::agent_launch::SIGN_IN_METHOD.key,
-            &crate::acp_registry::offered_sign_in_methods(agent),
-        );
+    if let HarnessId::Registry(agent) = harness
+        && let Some(offered) = crate::acp_registry::offered_sign_in_methods(agent)
+    {
+        view.offer(zeron_harness::agent_launch::SIGN_IN_METHOD.key, &offered);
     }
     view
 }

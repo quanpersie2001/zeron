@@ -75,7 +75,8 @@ fn a_sign_in_that_worked_is_remembered() {
     let agent = added("Remembered method");
     let tmp = tempfile::tempdir().unwrap();
     let launches = AgentLaunches::open(tmp.path());
-    acp_registry::remember_sign_in_method(&launches, agent, "cli");
+    let started = reg::generation(agent);
+    acp_registry::remember_sign_in_method(&launches, agent, started, "cli");
     let id = HarnessId::Registry(agent);
     assert_eq!(
         launches.stored(id).options,
@@ -85,5 +86,11 @@ fn a_sign_in_that_worked_is_remembered() {
         agent_launch::get(id).option(&agent_launch::SIGN_IN_METHOD),
         Some(&json!("cli"))
     );
+
+    reg::remove_with(agent, || launches.forget(id)).unwrap();
+    assert_eq!(added("Remembered method"), agent);
+    acp_registry::remember_sign_in_method(&launches, agent, started, "cli");
+    assert!(launches.stored(id).options.is_empty());
+    assert!(agent_launch::get(id).is_empty());
     launches.forget(id).unwrap();
 }

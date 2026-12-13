@@ -11,6 +11,8 @@ use super::{
     StoredVar, UpdateError, lock,
 };
 
+const LEGACY_ENV_IMPORTED: &str = "legacyEnvImported";
+
 pub struct AgentLaunches {
     store: LaunchStore,
     updates: Mutex<()>,
@@ -136,6 +138,33 @@ impl AgentLaunches {
     }
 
     pub fn set(&self, id: HarnessId, patch: &LaunchPatch) -> Result<Vec<Warning>, Vec<FieldError>> {
+        self.set_checked(id, patch, None, None)
+    }
+
+    pub(crate) fn set_if_same_agent(
+        &self,
+        id: HarnessId,
+        patch: &LaunchPatch,
+        generation: u64,
+    ) -> Result<Vec<Warning>, Vec<FieldError>> {
+        self.set_checked(id, patch, Some(generation), None)
+    }
+
+    pub(crate) fn import_legacy_env(&self, id: HarnessId, patch: &LaunchPatch) -> Result<Vec<Warning>, Vec<FieldError>> {
+        self.set_checked(id, patch, None, Some(LEGACY_ENV_IMPORTED))
+    }
+
+    pub(crate) fn legacy_env_imported(&self, id: HarnessId) -> bool {
+        self.store.get(id).extra.get(LEGACY_ENV_IMPORTED) == Some(&serde_json::Value::Bool(true))
+    }
+
+    fn set_checked(
+        &self,
+        id: HarnessId,
+        patch: &LaunchPatch,
+        generation: Option<u64>,
+        mark: Option<&str>,
+    ) -> Result<Vec<Warning>, Vec<FieldError>> {
         let fields = agent_launch::fields(id);
         if fields.is_empty() {
             return Err(vec![FieldError::new("agent", "unsupported")]);
@@ -161,8 +190,16 @@ impl AgentLaunches {
         {
             return Err(vec![FieldError::new("agent", "not_added")]);
         }
+        if let (Some(agent), Some(generation)) = (id.registry(), generation)
+            && zeron_harness::acp_registry::generation(agent) != generation
+        {
+            return Err(vec![FieldError::new("agent", "changed")]);
+        }
         let mut publish = None;
         let outcome = self.store.update(id, patch, |next| {
+            if let Some(mark) = mark {
+                next.extra.insert(mark.to_owned(), true.into());
+            }
             let errors = check_launch(id, next, patch);
             if errors.is_empty() {
                 publish = Some(table_launch(id, next, false));
