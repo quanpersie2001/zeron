@@ -58,9 +58,12 @@ async fn registry_and_own_agents_keep_their_settings_in_the_launch_store() {
         saved(dir.path())["agents"][slug]["env"],
         json!([
             {"name": "MODE", "value": "plain", "secret": false},
-            {"name": "TOKEN", "value": "moved-secret-value", "secret": true}
+            {"name": "TOKEN", "secret": true}
         ])
     );
+    let secrets: Value =
+        serde_json::from_slice(&std::fs::read(dir.path().join("agent-secrets.json")).unwrap()).unwrap();
+    assert_eq!(secrets["agents"][slug]["TOKEN"], "moved-secret-value");
     let table = agent_launch::get(id);
     assert_eq!(table.env.get("TOKEN").map(String::as_str), Some("moved-secret-value"));
     assert!(table.secrets.contains("TOKEN"));
@@ -182,7 +185,7 @@ async fn registry_and_own_agents_keep_their_settings_in_the_launch_store() {
     assert!(!agents.join("own.added-env/env").exists());
     assert_eq!(
         saved(dir.path())["agents"]["acp.own.added-env"]["env"],
-        json!([{"name": "HALCYON", "value": "added-secret-value", "secret": true}])
+        json!([{"name": "HALCYON", "secret": true}])
     );
 
     for id in [record.id.as_str(), "own.added-env"] {
