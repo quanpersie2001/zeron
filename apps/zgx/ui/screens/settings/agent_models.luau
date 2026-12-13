@@ -182,6 +182,18 @@ local function load_prefs(id: string, c: Context, device: string, moved: number)
 	local into = prefs(id)
 	local before = into:peek()
 	into:set({ state = "loading", device = device, moved = moved, view = if before.device == device then before.view else nil })
+	local q = queues[`{id}|{device}`]
+	if q and q.running then
+		q.after = function()
+			if prefs_active[id] == mine then
+				prefs_active[id] = nil
+				if device_id(c.shown_device()) == device then
+					load_prefs(id, c, device, moved)
+				end
+			end
+		end
+		return
+	end
 	host.call("settings.engine", { method = "GetAgentModels", params = c.engine_params({ harness = id }) }):after(function(v: any)
 		if prefs_active[id] ~= mine then
 			return
@@ -240,11 +252,20 @@ local function first_error(v: any): (string?, string?)
 	return nil, nil
 end
 
+local function stop(q: any)
+	q.waiting = {}
+	q.running = false
+	local after = q.after
+	q.after = nil
+	if after then
+		after()
+	end
+end
+
 local function run(id: string, c: Context, device: string, q: any)
 	local job = table.remove(q.waiting, 1)
 	if not job or device_id(c.shown_device()) ~= device then
-		q.waiting = {}
-		q.running = false
+		stop(q)
 		return
 	end
 	local patch = job.build()
@@ -266,8 +287,7 @@ local function run(id: string, c: Context, device: string, q: any)
 	end
 	host.call("settings.engine", { method = "SetAgentModels", params = c.engine_params({ harness = id, patch = patch }) }):after(function(v: any)
 		if device_id(c.shown_device()) ~= device then
-			q.waiting = {}
-			q.running = false
+			stop(q)
 			return
 		end
 		if type(v) == "table" and v.ok == true and type(v.view) == "table" then
@@ -285,14 +305,12 @@ local function run(id: string, c: Context, device: string, q: any)
 		run(id, c, device, q)
 	end, function(err: any)
 		if device_id(c.shown_device()) ~= device then
-			q.waiting = {}
-			q.running = false
+			stop(q)
 			return
 		end
 		if failure_word(err) == "outdated" then
 			into:set({ state = "outdated", device = device, moved = into:peek().moved })
-			q.waiting = {}
-			q.running = false
+			stop(q)
 			return
 		end
 		settle("couldnt_save")
