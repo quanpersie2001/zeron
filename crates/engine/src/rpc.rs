@@ -574,6 +574,9 @@ fn no_cloud_launch_settings(method: &str) -> RpcError {
     if method == methods::REMOVE_ACP_AGENT {
         return RpcError::Failed("A Cloud machine can't remove agents.".into());
     }
+    if method == methods::ADD_ACP_AGENT {
+        return RpcError::Failed("A Cloud machine can't add agents.".into());
+    }
     if agent_models_method(method) {
         return RpcError::Failed("Agents on Cloud have no model settings.".into());
     }
@@ -1848,6 +1851,11 @@ impl EngineRpc {
             if method == methods::REMOVE_ACP_AGENT {
                 return Err(RpcError::Failed(
                     "An agent is removed from another device only from this computer's own Zeron.".into(),
+                ));
+            }
+            if method == methods::ADD_ACP_AGENT {
+                return Err(RpcError::Failed(
+                    "An agent is added to another device only from this computer's own Zeron.".into(),
                 ));
             }
             let settings = if agent_models_method(method) { "model" } else { "launch" };
@@ -3413,16 +3421,17 @@ impl RpcService for EngineRpc {
         let mut params = self.agent_gate(method, params)?;
         let agent_launch = agent_models_method(method)
             || matches!(method, methods::GET_AGENT_LAUNCH | methods::SET_AGENT_LAUNCH);
-        if agent_launch
+        let agent_settings = agent_launch
             || matches!(
                 method,
                 methods::GET_ACP_AGENT_ENV
                     | methods::SET_ACP_AGENT_ENV
                     | methods::SET_ACP_AGENT_KEY
                     | methods::ADD_OWN_AGENT
+                    | methods::ADD_ACP_AGENT
                     | methods::REMOVE_ACP_AGENT
-            )
-        {
+            );
+        if agent_settings {
             ensure_agent_launch_not_on_cloud(method)?;
         }
         if agent_launch || method == methods::ADD_AGENT_API_KEY {
@@ -3438,7 +3447,7 @@ impl RpcService for EngineRpc {
         if method == methods::DEVICE_STATS {
             return self.device_stats(params).await;
         }
-        if agent_launch
+        if agent_settings
             && let Some(target) = params.get("targetDeviceId").and_then(|v| v.as_str())
             && (target.starts_with(zeron_proto::CLOUD_DEVICE_PREFIX)
                 || crate::cloud_accounts::is_cloud_accounts_target(target))
@@ -3470,16 +3479,7 @@ impl RpcService for EngineRpc {
             if method == methods::ADD_AGENT_API_KEY {
                 return self.forward_api_key(&target, params).await;
             }
-            if agent_launch
-                || matches!(
-                    method,
-                    methods::GET_ACP_AGENT_ENV
-                        | methods::SET_ACP_AGENT_ENV
-                        | methods::SET_ACP_AGENT_KEY
-                        | methods::ADD_OWN_AGENT
-                        | methods::REMOVE_ACP_AGENT
-                )
-            {
+            if agent_settings {
                 return self.forward_agent_launch(&target, method, params).await;
             }
             if crate::cloud_accounts::handles(method)
