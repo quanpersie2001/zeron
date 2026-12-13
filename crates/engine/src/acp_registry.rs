@@ -159,8 +159,22 @@ fn clear_leftover(launches: &AgentLaunches, harness: HarnessId) -> Result<(), Rp
 }
 
 fn not_saved(errors: Vec<FieldError>) -> RpcError {
-    let codes: Vec<&str> = errors.iter().map(FieldError::code).collect();
-    RpcError::Failed(format!("the variables weren't saved ({})", codes.join(", ")))
+    let Some(error) = errors.first() else {
+        return RpcError::Failed("The variables weren't saved".into());
+    };
+    let name = error.name().unwrap_or("a variable");
+    RpcError::Failed(match error.code() {
+        "secret_store_locked" => {
+            "The variables weren't saved because the Keychain is locked or doesn't let Zeron in".into()
+        }
+        "secret_not_stored" => format!("The variables weren't saved because Zeron couldn't store {name} securely"),
+        "stored_not_saved" => format!("The new value of {name} was stored, but the settings file couldn't be written"),
+        "changed" | "not_added" => "The variables weren't saved because the agent changed meanwhile. Try again".into(),
+        "newer_file" => "The variables weren't saved because a newer Zeron saved these settings".into(),
+        "couldnt_save" => "The variables weren't saved because the settings file couldn't be written".into(),
+        _ if error.name().is_some() => format!("The variables weren't saved because {name} can't be used here"),
+        _ => "The variables weren't saved".into(),
+    })
 }
 
 fn added(agent: RegistryAgent) -> Result<(), RpcError> {
@@ -764,6 +778,24 @@ impl AcpRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unsaved_variables_are_explained_in_words() {
+        let reason = |code: &'static str| match not_saved(vec![FieldError::new("env", code)]) {
+            RpcError::Failed(reason) => reason,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            reason("secret_store_locked"),
+            "The variables weren't saved because the Keychain is locked or doesn't let Zeron in"
+        );
+        assert_eq!(
+            reason("changed"),
+            "The variables weren't saved because the agent changed meanwhile. Try again"
+        );
+        assert_eq!(reason("secret_not_stored"), "The variables weren't saved because Zeron couldn't store a variable securely");
+        assert_eq!(reason("too_many"), "The variables weren't saved");
+    }
 
     #[test]
     fn registry_methods_are_handled_here() {

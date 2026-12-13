@@ -471,6 +471,19 @@ test("runtime variable the secret store refused belongs to the value field", fun
 	expect(app:error()).to_be_nil()
 end)
 
+test("runtime variable refused by a locked Keychain says so", function()
+	local app = open_settings()
+	open_runtime(app, "Claude Code")
+	local key = env_form_key(app)
+	local dialog = open_runtime_add(app)
+	fill_add(app, dialog, "LOCKED", "locked")
+	expect(dialog_open(app, "Add variable")).to_be(true)
+	expect(app:state(`{key}_env_value_error`)).to_be(
+		"The Keychain is locked or doesn't let Zeron in, so LOCKED wasn't saved. Unlock it and try again."
+	)
+	expect(app:error()).to_be_nil()
+end)
+
 test("runtime variable unknown refusal uses the existing save failure", function()
 	expect_add_refusal("IO_ERROR", "couldnt", "Couldn't save that")
 end)
