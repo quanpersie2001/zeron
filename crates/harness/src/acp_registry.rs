@@ -639,6 +639,10 @@ pub fn legacy_env(agent: RegistryAgent) -> Result<Option<AgentLaunch>, HarnessEr
     }
 }
 
+pub fn legacy_env_waiting(agent: RegistryAgent) -> bool {
+    env_file(agent).is_some_and(|file| file.exists())
+}
+
 pub fn remove_legacy_env(agent: RegistryAgent) -> std::io::Result<()> {
     let Some(file) = importing_env_file(agent) else {
         return Ok(());
