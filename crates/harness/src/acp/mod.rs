@@ -2244,13 +2244,15 @@ impl AcpHarness {
         &self,
         gemini_home: &Path,
     ) -> Result<AntigravityPasteLogin, HarnessError> {
-        let (exe, _) = self.resolve_program(false).await?;
+        let launch = self.launch_settings();
+        let (exe, _) = self.resolve_program_with(false, &launch).await?;
         let effective_home =
             antigravity_paths::resolve_override(Some(gemini_home.as_os_str()))
                 .unwrap_or_else(|_| gemini_home.to_path_buf());
         let mut cmd = Command::new(&exe);
         cmd.args(["acp", "--login", "--disable-telemetry"]);
         crate::compose_child_path(&mut cmd, &exe);
+        launch.apply_env(&mut cmd);
         self.configure_adapter_environment(&mut cmd, &exe);
         if let Some(home) = crate::executable::home_dir() {
             cmd.current_dir(home);

@@ -1678,6 +1678,7 @@ mod tests {
         test_slot(&registry, HarnessId::ClaudeCode, true);
         test_slot(&registry, HarnessId::Fx, false);
         test_slot(&registry, HarnessId::Cursor, true);
+        test_slot(&registry, HarnessId::Mock, true);
         let fields: Vec<(HarnessId, serde_json::Value)> = registry
             .descriptors()
             .into_iter()
@@ -1691,7 +1692,8 @@ mod tests {
                     serde_json::json!(["binary", "args", "env", "auto_compact_window"])
                 ),
                 (HarnessId::Fx, serde_json::json!(["binary", "env"])),
-                (HarnessId::Cursor, serde_json::json!([])),
+                (HarnessId::Cursor, serde_json::json!(["env"])),
+                (HarnessId::Mock, serde_json::json!([])),
             ]
         );
     }

@@ -39,6 +39,23 @@ const MUSE_RESERVED: &[&str] = &[
     "TBH_CREDENTIAL_BACKEND",
     "META_API_KEY",
 ];
+const CURSOR_RESERVED: &[&str] = &["CURSOR_SDK_SHIM_EXECUTABLE"];
+const ANTIGRAVITY_RESERVED: &[&str] = &[
+    "ANTIGRAVITY_ACP_EXECUTABLE",
+    "GEMINI_HOME",
+    "AGY_CLI_DISABLE_AUTO_UPDATE",
+    "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
+    "AGY_ACP_FORCE_FILE_STORAGE",
+    "AGY_ACP_CCPA_BASE_URL",
+    "CLOUD_CODE_URL",
+    "SSH_CONNECTION",
+    "BROWSER",
+    "ANTIGRAVITY_HARNESS_PATH",
+    "PYTHONUNBUFFERED",
+    "TEMP",
+    "TMP",
+    "TMPDIR",
+];
 
 const CLAUDE_SIGN_IN: &[&str] = &[
     "ANTHROPIC_API_KEY",
@@ -48,6 +65,8 @@ const CLAUDE_SIGN_IN: &[&str] = &[
 ];
 
 const CODEX_SIGN_IN: &[&str] = &["OPENAI_API_KEY", "CODEX_API_KEY"];
+
+const CURSOR_SIGN_IN: &[&str] = &["CURSOR_API_KEY"];
 
 pub fn name_for_error(name: &str) -> String {
     let name = name.split_once('=').map_or(name, |(before, _)| before);
@@ -63,6 +82,8 @@ pub fn check_env_name(id: HarnessId, name: &str) -> Result<(), LaunchError> {
         HarnessId::Devin => DEVIN_RESERVED,
         HarnessId::Grok => GROK_RESERVED,
         HarnessId::Muse => MUSE_RESERVED,
+        HarnessId::Cursor => CURSOR_RESERVED,
+        HarnessId::Antigravity => ANTIGRAVITY_RESERVED,
         _ => &[],
     };
     if reserved.contains(&upper.as_str()) {
@@ -71,6 +92,7 @@ pub fn check_env_name(id: HarnessId, name: &str) -> Result<(), LaunchError> {
     let sign_in: &[&str] = match id {
         HarnessId::ClaudeCode => CLAUDE_SIGN_IN,
         HarnessId::Codex => CODEX_SIGN_IN,
+        HarnessId::Cursor => CURSOR_SIGN_IN,
         _ => &[],
     };
     if sign_in.contains(&upper.as_str()) || delivered_by_accounts(id, &upper) {
@@ -82,7 +104,13 @@ pub fn check_env_name(id: HarnessId, name: &str) -> Result<(), LaunchError> {
 fn delivered_by_accounts(id: HarnessId, upper: &str) -> bool {
     if !matches!(
         id,
-        HarnessId::Fx | HarnessId::Hermes | HarnessId::Devin | HarnessId::Grok | HarnessId::Muse
+        HarnessId::Fx
+            | HarnessId::Hermes
+            | HarnessId::Devin
+            | HarnessId::Grok
+            | HarnessId::Muse
+            | HarnessId::Cursor
+            | HarnessId::Antigravity
     ) {
         return false;
     }
@@ -261,10 +289,12 @@ mod tests {
             &["OPENAI_API_KEY", "CODEX_API_KEY"],
             "use_accounts",
         );
+        assert_rejected_in_both_cases(HarnessId::Cursor, &["CURSOR_API_KEY"], "use_accounts");
         assert_eq!(
             check_env_name(HarnessId::Pi, "OPENAI_API_KEY"),
             Ok(())
         );
+        assert_eq!(check_env_name(HarnessId::Pi, "CURSOR_API_KEY"), Ok(()));
         assert_eq!(
             check_env_name(HarnessId::Codex, "OPENAI_API_KEY"),
             Err(LaunchError::about("use_accounts", "OPENAI_API_KEY"))
@@ -273,7 +303,7 @@ mod tests {
 
     #[test]
     fn each_agent_reserves_its_own_names() {
-        let reserved: [(HarnessId, &[&str]); 5] = [
+        let reserved: [(HarnessId, &[&str]); 7] = [
             (HarnessId::Fx, &["FX_EXECUTABLE"]),
             (
                 HarnessId::Hermes,
@@ -295,11 +325,35 @@ mod tests {
                     "META_API_KEY",
                 ],
             ),
+            (HarnessId::Cursor, &["CURSOR_SDK_SHIM_EXECUTABLE"]),
+            (
+                HarnessId::Antigravity,
+                &[
+                    "ANTIGRAVITY_ACP_EXECUTABLE",
+                    "GEMINI_HOME",
+                    "AGY_CLI_DISABLE_AUTO_UPDATE",
+                    "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
+                    "AGY_ACP_FORCE_FILE_STORAGE",
+                    "AGY_ACP_CCPA_BASE_URL",
+                    "CLOUD_CODE_URL",
+                    "SSH_CONNECTION",
+                    "BROWSER",
+                    "ANTIGRAVITY_HARNESS_PATH",
+                    "PYTHONUNBUFFERED",
+                    "TEMP",
+                    "TMP",
+                    "TMPDIR",
+                ],
+            ),
         ];
         for (id, names) in reserved {
             assert_rejected_in_both_cases(id, names, "reserved_name");
             for other in HarnessId::ALL.into_iter().filter(|other| *other != id) {
-                for name in names {
+                let own = reserved
+                    .iter()
+                    .find(|(agent, _)| *agent == other)
+                    .map_or(&[][..], |(_, names)| *names);
+                for name in names.iter().filter(|name| !own.contains(name)) {
                     assert_eq!(check_env_name(other, name), Ok(()), "{other:?} {name}");
                 }
             }
@@ -308,7 +362,7 @@ mod tests {
 
     #[test]
     fn names_accounts_deliver_are_refused_only_for_that_agent() {
-        let delivered: [(HarnessId, &[&str]); 5] = [
+        let delivered: [(HarnessId, &[&str]); 7] = [
             (HarnessId::Fx, &[]),
             (
                 HarnessId::Hermes,
@@ -325,6 +379,8 @@ mod tests {
             (HarnessId::Devin, &[]),
             (HarnessId::Grok, &[]),
             (HarnessId::Muse, &[]),
+            (HarnessId::Cursor, &[]),
+            (HarnessId::Antigravity, &[]),
         ];
         let every_name = [
             "AI_GATEWAY_API_KEY",
