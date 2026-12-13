@@ -1,0 +1,75 @@
+local function settle(app: any)
+	app:frames(30)
+end
+
+local function chat_app(where: string): any
+	local app = mount("chat_fixture.luau")
+	app:resize(960, 760)
+	app:command(where)
+	settle(app)
+	return app
+end
+
+local function chosen(app: any, value: string?)
+	local catalog = table.clone(app:state("chat.catalog") :: any)
+	local models = {}
+	for _, m in catalog.models do
+		local row = table.clone(m)
+		row.user_default = if m.value == value then true else nil
+		table.insert(models, row)
+	end
+	catalog.models = models
+	app:set_state("chat.catalog", catalog)
+end
+
+test("default model a new chat starts on the agent's chosen default", function()
+	local app = chat_app("go_s2")
+	expect(app:state("chat_model")).to_be("sonnet")
+	chosen(app, "fusion")
+	settle(app)
+	expect(app:state("chat_model")).to_be("sonnet")
+	app:command("go_home")
+	settle(app)
+	expect(app:state("chat_model")).to_be("fusion")
+	chosen(app, nil)
+	expect(app:error()).to_be(nil)
+end)
+
+test("default model outranks a model a plugin asks new chats to use", function()
+	local app = chat_app("go_home")
+	chosen(app, "fusion")
+	settle(app)
+	expect(app:state("chat_model")).to_be("opus")
+	app:set_state("chat_new_defaults_plugin", 0)
+	app:set_state("plugins.new_chat_model", { model = "opus", effort = "low", seq = 7 })
+	settle(app)
+	expect(app:state("chat_model")).to_be("fusion")
+	chosen(app, nil)
+	expect(app:error()).to_be(nil)
+end)
+
+test("default model hidden models kept on this computer move to the engine once", function()
+	local app = mount("shell_fixture.luau")
+	app:resize(1200, 900)
+	settle(app)
+	app:set_state("settings_stub_agent_models", {})
+	app:set_state("model_hidden", { ["claude-code/opus"] = true, ["claude-code/sonnet"] = true })
+	app:set_state("chat.catalog", {
+		state = "ready",
+		complete = true,
+		harnesses = { { id = "claude-code", label = "Claude", mark = "claude" } },
+		models = {
+			{ value = "claude-code/opus", label = "Opus", harness = "claude-code" },
+			{ value = "claude-code/sonnet", label = "Sonnet", harness = "claude-code" },
+		},
+	})
+	settle(app)
+	local calls = (app:state("settings_stub_calls") :: any) or {}
+	expect(table.find(calls, "settings.engine:SetAgentModels:claude-code:hidden-add=sonnet:here")).never.to_be_nil()
+	expect(next((app:state("model_hidden") or {}) :: any)).to_be(nil)
+	local saved = ((app:state("settings_stub_agent_models") :: any) or {})["|claude-code"]
+	expect(saved.hidden[1]).to_be("sonnet")
+	expect(#saved.hidden).to_be(1)
+	app:set_state("settings_stub_agent_models", {})
+	expect(app:error()).to_be(nil)
+end)
