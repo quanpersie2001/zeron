@@ -285,6 +285,7 @@ impl CodexHarness {
         }
         crate::compose_child_path(&mut cmd, &exe);
         launch.apply_env(&mut cmd);
+        launch.apply_config_dir(HarnessId::Codex, &mut cmd);
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -335,6 +336,7 @@ impl CodexHarness {
         append_configured_args(&mut cmd, &launch);
         crate::compose_child_path(&mut cmd, &exe);
         launch.apply_env(&mut cmd);
+        launch.apply_config_dir(HarnessId::Codex, &mut cmd);
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -1042,6 +1044,7 @@ fn spawn_app_server(
     append_configured_args(&mut cmd, launch);
     crate::compose_child_path(&mut cmd, exe);
     launch.apply_env(&mut cmd);
+    launch.apply_config_dir(HarnessId::Codex, &mut cmd);
     crate::apply_run_env(&mut cmd, &request.env);
     if !request.cwd.is_empty() {
         cmd.current_dir(&request.cwd);

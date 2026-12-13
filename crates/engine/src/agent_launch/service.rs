@@ -371,6 +371,7 @@ fn view_options(id: HarnessId, stored: &BTreeMap<String, serde_json::Value>) -> 
                 .map(|error| error.code.to_string());
             let (choices, min, max) = match option.kind {
                 OptionKind::Text(TextRule::WholeNumber { min, max }) => (None, Some(min), Some(max)),
+                OptionKind::Text(TextRule::Directory) => (None, None, None),
                 OptionKind::Select(choices) => (Some(choices.to_vec()), None, None),
                 OptionKind::Switch => (None, None, None),
             };
@@ -431,7 +432,16 @@ fn table_launch_with(
             Ok(value) => {
                 launch.options.insert(option.key, value);
             }
-            Err(error) => log_left_out(log, id, option.key, error.code),
+            Err(error) => {
+                log_left_out(log, id, option.key, error.code);
+                if error.code == "dir_not_found"
+                    && let Some(dir) = value.as_str().and_then(agent_launch::binary_path)
+                {
+                    launch
+                        .options
+                        .insert(option.key, dir.to_string_lossy().into_owned().into());
+                }
+            }
         }
     }
     if !stored.env.is_empty() && !fields.contains(&Field::Env) {
@@ -1254,12 +1264,15 @@ mod tests {
         let claude = serde_json::to_value(service.view(HarnessId::ClaudeCode, None)).unwrap();
         assert_eq!(
             claude["fields"],
-            json!(["binary", "args", "env", "auto_compact_window"])
+            json!(["binary", "args", "env", "config_dir", "auto_compact_window"])
         );
-        for id in [HarnessId::Codex, HarnessId::Pi] {
-            let view = serde_json::to_value(service.view(id, None)).unwrap();
-            assert_eq!(view["fields"], json!(["binary", "args", "env"]), "{id:?}");
-        }
+        let codex = serde_json::to_value(service.view(HarnessId::Codex, None)).unwrap();
+        assert_eq!(
+            codex["fields"],
+            json!(["binary", "args", "env", "config_dir"])
+        );
+        let pi = serde_json::to_value(service.view(HarnessId::Pi, None)).unwrap();
+        assert_eq!(pi["fields"], json!(["binary", "args", "env"]));
         for id in HarnessId::ALL {
             let view = serde_json::to_value(service.view(id, None)).unwrap();
             let fields: Vec<&str> = agent_launch::fields(id)
@@ -1280,13 +1293,16 @@ mod tests {
         let view = serde_json::to_value(service.view(id, None)).unwrap();
         assert_eq!(
             view["options"],
-            json!([{
-                "key": "auto_compact_window",
-                "kind": "text",
-                "min": 100000,
-                "max": 1000000,
-                "value": null
-            }])
+            json!([
+                {"key": "config_dir", "kind": "text", "value": null},
+                {
+                    "key": "auto_compact_window",
+                    "kind": "text",
+                    "min": 100000,
+                    "max": 1000000,
+                    "value": null
+                }
+            ])
         );
 
         service
@@ -1302,8 +1318,8 @@ mod tests {
             Some(&json!("300000"))
         );
         let view = serde_json::to_value(service.view(id, None)).unwrap();
-        assert_eq!(view["options"][0]["value"], json!("300000"));
-        assert!(view["options"][0].get("problem").is_none());
+        assert_eq!(view["options"][1]["value"], json!("300000"));
+        assert!(view["options"][1].get("problem").is_none());
 
         service
             .set(id, &patch(json!({"options": {"auto_compact_window": null}})))
@@ -1373,6 +1389,77 @@ mod tests {
     }
 
     #[test]
+    fn a_config_dir_is_saved_expanded_and_refused_unless_it_is_a_directory() {
+        let _test = table_guard();
+        let tmp = tempfile::tempdir().unwrap();
+        let service = AgentLaunches::open(tmp.path());
+        let dir = tmp.path().join("codex-home");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = tmp.path().join("file");
+        std::fs::write(&file, "").unwrap();
+        for (value, code) in [
+            (json!("codex-home"), "not_absolute_dir"),
+            (json!(tmp.path().join("missing")), "dir_not_found"),
+            (json!(file), "not_a_dir"),
+        ] {
+            let errors = service
+                .set(
+                    HarnessId::Codex,
+                    &patch(json!({"options": {"config_dir": value}})),
+                )
+                .unwrap_err();
+            assert_eq!(
+                codes(&errors),
+                vec![("config_dir".to_string(), None, code.to_string())]
+            );
+        }
+        assert!(agent_launch::get(HarnessId::Codex).is_empty());
+
+        let text = dir.to_string_lossy().into_owned();
+        service
+            .set(
+                HarnessId::Codex,
+                &patch(json!({"options": {"config_dir": format!(" {text} ")}})),
+            )
+            .unwrap();
+        assert_eq!(
+            file_json(tmp.path())["agents"]["codex"]["options"],
+            json!({"config_dir": text})
+        );
+        assert_eq!(
+            agent_launch::get(HarnessId::Codex).config_dir(),
+            Some(dir.clone())
+        );
+        assert_eq!(
+            agent_launch::config_dir(HarnessId::Codex),
+            Some(dir.clone())
+        );
+        let view = serde_json::to_value(service.view(HarnessId::Codex, None)).unwrap();
+        assert_eq!(
+            view["options"],
+            json!([{"key": "config_dir", "kind": "text", "value": text}])
+        );
+
+        std::fs::remove_dir(&dir).unwrap();
+        let (reopened, log) = super::super::tests::logged(|| AgentLaunches::open(tmp.path()));
+        assert!(
+            log.contains("config_dir") && log.contains("dir_not_found"),
+            "{log}"
+        );
+        assert_eq!(agent_launch::get(HarnessId::Codex).config_dir(), Some(dir));
+        let view = serde_json::to_value(reopened.view(HarnessId::Codex, None)).unwrap();
+        assert_eq!(view["options"][0]["problem"], json!("dir_not_found"));
+
+        reopened
+            .set(
+                HarnessId::Codex,
+                &patch(json!({"options": {"config_dir": null}})),
+            )
+            .unwrap();
+        assert!(agent_launch::get(HarnessId::Codex).is_empty());
+    }
+
+    #[test]
     fn stored_options_that_dont_apply_are_left_out_logged_and_kept_on_disk() {
         let _test = table_guard();
         let tmp = tempfile::tempdir().unwrap();
@@ -1394,8 +1481,8 @@ mod tests {
         assert!(log.contains("auto_compact_window") && log.contains("out_of_range"), "{log}");
         assert!(log.contains("options") && log.contains("unsupported"), "{log}");
         let view = serde_json::to_value(service.view(HarnessId::ClaudeCode, None)).unwrap();
-        assert_eq!(view["options"][0]["value"], json!("50"));
-        assert_eq!(view["options"][0]["problem"], json!("out_of_range"));
+        assert_eq!(view["options"][1]["value"], json!("50"));
+        assert_eq!(view["options"][1]["problem"], json!("out_of_range"));
 
         service
             .set(HarnessId::ClaudeCode, &patch(json!({"args": "--chrome"})))

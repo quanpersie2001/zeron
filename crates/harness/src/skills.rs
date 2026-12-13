@@ -214,8 +214,7 @@ fn discover_at(harness: HarnessId, cwd: &Path, home: &Path) -> Result<Vec<Skill>
             String::new(),
         )),
         HarnessId::ClaudeCode => {
-            let config = std::env::var_os("CLAUDE_CONFIG_DIR")
-                .map(PathBuf::from)
+            let config = crate::agent_launch::config_dir(HarnessId::ClaudeCode)
                 .unwrap_or_else(|| home.join(".claude"));
             roots.push((config.join("commands"), String::new()));
             roots.push((config.join("skills"), String::new()));

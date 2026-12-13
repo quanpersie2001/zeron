@@ -11,7 +11,7 @@ pub const SETTLE_MAX: Duration = Duration::from_secs(40);
 pub fn config_dir() -> PathBuf {
     config_dir_with(
         std::env::var_os("CLAUDE_SECURESTORAGE_CONFIG_DIR"),
-        std::env::var_os("CLAUDE_CONFIG_DIR"),
+        crate::agent_launch::config_dir(zeron_proto::HarnessId::ClaudeCode).map(OsString::from),
     )
 }
 
@@ -23,7 +23,8 @@ pub(crate) fn config_dir_for(env: &std::collections::BTreeMap<String, String>) -
     };
     config_dir_with(
         var("CLAUDE_SECURESTORAGE_CONFIG_DIR"),
-        var("CLAUDE_CONFIG_DIR"),
+        crate::agent_launch::config_dir_in(zeron_proto::HarnessId::ClaudeCode, env)
+            .map(OsString::from),
     )
 }
 

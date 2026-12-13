@@ -125,9 +125,7 @@ fn model(
 }
 
 pub(crate) fn configured_models() -> Vec<Model> {
-    let root = std::env::var_os("CLAUDE_CONFIG_DIR")
-        .filter(|v| !v.is_empty())
-        .map(std::path::PathBuf::from)
+    let root = crate::agent_launch::config_dir(zeron_proto::HarnessId::ClaudeCode)
         .unwrap_or_else(|| crate::executable::home_or_current_dir().join(".claude"));
     models_with_settings(&root.join("settings.json"))
 }

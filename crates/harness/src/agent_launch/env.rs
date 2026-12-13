@@ -83,8 +83,11 @@ pub fn name_for_error(name: &str) -> String {
 }
 
 pub fn check_env_name(id: HarnessId, name: &str) -> Result<(), LaunchError> {
-    check_common_env_name(name)?;
     let upper = name.to_ascii_uppercase();
+    if super::config_dir_variable(id) == Some(upper.as_str()) {
+        return Err(LaunchError::about("use_config_dir", name));
+    }
+    check_common_env_name(name)?;
     let reserved: &[&str] = match id {
         HarnessId::Fx => FX_RESERVED,
         HarnessId::Hermes => HERMES_RESERVED,
@@ -260,6 +263,11 @@ mod tests {
             "NODE_PATH",
         ];
         for id in HarnessId::ALL {
+            let own = crate::agent_launch::config_dir_variable(id);
+            let exact: Vec<&str> = exact
+                .into_iter()
+                .filter(|name| Some(*name) != own)
+                .collect();
             assert_rejected_in_both_cases(id, &exact, "reserved_name");
             assert_rejected_in_both_cases(id, &INHERITED_SESSION_MARKERS, "reserved_name");
             assert_rejected_in_both_cases(
@@ -268,6 +276,18 @@ mod tests {
                 "reserved_name",
             );
         }
+    }
+
+    #[test]
+    fn config_dir_names_point_to_the_config_dir_field() {
+        assert_rejected_in_both_cases(
+            HarnessId::ClaudeCode,
+            &["CLAUDE_CONFIG_DIR"],
+            "use_config_dir",
+        );
+        assert_rejected_in_both_cases(HarnessId::Codex, &["CODEX_HOME"], "use_config_dir");
+        assert_rejected_in_both_cases(HarnessId::ClaudeCode, &["CODEX_HOME"], "reserved_name");
+        assert_rejected_in_both_cases(HarnessId::Codex, &["CLAUDE_CONFIG_DIR"], "reserved_name");
     }
 
     #[test]
