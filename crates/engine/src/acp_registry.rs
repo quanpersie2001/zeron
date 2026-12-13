@@ -98,7 +98,7 @@ pub(crate) fn adopt_env(launches: &AgentLaunches) {
             continue;
         };
         let id = HarnessId::Registry(agent);
-        if launches.legacy_env_imported(id) {
+        if launches.legacy_env_imported(id) && !reg::legacy_env_waiting(agent) {
             if let Err(error) = reg::remove_legacy_env(agent) {
                 tracing::warn!(agent = agent.registry_id(), %error, "a registry agent's old variables file stayed");
             }

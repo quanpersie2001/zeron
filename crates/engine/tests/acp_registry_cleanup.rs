@@ -126,10 +126,17 @@ async fn removed_agents_and_old_variables_files_never_leak_settings() {
     drop(core);
     let registry = Arc::new(HarnessRegistry::new());
     let core = EngineCore::assemble(dir.path(), registry.clone(), HarnessId::Mock, None).unwrap();
-    let client = zeron_rpc::memory_client(core.rpc_service());
     assert!(!imported_dir.join("env.importing").exists());
     assert!(agent_launch::get(imported_id).env.is_empty());
     assert!(reg::launch(imported).unwrap().2.is_empty());
+    core.shutdown().await;
+    drop(core);
+    std::fs::write(imported_dir.join("env"), "MODE=downgraded\n").unwrap();
+    let registry = Arc::new(HarnessRegistry::new());
+    let core = EngineCore::assemble(dir.path(), registry.clone(), HarnessId::Mock, None).unwrap();
+    let client = zeron_rpc::memory_client(core.rpc_service());
+    assert!(!imported_dir.join("env").exists() && !imported_dir.join("env.importing").exists());
+    assert_eq!(reg::launch(imported).unwrap().2, [("MODE".to_owned(), "downgraded".to_owned())]);
 
     registry.set_enabled(imported_id, false).unwrap();
     std::fs::set_permissions(&agents, std::fs::Permissions::from_mode(0o555)).unwrap();
