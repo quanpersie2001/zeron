@@ -88,6 +88,23 @@ local function user_default_for(models: { any }, value: string?): any
 	end
 	return nil
 end
+local function lists_agent_of(models: { any }, value: string?): boolean
+	if value == nil then
+		return false
+	end
+	local harness = string.match(value, "^([^/]+)/")
+	for _, m in models do
+		if m.value == value then
+			return true
+		end
+	end
+	for _, m in models do
+		if m.harness == harness then
+			return true
+		end
+	end
+	return false
+end
 local function replacement_default(models: { any }, picked: string?): any
 	local found: any = nil
 	for _, m in models do
@@ -716,13 +733,30 @@ local function Composer(): Node
 		end
 	end)
 	local default_due = ui.state("chat_composer_default_due", true)
+	local default_for = ui.state("chat_composer_default_for", nil :: string?)
 	ui.effect(function()
 		if session_id:get() ~= nil or was:get() ~= nil then
 			default_due:set(true)
+			default_for:set(nil)
 			return
 		end
 		local c = store.catalog:get()
 		if not default_due:get() or c.state ~= "ready" then
+			return
+		end
+		local picked = model:peek()
+		if default_for:peek() == nil then
+			default_for:set(picked or "")
+		elseif default_for:peek() ~= (picked or "") then
+			default_due:set(false)
+			return
+		end
+		local d = run_device()
+		local here = if d == Where.CLOUD then (c :: any).device == Where.CLOUD else shows_catalog_of(d)
+		if not here then
+			return
+		end
+		if (c :: any).complete ~= true and not lists_agent_of(c.models, picked) then
 			return
 		end
 		default_due:set(false)
