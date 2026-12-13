@@ -35,6 +35,7 @@ fn registry_variables_refuse_reserved_names_and_stored_ones_are_left_out() {
     let legacy = reg::legacy_env(agent).unwrap().unwrap();
     assert_eq!(legacy.env.keys().collect::<Vec<_>>(), ["MODE"]);
     assert!(legacy.secrets.is_empty());
+    reg::remove_legacy_env(agent).unwrap();
     agent_launch::set(HarnessId::Registry(agent), legacy);
     let (_, _, env) = reg::launch(agent).unwrap();
     assert_eq!(env, [("MODE".to_owned(), "plain".to_owned())]);
