@@ -518,6 +518,16 @@ fn parse_launch_env(
         if out.secrets.contains(key) || ((secret || stored.is_none()) && out.env.contains_key(key)) {
             return Err(format!("line {}: duplicate variable", n + 1));
         }
+        if let Some(agent) = stored
+            && out.env.contains_key(key)
+            && first_time(agent.registry_id(), key, "repeated")
+        {
+            tracing::warn!(
+                agent = agent.registry_id(),
+                name = key,
+                "a stored agent variable is repeated; the last one is used"
+            );
+        }
         if secret {
             out.secrets.insert(key.to_owned());
         }
