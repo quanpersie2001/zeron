@@ -3481,8 +3481,17 @@ impl AcpHarness {
         &self,
         cwd: Option<&std::path::Path>,
     ) -> Result<Vec<SlashCommand>, HarnessError> {
+        self.discover_commands_as_started(cwd)
+            .await
+            .map(|(_, commands)| commands)
+    }
+
+    async fn discover_commands_as_started(
+        &self,
+        cwd: Option<&std::path::Path>,
+    ) -> Result<([u8; 32], Vec<SlashCommand>), HarnessError> {
         let env = crate::catalog_env::get(self.id());
-        let (_guards, mut child, _stderr, sign_in_prompted) = self
+        let (guards, mut child, _stderr, sign_in_prompted) = self
             .spawn_agent(
                 cwd.and_then(|p| p.to_str()),
                 false,
@@ -3550,7 +3559,7 @@ impl AcpHarness {
         client.close_stdin_for_teardown();
         child.shutdown(self.kill_grace).await;
         match result {
-            Ok(inner) => inner,
+            Ok(inner) => inner.map(|commands| (guards.identity, commands)),
             Err(_) => Err(HarnessError::Protocol("command discovery timed out".into())),
         }
     }
@@ -4138,13 +4147,16 @@ impl Harness for AcpHarness {
     }
 
     async fn commands(&self) -> Result<Vec<SlashCommand>, HarnessError> {
-        let fingerprint = crate::agent_launch::fingerprint(self.id());
         let mut cached = self.commands.lock().await;
         let discovered = match cached.as_ref() {
-            Some((done_for, commands)) if *done_for == fingerprint => Ok(commands.clone()),
-            _ => self.discover_commands(None).await.inspect(|commands| {
-                *cached = Some((fingerprint, commands.clone()));
-            }),
+            Some((done_for, commands)) if *done_for == self.launch_identity() => Ok(commands.clone()),
+            _ => self
+                .discover_commands_as_started(None)
+                .await
+                .map(|(started, commands)| {
+                    *cached = Some((started, commands.clone()));
+                    commands
+                }),
         };
         drop(cached);
         let skills = skill_commands(&(self.spec.skill_dirs)());

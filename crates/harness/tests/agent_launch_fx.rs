@@ -374,6 +374,53 @@ async fn commands_without_a_folder_are_found_again_after_the_launch_changes() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn commands_without_a_folder_waiting_on_a_discovery_are_kept_for_the_launch_that_found_them() {
+    let _guard = launch_guard().await;
+    let dir = tempfile::tempdir().unwrap();
+    let wrapper = write_wrapper(dir.path());
+    let harness = harness();
+    agent_launch::set(
+        HarnessId::Fx,
+        with_env(
+            &wrapper,
+            &[
+                ("FX_LAUNCH_TEST", "configured-value"),
+                ("FX_PROBE_DELAY", "1"),
+            ],
+        ),
+    );
+    let waiting = async {
+        for _ in 0..150 {
+            if !invocations(dir.path()).is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        agent_launch::set(
+            HarnessId::Fx,
+            with_env(&wrapper, &[("FX_LAUNCH_TEST", "run-value")]),
+        );
+        let (waited, ()) = tokio::join!(harness.commands(), async {
+            agent_launch::set(HarnessId::Fx, configured(&wrapper));
+        });
+        waited
+    };
+    let (first, second) = tokio::join!(harness.commands(), waiting);
+    first.unwrap();
+    second.unwrap();
+    agent_launch::set(
+        HarnessId::Fx,
+        with_env(&wrapper, &[("FX_LAUNCH_TEST", "run-value")]),
+    );
+    harness.commands().await.unwrap();
+    let invocations = invocations(dir.path());
+    assert_eq!(invocations.len(), 3);
+    assert_eq!(invocations[0]["env_state"], "configured");
+    assert_eq!(invocations[1]["env_state"], "missing");
+    assert_eq!(invocations[2]["env_state"], "run");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn login_commands_get_the_configured_binary_and_env() {
     let _guard = launch_guard().await;
     let dir = tempfile::tempdir().unwrap();
