@@ -25,6 +25,8 @@ const ENGINE_METHODS: &[&str] = &[
     "SetCodeMode",
     "GetAgentLaunch",
     "SetAgentLaunch",
+    "GetAgentModels",
+    "SetAgentModels",
     "GetZeronMcpOnly",
     "SetZeronMcpOnly",
     "GetBackgroundSettings",
@@ -907,6 +909,8 @@ mod tests {
     #[test]
     fn model_lists_are_settings_reads() {
         assert!(ENGINE_METHODS.contains(&"ListModels"));
+        assert!(ENGINE_METHODS.contains(&"GetAgentModels"));
+        assert!(ENGINE_METHODS.contains(&"SetAgentModels"));
     }
 
     #[test]
