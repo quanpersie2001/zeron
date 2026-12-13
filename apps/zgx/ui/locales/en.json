@@ -1805,7 +1805,8 @@
           "changed": "This variable changed somewhere else. Reload to see it.",
           "bad_value": "That value can't be used.",
           "value_needed": "Enter the value again to show it.",
-          "too_many": "That's as many as an agent takes."
+          "too_many": "That's as many as an agent takes.",
+          "secret_unreadable": "Zeron couldn't read {name}, so this agent won't start. Enter its value again."
         }
       },
       "couldnt_switch": "Couldn't switch accounts",

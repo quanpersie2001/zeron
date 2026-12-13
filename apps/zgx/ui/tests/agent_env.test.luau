@@ -213,6 +213,16 @@ test("a variable row shows a stored problem", function()
 	expect(app:error()).to_be_nil()
 end)
 
+test("a variable row shows a secret that couldn't be read", function()
+	local app = open()
+	app:set_state("agent_env_items", {
+		{ name = "API_TOKEN", secret = true, problem = "secret_unreadable" },
+	})
+	app:frames(10)
+	expect(shows(app, PAGE, "Zeron couldn't read API_TOKEN, so this agent won't start.")).to_be(true)
+	expect(app:error()).to_be_nil()
+end)
+
 test("a secret variable's row shows only fixed dots", function()
 	local app = open()
 	local dialog = open_add(app)
