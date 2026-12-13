@@ -109,14 +109,24 @@ impl AgentLaunches {
     }
 
     pub fn forget(&self, id: HarnessId) -> std::io::Result<()> {
+        self.forget_then(id, || Ok(()))
+    }
+
+    pub fn forget_then(
+        &self,
+        id: HarnessId,
+        then: impl FnOnce() -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
         let _update = lock(&self.updates);
         let outcome = self.store.remove(id);
         if let Some(recovered) = &outcome.recovered {
             publish_recovered(recovered);
         }
-        agent_launch::set(id, AgentLaunch::default());
         match outcome.result {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                agent_launch::set(id, AgentLaunch::default());
+                then()
+            }
             Err(UpdateError::Io(error)) => Err(error),
             Err(error) => Err(std::io::Error::other(error.to_string())),
         }
@@ -143,6 +153,11 @@ impl AgentLaunches {
             None => patch,
         };
         let _update = lock(&self.updates);
+        if let Some(agent) = id.registry()
+            && zeron_harness::acp_registry::record(agent).is_none()
+        {
+            return Err(vec![FieldError::new("agent", "not_added")]);
+        }
         let mut publish = None;
         let outcome = self.store.update(id, patch, |next| {
             let errors = check_launch(id, next, patch);

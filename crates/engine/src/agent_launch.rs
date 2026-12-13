@@ -624,9 +624,23 @@ impl LaunchStore {
             let Some(current) = agents.remove(id.as_str()) else {
                 return Ok(());
             };
-            preserve_bad_entries(&self.path, &state)?;
-            write_file(&self.path, &agents, &state.extra)?;
-            self.drop_secrets(id, &current, None);
+            let mut deleted = Vec::new();
+            for var in &current.env {
+                if !var.secret || !var.kept.maybe_in_store() || deleted.contains(&var.name) {
+                    continue;
+                }
+                if let Err(error) = self.secrets.delete(id.as_str(), &var.name) {
+                    self.restore_secrets(id, &current, &deleted);
+                    return Err(error.into());
+                }
+                deleted.push(var.name.clone());
+            }
+            if let Err(error) = preserve_bad_entries(&self.path, &state)
+                .and_then(|()| write_file(&self.path, &agents, &state.extra))
+            {
+                self.restore_secrets(id, &current, &deleted);
+                return Err(error.into());
+            }
             state.agents = agents;
             state.bad_entries_kept = true;
             Ok(())
@@ -1954,6 +1968,58 @@ mod tests {
 
         store.remove(id).result.unwrap();
         assert_eq!(secrets.len(), 0);
+    }
+
+    #[derive(Default)]
+    struct DeleteLocked {
+        inner: secrets::MemoryStore,
+        locked: std::sync::atomic::AtomicBool,
+    }
+
+    impl SecretStore for DeleteLocked {
+        fn get(&self, agent: &str, name: &str) -> std::io::Result<Option<String>> {
+            self.inner.get(agent, name)
+        }
+
+        fn set(&self, agent: &str, name: &str, value: &str) -> std::io::Result<()> {
+            self.inner.set(agent, name, value)
+        }
+
+        fn delete(&self, agent: &str, name: &str) -> std::io::Result<()> {
+            if self.locked.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(std::io::Error::other("the secret store is locked"));
+            }
+            self.inner.delete(agent, name)
+        }
+    }
+
+    #[test]
+    fn removing_an_agent_fails_while_its_secrets_cant_be_deleted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let secrets = Arc::new(DeleteLocked::default());
+        let store = LaunchStore::open_with(tmp.path(), secrets.clone());
+        let id = HarnessId::Pi;
+        update(
+            &store,
+            id,
+            json!({"env": {"put": [
+                {"name": "TOKEN", "value": "kept-secret-1234", "secret": true},
+                {"name": "OTHER", "value": "other-secret-1234", "secret": true}
+            ]}}),
+        );
+        secrets.locked.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(store.remove(id).result.is_err());
+        assert_eq!(
+            secrets.inner.value("pi", "TOKEN").as_deref(),
+            Some("kept-secret-1234")
+        );
+        assert!(file_json(tmp.path())["agents"]["pi"].is_object());
+        assert_eq!(store.get(id).env.len(), 2);
+
+        secrets.locked.store(false, std::sync::atomic::Ordering::Relaxed);
+        store.remove(id).result.unwrap();
+        assert_eq!(secrets.inner.len(), 0);
+        assert!(file_json(tmp.path())["agents"].get("pi").is_none());
     }
 
     #[cfg(unix)]

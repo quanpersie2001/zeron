@@ -145,6 +145,12 @@ fn env_patch(remove: Vec<String>, put: Vec<VarPatch>) -> LaunchPatch {
     }
 }
 
+fn clear_leftover(launches: &AgentLaunches, harness: HarnessId) -> Result<(), RpcError> {
+    launches.forget(harness).map_err(|error| {
+        RpcError::Failed(format!("old settings under this id couldn't be cleared ({error})"))
+    })
+}
+
 fn not_saved(errors: Vec<FieldError>) -> RpcError {
     let codes: Vec<&str> = errors.iter().map(FieldError::code).collect();
     RpcError::Failed(format!("the variables weren't saved ({})", codes.join(", ")))
@@ -379,7 +385,11 @@ pub(crate) async fn dispatch(
                     updates.apply(harness).await.map_err(RpcError::Failed)?;
                     reg::record(agent).ok_or_else(|| RpcError::Failed("the update didn't land".into()))?
                 }
-                _ => service.add(&p.id).await?,
+                (Some(_), None) => service.add(&p.id).await?,
+                (None, _) => {
+                    clear_leftover(launches, harness)?;
+                    service.add(&p.id).await?
+                }
             };
             registry.register_registry_agent(&record);
             if let Some(updates) = updates {
@@ -393,13 +403,21 @@ pub(crate) async fn dispatch(
             let p: IdParams = parse(params)?;
             let agent = RegistryAgent::new(&p.id)
                 .ok_or_else(|| RpcError::BadParams(format!("{:?} isn't a registry id", p.id)))?;
-            registry.unregister(HarnessId::Registry(agent));
+            let harness = HarnessId::Registry(agent);
+            registry.unregister(harness);
             if let Some(updates) = updates {
-                updates.untrack(HarnessId::Registry(agent));
+                updates.untrack(harness);
             }
-            reg::remove(agent).map_err(|e| RpcError::Failed(e.to_string()))?;
-            if let Err(error) = launches.forget(HarnessId::Registry(agent)) {
-                tracing::warn!(agent = agent.registry_id(), %error, "a removed agent's launch settings stayed");
+            let removed = launches.forget_then(harness, || reg::remove(agent).map_err(std::io::Error::other));
+            if let Err(error) = removed {
+                tracing::warn!(agent = agent.registry_id(), %error, "an agent wasn't removed");
+                if let Some(record) = reg::record(agent) {
+                    registry.register_registry_agent(&record);
+                    if let Some(updates) = updates {
+                        updates.track(harness);
+                    }
+                }
+                return Err(RpcError::Failed(format!("it wasn't removed ({error})")));
             }
             RpcReply::value(&json!({ "harnesses": registry.descriptors_for(true) }))
         }
@@ -459,6 +477,11 @@ pub(crate) async fn dispatch(
         methods::ADD_OWN_AGENT => {
             let p: OwnParams = parse(params)?;
             let env = reg::parse_user_env(&p.env, &Default::default()).map_err(|e| RpcError::Failed(e.to_string()))?;
+            if let Some(agent) = reg::own_id(&p.name).as_deref().and_then(RegistryAgent::new)
+                && reg::record(agent).is_none()
+            {
+                clear_leftover(launches, HarnessId::Registry(agent))?;
+            }
             let record = reg::add_own(&p.name, &p.command).map_err(|e| RpcError::Failed(e.to_string()))?;
             let agent = agent_of(&record.id)?;
             if !env.env.is_empty()
