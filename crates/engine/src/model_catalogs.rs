@@ -235,7 +235,8 @@ async fn list_inner_with_claude_config(
         } else {
             crate::hosted_models::Source::Cli
         };
-        hosted.apply(harness.id(), catalog.models, cli, source)
+        let models = hosted.apply(harness.id(), catalog.models, cli, source);
+        crate::agent_models::AgentModels::shared(root).apply(harness.id(), models)
     };
     let initial_budget = if force {
         Duration::from_millis(1500)
@@ -696,6 +697,31 @@ mod tests {
             list(dir.path(), probe.clone(), false).await.unwrap(),
             models()
         );
+        let context = probe.model_context().unwrap().unwrap();
+        assert_eq!(
+            read(&location(dir.path(), probe.as_ref(), &context), &context),
+            Some(models())
+        );
+    }
+
+    #[tokio::test]
+    async fn custom_models_and_order_reach_the_list_but_never_the_disk_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let probe = Probe::new();
+        let patch = serde_json::from_value(serde_json::json!({
+            "custom": {"put": [{"id": "gateway/preview", "label": "Preview"}]},
+            "order": ["gateway/preview"]
+        }))
+        .unwrap();
+        crate::agent_models::AgentModels::shared(dir.path())
+            .set(probe.id(), &patch)
+            .unwrap();
+        for force in [true, false] {
+            let listed = list(dir.path(), probe.clone(), force).await.unwrap();
+            let ids: Vec<_> = listed.iter().map(|model| model.id.as_str()).collect();
+            assert_eq!(ids, ["gateway/preview", "live"]);
+            assert_eq!(listed[0].label, "Preview");
+        }
         let context = probe.model_context().unwrap().unwrap();
         assert_eq!(
             read(&location(dir.path(), probe.as_ref(), &context), &context),
