@@ -10,7 +10,7 @@ use zeron_harness::agent_launch::SIGN_IN_METHOD;
 use zeron_proto::{HarnessId, RegistryAgent};
 use zeron_rpc::{RpcError, RpcReply, methods};
 
-use crate::agent_launch::{AgentLaunches, EnvPatch, FieldError, LaunchPatch, VarPatch};
+use crate::agent_launch::{AgentLaunches, EnvPatch, FieldError, LaunchPatch, VarPatch, Warning};
 use crate::registry::HarnessRegistry;
 
 const FRESH: Duration = Duration::from_secs(5 * 60);
@@ -188,9 +188,13 @@ fn added(agent: RegistryAgent) -> Result<(), RpcError> {
         .ok_or_else(|| RpcError::Failed(format!("{} isn't added on this device", agent.registry_id())))
 }
 
-fn set_env_text(launches: &AgentLaunches, agent: RegistryAgent, text: &str) -> Result<String, RpcError> {
+fn set_env_text(
+    launches: &AgentLaunches,
+    agent: RegistryAgent,
+    generation: u64,
+    text: &str,
+) -> Result<String, RpcError> {
     let id = HarnessId::Registry(agent);
-    let generation = reg::generation(agent);
     let saved = zeron_harness::agent_launch::get(id);
     let launch = reg::parse_user_env(text, &saved).map_err(|e| RpcError::Failed(e.to_string()))?;
     added(agent)?;
@@ -220,7 +224,13 @@ fn set_env_text(launches: &AgentLaunches, agent: RegistryAgent, text: &str) -> R
     Ok(reg::masked_env(&launch))
 }
 
-fn set_key(launches: &AgentLaunches, agent: RegistryAgent, name: &str, value: &str) -> Result<(), RpcError> {
+fn set_key(
+    launches: &AgentLaunches,
+    agent: RegistryAgent,
+    generation: u64,
+    name: &str,
+    value: &str,
+) -> Result<(), RpcError> {
     reg::check_user_key(name, value).map_err(|e| RpcError::Failed(e.to_string()))?;
     added(agent)?;
     let id = HarnessId::Registry(agent);
@@ -241,7 +251,28 @@ fn set_key(launches: &AgentLaunches, agent: RegistryAgent, name: &str, value: &s
             }],
         )
     };
-    launches.set(id, &patch).map(drop).map_err(not_saved)
+    save_launch(launches, id, &patch, Some(generation)).map(drop).map_err(not_saved)
+}
+
+pub fn save_launch(
+    launches: &AgentLaunches,
+    id: HarnessId,
+    patch: &LaunchPatch,
+    generation: Option<u64>,
+) -> Result<Vec<Warning>, Vec<FieldError>> {
+    match generation {
+        Some(generation) => launches.set_if_same_agent(id, patch, generation),
+        None => launches.set(id, patch),
+    }
+}
+
+pub fn undo_own_add(launches: &AgentLaunches, agent: RegistryAgent, generation: u64) {
+    if reg::generation(agent) != generation {
+        return;
+    }
+    if let Err(error) = reg::remove_with(agent, || launches.forget(HarnessId::Registry(agent))) {
+        tracing::warn!(agent = agent.registry_id(), %error, "an agent that wasn't added stayed");
+    }
 }
 
 pub(crate) fn from_registry(agent: RegistryAgent) -> bool {
@@ -481,7 +512,8 @@ pub(crate) async fn dispatch(
         }
         methods::SET_ACP_AGENT_ENV => {
             let p: EnvParams = parse(params)?;
-            let env = set_env_text(launches, agent_of(&p.id)?, &p.env)?;
+            let agent = agent_of(&p.id)?;
+            let env = set_env_text(launches, agent, reg::generation(agent), &p.env)?;
             RpcReply::value(&json!({ "env": env }))
         }
         methods::GET_ACP_AGENT_SIGN_IN => {
@@ -513,6 +545,7 @@ pub(crate) async fn dispatch(
         methods::SET_ACP_AGENT_KEY => {
             let p: KeyParams = parse(params)?;
             let agent = agent_of(&p.id)?;
+            let generation = reg::generation(agent);
             let valid = !p.var.is_empty()
                 && p.var.len() <= 64
                 && p.var.starts_with(|c: char| c.is_ascii_uppercase())
@@ -521,7 +554,7 @@ pub(crate) async fn dispatch(
             if !valid || value.chars().any(char::is_control) || value.len() > 4096 {
                 return Err(RpcError::BadParams("not a key".into()));
             }
-            set_key(launches, agent, &p.var, value)?;
+            set_key(launches, agent, generation, &p.var, value)?;
             forget_sign_in(agent);
             tracing::info!(agent = agent.registry_id(), var = %p.var, set = !value.is_empty(), "registry agent key set");
             RpcReply::value(&json!({ "ok": true }))
@@ -536,10 +569,11 @@ pub(crate) async fn dispatch(
             }
             let record = reg::add_own(&p.name, &p.command).map_err(|e| RpcError::Failed(e.to_string()))?;
             let agent = agent_of(&record.id)?;
+            let created = reg::generation(agent);
             if !env.env.is_empty()
-                && let Err(error) = set_env_text(launches, agent, &p.env)
+                && let Err(error) = set_env_text(launches, agent, created, &p.env)
             {
-                let _ = reg::remove_with(agent, || launches.forget(HarnessId::Registry(agent)));
+                undo_own_add(launches, agent, created);
                 return Err(error);
             }
             registry.register_registry_agent(&record);
