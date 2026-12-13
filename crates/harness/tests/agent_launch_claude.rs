@@ -99,6 +99,7 @@ capture="$record/invocation.$$"
   echo "beta=$beta"
   printf 'setting_env=%s\n' "${ZERON_TEST_SETTING_ENV-}"
   printf 'shared_env=%s\n' "${ZERON_TEST_SHARED_ENV-}"
+  printf 'config_dir=%s\n' "${CLAUDE_CONFIG_DIR-}"
 } > "$capture"
 if [ "$mode" = "version" ]; then
   echo "claude 2.1.400"
@@ -140,6 +141,7 @@ struct Invocation {
     beta: usize,
     setting_env: String,
     shared_env: String,
+    config_dir: String,
 }
 
 fn invocations(record: &Path) -> Vec<Invocation> {
@@ -169,6 +171,7 @@ fn invocations(record: &Path) -> Vec<Invocation> {
                     "beta" => invocation.beta = value.parse().unwrap(),
                     "setting_env" => invocation.setting_env = value.into(),
                     "shared_env" => invocation.shared_env = value.into(),
+                    "config_dir" => invocation.config_dir = value.into(),
                     _ => {}
                 }
             }
@@ -481,6 +484,105 @@ async fn discovery_gets_the_configured_env_but_not_the_configured_args() {
     assert!(probes[0].setting_env == "from-settings");
     assert_eq!(probes[0].alpha, 0);
     assert_eq!(probes[0].beta, 0);
+}
+
+fn with_config_dir(binary: PathBuf, dir: &Path) -> agent_launch::AgentLaunch {
+    agent_launch::AgentLaunch {
+        binary: Some(binary),
+        options: BTreeMap::from([(
+            agent_launch::CONFIG_DIR.key,
+            dir.to_string_lossy().into_owned().into(),
+        )]),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn runs_and_discovery_get_the_configured_config_dir_and_accounts_still_win() {
+    let _lock = LAUNCH_LOCK.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let _cleanup = isolate(dir.path());
+    let (binary, records) = fake_claude(dir.path(), "configured");
+    let custom = dir.path().join("custom-config");
+    std::fs::create_dir_all(&custom).unwrap();
+    agent_launch::set(HarnessId::ClaudeCode, with_config_dir(binary, &custom));
+    let custom = custom.to_string_lossy().into_owned();
+
+    assert_completed(&run_to_end(&ClaudeHarness::new(), request("hi")).await);
+    ClaudeHarness::new().commands().await.unwrap();
+    let mut pinned = request("pinned");
+    pinned
+        .env
+        .insert("CLAUDE_CONFIG_DIR".into(), "/accounts/pinned".into());
+    assert_completed(&run_to_end(&ClaudeHarness::new(), pinned).await);
+
+    let runs = runs(&records);
+    assert_eq!(runs.len(), 2);
+    assert_eq!(runs[0].config_dir, custom);
+    assert_eq!(runs[1].config_dir, "/accounts/pinned");
+    let probes = probes(&records);
+    assert!(!probes.is_empty());
+    assert!(probes.iter().all(|probe| probe.config_dir == custom));
+}
+
+#[tokio::test]
+async fn claude_readers_use_the_configured_config_dir_before_the_process_env() {
+    let _lock = LAUNCH_LOCK.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let _cleanup = isolate(dir.path());
+    let (binary, _records) = fake_claude(dir.path(), "configured");
+    let custom = dir.path().join("custom-config");
+    std::fs::create_dir_all(custom.join("commands")).unwrap();
+    std::fs::write(
+        custom.join("commands").join("probe.md"),
+        "---\ndescription: From the configured dir\n---\nbody\n",
+    )
+    .unwrap();
+    std::fs::write(
+        custom.join(".claude.json"),
+        r#"{"mcpServers":{"custom":{"command":"custom-mcp","args":["--from-config-dir"]}}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        custom.join("settings.json"),
+        r#"{"model":"config-dir-model"}"#,
+    )
+    .unwrap();
+    let project = dir.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let env_dir = PathBuf::from(std::env::var_os("CLAUDE_CONFIG_DIR").unwrap());
+
+    assert_eq!(zeron_harness::claude::refresh_lock::config_dir(), env_dir);
+    agent_launch::set(HarnessId::ClaudeCode, with_config_dir(binary, &custom));
+    assert_eq!(
+        agent_launch::config_dir(HarnessId::ClaudeCode),
+        Some(custom.clone())
+    );
+    assert_eq!(zeron_harness::claude::refresh_lock::config_dir(), custom);
+    let servers = zeron_harness::claude::configured_mcp_servers(&BTreeMap::new(), &project);
+    assert!(
+        servers
+            .iter()
+            .any(|(command, args)| command == "custom-mcp" && args == &["--from-config-dir"]),
+        "{servers:?}"
+    );
+    assert!(
+        ClaudeHarness::new()
+            .fallback_models()
+            .iter()
+            .any(|model| model.id == "config-dir-model")
+    );
+    let skills = ClaudeHarness::new()
+        .skills(&project)
+        .await
+        .unwrap()
+        .unwrap_or_default();
+    assert!(
+        skills
+            .iter()
+            .any(|skill| skill.name == "probe" && skill.path.starts_with(custom.to_str().unwrap())),
+        "{skills:?}"
+    );
 }
 
 #[tokio::test]

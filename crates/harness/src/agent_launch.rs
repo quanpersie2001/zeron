@@ -15,7 +15,7 @@ mod options;
 pub use args::check_args;
 pub use binary::{binary_path, check_binary, launchable_file};
 pub use env::{check_common_env_name, check_env_name, check_env_value, name_for_error};
-pub use options::{AUTO_COMPACT_WINDOW, AgentOption, OptionKind, TextRule};
+pub use options::{AUTO_COMPACT_WINDOW, AgentOption, CONFIG_DIR, OptionKind, TextRule};
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct AgentLaunch {
@@ -38,6 +38,18 @@ impl AgentLaunch {
     pub fn apply_env(&self, cmd: &mut crate::process::Command) {
         for (key, value) in &self.env {
             cmd.env(key, value);
+        }
+    }
+
+    pub fn config_dir(&self) -> Option<PathBuf> {
+        self.option(&CONFIG_DIR)
+            .and_then(serde_json::Value::as_str)
+            .map(PathBuf::from)
+    }
+
+    pub fn apply_config_dir(&self, id: HarnessId, cmd: &mut crate::process::Command) {
+        if let (Some(name), Some(dir)) = (config_dir_variable(id), self.config_dir()) {
+            cmd.env(name, dir);
         }
     }
 
@@ -132,7 +144,14 @@ const CLAUDE_FIELDS: &[Field] = &[
     Field::Binary,
     Field::Args,
     Field::Env,
+    Field::Option(&CONFIG_DIR),
     Field::Option(&AUTO_COMPACT_WINDOW),
+];
+const CODEX_FIELDS: &[Field] = &[
+    Field::Binary,
+    Field::Args,
+    Field::Env,
+    Field::Option(&CONFIG_DIR),
 ];
 const BINARY_AND_ENV: &[Field] = &[Field::Binary, Field::Env];
 const ENV_ONLY: &[Field] = &[Field::Env];
@@ -140,8 +159,8 @@ const ENV_ONLY: &[Field] = &[Field::Env];
 pub fn fields(id: HarnessId) -> &'static [Field] {
     match id {
         HarnessId::ClaudeCode => CLAUDE_FIELDS,
-        HarnessId::Codex
-        | HarnessId::Pi
+        HarnessId::Codex => CODEX_FIELDS,
+        HarnessId::Pi
         | HarnessId::Opencode
         | HarnessId::Fx
         | HarnessId::Hermes
@@ -170,6 +189,31 @@ pub fn option_field(id: HarnessId, key: &str) -> Option<&'static AgentOption> {
         Field::Option(option) if option.key == key => Some(*option),
         _ => None,
     })
+}
+
+pub fn config_dir_variable(id: HarnessId) -> Option<&'static str> {
+    match id {
+        HarnessId::ClaudeCode => Some("CLAUDE_CONFIG_DIR"),
+        HarnessId::Codex => Some("CODEX_HOME"),
+        _ => None,
+    }
+}
+
+pub fn config_dir(id: HarnessId) -> Option<PathBuf> {
+    let name = config_dir_variable(id)?;
+    get(id).config_dir().or_else(|| {
+        std::env::var_os(name)
+            .filter(|dir| !dir.is_empty())
+            .map(PathBuf::from)
+    })
+}
+
+pub fn config_dir_in(id: HarnessId, env: &BTreeMap<String, String>) -> Option<PathBuf> {
+    let name = config_dir_variable(id)?;
+    env.get(name)
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| config_dir(id))
 }
 
 pub(super) fn has_bad_control(value: &str) -> bool {
@@ -787,6 +831,75 @@ mod tests {
     }
 
     #[test]
+    fn the_config_dir_changes_the_fingerprint() {
+        let id =
+            HarnessId::Registry(zeron_proto::RegistryAgent::new("config-dir-fingerprint").unwrap());
+        let with_dir = |dir: &str| AgentLaunch {
+            options: BTreeMap::from([(CONFIG_DIR.key, dir.into())]),
+            ..Default::default()
+        };
+        let none = fingerprint(id);
+        set(id, with_dir("/tmp/one"));
+        let one = fingerprint(id);
+        set(id, with_dir("/tmp/two"));
+        assert!(![none, one].contains(&fingerprint(id)));
+        assert_ne!(one, none);
+        set(id, AgentLaunch::default());
+    }
+
+    #[test]
+    fn the_config_dir_comes_from_the_run_env_then_the_settings() {
+        let id = HarnessId::Codex;
+        let configured = AgentLaunch {
+            options: BTreeMap::from([(CONFIG_DIR.key, "/tmp/zeron-codex-home".into())]),
+            ..Default::default()
+        };
+        set(id, configured.clone());
+        assert_eq!(config_dir(id), Some(PathBuf::from("/tmp/zeron-codex-home")));
+        let mut env = BTreeMap::new();
+        assert_eq!(
+            config_dir_in(id, &env),
+            Some(PathBuf::from("/tmp/zeron-codex-home"))
+        );
+        env.insert("CODEX_HOME".to_owned(), "/managed".to_owned());
+        assert_eq!(config_dir_in(id, &env), Some(PathBuf::from("/managed")));
+        let temp = tempfile::tempdir().unwrap();
+        let binary = temp.path().join("codex");
+        std::fs::write(&binary, "").unwrap();
+        let hash = || {
+            crate::model_context::context(id, &binary, &[])
+                .unwrap()
+                .hash
+        };
+        let home = temp.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let mut moved = configured.clone();
+        moved
+            .options
+            .insert(CONFIG_DIR.key, home.to_string_lossy().into_owned().into());
+        set(id, moved);
+        std::fs::write(home.join("auth.json"), "first").unwrap();
+        let first = hash();
+        std::fs::write(home.join("auth.json"), "second").unwrap();
+        assert_ne!(hash(), first);
+        set(id, AgentLaunch::default());
+        assert_eq!(config_dir_variable(HarnessId::Pi), None);
+        assert_eq!(config_dir(HarnessId::Pi), None);
+
+        let mut cmd = crate::process::Command::new("codex");
+        configured.apply_config_dir(id, &mut cmd);
+        configured.apply_config_dir(HarnessId::Pi, &mut cmd);
+        let envs: Vec<_> = cmd.as_std().get_envs().collect();
+        assert_eq!(
+            envs,
+            [(
+                std::ffi::OsStr::new("CODEX_HOME"),
+                Some(std::ffi::OsStr::new("/tmp/zeron-codex-home"))
+            )]
+        );
+    }
+
+    #[test]
     fn secret_marks_do_not_change_the_fingerprint() {
         let id = HarnessId::Opencode;
         let mut launch = env_only(&[("TOKEN", "fingerprint-secret-12345")]);
@@ -832,7 +945,17 @@ mod tests {
                 Field::Binary,
                 Field::Args,
                 Field::Env,
+                Field::Option(&CONFIG_DIR),
                 Field::Option(&AUTO_COMPACT_WINDOW)
+            ]
+        );
+        assert_eq!(
+            fields(HarnessId::Codex),
+            [
+                Field::Binary,
+                Field::Args,
+                Field::Env,
+                Field::Option(&CONFIG_DIR)
             ]
         );
         assert_eq!(
@@ -840,8 +963,12 @@ mod tests {
             Some(&AUTO_COMPACT_WINDOW)
         );
         assert_eq!(option_field(HarnessId::Codex, "auto_compact_window"), None);
+        assert_eq!(
+            option_field(HarnessId::Codex, "config_dir"),
+            Some(&CONFIG_DIR)
+        );
+        assert_eq!(option_field(HarnessId::Pi, "config_dir"), None);
         for id in [
-            HarnessId::Codex,
             HarnessId::Pi,
             HarnessId::Opencode,
             HarnessId::Fx,

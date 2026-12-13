@@ -73,8 +73,21 @@ fn native_beside_npm_shim(shim: &std::path::Path) -> Option<PathBuf> {
 }
 
 fn config_root(env: &std::collections::BTreeMap<String, String>) -> PathBuf {
+    config_root_with(
+        env,
+        crate::agent_launch::get(HarnessId::ClaudeCode).config_dir(),
+    )
+}
+
+fn config_root_with(
+    env: &std::collections::BTreeMap<String, String>,
+    configured: Option<PathBuf>,
+) -> PathBuf {
     if let Some(dir) = env.get("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()) {
         return PathBuf::from(dir);
+    }
+    if let Some(dir) = configured {
+        return dir;
     }
     if let Some(home) = env.get("HOME").filter(|h| !h.is_empty()) {
         return PathBuf::from(home).join(".claude");
@@ -514,6 +527,7 @@ impl ClaudeHarness {
         crate::process::owned::configure(&mut cmd);
         crate::compose_child_path(&mut cmd, exe);
         launch.apply_env(&mut cmd);
+        launch.apply_config_dir(HarnessId::ClaudeCode, &mut cmd);
         cmd.env("CLAUDE_CODE_FORWARD_SUBAGENT_TEXT", "1");
         cmd.env("CLAUDE_CODE_DISABLE_TERMINAL_TITLE", "1");
         if caps_context_at_200k(request) {
@@ -749,6 +763,7 @@ impl ClaudeHarness {
         crate::process::owned::configure(&mut cmd);
         crate::compose_child_path(&mut cmd, &exe);
         launch.apply_env(&mut cmd);
+        launch.apply_config_dir(HarnessId::ClaudeCode, &mut cmd);
         cmd.args([
             "--print",
             "--input-format",
@@ -2872,9 +2887,18 @@ mod resolution_tests {
     fn a_runs_own_config_dir_wins() {
         let mut env = std::collections::BTreeMap::new();
         env.insert("HOME".to_owned(), "/home/cloud".to_owned());
-        assert_eq!(config_root(&env), PathBuf::from("/home/cloud/.claude"));
+        assert_eq!(
+            config_root_with(&env, None),
+            PathBuf::from("/home/cloud/.claude")
+        );
+        let configured = || Some(PathBuf::from("/settings"));
+        assert_eq!(
+            config_root_with(&env, configured()),
+            PathBuf::from("/settings")
+        );
         env.insert("CLAUDE_CONFIG_DIR".to_owned(), "/cfg".to_owned());
-        assert_eq!(config_root(&env), PathBuf::from("/cfg"));
+        assert_eq!(config_root_with(&env, None), PathBuf::from("/cfg"));
+        assert_eq!(config_root_with(&env, configured()), PathBuf::from("/cfg"));
     }
 }
 

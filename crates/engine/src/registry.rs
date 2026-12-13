@@ -1689,7 +1689,7 @@ mod tests {
             vec![
                 (
                     HarnessId::ClaudeCode,
-                    serde_json::json!(["binary", "args", "env", "auto_compact_window"])
+                    serde_json::json!(["binary", "args", "env", "config_dir", "auto_compact_window"])
                 ),
                 (HarnessId::Fx, serde_json::json!(["binary", "args", "env"])),
                 (HarnessId::Cursor, serde_json::json!(["env"])),

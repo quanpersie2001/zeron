@@ -22,6 +22,7 @@ impl OptionKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextRule {
     WholeNumber { min: u64, max: u64 },
+    Directory,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -36,6 +37,11 @@ pub const AUTO_COMPACT_WINDOW: AgentOption = AgentOption {
         min: 100_000,
         max: 1_000_000,
     }),
+};
+
+pub const CONFIG_DIR: AgentOption = AgentOption {
+    key: "config_dir",
+    kind: OptionKind::Text(TextRule::Directory),
 };
 
 impl AgentOption {
@@ -61,6 +67,7 @@ impl AgentOption {
                             _ => Err(LaunchError::new("out_of_range")),
                         }
                     }
+                    TextRule::Directory => check_directory(text),
                 }
             }
             OptionKind::Select(choices) => match value.as_str() {
@@ -73,6 +80,22 @@ impl AgentOption {
                 _ => Err(LaunchError::new("bad_value")),
             },
         }
+    }
+}
+
+fn check_directory(text: &str) -> Result<Value, LaunchError> {
+    let Some(path) = super::binary_path(text) else {
+        return Err(LaunchError::new("not_absolute_dir"));
+    };
+    if !path.exists() {
+        return Err(LaunchError::new("dir_not_found"));
+    }
+    if !path.is_dir() {
+        return Err(LaunchError::new("not_a_dir"));
+    }
+    match path.into_os_string().into_string() {
+        Ok(path) => Ok(Value::String(path)),
+        Err(_) => Err(LaunchError::new("bad_value")),
     }
 }
 
@@ -101,6 +124,30 @@ mod tests {
             assert_eq!(code(option, json!(text)), "not_a_number", "{text}");
         }
         assert_eq!(code(option, json!(300000)), "bad_value");
+        assert_eq!(code(option, json!(true)), "bad_value");
+    }
+
+    #[test]
+    fn config_dir_takes_an_existing_absolute_directory() {
+        let option = &CONFIG_DIR;
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().to_str().unwrap();
+        assert_eq!(
+            option.check(&json!(format!("  {dir}  "))).unwrap(),
+            json!(dir)
+        );
+        for text in ["", "claude", ".claude", "./claude"] {
+            assert_eq!(code(option, json!(text)), "not_absolute_dir", "{text}");
+        }
+        let missing = temp.path().join("missing");
+        assert_eq!(
+            code(option, json!(missing.to_str().unwrap())),
+            "dir_not_found"
+        );
+        let file = temp.path().join("file");
+        std::fs::write(&file, "").unwrap();
+        assert_eq!(code(option, json!(file.to_str().unwrap())), "not_a_dir");
+        assert_eq!(code(option, json!(format!("{dir}\u{1}"))), "bad_value");
         assert_eq!(code(option, json!(true)), "bad_value");
     }
 
