@@ -3673,6 +3673,7 @@ impl RpcService for EngineRpc {
             }
             methods::SET_AGENT_LAUNCH => {
                 let p: SetAgentLaunchParams = bad_agent_launch_params(serde_json::from_value(params))?;
+                let generation = p.harness.registry().map(zeron_harness::acp_registry::generation);
                 if let Some(agent) = p.harness.registry()
                     && zeron_harness::acp_registry::record(agent).is_none()
                 {
@@ -3685,7 +3686,7 @@ impl RpcService for EngineRpc {
                 let registry = self.registry.clone();
                 let harness = p.harness;
                 let (result, view) = tokio::task::spawn_blocking(move || {
-                    let result = launches.set(harness, &p.patch);
+                    let result = crate::acp_registry::save_launch(&launches, harness, &p.patch, generation);
                     let view = agent_launch_view(&launches, &registry, harness);
                     (result, view)
                 })
