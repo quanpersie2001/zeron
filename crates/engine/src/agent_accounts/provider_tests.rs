@@ -3570,3 +3570,82 @@ async fn a_switch_over_a_login_it_cant_identify_is_refused_and_the_login_kept() 
         serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     assert_eq!(live["anthropic"], claude);
 }
+
+const OPENAI_KEY: &str = "sk-proj-0123456789abcdefZEROTESTkeyWXYZ";
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_codex_key_goes_to_codex_login_on_stdin_and_keeps_its_name() {
+    let server = MockServer::start(|method, path, _| match (method, path) {
+        ("GET", "/v1/models") => (200, r#"{"data":[]}"#.into()),
+        _ => (404, String::new()),
+    })
+    .await;
+    let tmp = tempfile::tempdir().unwrap();
+    let (accounts, config) = accounts_with(tmp.path(), mocked(&server.base));
+    let seen = tmp.path().join("seen");
+    let cli = script(
+        tmp.path(),
+        "codex",
+        &format!(
+            r#"#!/bin/sh
+[ "$*" = "login --with-api-key" ] || {{ echo "bad args: $*" >&2; exit 3; }}
+env | grep -q ZEROTEST && {{ echo "key in env" >&2; exit 5; }}
+( exec 3</dev/tty ) 2>/dev/null && {{ echo "has a terminal" >&2; exit 6; }}
+IFS= read -r key
+printf '%s' "$key" > "{seen}"
+printf '{{"auth_mode":"apikey","OPENAI_API_KEY":"%s"}}' "$key" > "$CODEX_HOME/auth.json"
+echo 'Successfully logged in'
+"#,
+            seen = seen.display()
+        ),
+    );
+    accounts.override_cli(HarnessId::Codex, cli);
+    let (snapshot, log) =
+        logged(accounts.add_api_key(HarnessId::Codex, "openai", OPENAI_KEY, Some("Work"))).await;
+    let snapshot = snapshot.unwrap();
+    assert_eq!(std::fs::read_to_string(&seen).unwrap(), OPENAI_KEY, "read from stdin");
+    assert_eq!(server.hits("GET /v1/models"), 1);
+    let codex = rows(&snapshot, HarnessId::Codex);
+    assert_eq!(codex.len(), 1);
+    assert_eq!(codex[0].email.as_deref(), Some("Work"));
+    assert_eq!(codex[0].plan_label.as_deref(), Some("OpenAI · API key"));
+    assert!(codex[0].active, "{codex:?}");
+    let live = read_json(&config.codex_auth_file()).unwrap();
+    assert_eq!(live["OPENAI_API_KEY"], OPENAI_KEY);
+    let wire = serde_json::to_string(&snapshot).unwrap();
+    assert!(!wire.contains(OPENAI_KEY), "{wire}");
+    assert!(!log.contains(OPENAI_KEY), "{log}");
+    assert!(!every_file(tmp.path()).contains(".login-"), "the throwaway home is gone");
+
+    let again = rows(&accounts.list(false).await.unwrap(), HarnessId::Codex);
+    assert_eq!(again.len(), 1);
+    assert_eq!(again[0].email.as_deref(), Some("Work"), "the live login keeps the name");
+
+    let renamed = accounts
+        .rename_account(HarnessId::Codex, &codex[0].id, "")
+        .await
+        .unwrap();
+    let renamed = rows(&renamed, HarnessId::Codex);
+    assert_eq!(renamed[0].email.as_deref(), Some("API key ···WXYZ"));
+    assert_eq!(renamed[0].plan_label.as_deref(), Some("OpenAI"));
+
+    let loud = script(
+        tmp.path(),
+        "codex-loud",
+        r#"#!/bin/sh
+IFS= read -r key
+echo "Error: OpenAI refused $key" >&2
+exit 1
+"#,
+    );
+    accounts.override_cli(HarnessId::Codex, loud);
+    let err = accounts
+        .add_api_key(HarnessId::Codex, "openai", OPENAI_KEY, None)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("OpenAI refused"), "{err}");
+    assert!(!err.contains("ZEROTEST"), "{err}");
+    assert!(!every_file(tmp.path()).contains(".login-"));
+}

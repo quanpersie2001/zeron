@@ -471,7 +471,7 @@ fn provider_groups_on(harness: zeron_proto::HarnessId, accounts: &[Json], cloud:
                 (cloud_login(&provider).or(only), keys.first().and_then(|c| c.vault.key_vendor()).map(String::from))
             } else {
                 (
-                    login_option(harness, &provider).or_else(|| (harness == zeron_proto::HarnessId::ClaudeCode).then(|| login_options(harness)[0])).map(|o| o.label.to_owned()),
+                    login_option(harness, &provider).or_else(|| (harness == zeron_proto::HarnessId::ClaudeCode || harness == zeron_proto::HarnessId::Codex).then(|| login_options(harness)[0])).map(|o| o.label.to_owned()),
                     api_key_option(harness, &provider).map(|o| o.label.to_owned()),
                 )
             };
@@ -479,6 +479,11 @@ fn provider_groups_on(harness: zeron_proto::HarnessId, accounts: &[Json], cloud:
         })
         .filter(|g| !g.rows.is_empty() || g.login.is_some() || g.key.is_some())
         .collect()
+}
+
+fn groups_locally(harness: zeron_proto::HarnessId) -> bool {
+    matches!(harness, zeron_proto::HarnessId::ClaudeCode | zeron_proto::HarnessId::Codex)
+        || zeron_proto::providers::groups_by_provider(harness)
 }
 
 fn logins_value() -> Value {
@@ -611,7 +616,7 @@ impl Agents {
                     Some(login) if login.failed => "failed",
                     _ => "idle",
                 };
-                let groups = harness_id(id).filter(|h| cloud || *h == zeron_proto::HarnessId::ClaudeCode || zeron_proto::providers::groups_by_provider(*h)).map(|harness| {
+                let groups = harness_id(id).filter(|h| cloud || groups_locally(*h)).map(|harness| {
                     let list = accounts.get(id).map(Vec::as_slice).unwrap_or_default();
                     let read_only = !cloud && !zeron_proto::providers::switches_accounts(harness);
                     let groups: Vec<Value> = provider_groups_on(harness, list, cloud)
@@ -2298,6 +2303,22 @@ mod tests {
         assert_eq!((kimi.0, kimi.2.clone(), kimi.3, kimi.4), ("kimi-coding", vec![3], None, None));
         let old = provider_groups(pi, &[json!({ "id": "x", "harness": "pi" })]);
         assert_eq!(old[0].rows, [0]);
+    }
+
+    #[test]
+    fn codex_accounts_sit_in_one_openai_group_that_takes_a_key() {
+        let codex = harness_id("codex").unwrap();
+        assert!(groups_locally(codex));
+        let accounts = [
+            json!({ "id": "c1", "harness": "codex", "active": true }),
+            json!({ "id": "k1", "harness": "codex", "active": false }),
+        ];
+        let groups = provider_groups(codex, &accounts);
+        let shape: Vec<(&str, &str, Vec<usize>, Option<&str>, Option<&str>)> = groups
+            .iter()
+            .map(|g| (g.provider.as_str(), g.name.as_str(), g.rows.clone(), g.login.as_deref(), g.key.as_deref()))
+            .collect();
+        assert_eq!(shape, [("openai", "OpenAI", vec![0, 1], Some("Codex"), Some("OpenAI"))]);
     }
 
     #[test]

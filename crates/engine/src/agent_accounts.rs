@@ -6757,7 +6757,7 @@ fn parse_codex_auth(auth: serde_json::Value) -> Option<Detected> {
         credentials: Some(auth),
         claude_config: None,
         store_key: None,
-        identity_known: true,
+        identity_known: false,
         credentials_verified: false,
     })
 }

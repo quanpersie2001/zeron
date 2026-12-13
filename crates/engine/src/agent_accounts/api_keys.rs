@@ -312,6 +312,13 @@ impl AgentAccounts {
                 let _ops = self.inner.ops.lock().await;
                 self.list_locked(false).await
             }
+            HarnessId::Codex => {
+                let mut detected = self.add_codex_key(key).await?;
+                name_key_profile(&mut detected.profile, option.label, Some(key), name.as_deref());
+                self.save_new_login(harness, &detected).await?;
+                let _ops = self.inner.ops.lock().await;
+                self.list_locked(false).await
+            }
             HarnessId::Pi | HarnessId::Opencode => {
                 let entry = key_entry(harness, key);
                 let mut detected = key_detected(harness, provider, &entry)
@@ -433,6 +440,67 @@ impl AgentAccounts {
         )))
     }
 
+    async fn add_codex_key(&self, key: &str) -> Result<Detected, EngineError> {
+        let home = self.login_home(&new_id())?;
+        let _shred = ShredOnDrop(home.clone());
+        let cli = lock(&self.inner.cli_overrides)
+            .get(&HarnessId::Codex)
+            .cloned();
+        let mut command = match cli {
+            Some(cli) => {
+                let mut command = zeron_harness::process::Command::new(cli);
+                command.arg("login").env("CODEX_HOME", &home);
+                command
+            }
+            None => zeron_harness::codex::login_command(&home)
+                .map_err(|err| EngineError::Other(codex_login_command_error(err)))?,
+        };
+        command.arg("--with-api-key");
+        command.kill_on_drop(true);
+        command
+            .stdin(zeron_harness::process::Stdio::piped())
+            .stdout(zeron_harness::process::Stdio::piped())
+            .stderr(zeron_harness::process::Stdio::piped());
+        #[cfg(unix)]
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut child = command
+            .spawn()
+            .map_err(|e| EngineError::Other(format!("Couldn't run codex: {e}")))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            use tokio::io::AsyncWriteExt as _;
+            let line = zeroize_on_drop(format!("{key}\n"));
+            let _ = stdin.write_all(line.0.as_bytes()).await;
+            let _ = stdin.shutdown().await;
+        }
+        let output = tokio::time::timeout(HERMES_KEY_TIMEOUT, child.wait_with_output())
+            .await
+            .map_err(|_| EngineError::Other("codex didn't finish adding the key.".into()))?
+            .map_err(|e| EngineError::Other(format!("codex failed: {e}")))?;
+        if !output.status.success() {
+            let said = String::from_utf8_lossy(&output.stderr);
+            let said = without(said.trim(), key);
+            let last = said
+                .lines()
+                .rev()
+                .find(|l| !l.trim().is_empty())
+                .unwrap_or("codex refused the key");
+            return Err(EngineError::Other(zeron_harness::redact::redact_output(
+                &zeron_harness::agent_launch::redact(&without(last.trim(), key)),
+            )));
+        }
+        read_json(&home.join("auth.json"))
+            .filter(|auth| str_field(auth, "OPENAI_API_KEY").as_deref() == Some(key))
+            .and_then(parse_codex_auth)
+            .ok_or_else(|| EngineError::Other("codex didn't save the key.".into()))
+    }
+
     pub(super) fn opencode_keeps_its_own_store(&self) -> bool {
         let Some(dir) = self.inner.config.opencode_auth_file.parent() else {
             return false;
@@ -492,10 +560,17 @@ impl AgentAccounts {
             .read_slot(harness, account_id)
             .filter(|slot| slot.profile.auth_kind == AgentAuthKind::ApiKey)
             .ok_or_else(|| EngineError::Other("Only an API key takes a name here.".into()))?;
-        let key = key_entry_secret(harness, &slot.credentials);
+        let key = key_entry_secret(harness, &slot.credentials).or_else(|| {
+            (harness == HarnessId::Codex)
+                .then(|| str_field(&slot.credentials, "OPENAI_API_KEY"))
+                .flatten()
+        });
+        let default_provider = zeron_proto::providers::api_key_options(harness)
+            .first()
+            .map(|option| option.provider);
         let provider = zeron_proto::providers::account_group_label(
             harness,
-            slot.store_key.as_deref().unwrap_or_default(),
+            slot.store_key.as_deref().or(default_provider).unwrap_or_default(),
         );
         let name = key_name(name)?;
         let plain = key.as_deref().filter(|k| valid_key(k));
