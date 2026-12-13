@@ -162,3 +162,27 @@ async fn a_configured_binary_that_cant_run_is_refused_instead_of_searched_for() 
         .to_string()
     );
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn discovered_commands_follow_the_launch_settings() {
+    let _guard = launch_guard().await;
+    let dir = tempfile::tempdir().unwrap();
+    let exe = write_opencode(dir.path(), "opencode");
+    agent_launch::set(
+        HarnessId::Opencode,
+        launch(Some(exe.clone()), &[], &[("OPENCODE_LAUNCH_TEST", "first")]),
+    );
+    let harness = OpencodeHarness::new();
+    assert_eq!(harness.commands().await.unwrap()[0].name, "first");
+    assert_eq!(harness.commands().await.unwrap()[0].name, "first");
+    assert_eq!(
+        invocations(dir.path()).len(),
+        1,
+        "the second call is cached"
+    );
+    agent_launch::set(
+        HarnessId::Opencode,
+        launch(Some(exe), &[], &[("OPENCODE_LAUNCH_TEST", "second")]),
+    );
+    assert_eq!(harness.commands().await.unwrap()[0].name, "second");
+}

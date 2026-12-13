@@ -1,6 +1,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -228,7 +228,7 @@ pub struct OpencodeHarness {
     bus_timeouts: BusTimeouts,
     startup_timeout: Duration,
     models_cache: crate::catalog::Catalog,
-    commands_cache: tokio::sync::OnceCell<Vec<SlashCommand>>,
+    commands_cache: std::sync::Mutex<Option<([u8; 32], Vec<SlashCommand>)>>,
     probe_lock: tokio::sync::Mutex<()>,
 }
 
@@ -242,7 +242,7 @@ impl Default for OpencodeHarness {
             bus_timeouts: BusTimeouts::default(),
             startup_timeout: startup_timeout(),
             models_cache: crate::catalog::Catalog::default(),
-            commands_cache: tokio::sync::OnceCell::new(),
+            commands_cache: std::sync::Mutex::new(None),
             probe_lock: tokio::sync::Mutex::new(()),
         }
     }
@@ -357,6 +357,7 @@ impl OpencodeHarness {
 
     async fn probe_models(&self) -> Result<Vec<Model>, HarnessError> {
         let _guard = self.probe_lock.lock().await;
+        let launch = crate::agent_launch::fingerprint(HarnessId::Opencode);
         let mut server = self.server(None, None).await?;
         let result = async {
             let providers = server.provider_catalog(None).await?;
@@ -375,7 +376,8 @@ impl OpencodeHarness {
                 ));
             }
             if let Ok(commands) = server.commands_wire(None).await {
-                let _ = self.commands_cache.set(commands_from_wire(&commands));
+                *self.commands_cache.lock().unwrap_or_else(PoisonError::into_inner) =
+                    Some((launch, commands_from_wire(&commands)));
             }
             Ok(models)
         }
@@ -386,8 +388,15 @@ impl OpencodeHarness {
 
     async fn probe_commands(&self) -> Result<Vec<SlashCommand>, HarnessError> {
         let _guard = self.probe_lock.lock().await;
-        if let Some(commands) = self.commands_cache.get() {
-            return Ok(commands.clone());
+        let launch = crate::agent_launch::fingerprint(HarnessId::Opencode);
+        let cached = self
+            .commands_cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .filter(|(key, _)| *key == launch);
+        if let Some((_, commands)) = cached {
+            return Ok(commands);
         }
         let mut server = self.server(None, None).await?;
         let result = server
@@ -395,6 +404,10 @@ impl OpencodeHarness {
             .await
             .map(|v| commands_from_wire(&v));
         server.shutdown(self.kill_grace).await;
+        if let Ok(commands) = &result {
+            *self.commands_cache.lock().unwrap_or_else(PoisonError::into_inner) =
+                Some((launch, commands.clone()));
+        }
         result
     }
 }
@@ -482,10 +495,7 @@ impl Harness for OpencodeHarness {
     }
 
     async fn commands(&self) -> Result<Vec<SlashCommand>, HarnessError> {
-        self.commands_cache
-            .get_or_try_init(|| self.probe_commands())
-            .await
-            .cloned()
+        self.probe_commands().await
     }
 
     async fn commands_for(&self, cwd: &std::path::Path) -> Result<Vec<SlashCommand>, HarnessError> {
