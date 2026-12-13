@@ -488,15 +488,15 @@ fn update_plan(
     executable: &Path,
     context: PlanContext<'_>,
 ) -> Result<UpdatePlan, String> {
+    if context.custom_binary {
+        return Err("This copy is set in Settings › Providers. Update it yourself, or clear the path.".into());
+    }
     if let Some(agent) = harness.registry() {
         return if crate::acp_registry::from_registry(agent) {
             Ok(UpdatePlan::Registry(agent))
         } else {
             Err("an agent of your own updates itself".into())
         };
-    }
-    if context.custom_binary {
-        return Err("This copy is set in Settings › Providers. Update it yourself, or clear the path.".into());
     }
     if ownership::mise_managed(executable) {
         return Err(ownership::Manual::Mise.instruction().into());
@@ -3148,6 +3148,9 @@ fn parse_hermes_update_check(output: &str) -> Result<UpdateCheck, String> {
 
 async fn installed_version_of(harness: HarnessId, executable: &Path, args: &[&str]) -> Result<String, String> {
     if let Some(agent) = harness.registry() {
+        if zeron_harness::agent_launch::get(harness).binary.is_some() {
+            return run_version_command(harness, executable, &["--version"]).await;
+        }
         return zeron_harness::acp_registry::record(agent)
             .map(|record| record.version)
             .filter(|version| !version.is_empty())
@@ -5581,6 +5584,27 @@ esac
     }
 
     #[cfg(unix)]
+    #[tokio::test]
+    async fn a_registry_agent_with_a_custom_binary_reports_that_binarys_version() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let binary = temp.path().join("custom-agent");
+        std::fs::write(&binary, "#!/bin/sh\n[ \"$1\" = --version ] && echo 'custom-agent 2.3.4'\n").unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let harness = HarnessId::Registry(zeron_proto::RegistryAgent::new("custom-version").unwrap());
+        zeron_harness::agent_launch::set(
+            harness,
+            zeron_harness::agent_launch::AgentLaunch {
+                binary: Some(binary.clone()),
+                ..Default::default()
+            },
+        );
+        let version = super::installed_version_of(harness, &binary, provider(harness).version_args).await;
+        zeron_harness::agent_launch::set(harness, Default::default());
+        assert_eq!(version.as_deref(), Ok("2.3.4"));
+    }
+
+    #[cfg(unix)]
     #[test]
     fn a_custom_binary_is_not_updated_by_a_path_guess() {
         const CUSTOM: &str = "This copy is set in Settings › Providers. Update it yourself, or clear the path.";
@@ -5599,6 +5623,11 @@ esac
             Some(CUSTOM)
         );
         assert!(super::update_plan(HarnessId::Pi, &loose, plain).is_ok());
+        let listed = HarnessId::Registry(zeron_proto::RegistryAgent::new("custom-plan").unwrap());
+        assert_eq!(
+            super::update_plan(listed, &loose, custom).err().as_deref(),
+            Some(CUSTOM)
+        );
 
         let package = prefix.join("lib/node_modules/@openai/codex");
         std::fs::create_dir_all(package.join("bin")).unwrap();
