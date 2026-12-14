@@ -6620,7 +6620,7 @@ mod tests {
         };
         let result = install_harness_with(&registry, HarnessId::Pi, install).await;
         assert!(
-            matches!(result, Err(RpcError::Failed(message)) if message == "custom_binary"),
+            matches!(result, Err(RpcError::Failed(ref message)) if message == "custom_binary"),
             "{result:?}"
         );
         assert!(!ran.load(Ordering::SeqCst));
@@ -7223,7 +7223,7 @@ mod tests {
         let skills_result = rpc
             .handle(
                 methods::LIST_SKILLS,
-                serde_json::json!({"harness": "mock", "path": temp.path()}),
+                serde_json::json!({"harness": "mock"}),
             )
             .await;
         core.shutdown().await;
