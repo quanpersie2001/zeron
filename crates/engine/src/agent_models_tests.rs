@@ -518,7 +518,6 @@ fn favorites_are_reported_only_for_listed_models_including_custom_models() {
     assert_eq!(listed_favorites(&stored, &merged), ["live-a", "mine"]);
 }
 
-
 #[test]
 fn custom_efforts_and_options_are_validated_canonicalized_and_preserved() {
     let tmp = tempfile::tempdir().unwrap();
@@ -546,12 +545,18 @@ fn custom_efforts_and_options_are_validated_canonicalized_and_preserved() {
     }
     let many_efforts: Vec<_> = (0..=model_presets::MAX_EFFORTS).map(|_| "low").collect();
     assert_eq!(
-        codes(store.set(id, &patch(json!({"custom": {"put": [{"id": "c", "efforts": many_efforts}]}})))),
+        codes(store.set(
+            id,
+            &patch(json!({"custom": {"put": [{"id": "c", "efforts": many_efforts}]}})),
+        )),
         [("custom", Some("c".to_string()), "too_many_efforts")]
     );
     let many_options: Vec<_> = (0..=model_presets::MAX_OPTIONS).map(|_| "fastMode").collect();
     assert_eq!(
-        codes(store.set(id, &patch(json!({"custom": {"put": [{"id": "c", "options": many_options}]}})))),
+        codes(store.set(
+            id,
+            &patch(json!({"custom": {"put": [{"id": "c", "options": many_options}]}})),
+        )),
         [("custom", Some("c".to_string()), "too_many_options")]
     );
     assert_eq!(std::fs::read(tmp.path().join(FILE_NAME)).unwrap(), before);
@@ -638,7 +643,14 @@ fn custom_presets_shape_catalog_rows_and_empty_presets_copy_the_first_model() {
     );
     let window = picked.options.iter().find(|option| option.id == "contextWindow").unwrap();
     assert_eq!(window.default_choice, "1m");
-    assert_eq!(window.choices.iter().map(|choice| choice.id.as_str()).collect::<Vec<_>>(), ["200k", "1m"]);
+    assert_eq!(
+        window
+            .choices
+            .iter()
+            .map(|choice| choice.id.as_str())
+            .collect::<Vec<_>>(),
+        ["200k", "1m"]
+    );
 
     let stored: StoredModels = serde_json::from_value(json!({
         "custom": [{"id": "codex-custom", "efforts": ["xhigh"], "options": ["serviceTier"]}]
