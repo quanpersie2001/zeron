@@ -3808,6 +3808,7 @@ impl RpcService for EngineRpc {
                         "default": crate::agent_models::listed_default(&stored, &models),
                         "custom": crate::agent_models::listed_custom(p.harness, &stored, &models),
                         "hidden": crate::agent_models::listed_hidden(p.harness, &stored, &models),
+                        "favorites": crate::agent_models::listed_favorites(&stored, &models),
                         "models": models,
                     }));
                 }
