@@ -220,26 +220,19 @@ function M.move(catalog: any)
 			end,
 			success = function(v: any)
 				moving[harness] = nil
-				if type(v) == "table" and v.ok == true then
-					for _, id in written do
-						apply_catalog(harness, id, true, nil)
-					end
-					if type(v.view) == "table" then
-						note_settings(harness, nil, v.view)
-					end
-					forget(keys)
+				-- A refused batch (including a full favorites list) saved nothing.
+				if type(v) ~= "table" or v.ok ~= true or type(v.view) ~= "table" or type(v.view.favorites) ~= "table" then
 					return
 				end
-				local file = false
-				for _, e in if type(v) == "table" and type(v.errors) == "table" then v.errors else {} do
-					if type(e) == "table" and e.field == "file" then
-						file = true
-						break
+				local saved = {}
+				for _, id in written do
+					if table.find(v.view.favorites, id) then
+						apply_catalog(harness, id, true, nil)
+						table.insert(saved, `{harness}/{id}`)
 					end
 				end
-				if not file then
-					forget(keys)
-				end
+				note_settings(harness, nil, v.view)
+				forget(saved)
 			end,
 			failure = function()
 				moving[harness] = nil

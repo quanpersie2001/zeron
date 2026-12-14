@@ -123,6 +123,18 @@ for _, scheme in { "light", "dark" } do
 end
 local appearance = require("@app/screens/shell/appearance")
 appearance.wallpaper:set("none")
+local Favorites = require("@account/model_favorites")
+for _, action in { "star", "unstar" } do
+	ui.command {
+		id = `fixture.{action}`,
+		title = `Fixture: {action}`,
+		menu = "Fixture",
+		run = function()
+			Favorites.set("claude-code", "sonnet", action == "star", nil)
+		end,
+	}
+end
+
 ui.command {
 	id = "fixture.wallpaper",
 	title = "Fixture: a wallpaper",
