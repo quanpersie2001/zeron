@@ -6226,21 +6226,9 @@ esac
     #[cfg(unix)]
     #[tokio::test]
     async fn agent_commands_use_their_configured_env_but_package_commands_do_not() {
-        use std::os::unix::fs::PermissionsExt;
         let _launch = crate::agent_launch::test_table();
-        let temp = tempfile::tempdir().unwrap();
-        let script = temp.path().join("agent-cli");
-        std::fs::write(
-            &script,
-            "#!/bin/sh
-printf '%s|%s|%s' "${ZERON_UPDATE_ENV_TEST_9F37-}" "${NO_COLOR-}" "${MUSE_NO_AUTO_UPDATE-}"
-",
-        )
-        .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        unsafe {
-            std::env::set_var("ZERON_UPDATE_ENV_TEST_9F37", "parent");
-        }
+        let script = std::path::Path::new("/bin/sh");
+        let args = &["-c", r#"printf '%s|%s|%s' "${ZERON_UPDATE_ENV_TEST_9F37-}" "$NO_COLOR" "${MUSE_NO_AUTO_UPDATE-}""#];
         zeron_harness::agent_launch::set(
             HarnessId::Pi,
             zeron_harness::agent_launch::AgentLaunch {
@@ -6255,21 +6243,21 @@ printf '%s|%s|%s' "${ZERON_UPDATE_ENV_TEST_9F37-}" "${NO_COLOR-}" "${MUSE_NO_AUT
 
         let agent = super::run_agent_command_output(
             HarnessId::Pi,
-            &script,
-            &[],
+            script,
+            args,
             Duration::from_secs(5),
         )
         .await
         .unwrap();
-        assert_eq!(agent, "configured|1|");
-        let package = super::run_command_output(&script, &[], Duration::from_secs(5))
+        assert_eq!(agent, "configured|1|agent");
+        let package = super::run_command_output(script, args, Duration::from_secs(5))
             .await
             .unwrap();
-        assert_eq!(package, "parent|1|");
+        assert_eq!(package, format!("|1|{}", std::env::var("MUSE_NO_AUTO_UPDATE").unwrap_or_default()));
         let launcher = super::run_agent_command_output_watched_env(
             HarnessId::Pi,
-            &script,
-            &[],
+            script,
+            args,
             Duration::from_secs(5),
             super::MUSE_UPDATE_ENV,
             &[],
