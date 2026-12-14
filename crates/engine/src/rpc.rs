@@ -2522,6 +2522,11 @@ where
             "{harness:?} is not available on this device"
         )));
     }
+    if zeron_harness::agent_launch::supports(harness)
+        && zeron_harness::agent_launch::get(harness).binary.is_some()
+    {
+        return Err(RpcError::Failed("custom_binary".into()));
+    }
     if !zeron_harness::install::can_install(harness) {
         return Err(RpcError::Failed(
             "No supported installer or required tools available on this device".into(),
@@ -3813,7 +3818,9 @@ impl RpcService for EngineRpc {
                     .registry
                     .discover_skills(p.harness, &root)
                     .await
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                    .map_err(|e| {
+                        RpcError::Failed(crate::sessions::redact_error_text(&e.to_string()))
+                    })?;
                 RpcReply::value(&skills)
             }
             methods::LIST_COMMANDS => {
@@ -6588,6 +6595,37 @@ mod tests {
         core.sessions.shutdown().await;
     }
 
+
+    #[tokio::test]
+    async fn install_with_custom_binary_is_refused_without_running_the_installer() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        let _launch = crate::agent_launch::test_table();
+        zeron_harness::agent_launch::set(
+            HarnessId::Pi,
+            zeron_harness::agent_launch::AgentLaunch {
+                binary: Some(std::path::PathBuf::from("/configured/pi")),
+                ..Default::default()
+            },
+        );
+        let registry = HarnessRegistry::new();
+        registry.register(Arc::new(zeron_harness::PiHarness::new()));
+        let ran = Arc::new(AtomicBool::new(false));
+        let install = {
+            let ran = ran.clone();
+            move || async move {
+                ran.store(true, Ordering::SeqCst);
+                Ok(())
+            }
+        };
+        let result = install_harness_with(&registry, HarnessId::Pi, install).await;
+        assert!(
+            matches!(result, Err(RpcError::Failed(message)) if message == "custom_binary"),
+            "{result:?}"
+        );
+        assert!(!ran.load(Ordering::SeqCst));
+    }
+
     #[cfg(unix)]
     async fn installer_rpc_fixture(mode: &str) {
         use std::{os::unix::fs::PermissionsExt, sync::Arc};
@@ -7125,6 +7163,16 @@ mod tests {
                     self.secret
                 )))
             }
+            async fn skills(
+                &self,
+                _cwd: &std::path::Path,
+            ) -> Result<Option<Vec<zeron_proto::invocation::Skill>>, zeron_harness::HarnessError>
+            {
+                Err(zeron_harness::HarnessError::Protocol(format!(
+                    "skill discovery failed while using {}",
+                    self.secret
+                )))
+            }
             async fn run(
                 &self,
                 _: zeron_proto::RunRequest,
@@ -7165,11 +7213,17 @@ mod tests {
             None,
         )
         .unwrap();
-        let result = core
-            .rpc_service()
+        let rpc = core.rpc_service();
+        let result = rpc
             .handle(
                 methods::LIST_MODELS,
                 serde_json::json!({"harness": "mock", "force": true}),
+            )
+            .await;
+        let skills_result = rpc
+            .handle(
+                methods::LIST_SKILLS,
+                serde_json::json!({"harness": "mock", "path": temp.path()}),
             )
             .await;
         core.shutdown().await;
@@ -7177,6 +7231,12 @@ mod tests {
             panic!("the discovery failure reaches the RPC caller")
         };
         assert!(message.contains("authentication failed"), "{message}");
+        assert!(message.contains("[redacted]"), "{message}");
+        assert!(!message.contains(secret), "{message}");
+        let Err(RpcError::Failed(message)) = skills_result else {
+            panic!("the skill discovery failure reaches the RPC caller")
+        };
+        assert!(message.contains("skill discovery failed"), "{message}");
         assert!(message.contains("[redacted]"), "{message}");
         assert!(!message.contains(secret), "{message}");
     }

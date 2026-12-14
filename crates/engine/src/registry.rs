@@ -34,6 +34,8 @@ pub struct HarnessDescriptor {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
     #[serde(default)]
+    pub custom_binary: bool,
+    #[serde(default)]
     pub fields: Vec<String>,
 }
 
@@ -73,6 +75,7 @@ fn describe(harness: &dyn Harness) -> HarnessDescriptor {
         probe_inconclusive: false,
         probe_retry_after_ms: None,
         problem: None,
+        custom_binary: false,
         fields: Vec::new(),
     }
 }
@@ -989,7 +992,9 @@ impl HarnessRegistry {
                         probe_retry_after_ms = retry_after;
                     }
                 }
-                let custom_binary_problem = zeron_harness::agent_launch::supports(*id)
+                let configured_binary = zeron_harness::agent_launch::supports(*id)
+                    && zeron_harness::agent_launch::get(*id).binary.is_some();
+                let custom_binary_problem = configured_binary
                     && zeron_harness::agent_launch::get(*id)
                         .binary
                         .as_deref()
@@ -1005,6 +1010,7 @@ impl HarnessRegistry {
                 descriptor.can_install = zeron_harness::install::can_install(*id);
                 descriptor.problem =
                     custom_binary_problem.then(|| "custom_binary".to_string());
+                descriptor.custom_binary = configured_binary;
                 descriptor.fields = zeron_harness::agent_launch::fields(*id)
                     .iter()
                     .map(|field| field.as_str().to_string())
@@ -1089,9 +1095,10 @@ fn full_registry() -> HarnessRegistry {
         HarnessDescriptor {
             icon: None,
             probe_inconclusive: false,
-        probe_retry_after_ms: None,
-        problem: None,
-        fields: Vec::new(),
+            probe_retry_after_ms: None,
+            problem: None,
+            custom_binary: false,
+            fields: Vec::new(),
             id: HarnessId::ClaudeCode,
             name: "Claude Code".into(),
             supports_steering: true,
@@ -1116,9 +1123,10 @@ fn full_registry() -> HarnessRegistry {
         HarnessDescriptor {
             icon: None,
             probe_inconclusive: false,
-        probe_retry_after_ms: None,
-        problem: None,
-        fields: Vec::new(),
+            probe_retry_after_ms: None,
+            problem: None,
+            custom_binary: false,
+            fields: Vec::new(),
             id: HarnessId::Codex,
             name: "Codex".into(),
             supports_steering: true,
@@ -1146,9 +1154,10 @@ fn full_registry() -> HarnessRegistry {
         HarnessDescriptor {
             icon: None,
             probe_inconclusive: false,
-        probe_retry_after_ms: None,
-        problem: None,
-        fields: Vec::new(),
+            probe_retry_after_ms: None,
+            problem: None,
+            custom_binary: false,
+            fields: Vec::new(),
             id: HarnessId::Cursor,
             name: "Cursor".into(),
             supports_steering: true,
@@ -1167,9 +1176,10 @@ fn full_registry() -> HarnessRegistry {
         HarnessDescriptor {
             icon: None,
             probe_inconclusive: false,
-        probe_retry_after_ms: None,
-        problem: None,
-        fields: Vec::new(),
+            probe_retry_after_ms: None,
+            problem: None,
+            custom_binary: false,
+            fields: Vec::new(),
             id: HarnessId::Devin,
             name: "Devin".into(),
             supports_steering: true,
@@ -1188,9 +1198,10 @@ fn full_registry() -> HarnessRegistry {
         HarnessDescriptor {
             icon: None,
             probe_inconclusive: false,
-        probe_retry_after_ms: None,
-        problem: None,
-        fields: Vec::new(),
+            probe_retry_after_ms: None,
+            problem: None,
+            custom_binary: false,
+            fields: Vec::new(),
             id: HarnessId::Grok,
             name: "Grok".into(),
             supports_steering: true,
@@ -1213,9 +1224,10 @@ fn full_registry() -> HarnessRegistry {
         HarnessDescriptor {
             icon: None,
             probe_inconclusive: false,
-        probe_retry_after_ms: None,
-        problem: None,
-        fields: Vec::new(),
+            probe_retry_after_ms: None,
+            problem: None,
+            custom_binary: false,
+            fields: Vec::new(),
             id: HarnessId::Hermes,
             name: "Hermes".into(),
             supports_steering: true,
@@ -1234,9 +1246,10 @@ fn full_registry() -> HarnessRegistry {
         HarnessDescriptor {
             icon: None,
             probe_inconclusive: false,
-        probe_retry_after_ms: None,
-        problem: None,
-        fields: Vec::new(),
+            probe_retry_after_ms: None,
+            problem: None,
+            custom_binary: false,
+            fields: Vec::new(),
             id: HarnessId::Fx,
             name: "fx".into(),
             supports_steering: true,
@@ -1255,9 +1268,10 @@ fn full_registry() -> HarnessRegistry {
         HarnessDescriptor {
             icon: None,
             probe_inconclusive: false,
-        probe_retry_after_ms: None,
-        problem: None,
-        fields: Vec::new(),
+            probe_retry_after_ms: None,
+            problem: None,
+            custom_binary: false,
+            fields: Vec::new(),
             id: HarnessId::Pi,
             name: "Pi".into(),
             supports_steering: true,
@@ -1278,6 +1292,8 @@ fn full_registry() -> HarnessRegistry {
             probe_inconclusive: false,
             probe_retry_after_ms: None,
             problem: None,
+            custom_binary: false,
+            fields: Vec::new(),
             id: HarnessId::Omp,
             name: "Oh My Pi".into(),
             supports_steering: true,
@@ -1296,9 +1312,10 @@ fn full_registry() -> HarnessRegistry {
         HarnessDescriptor {
             icon: None,
             probe_inconclusive: false,
-        probe_retry_after_ms: None,
-        problem: None,
-        fields: Vec::new(),
+            probe_retry_after_ms: None,
+            problem: None,
+            custom_binary: false,
+            fields: Vec::new(),
             id: HarnessId::Opencode,
             name: "OpenCode".into(),
             supports_steering: true,
@@ -1323,9 +1340,10 @@ fn full_registry() -> HarnessRegistry {
         HarnessDescriptor {
             icon: None,
             probe_inconclusive: false,
-        probe_retry_after_ms: None,
-        problem: None,
-        fields: Vec::new(),
+            probe_retry_after_ms: None,
+            problem: None,
+            custom_binary: false,
+            fields: Vec::new(),
             id: HarnessId::Antigravity,
             name: "Antigravity".into(),
             supports_steering: true,
@@ -1344,9 +1362,10 @@ fn full_registry() -> HarnessRegistry {
         HarnessDescriptor {
             icon: None,
             probe_inconclusive: false,
-        probe_retry_after_ms: None,
-        problem: None,
-        fields: Vec::new(),
+            probe_retry_after_ms: None,
+            problem: None,
+            custom_binary: false,
+            fields: Vec::new(),
             id: HarnessId::Muse,
             name: "Muse Code".into(),
             supports_steering: true,
@@ -1373,9 +1392,10 @@ mod tests {
         let mut descriptor = HarnessDescriptor {
             icon: None,
             probe_inconclusive: false,
-        probe_retry_after_ms: None,
-        problem: None,
-        fields: Vec::new(),
+            probe_retry_after_ms: None,
+            problem: None,
+            custom_binary: false,
+            fields: Vec::new(),
             id: HarnessId::Mock,
             name: "Mock".into(),
             supports_steering: true,
@@ -1407,9 +1427,10 @@ mod tests {
             HarnessDescriptor {
                 icon: None,
                 probe_inconclusive: false,
-        probe_retry_after_ms: None,
-        problem: None,
-        fields: Vec::new(),
+                probe_retry_after_ms: None,
+                problem: None,
+                custom_binary: false,
+                fields: Vec::new(),
                 id: HarnessId::Mock,
                 name: "Lazy Mock".into(),
                 supports_steering: true,
@@ -1575,9 +1596,10 @@ mod tests {
             HarnessDescriptor {
                 icon: None,
                 probe_inconclusive: false,
-        probe_retry_after_ms: None,
-        problem: None,
-        fields: Vec::new(),
+                probe_retry_after_ms: None,
+                problem: None,
+                custom_binary: false,
+                fields: Vec::new(),
                 id,
                 name: format!("{id:?}"),
                 supports_steering: true,
@@ -1655,6 +1677,11 @@ mod tests {
         assert_eq!(described.problem, None);
         assert!(described.installed);
         assert_eq!(described.enabled, Some(true));
+        assert!(described.custom_binary);
+        assert_eq!(
+            serde_json::to_value(&described).unwrap()["customBinary"],
+            serde_json::json!(true)
+        );
     }
 
     #[test]
@@ -1692,6 +1719,7 @@ mod tests {
             .find(|descriptor| descriptor.id == HarnessId::Pi)
             .unwrap();
         assert_eq!(described.problem, None);
+        assert!(!described.custom_binary);
         assert!(
             !serde_json::to_value(&described)
                 .unwrap()
@@ -1784,9 +1812,10 @@ mod tests {
             HarnessDescriptor {
                 icon: None,
                 probe_inconclusive: false,
-        probe_retry_after_ms: None,
-        problem: None,
-        fields: Vec::new(),
+                probe_retry_after_ms: None,
+                problem: None,
+                custom_binary: false,
+                fields: Vec::new(),
                 id: HarnessId::Grok,
                 name: "Grok".into(),
                 supports_steering: true,
@@ -2628,9 +2657,10 @@ mod gate_tests {
             HarnessDescriptor {
                 icon: None,
                 probe_inconclusive: false,
-        probe_retry_after_ms: None,
-        problem: None,
-        fields: Vec::new(),
+                probe_retry_after_ms: None,
+                problem: None,
+                custom_binary: false,
+                fields: Vec::new(),
                 id: HarnessId::ClaudeCode,
                 name: "Claude Code".into(),
                 supports_steering: true,

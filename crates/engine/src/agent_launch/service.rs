@@ -90,7 +90,7 @@ impl AgentLaunches {
         if problem.is_none()
             && let Some(resolved) = &mut resolved
         {
-            resolved.version = zeron_harness::binary_version(&resolved.path);
+            resolved.version = zeron_harness::binary_version_for(id, &resolved.path);
         }
         LaunchView {
             supported: agent_launch::supports(id),
@@ -219,7 +219,7 @@ impl AgentLaunches {
                 let mut warnings = Vec::new();
                 if patch.binary.is_some()
                     && let Some(binary) = &launch.binary
-                    && zeron_harness::binary_version(binary).is_none()
+                    && zeron_harness::binary_version_for(id, binary).is_none()
                 {
                     warnings.push(Warning::new("binary", "version_unknown"));
                 }

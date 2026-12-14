@@ -2588,6 +2588,7 @@ impl AcpHarness {
         if let Some(dir) = &scratch {
             dir.apply(&mut cmd);
         }
+        crate::process::owned::configure(&mut cmd);
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -2708,6 +2709,7 @@ impl AcpHarness {
             if let Some(dir) = &openers {
                 prepend_path(&mut cmd, dir);
             }
+            crate::process::owned::configure(&mut cmd);
             cmd
         };
         let mut cmd = command(&[], &[]);
@@ -3341,6 +3343,7 @@ impl AcpHarness {
         cmd.args(launch_args).args(args);
         crate::compose_child_path(&mut cmd, &exe);
         launch.apply_env(&mut cmd)?;
+        crate::process::owned::configure(&mut cmd);
         Ok(cmd)
     }
 

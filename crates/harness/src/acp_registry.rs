@@ -1103,12 +1103,10 @@ async fn stage(entry: &Entry, choice: &Choice<'_>, tmp: &Path) -> Result<(PathBu
                 .await
                 .map_err(|_| HarnessError::Install(format!("uv took too long to install {}", entry.name)))??;
             if !output.status.success() {
-                let err = String::from_utf8_lossy(&output.stderr);
-                return Err(HarnessError::Install(format!(
-                    "uv couldn't install {}: {}",
-                    p.package,
-                    err.trim().lines().last().unwrap_or("no reason given")
-                )));
+                return Err(uv_install_error(
+                    &p.package,
+                    &String::from_utf8_lossy(&output.stderr),
+                ));
             }
             let exe = |n: &str| if cfg!(windows) { format!("{n}.exe") } else { n.to_owned() };
             let bin = tmp.join("bin");
@@ -1391,9 +1389,42 @@ async fn read_capped(response: reqwest::Response, max: usize) -> Result<Vec<u8>,
     Ok(out)
 }
 
+fn uv_install_error(package: &str, stderr: &str) -> HarnessError {
+    let err = crate::redacted_log_text(stderr);
+    HarnessError::Install(format!(
+        "uv couldn't install {}: {}",
+        package,
+        err.trim().lines().last().unwrap_or("no reason given")
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uv_install_failure_tails_redact_configured_secrets() {
+        let agent = HarnessId::Registry(
+            RegistryAgent::new("uv-install-tail-redaction").unwrap(),
+        );
+        let secret = "uv-tail-secret-b0a2f391";
+        agent_launch::set(
+            agent,
+            AgentLaunch {
+                env: std::collections::BTreeMap::from([(
+                    "UV_TAIL_TEST_SECRET".into(),
+                    secret.into(),
+                )]),
+                secrets: std::collections::BTreeSet::from(["UV_TAIL_TEST_SECRET".into()]),
+                ..Default::default()
+            },
+        );
+        let error = uv_install_error("pkg", &format!("resolution failed for {secret}"));
+        agent_launch::set(agent, AgentLaunch::default());
+        let message = error.to_string();
+        assert!(message.contains("[redacted]"), "{message}");
+        assert!(!message.contains(secret), "{message}");
+    }
 
     fn index() -> serde_json::Value {
         serde_json::json!({

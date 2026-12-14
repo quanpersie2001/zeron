@@ -1,5 +1,33 @@
 use super::*;
 
+#[test]
+fn post_error_message_redacts_a_configured_secret() {
+    let agent = HarnessId::Registry(
+        zeron_proto::RegistryAgent::new("opencode-post-error-redaction").unwrap(),
+    );
+    let secret = "opencode-post-secret-8aa61d0e";
+    crate::agent_launch::set(
+        agent,
+        AgentLaunch {
+            env: std::collections::BTreeMap::from([(
+                "OPENCODE_POST_TEST_SECRET".into(),
+                secret.into(),
+            )]),
+            secrets: std::collections::BTreeSet::from(["OPENCODE_POST_TEST_SECRET".into()]),
+            ..Default::default()
+        },
+    );
+    let message = post_error_message(
+        "/session",
+        reqwest::StatusCode::BAD_REQUEST,
+        &format!("upstream rejected token {secret}"),
+    );
+    crate::agent_launch::set(agent, AgentLaunch::default());
+    assert!(message.contains("[redacted]"), "{message}");
+    assert!(!message.contains(secret), "{message}");
+}
+
+
 #[derive(Clone, Copy)]
 enum NativeCommandReply {
     Http404,

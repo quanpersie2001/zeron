@@ -301,7 +301,7 @@ async fn list_inner_with_claude_config(
                 move || {
                     harness
                         .executable_path()
-                        .and_then(|path| zeron_harness::binary_version(&path))
+                        .and_then(|path| zeron_harness::binary_version_for(harness.id(), &path))
                 }
             })
             .await

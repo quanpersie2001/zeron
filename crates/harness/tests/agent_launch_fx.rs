@@ -22,6 +22,7 @@ struct LaunchGuard {
     _lock: MutexGuard<'static, ()>,
     fx_executable: Option<OsString>,
     no_login_shell: Option<OsString>,
+    claude_marker: Option<OsString>,
 }
 
 impl Drop for LaunchGuard {
@@ -36,6 +37,10 @@ impl Drop for LaunchGuard {
                 Some(value) => std::env::set_var("ZERON_NO_LOGIN_SHELL", value),
                 None => std::env::remove_var("ZERON_NO_LOGIN_SHELL"),
             }
+            match &self.claude_marker {
+                Some(value) => std::env::set_var("CLAUDECODE", value),
+                None => std::env::remove_var("CLAUDECODE"),
+            }
         }
     }
 }
@@ -44,6 +49,7 @@ async fn launch_guard() -> LaunchGuard {
     let lock = LOCK.lock().await;
     let fx_executable = std::env::var_os("FX_EXECUTABLE");
     let no_login_shell = std::env::var_os("ZERON_NO_LOGIN_SHELL");
+    let claude_marker = std::env::var_os("CLAUDECODE");
     unsafe {
         std::env::set_var("FX_EXECUTABLE", fixture());
         std::env::set_var("ZERON_NO_LOGIN_SHELL", "1");
@@ -53,6 +59,7 @@ async fn launch_guard() -> LaunchGuard {
         _lock: lock,
         fx_executable,
         no_login_shell,
+        claude_marker,
     }
 }
 
@@ -76,7 +83,13 @@ import sys
 value = os.environ.get('FX_LAUNCH_TEST')
 state = {{'configured-value': 'configured', 'run-value': 'run', 'sign-in-value': 'sign-in'}}.get(value, 'missing')
 with open({log}, 'a', encoding='utf-8') as output:
-    output.write(json.dumps({{'argv': sys.argv[1:], 'env_state': state}}) + '\n')
+    payload = {{
+        'argv': sys.argv[1:],
+        'env_state': state,
+        'claude_marker': os.environ.get('CLAUDECODE'),
+        'entrypoint': os.environ.get('CLAUDE_CODE_ENTRYPOINT'),
+    }}
+    output.write(json.dumps(payload) + '\n')
 failure = os.environ.get('FX_FAIL_WITH')
 if failure:
     sys.stderr.write('fx could not start: ' + failure + '\n')
@@ -498,7 +511,19 @@ async fn login_commands_get_the_configured_binary_and_env() {
         env.get(std::ffi::OsStr::new("FX_LAUNCH_TEST")),
         Some(&Some(std::ffi::OsStr::new("configured-value")))
     );
+    assert_eq!(
+        env.get(std::ffi::OsStr::new("CLAUDE_CODE_ENTRYPOINT")),
+        Some(&Some(std::ffi::OsStr::new("zeron")))
+    );
+    assert_eq!(
+        env.get(std::ffi::OsStr::new("CLAUDECODE")),
+        Some(&None),
+        "cli_command login does not remove a parent's nested-agent marker"
+    );
 
+    unsafe {
+        std::env::set_var("CLAUDECODE", "parent-agent");
+    }
     let _ = tokio::time::timeout(
         Duration::from_secs(10),
         harness.sign_in_with(
@@ -528,4 +553,16 @@ async fn login_commands_get_the_configured_binary_and_env() {
     assert_eq!(invocations.len(), 2);
     assert_eq!(invocations[0]["env_state"], "sign-in");
     assert_eq!(invocations[1]["env_state"], "configured");
+    assert!(
+        invocations
+            .iter()
+            .all(|call| call["claude_marker"].is_null()),
+        "{invocations:?}"
+    );
+    assert!(
+        invocations
+            .iter()
+            .all(|call| call["entrypoint"] == "zeron"),
+        "{invocations:?}"
+    );
 }

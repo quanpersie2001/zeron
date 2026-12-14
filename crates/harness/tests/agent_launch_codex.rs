@@ -442,6 +442,12 @@ fn env_is(cmd: &zeron_harness::process::Command, key: &str, expected: &OsStr) ->
         .any(|(name, value)| name == OsStr::new(key) && value == Some(expected))
 }
 
+fn env_removed(cmd: &zeron_harness::process::Command, key: &str) -> bool {
+    cmd.as_std()
+        .get_envs()
+        .any(|(name, value)| name == OsStr::new(key) && value.is_none())
+}
+
 #[tokio::test]
 async fn login_command_has_the_env_not_the_args_and_the_passed_codex_home() {
     let _lock = lock().await;
@@ -467,6 +473,14 @@ async fn login_command_has_the_env_not_the_args_and_the_passed_codex_home() {
     assert!(
         env_is(&cmd, "CODEX_HOME", home.as_os_str()),
         "login did not use the passed CODEX_HOME"
+    );
+    assert!(
+        env_is(&cmd, "CLAUDE_CODE_ENTRYPOINT", OsStr::new("zeron")),
+        "login was not marked as a Zeron-owned child"
+    );
+    assert!(
+        env_removed(&cmd, "CLAUDECODE"),
+        "login does not remove a parent's nested-agent marker"
     );
 }
 

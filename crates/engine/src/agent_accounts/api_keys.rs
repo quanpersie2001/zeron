@@ -459,6 +459,7 @@ impl AgentAccounts {
                 .map_err(|err| EngineError::Other(codex_login_command_error(err)))?,
         };
         command.arg("--with-api-key");
+        zeron_harness::process::owned::configure(&mut command);
         command.kill_on_drop(true);
         command
             .stdin(zeron_harness::process::Stdio::piped())
