@@ -59,13 +59,39 @@ fn is_context_changed_error(error: &zeron_harness::HarnessError) -> bool {
     text.contains("context changed") || text.contains("credentials changed")
 }
 
+fn list_models_prefs_reply(
+    stored: &crate::agent_models::StoredModels,
+    harness: HarnessId,
+    listed: &crate::model_catalogs::ListedModels,
+) -> Result<serde_json::Value, serde_json::Error> {
+    let mut reply = serde_json::json!({
+        "default": crate::agent_models::listed_default(stored, &listed.models),
+        "custom": crate::agent_models::listed_custom(harness, stored, &listed.models),
+        "hidden": crate::agent_models::listed_hidden(harness, stored, &listed.models),
+        "favorites": crate::agent_models::listed_favorites(stored, &listed.models),
+        "models": &listed.models,
+    });
+    if let Some(object) = reply.as_object_mut() {
+        if !listed.lifecycle.is_empty() {
+            object.insert("lifecycle".into(), serde_json::to_value(&listed.lifecycle)?);
+        }
+        if !listed.update_required.is_empty() {
+            object.insert(
+                "updateRequired".into(),
+                serde_json::to_value(&listed.update_required)?,
+            );
+        }
+    }
+    Ok(reply)
+}
+
 async fn list_models_retrying_context_change(
     data_dir: &std::path::Path,
     harness: std::sync::Arc<dyn zeron_harness::Harness>,
     force: bool,
     lease: Option<std::sync::Arc<tokio::sync::OwnedRwLockReadGuard<()>>>,
-) -> Result<Vec<zeron_proto::Model>, zeron_harness::HarnessError> {
-    let first = crate::model_catalogs::list_with_lease(
+) -> Result<crate::model_catalogs::ListedModels, zeron_harness::HarnessError> {
+    let first = crate::model_catalogs::list_details_with_lease(
         data_dir,
         harness.clone(),
         force,
@@ -74,7 +100,7 @@ async fn list_models_retrying_context_change(
     .await;
     match first {
         Err(error) if is_context_changed_error(&error) => {
-            crate::model_catalogs::list_with_lease(data_dir, harness, force, lease).await
+            crate::model_catalogs::list_details_with_lease(data_dir, harness, force, lease).await
         }
         other => other,
     }
@@ -3788,7 +3814,7 @@ impl RpcService for EngineRpc {
                     .registry
                     .resolve(p.harness)
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
-                let models = list_models_retrying_context_change(
+                let listed = list_models_retrying_context_change(
                     self.repos.data_dir(),
                     harness,
                     p.force,
@@ -3799,20 +3825,16 @@ impl RpcService for EngineRpc {
                     RpcError::Failed(crate::sessions::redact_error_text(&e.to_string()))
                 })?;
                 if let Some(plugins) = &self.plugins {
-                    plugins.agents().observe_models(p.harness, &models);
+                    plugins.agents().observe_models(p.harness, &listed.models);
                 }
                 if p.with_prefs {
                     let stored = crate::agent_models::AgentModels::shared(self.repos.data_dir())
                         .get(p.harness);
-                    return RpcReply::value(&serde_json::json!({
-                        "default": crate::agent_models::listed_default(&stored, &models),
-                        "custom": crate::agent_models::listed_custom(p.harness, &stored, &models),
-                        "hidden": crate::agent_models::listed_hidden(p.harness, &stored, &models),
-                        "favorites": crate::agent_models::listed_favorites(&stored, &models),
-                        "models": models,
-                    }));
+                    let reply = list_models_prefs_reply(&stored, p.harness, &listed)
+                        .map_err(|e| RpcError::Failed(e.to_string()))?;
+                    return RpcReply::value(&reply);
                 }
-                RpcReply::value(&models)
+                RpcReply::value(&listed.models)
             }
             methods::LIST_SKILLS => {
                 #[derive(Deserialize)]
@@ -7070,9 +7092,70 @@ mod tests {
         let old: ListModelsParams =
             serde_json::from_value(serde_json::json!({"harness":"codex"})).unwrap();
         assert!(!old.force);
+        assert!(!old.with_prefs);
         let forced: ListModelsParams =
             serde_json::from_value(serde_json::json!({"harness":"codex","force":true})).unwrap();
         assert!(forced.force);
+    }
+
+    #[test]
+    fn list_models_with_prefs_envelope_adds_lifecycle_and_update_required_side_tables() {
+        use std::collections::BTreeMap;
+        let model = |id: &str| zeron_proto::Model {
+            default: false,
+            id: id.into(),
+            label: id.into(),
+            provider: None,
+            description: None,
+            reasoning_levels: vec![],
+            options: vec![],
+        };
+        let mut lifecycle = BTreeMap::new();
+        lifecycle.insert(
+            "old".to_owned(),
+            crate::hosted_models::ModelLifecycle {
+                legacy: true,
+                badge: None,
+            },
+        );
+        lifecycle.insert(
+            "new".to_owned(),
+            crate::hosted_models::ModelLifecycle {
+                legacy: false,
+                badge: Some("new".into()),
+            },
+        );
+        let listed = crate::model_catalogs::ListedModels {
+            models: vec![model("old"), model("new")],
+            lifecycle,
+            update_required: vec![crate::hosted_models::UpdateRequiredModel {
+                id: "next".into(),
+                label: "Next".into(),
+                min_cli: "2.1.330".into(),
+            }],
+        };
+        let stored = crate::agent_models::StoredModels::default();
+        let reply = list_models_prefs_reply(&stored, HarnessId::Codex, &listed).unwrap();
+        let selectable: Vec<&str> = reply["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|m| m["id"].as_str())
+            .collect();
+        assert_eq!(selectable, ["old", "new"]);
+        assert_eq!(reply["lifecycle"]["old"]["legacy"], serde_json::json!(true));
+        assert_eq!(reply["lifecycle"]["new"]["badge"], serde_json::json!("new"));
+        assert_eq!(reply["updateRequired"][0]["id"], serde_json::json!("next"));
+        assert_eq!(reply["updateRequired"][0]["minCli"], serde_json::json!("2.1.330"));
+        assert!(!selectable.contains(&"next"));
+
+        let plain = crate::model_catalogs::ListedModels {
+            models: vec![model("plain")],
+            ..Default::default()
+        };
+        let reply = list_models_prefs_reply(&stored, HarnessId::Codex, &plain).unwrap();
+        assert!(reply.get("lifecycle").is_none());
+        assert!(reply.get("updateRequired").is_none());
     }
 
     #[tokio::test]
@@ -7157,8 +7240,8 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(harness.calls.load(SeqCst), 2);
-        assert_eq!(models.len(), 1);
-        assert_eq!(models[0].id, "claude-attempt-1");
+        assert_eq!(models.models.len(), 1);
+        assert_eq!(models.models[0].id, "claude-attempt-1");
     }
 
     #[tokio::test]

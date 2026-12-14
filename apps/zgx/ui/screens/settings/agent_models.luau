@@ -79,6 +79,11 @@ local function shared_catalog(id: string, picked: string?, shared: any): any?
 			return shared
 		end
 	end
+	for _, m in shared.update_required or {} do
+		if type(m) == "table" and m.harness == id then
+			return shared
+		end
+	end
 	return nil
 end
 
@@ -261,13 +266,38 @@ local function model_rows(id: string, answer: any): { any }
 	if type(answer) ~= "table" then
 		return out
 	end
-	for _, m in answer do
+	local listed = if type(answer.models) == "table" then answer.models else answer
+	local lifecycle = if type(answer.lifecycle) == "table" then answer.lifecycle else {}
+	for _, m in listed do
 		if type(m) == "table" and type(m.id) == "string" and m.id ~= "" then
 			local row = table.clone(m)
 			row.value = `{id}/{m.id}`
 			row.label = if type(m.label) == "string" and m.label ~= "" then m.label else m.id
 			row.harness = id
+			local meta = lifecycle[m.id]
+			if type(meta) == "table" then
+				row.legacy = meta.legacy == true
+				row.badge = if type(meta.badge) == "string" then meta.badge else nil
+			end
 			table.insert(out, row)
+		end
+	end
+	return out
+end
+
+local function update_rows(id: string, answer: any): { any }
+	local out = {}
+	if type(answer) ~= "table" or type(answer.updateRequired) ~= "table" then
+		return out
+	end
+	for _, m in answer.updateRequired do
+		if type(m) == "table" and type(m.id) == "string" and m.id ~= "" then
+			table.insert(out, {
+				value = `{id}/{m.id}`,
+				label = if type(m.label) == "string" and m.label ~= "" then m.label else m.id,
+				harness = id,
+				min_cli = if type(m.minCli) == "string" then m.minCli else nil,
+			})
 		end
 	end
 	return out
@@ -413,8 +443,9 @@ local function load(id: string, c: Context, device: string, force: boolean?)
 	local into = own(id)
 	local before = into:peek()
 	local kept = if before.device == device then before.models else {}
-	into:set({ state = "loading", device = device, models = kept })
-	local params: { [string]: any } = { harness = id }
+	local kept_updates = if before.device == device then before.update_required or {} else {}
+	into:set({ state = "loading", device = device, models = kept, update_required = kept_updates })
+	local params: { [string]: any } = { harness = id, withPrefs = true }
 	if force then
 		params.force = true
 		refreshing(id):set(true)
@@ -430,7 +461,7 @@ local function load(id: string, c: Context, device: string, force: boolean?)
 		if not current or device_id(c.shown_device()) ~= device then
 			return
 		end
-		into:set({ state = "ready", device = device, models = model_rows(id, v) })
+		into:set({ state = "ready", device = device, models = model_rows(id, v), update_required = update_rows(id, v) })
 	end, function()
 		if force then
 			refreshing(id):set(false)
@@ -442,7 +473,7 @@ local function load(id: string, c: Context, device: string, force: boolean?)
 		if not current or device_id(c.shown_device()) ~= device then
 			return
 		end
-		into:set({ state = "failed", device = device, models = kept })
+		into:set({ state = "failed", device = device, models = kept, update_required = kept_updates })
 	end)
 end
 
@@ -972,7 +1003,11 @@ local function model_row(id: string, c: Context, rows: any, m: any, now: State<a
 		w_full = true,
 		ds.Settings.Row {
 			label = label_now,
-			badge = if m.custom then ds.Badge { ui.t("settings.providers.models.custom"), size = "sm" } else nil,
+			badge = if m.custom
+				then ds.Badge { ui.t("settings.providers.models.custom"), size = "sm" }
+				elseif m.legacy then ds.Badge { ui.t("settings.providers.models.older"), size = "sm" }
+				elseif m.badge == "new" then ds.Badge { ui.t("settings.providers.models.new"), size = "sm", tone = "accent" }
+				else nil,
 			description = function(): string
 				local v = view()
 				local text = ""
@@ -1223,6 +1258,52 @@ local function custom_section(id: string, c: Context, rows: any): Node
 	end)
 end
 
+local function update_required_list(id: string, catalog: any): { any }
+	local out: { any } = {}
+	for _, m in (catalog:get() :: any).update_required or {} do
+		if type(m) == "table" and m.harness == id and type(m.label) == "string" then
+			table.insert(out, m)
+		end
+	end
+	return out
+end
+
+local function update_required_section(id: string, c: Context, catalog: any): Node
+	return ui.show(function(): boolean
+		return #update_required_list(id, catalog) > 0
+	end, function(): Node
+		local rows: { any } = {}
+		for _, m in update_required_list(id, catalog) do
+			table.insert(rows, ds.Settings.Row {
+				label = m.label,
+				badge = ds.Badge { ui.t("settings.providers.models.update_required"), size = "sm", tone = "warning" },
+				description = ui.t("settings.providers.models.update_needed", { version = m.min_cli or "" }),
+				control = ds.Button {
+					ui.t("settings.providers.models.update_agent"),
+					tone = "secondary",
+					size = "sm",
+					on_click = function()
+						host.call("agents.update", { id = id, device = c.shown_device() }):after(function() end, function(err: any)
+							toast.show {
+								title = ui.t("settings.providers.couldnt_update", { name = id }):get(),
+								body = if type(err) == "table" and err.message == "offline"
+									then ui.t("settings.providers.cant_reach", { device = c.device_name() }):get()
+									else ui.t("settings.providers.try_later"):get(),
+								tone = "danger",
+							}
+						end)
+					end,
+				},
+			})
+		end
+		return ds.Settings.Section {
+			title = ui.t("settings.providers.models.update_required_title"),
+			description = ui.t("settings.providers.models.update_required_note"),
+			table.unpack(rows),
+		}
+	end)
+end
+
 local function refresh_button(id: string, c: Context): Node
 	return ds.Button {
 		ui.t("settings.providers.models.refresh"),
@@ -1237,12 +1318,13 @@ local function refresh_button(id: string, c: Context): Node
 	}
 end
 
-local function head(id: string, c: Context, rows: any, counts: any, held: any): Node
+local function head(id: string, c: Context, rows: any, counts: any, held: any, catalog: any): Node
 	return ui.column {
 		w_full = true,
 		gap = "$space.3",
 		prefs_note(id, c),
 		file_note(id, c),
+		update_required_section(id, c, catalog),
 		default_select(id, c, rows),
 		custom_section(id, c, rows),
 		ui.show(function(): boolean
@@ -1283,7 +1365,7 @@ local function head(id: string, c: Context, rows: any, counts: any, held: any): 
 	}
 end
 
-local function list_body(id: string, c: Context, rows: any, counts: any, filtered: any, grouped: any, held: any): Node
+local function list_body(id: string, c: Context, rows: any, counts: any, filtered: any, grouped: any, held: any, catalog: any): Node
 	local function section(title: string, list: any): Node
 		return ui.show(function(): boolean
 			return #list:get() > 0
@@ -1299,7 +1381,7 @@ local function list_body(id: string, c: Context, rows: any, counts: any, filtere
 	return ui.column {
 		w_full = true,
 		gap = "$space.3",
-		head(id, c, rows, counts, held),
+		head(id, c, rows, counts, held, catalog),
 		ui.column {
 			w_full = true,
 			gap = "$space.3",
@@ -1322,12 +1404,13 @@ local function list_body(id: string, c: Context, rows: any, counts: any, filtere
 	}
 end
 
-local function empty(id: string, c: Context, rows: any): Node
+local function empty(id: string, c: Context, rows: any, catalog: any): Node
 	return ui.column {
 		w_full = true,
 		gap = "$space.3",
 		prefs_note(id, c),
 		file_note(id, c),
+		update_required_section(id, c, catalog),
 		custom_section(id, c, rows),
 		ui.row {
 			w_full = true,
@@ -1361,7 +1444,7 @@ end
 function M.view(id: string, c: Context): Node
 	local last = own(id):peek()
 	if active[id] == nil and last.state ~= "idle" then
-		own(id):set({ state = "idle", device = last.device, models = last.models })
+		own(id):set({ state = "idle", device = last.device, models = last.models, update_required = last.update_required or {} })
 	end
 	local last_prefs = prefs(id):peek()
 	if prefs_active[id] == nil and last_prefs.state ~= "idle" then
@@ -1378,7 +1461,7 @@ function M.view(id: string, c: Context): Node
 		if mine.device == device then
 			return mine
 		end
-		return { state = "loading", device = device, models = {} }
+		return { state = "loading", device = device, models = {}, update_required = {} }
 	end)
 	ui.effect(function()
 		local picked = c.shown_device()
@@ -1482,9 +1565,9 @@ function M.view(id: string, c: Context): Node
 				load(id, c, device_id(c.shown_device()))
 			end)
 		elseif k == "empty" then
-			return empty(id, c, rows)
+			return empty(id, c, rows, catalog)
 		end
-		return list_body(id, c, rows, counts, filtered, grouped, held)
+		return list_body(id, c, rows, counts, filtered, grouped, held, catalog)
 	end
 	return ui.presence(kind, body, { w_full = true, enter = { opacity = { 0, 1 }, duration = 120 }, exit = { opacity = 0, duration = 60 }, mode = "wait" })
 end

@@ -1,6 +1,7 @@
+use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -51,6 +52,9 @@ pub struct HostedModel {
     #[serde(default)]
     pub hidden: bool,
     #[serde(default)]
+    pub legacy: bool,
+    pub released_at: Option<String>,
+    #[serde(default)]
     pub aliases: Vec<String>,
     #[serde(default)]
     pub efforts: Vec<String>,
@@ -69,6 +73,18 @@ fn valid_id(id: &str) -> bool {
 fn valid_text(text: &str, max: usize) -> bool {
     let trimmed = text.trim();
     !trimmed.is_empty() && trimmed.chars().count() <= max && !text.chars().any(char::is_control)
+}
+
+fn valid_release_date(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    bytes.len() == 10
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && bytes
+            .iter()
+            .enumerate()
+            .all(|(at, b)| at == 4 || at == 7 || b.is_ascii_digit())
+        && NaiveDate::parse_from_str(text, "%Y-%m-%d").is_ok()
 }
 
 pub fn validate(bytes: &[u8]) -> Result<HostedList, String> {
@@ -132,8 +148,16 @@ pub fn validate(bytes: &[u8]) -> Result<HostedList, String> {
             if model.options.iter().any(|o| option(o).is_none()) {
                 return fail(format!("{}: unknown option", model.id));
             }
+            if let Some(released) = &model.released_at
+                && !valid_release_date(released)
+            {
+                return fail(format!("{}: releasedAt {released:?} is not an ISO date", model.id));
+            }
             if model.default && model.hidden {
                 return fail(format!("{}: hidden and default", model.id));
+            }
+            if model.default && model.legacy {
+                return fail(format!("{}: legacy and default", model.id));
             }
             defaults += usize::from(model.default);
         }
@@ -157,16 +181,100 @@ fn too_old(min: Option<&str>, cli: Option<&semver::Version>) -> bool {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelLifecycle {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub legacy: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub badge: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateRequiredModel {
+    pub id: String,
+    pub label: String,
+    pub min_cli: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AppliedModels {
+    pub models: Vec<Model>,
+    pub lifecycle: BTreeMap<String, ModelLifecycle>,
+    pub update_required: Vec<UpdateRequiredModel>,
+}
+
+fn new_at(released: Option<&str>, now: NaiveDate) -> bool {
+    let Some(released) = released.and_then(|date| NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()) else {
+        return false;
+    };
+    let age = now.signed_duration_since(released).num_days();
+    (0..7).contains(&age)
+}
+
 pub fn apply(
-    mut models: Vec<Model>,
+    models: Vec<Model>,
     hosted: &HostedHarness,
     cli: Option<&str>,
     source: Source,
 ) -> Vec<Model> {
-    if hosted.models.is_empty() || models.is_empty() {
-        return models;
+    apply_detailed(models, hosted, cli, source).models
+}
+
+fn update_required_models(
+    hosted: &HostedHarness,
+    cli: Option<&semver::Version>,
+) -> Vec<UpdateRequiredModel> {
+    hosted
+        .models
+        .iter()
+        .filter(|hosted| !hosted.hidden && too_old(hosted.min_cli.as_deref(), cli))
+        .map(|hosted| UpdateRequiredModel {
+            id: hosted.id.clone(),
+            label: hosted
+                .label
+                .as_deref()
+                .map(str::trim)
+                .filter(|label| !label.is_empty())
+                .unwrap_or(&hosted.id)
+                .to_owned(),
+            min_cli: hosted.min_cli.clone().unwrap_or_default(),
+        })
+        .collect()
+}
+
+pub fn apply_detailed(
+    models: Vec<Model>,
+    hosted: &HostedHarness,
+    cli: Option<&str>,
+    source: Source,
+) -> AppliedModels {
+    apply_detailed_at(models, hosted, cli, source, chrono::Utc::now().date_naive())
+}
+
+fn apply_detailed_at(
+    mut models: Vec<Model>,
+    hosted: &HostedHarness,
+    cli: Option<&str>,
+    source: Source,
+    now: NaiveDate,
+) -> AppliedModels {
+    if hosted.models.is_empty() {
+        return AppliedModels {
+            models,
+            ..Default::default()
+        };
     }
     let cli = cli.and_then(|v| semver::Version::parse(v.trim()).ok());
+    let mut update_required = update_required_models(hosted, cli.as_ref());
+    if models.is_empty() {
+        return AppliedModels {
+            models,
+            update_required,
+            ..Default::default()
+        };
+    }
     let entry = |id: &str| hosted.models.iter().find(|m| m.id == id);
 
     for hosted in &hosted.models {
@@ -256,7 +364,36 @@ pub fn apply(
         })
         .collect();
     keyed.sort_by_key(|(key, _)| *key);
-    keyed.into_iter().map(|(_, model)| model).collect()
+    let models: Vec<Model> = keyed.into_iter().map(|(_, model)| model).collect();
+    update_required.retain(|update| !models.iter().any(|model| model.id == update.id));
+    let mut lifecycle = BTreeMap::new();
+    for model in &models {
+        let Some(hosted) = entry(&model.id) else {
+            continue;
+        };
+        if hosted.legacy {
+            lifecycle.insert(
+                model.id.clone(),
+                ModelLifecycle {
+                    legacy: true,
+                    badge: None,
+                },
+            );
+        } else if new_at(hosted.released_at.as_deref(), now) {
+            lifecycle.insert(
+                model.id.clone(),
+                ModelLifecycle {
+                    legacy: false,
+                    badge: Some("new".into()),
+                },
+            );
+        }
+    }
+    AppliedModels {
+        models,
+        lifecycle,
+        update_required,
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -383,10 +520,23 @@ impl HostedModels {
         cli: Option<&str>,
         source: Source,
     ) -> Vec<Model> {
+        self.apply_detailed(harness, models, cli, source).models
+    }
+
+    pub fn apply_detailed(
+        self: &Arc<Self>,
+        harness: HarnessId,
+        models: Vec<Model>,
+        cli: Option<&str>,
+        source: Source,
+    ) -> AppliedModels {
         self.refresh_if_stale();
         match self.for_harness(harness) {
-            Some(hosted) => apply(models, &hosted, cli, source),
-            None => models,
+            Some(hosted) => apply_detailed(models, &hosted, cli, source),
+            None => AppliedModels {
+                models,
+                ..Default::default()
+            },
         }
     }
 

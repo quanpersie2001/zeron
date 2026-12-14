@@ -38,7 +38,7 @@ struct Chats {
     sessions: RefCell<HashMap<String, Json>>,
     here: RefCell<Option<String>>,
     harnesses: RefCell<Vec<Json>>,
-    models: RefCell<HashMap<String, Vec<Json>>>,
+    models: RefCell<HashMap<String, ModelRows>>,
     harness_revisions: RefCell<HashMap<String, HarnessRevision>>,
     preserved_inconclusive: RefCell<std::collections::HashSet<String>>,
     catalog: RefCell<Vec<Shared>>,
@@ -604,11 +604,40 @@ const BUILT_AT_ONCE: usize = 64;
 const BUILD_SLICE: std::time::Duration = std::time::Duration::from_millis(3);
 const BUILD_REST: std::time::Duration = std::time::Duration::from_millis(5);
 
+#[derive(Clone, Debug, Default, PartialEq)]
+struct ModelRows {
+    rows: Vec<Json>,
+    update_required: Vec<Json>,
+}
+
+impl ModelRows {
+    fn has_any(&self) -> bool {
+        !self.rows.is_empty() || !self.update_required.is_empty()
+    }
+}
+
+impl std::ops::Deref for ModelRows {
+    type Target = Vec<Json>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.rows
+    }
+}
+
+impl From<Vec<Json>> for ModelRows {
+    fn from(rows: Vec<Json>) -> Self {
+        Self {
+            rows,
+            update_required: Vec::new(),
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Remote {
     device: String,
     harnesses: Vec<Json>,
-    models: HashMap<String, Vec<Json>>,
+    models: HashMap<String, ModelRows>,
     ready: bool,
 }
 
@@ -1596,7 +1625,7 @@ impl Chats {
         &self,
         id: &str,
         expected_rev: u64,
-        fetched: Option<Vec<Json>>,
+        fetched: Option<ModelRows>,
         force: bool,
     ) -> Option<bool> {
         if !self.catalog_probe_current(id, expected_rev) {
@@ -1614,7 +1643,7 @@ impl Chats {
         &self,
         id: &str,
         expected_rev: u64,
-        fetched: Option<Vec<Json>>,
+        fetched: Option<ModelRows>,
     ) -> Option<bool> {
         if !self.account_refresh_current(id, expected_rev) {
             return None;
@@ -1628,12 +1657,12 @@ impl Chats {
         ))
     }
 
-    fn apply_recovered_models(&self, id: &str, expected_rev: u64, list: Vec<Json>) -> bool {
-        if list.is_empty() || !self.catalog_probe_current(id, expected_rev) {
+    fn apply_recovered_models(&self, id: &str, expected_rev: u64, list: ModelRows) -> bool {
+        if !list.has_any() || !self.catalog_probe_current(id, expected_rev) {
             return false;
         }
         let mut models = self.models.borrow_mut();
-        if models.get(id).is_some_and(|existing| !existing.is_empty()) {
+        if models.get(id).is_some_and(|existing| existing.has_any()) {
             return false;
         }
         models.insert(id.to_owned(), list);
@@ -1647,7 +1676,7 @@ impl Chats {
                 .borrow()
                 .iter()
                 .any(|h| h["id"].as_str() == Some(id))
-            && self.models.borrow().get(id).is_none_or(Vec::is_empty)
+            && self.models.borrow().get(id).is_none_or(|models| !models.has_any())
     }
 
     async fn load_catalog(self: &Rc<Self>, restart: bool, force: bool) {
@@ -1958,7 +1987,7 @@ impl Chats {
                             let list = models_with_prefs(&list);
                             if me.apply_recovered_models(&id, rev, list) {
                                 me.publish_catalog();
-                            } else if me.models.borrow().get(&id).is_none_or(Vec::is_empty) {
+                            } else if me.models.borrow().get(&id).is_none_or(|models| !models.has_any()) {
                                 next_failed.push((id, rev));
                             }
                         }
@@ -2240,7 +2269,7 @@ impl Chats {
         generation: u64,
         id: &str,
         rev: u64,
-        models: Vec<Json>,
+        models: ModelRows,
     ) -> bool {
         if !self.remote_probe_current(device, turn, generation, id, rev) {
             return false;
@@ -2751,7 +2780,7 @@ impl Chats {
     }
 
     fn label_of(&self, harness: &str, model: Option<&str>) -> Option<String> {
-        let find = |by: &HashMap<String, Vec<Json>>| {
+        let find = |by: &HashMap<String, ModelRows>| {
             by.get(harness)?
                 .iter()
                 .find(|m| model.is_none() || m["id"].as_str() == model)
@@ -2874,7 +2903,7 @@ async fn fetch_models_with_retry<F, Fut, S, SFut>(
     current: impl Fn() -> bool,
     mut sleep: S,
     retries: usize,
-) -> Option<Vec<Json>>
+) -> Option<ModelRows>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<Json, String>>,
@@ -2890,7 +2919,7 @@ where
         match reply {
             Ok(list) => {
                 let models = models_with_prefs(&list);
-                if !models.is_empty() || tries == retries {
+                if models.has_any() || tries == retries {
                     return Some(models);
                 }
             }
@@ -2905,9 +2934,9 @@ where
     }
 }
 
-fn models_with_prefs(answer: &Json) -> Vec<Json> {
+fn models_with_prefs(answer: &Json) -> ModelRows {
     if let Some(list) = answer.as_array() {
-        return list.clone();
+        return list.clone().into();
     }
     let listed = |key: &str| -> Vec<&str> {
         answer[key].as_array().into_iter().flatten().filter_map(Json::as_str).collect()
@@ -2930,23 +2959,33 @@ fn models_with_prefs(answer: &Json) -> Vec<Json> {
         if chosen == Some(id.as_str()) {
             m["userDefault"] = Json::Bool(true);
         }
+        let lifecycle = &answer["lifecycle"][id.as_str()];
+        if lifecycle["legacy"].as_bool() == Some(true) {
+            m["legacy"] = Json::Bool(true);
+        }
+        if let Some(badge) = lifecycle["badge"].as_str() {
+            m["badge"] = Json::String(badge.to_owned());
+        }
     }
-    models
+    ModelRows {
+        rows: models,
+        update_required: answer["updateRequired"].as_array().cloned().unwrap_or_default(),
+    }
 }
 
 fn apply_local_models(
-    models: &mut HashMap<String, Vec<Json>>,
+    models: &mut HashMap<String, ModelRows>,
     id: String,
-    fetched: Option<Vec<Json>>,
+    fetched: Option<ModelRows>,
     force: bool,
 ) -> bool {
     match fetched {
-        Some(list) if !list.is_empty() => {
+        Some(list) if list.has_any() => {
             models.insert(id, list);
             true
         }
         Some(list) => {
-            let had = models.get(&id).is_some_and(|m| !m.is_empty());
+            let had = models.get(&id).is_some_and(ModelRows::has_any);
             if !had || force {
                 models.insert(id, list);
             }
@@ -2959,7 +2998,7 @@ fn apply_local_models(
 fn pending_failed_harnesses(
     failed: &[(String, u64)],
     listed: &[Json],
-    models: &HashMap<String, Vec<Json>>,
+    models: &HashMap<String, ModelRows>,
     revisions: &HashMap<String, HarnessRevision>,
 ) -> Vec<(String, u64)> {
     failed
@@ -2969,7 +3008,7 @@ fn pending_failed_harnesses(
             !state.account_refresh
                 && state.rev == *rev
                 && listed.iter().any(|h| h["id"].as_str() == Some(id.as_str()))
-                && models.get(id.as_str()).is_none_or(Vec::is_empty)
+                && models.get(id.as_str()).is_none_or(|models| !models.has_any())
         })
         .cloned()
         .collect()
@@ -3013,7 +3052,7 @@ fn next_harness_retry_delay(
 
 fn merge_harnesses_preserving_inconclusive(
     previous_harnesses: &[Json],
-    previous_models: &HashMap<String, Vec<Json>>,
+    previous_models: &HashMap<String, ModelRows>,
     listed: &[Json],
     mock: bool,
 ) -> (Vec<Json>, Vec<String>, Vec<String>, Option<u64>) {
@@ -3039,7 +3078,7 @@ fn merge_harnesses_preserving_inconclusive(
                 .unwrap_or(16_000)
                 .clamp(500, 30_000);
             retry_after_ms = Some(retry_after_ms.map_or(delay, |cur| cur.max(delay)));
-            if previous_models.get(id).is_some_and(|m| !m.is_empty())
+            if previous_models.get(id).is_some_and(ModelRows::has_any)
                 && let Some(prev) = previous_harnesses
                     .iter()
                     .find(|p| p["id"].as_str() == Some(id))
@@ -3054,7 +3093,7 @@ fn merge_harnesses_preserving_inconclusive(
 
 fn merge_remote_harnesses_preserving_inconclusive(
     previous_harnesses: &[Json],
-    previous_models: Option<&HashMap<String, Vec<Json>>>,
+    previous_models: Option<&HashMap<String, ModelRows>>>,
     listed: &[Json],
     device: &str,
 ) -> (Vec<Json>, Vec<String>, Vec<String>, Option<u64>) {
@@ -3078,7 +3117,7 @@ fn merge_remote_harnesses_preserving_inconclusive(
             retry_after_ms = Some(retry_after_ms.map_or(delay, |cur| cur.max(delay)));
             if previous_models
                 .and_then(|models| models.get(id))
-                .is_some_and(|m| !m.is_empty())
+                .is_some_and(ModelRows::has_any)
                 && let Some(prev) = previous_harnesses
                     .iter()
                     .find(|p| p["id"].as_str() == Some(id))
@@ -3102,14 +3141,15 @@ pub(crate) fn made(params: &Json) {
     CHATS.with(|c| c.made(id, row));
 }
 
-fn catalog_of(listed: &[Json], by: &HashMap<String, Vec<Json>>, done: bool, device: Option<&str>) -> Value {
-    let any = by.values().any(|l| !l.is_empty());
+fn catalog_of(listed: &[Json], by: &HashMap<String, ModelRows>, done: bool, device: Option<&str>) -> Value {
+    let any = by.values().any(ModelRows::has_any);
     let state = if any || done { "ready" } else { "looking" };
     let mut harnesses = Vec::new();
     let mut models = Vec::new();
+    let mut update_required = Vec::new();
     for h in listed {
         let id = h["id"].as_str().unwrap_or_default();
-        let Some(list) = by.get(id).filter(|l| !l.is_empty()) else {
+        let Some(list) = by.get(id).filter(|l| l.has_any()) else {
             continue;
         };
         harnesses.push(Value::record([
@@ -3122,8 +3162,11 @@ fn catalog_of(listed: &[Json], by: &HashMap<String, Vec<Json>>, done: bool, devi
                 Value::Bool(h["accessModes"].as_array().is_some_and(|m| m.iter().any(|x| x == "auto"))),
             ),
         ]));
-        for m in list {
+        for m in list.iter() {
             models.push(model_value(id, m));
+        }
+        for m in &list.update_required {
+            update_required.push(update_required_value(id, m));
         }
     }
     let mut fields = vec![
@@ -3132,8 +3175,24 @@ fn catalog_of(listed: &[Json], by: &HashMap<String, Vec<Json>>, done: bool, devi
         ("harnesses", Value::List(harnesses.into())),
         ("models", Value::List(models.into())),
     ];
+    if !update_required.is_empty() {
+        fields.push(("update_required", Value::List(update_required.into())));
+    }
     if let Some(device) = device {
         fields.push(("device", Value::from(device)));
+    }
+    Value::record(fields)
+}
+
+fn update_required_value(harness: &str, m: &Json) -> Value {
+    let id = m["id"].as_str().unwrap_or_default();
+    let mut fields = vec![
+        ("value", Value::from(format!("{harness}/{id}").as_str())),
+        ("label", Value::from(m["label"].as_str().unwrap_or(id))),
+        ("harness", Value::from(harness)),
+    ];
+    if let Some(min_cli) = m["minCli"].as_str().filter(|min_cli| !min_cli.is_empty()) {
+        fields.push(("min_cli", Value::from(min_cli)));
     }
     Value::record(fields)
 }
@@ -3218,6 +3277,12 @@ fn model_value(harness: &str, m: &Json) -> Value {
     }
     if let Some(favorite) = m["favorite"].as_bool() {
         fields.push(("favorite", Value::Bool(favorite)));
+    }
+    if m["legacy"].as_bool() == Some(true) {
+        fields.push(("legacy", Value::Bool(true)));
+    }
+    if let Some(badge) = m["badge"].as_str().filter(|badge| !badge.is_empty()) {
+        fields.push(("badge", Value::from(badge)));
     }
     let provider = &m["provider"];
     if let (Some(pid), Some(name)) = (provider["id"].as_str(), provider["name"].as_str())
@@ -8137,7 +8202,7 @@ mod tests {
         let chats = Rc::new(Chats::default());
         *chats.here.borrow_mut() = Some("mac".into());
         *chats.harnesses.borrow_mut() = vec![json!({ "id": "codex", "name": "Codex" })];
-        chats.models.borrow_mut().insert("codex".into(), vec![json!({ "id": "gpt", "label": "GPT" })]);
+        chats.models.borrow_mut().insert("codex".into(), vec![json!({ "id": "gpt", "label": "GPT" })].into());
         let local = chats.catalog_value();
         assert!(local.field("device").is_none());
         *chats.remote.borrow_mut() = Some(Remote {
@@ -8150,7 +8215,7 @@ mod tests {
         assert!(matches!(waiting.field("state"), Some(Value::Str(s)) if s.as_ref() == "looking"));
         assert!(matches!(waiting.field("device"), Some(Value::Str(s)) if s.as_ref() == "box"));
         if let Some(r) = chats.remote.borrow_mut().as_mut() {
-            r.models.insert("claude-code".into(), vec![json!({ "id": "opus", "label": "Opus" })]);
+            r.models.insert("claude-code".into(), vec![json!({ "id": "opus", "label": "Opus" })].into());
             r.ready = true;
         }
         let there = chats.catalog_value();
@@ -8218,7 +8283,7 @@ mod tests {
         let chats = Chats::default();
         *chats.here.borrow_mut() = Some("mac".into());
         *chats.harnesses.borrow_mut() = vec![json!({ "id": "codex", "name": "Codex" })];
-        chats.models.borrow_mut().insert("codex".into(), vec![json!({ "id": "gpt", "label": "GPT" })]);
+        chats.models.borrow_mut().insert("codex".into(), vec![json!({ "id": "gpt", "label": "GPT" })].into());
         *chats.remote.borrow_mut() = Some(Remote {
             device: "box".into(),
             harnesses: Vec::new(),
@@ -8244,7 +8309,7 @@ mod tests {
         let remote = |ready: bool, model: &str| Remote {
             device: "laptop".into(),
             harnesses: vec![json!({ "id": "codex" })],
-            models: [("codex".to_owned(), vec![json!({ "id": model })])].into_iter().collect(),
+            models: [("codex".to_owned(), vec![json!({ "id": model })].into())].into_iter().collect(),
             ready,
         };
         let mut known = HashMap::new();
@@ -8290,7 +8355,7 @@ mod tests {
             Remote {
                 device: "laptop".into(),
                 harnesses: Vec::new(),
-                models: [("pi".to_owned(), vec![json!({ "id": "kimi-k3", "label": "Kimi K3" })])].into_iter().collect(),
+                models: [("pi".to_owned(), vec![json!({ "id": "kimi-k3", "label": "Kimi K3" })].into())].into_iter().collect(),
                 ready: true,
             },
         );
@@ -8397,7 +8462,7 @@ mod tests {
     #[test]
     fn a_sign_in_brings_an_agent_without_models_into_the_picker() {
         let chats = Chats::default();
-        chats.models.borrow_mut().insert("codex".into(), vec![json!({ "id": "gpt" })]);
+        chats.models.borrow_mut().insert("codex".into(), vec![json!({ "id": "gpt" })].into());
         *chats.harnesses.borrow_mut() = vec![json!({ "id": "codex" }), json!({ "id": "antigravity" })];
         assert!(chats.picks_from("codex"));
         assert!(chats.picks_from("antigravity"), "listed, no models yet");
@@ -8457,9 +8522,9 @@ mod tests {
         assert!(apply_local_models(&mut models, "claude-code".into(), Some(list.clone()), false));
         assert!(!apply_local_models(&mut models, "claude-code".into(), None, false));
         assert_eq!(models["claude-code"], list, "transient error keeps existing models");
-        assert!(apply_local_models(&mut models, "claude-code".into(), Some(vec![]), false));
+        assert!(apply_local_models(&mut models, "claude-code".into(), Some(ModelRows::default()), false));
         assert_eq!(models["claude-code"], list, "non-forced empty reply keeps existing models");
-        assert!(apply_local_models(&mut models, "claude-code".into(), Some(vec![]), true));
+        assert!(apply_local_models(&mut models, "claude-code".into(), Some(ModelRows::default()), true));
         assert!(models["claude-code"].is_empty(), "forced empty reply clears models");
 
         let listed = vec![
@@ -8467,7 +8532,7 @@ mod tests {
             json!({ "id": "codex" }),
             json!({ "id": "opencode" }),
         ];
-        models.insert("codex".into(), vec![json!({ "id": "gpt" })]);
+        models.insert("codex".into(), vec![json!({ "id": "gpt" })].into());
         let mut revisions = HashMap::new();
         assert_eq!(
             pending_failed_harnesses(
@@ -8513,7 +8578,7 @@ mod tests {
         ];
         let mut prev_models = HashMap::new();
         prev_models.insert("claude-code".into(), list.clone());
-        prev_models.insert("codex".into(), vec![json!({ "id": "gpt" })]);
+        prev_models.insert("codex".into(), vec![json!({ "id": "gpt" })].into());
         let (kept, probe_ids, preserved_ids, retry_ms) =
             merge_harnesses_preserving_inconclusive(
                 &prev_harnesses,
@@ -8645,7 +8710,7 @@ mod tests {
             !chats.apply_recovered_models(
                 "claude-code",
                 recovery_rev,
-                vec![json!({ "id": "claude-stale-account" })],
+                vec![json!({ "id": "claude-stale-account" })].into(),
             ),
             "stale recovery must not insert while account refresh is newer"
         );
@@ -8655,7 +8720,7 @@ mod tests {
             chats.apply_account_refresh_models(
                 "claude-code",
                 fresh_rev,
-                Some(vec![json!({ "id": "claude-new-account" })]),
+                Some(vec![json!({ "id": "claude-new-account" })].into()),
             ),
             Some(true),
             "forced account refresh reply commits first"
@@ -8664,7 +8729,7 @@ mod tests {
             chats.apply_catalog_probe_models(
                 "claude-code",
                 recovery_rev,
-                Some(vec![json!({ "id": "claude-cached-reply" })]),
+                Some(vec![json!({ "id": "claude-cached-reply" })].into()),
                 false,
             ),
             None,
@@ -8674,7 +8739,7 @@ mod tests {
             !chats.apply_recovered_models(
                 "claude-code",
                 recovery_rev,
-                vec![json!({ "id": "claude-stale-account" })],
+                vec![json!({ "id": "claude-stale-account" })].into(),
             ),
             "stale recovery must not overwrite newer account models"
         );
@@ -8693,7 +8758,7 @@ mod tests {
             chats.apply_account_refresh_models(
                 "claude-code",
                 removed_rev,
-                Some(vec![json!({ "id": "claude-removed" })]),
+                Some(vec![json!({ "id": "claude-removed" })].into()),
             ),
             None
         );
@@ -8714,7 +8779,7 @@ mod tests {
             chats.apply_catalog_probe_models(
                 "claude-code",
                 replacement_probe_rev,
-                Some(vec![json!({ "id": "claude-replacement" })]),
+                Some(vec![json!({ "id": "claude-replacement" })].into()),
                 false,
             ),
             Some(true),
@@ -8724,7 +8789,7 @@ mod tests {
             chats.apply_catalog_probe_models(
                 "claude-code",
                 original_probe_rev,
-                Some(vec![json!({ "id": "claude-older" })]),
+                Some(vec![json!({ "id": "claude-older" })].into()),
                 false,
             ),
             None,
@@ -8760,7 +8825,7 @@ mod tests {
             !chats.apply_recovered_models(
                 "claude-code",
                 superseded_startup_rev,
-                vec![json!({ "id": "claude-old-probe" })],
+                vec![json!({ "id": "claude-old-probe" })].into(),
             ),
             "superseded startup probe results must still be rejected"
         );
@@ -8768,7 +8833,7 @@ mod tests {
             chats.apply_recovered_models(
                 "claude-code",
                 failed_refresh_rev,
-                vec![json!({ "id": "claude-recovered-after-refresh" })],
+                vec![json!({ "id": "claude-recovered-after-refresh" })].into(),
             ),
             "recovery under the failed account refresh revision must commit"
         );
@@ -8792,7 +8857,7 @@ mod tests {
         assert!(chats.apply_recovered_models(
             "codex",
             codex_rev,
-            vec![json!({ "id": "gpt-recovered" })],
+            vec![json!({ "id": "gpt-recovered" })].into(),
         ));
         assert_eq!(chats.models.borrow()["codex"][0]["id"], "gpt-recovered");
 
@@ -8817,8 +8882,8 @@ mod tests {
             json!({ "id": "claude-code", "name": "Claude Code", "installed": true, "enabled": true }),
         ];
         let mut prev_models = HashMap::new();
-        prev_models.insert("codex".into(), vec![json!({ "id": "gpt-5" })]);
-        prev_models.insert("claude-code".into(), vec![json!({ "id": "claude-opus-5-5" })]);
+        prev_models.insert("codex".into(), vec![json!({ "id": "gpt-5" })].into());
+        prev_models.insert("claude-code".into(), vec![json!({ "id": "claude-opus-5-5" })].into());
 
         let listed_cold = vec![
             json!({ "id": "codex", "name": "Codex", "installed": true, "enabled": true }),
@@ -8884,7 +8949,7 @@ mod tests {
         *chats.remote.borrow_mut() = Some(Remote {
             device: "laptop".into(),
             harnesses: cold_harnesses,
-            models: [("codex".to_owned(), vec![json!({ "id": "gpt-5" })])]
+            models: [("codex".to_owned(), vec![json!({ "id": "gpt-5" })].into())]
                 .into_iter()
                 .collect(),
             ready: true,
@@ -8923,7 +8988,7 @@ mod tests {
                 laptop_gen,
                 "claude-code",
                 old_claude_rev,
-                vec![json!({ "id": "stale-claude" })],
+                vec![json!({ "id": "stale-claude" })].into(),
             ),
             "late model reply must not restore a harness removed by a retry scan"
         );
@@ -8944,7 +9009,7 @@ mod tests {
             laptop_gen,
             "claude-code",
             new_claude_rev,
-            vec![json!({ "id": "fresh-claude" })],
+            vec![json!({ "id": "fresh-claude" })].into(),
         ));
         assert!(
             !chats.apply_remote_probe_models(
@@ -8953,7 +9018,7 @@ mod tests {
                 laptop_gen,
                 "claude-code",
                 old_claude_rev,
-                vec![json!({ "id": "stale-claude" })],
+                vec![json!({ "id": "stale-claude" })].into(),
             ),
             "late reply from an earlier probe must not overwrite a rediscovered harness's newer models"
         );
@@ -9514,7 +9579,7 @@ mod tests {
     #[test]
     fn a_model_list_with_preferences_marks_the_chosen_default_custom_hidden_and_favorite_rows() {
         let bare = json!([{ "id": "a" }]);
-        assert_eq!(models_with_prefs(&bare), vec![json!({ "id": "a" })]);
+        assert_eq!(models_with_prefs(&bare).rows, vec![json!({ "id": "a" })]);
         let answer = json!({
             "models": [{ "id": "a", "default": true }, { "id": "b" }, { "id": "gw/c" }],
             "default": "b", "custom": ["gw/c"], "hidden": ["a"], "favorites": ["gw/c"]
@@ -9529,6 +9594,51 @@ mod tests {
         assert_eq!(rows[2].field("value").map(text).as_deref(), Some("codex/gw/c"));
         let unmarked = json!({ "models": [{ "id": "a" }], "custom": [], "hidden": [] });
         assert!(model_value("codex", &models_with_prefs(&unmarked)[0]).field("favorite").is_none());
+    }
+
+    #[test]
+    fn model_preferences_carry_lifecycle_and_update_required_side_tables() {
+        let answer = json!({
+            "models": [{ "id": "old" }, { "id": "new" }],
+            "lifecycle": {
+                "old": { "legacy": true },
+                "new": { "badge": "new" }
+            },
+            "updateRequired": [{ "id": "next", "label": "Next", "minCli": "2.1.330" }]
+        });
+        let rows = models_with_prefs(&answer);
+        assert_eq!(rows.rows.len(), 2);
+        assert_eq!(rows.rows[0]["legacy"], json!(true));
+        assert_eq!(rows.rows[1]["badge"], json!("new"));
+        assert_eq!(rows.update_required, vec![json!({ "id": "next", "label": "Next", "minCli": "2.1.330" })]);
+        assert!(matches!(model_value("codex", &rows.rows[0]).field("legacy"), Some(Value::Bool(true))));
+        assert_eq!(model_value("codex", &rows.rows[1]).field("badge").map(text).as_deref(), Some("new"));
+
+        let harnesses = vec![json!({ "id": "codex", "name": "Codex" })];
+        let mut by = HashMap::new();
+        by.insert("codex".to_owned(), rows);
+        let catalog = catalog_of(&harnesses, &by, true, None);
+        let selectable = catalog.field("models").map(Value::list).unwrap_or_default();
+        assert_eq!(selectable.len(), 2);
+        assert!(selectable.iter().all(|m| m.field("value").map(text).as_deref() != Some("codex/next")));
+        let updates = catalog.field("update_required").map(Value::list).unwrap_or_default();
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].field("value").map(text).as_deref(), Some("codex/next"));
+        assert_eq!(updates[0].field("label").map(text).as_deref(), Some("Next"));
+        assert_eq!(updates[0].field("min_cli").map(text).as_deref(), Some("2.1.330"));
+
+        let mut only_updates = HashMap::new();
+        only_updates.insert(
+            "codex".to_owned(),
+            ModelRows {
+                rows: vec![],
+                update_required: vec![json!({ "id": "next", "label": "Next", "minCli": "2.1.330" })],
+            },
+        );
+        let catalog = catalog_of(&harnesses, &only_updates, true, None);
+        assert_eq!(catalog.field("harnesses").map(Value::list).map(<[Value]>::len), Some(1));
+        assert_eq!(catalog.field("models").map(Value::list).map(<[Value]>::len), Some(0));
+        assert_eq!(catalog.field("update_required").map(Value::list).map(<[Value]>::len), Some(1));
     }
 
     #[test]

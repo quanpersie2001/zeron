@@ -47,7 +47,7 @@ local launch_not_added = ui.state("settings_stub_launch_not_added", false)
 local launch_save_wait = ui.state("settings_stub_launch_save_wait", false)
 local pending_launch_get: any = nil
 local pending_launch_saves: { any } = {}
-local model_lists = ui.state("settings_stub_models", {} :: { [string]: { any } })
+local model_lists = ui.state("settings_stub_models", {} :: { [string]: any })
 local models_mode = ui.state("settings_stub_models_mode", "ok")
 local models_wait = ui.state("settings_stub_models_wait", false)
 local pending_models: any = nil
@@ -606,7 +606,16 @@ local function answer_launch_save_at(at: number)
 	end
 end
 
-local function copy_models(list: { any }?): { any }
+local function copy_models(list: any): any
+	if type(list) == "table" and type(list.models) == "table" then
+		local out = table.clone(list)
+		local rows = {}
+		for _, m in list.models do
+			table.insert(rows, table.clone(m))
+		end
+		out.models = rows
+		return out
+	end
 	local out = {}
 	for _, m in list or {} do
 		table.insert(out, table.clone(m))
@@ -1150,7 +1159,9 @@ local answers: { [string]: (arg: any) -> any } = {
 			envDisabled = error_reporting.envDisabled,
 		})
 	end,
-	["agents.update"] = function()
+	["agents.update"] = function(id: any)
+		local harness = if type(id) == "table" then id.id else id
+		log(`agents.update:{harness or ""}`)
 		return settled(nil)
 	end,
 	["agents.set_update_policy"] = function()
