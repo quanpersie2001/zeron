@@ -664,6 +664,7 @@ impl Agents {
                     ("icon", h["icon"].as_str().map_or(Value::Nil, Value::from)),
                     ("installed", Value::Bool(h["installed"].as_bool().unwrap_or(true))),
                     ("problem", Value::from(h["problem"].as_str().unwrap_or(""))),
+                    ("custom_binary", Value::Bool(h["customBinary"].as_bool().unwrap_or(false))),
                     ("fields", launch_fields(h)),
                     ("can_install", Value::Bool(h["canInstall"].as_bool().unwrap_or(false))),
                     ("enabled", Value::Bool(h["enabled"].as_bool().unwrap_or(true))),
