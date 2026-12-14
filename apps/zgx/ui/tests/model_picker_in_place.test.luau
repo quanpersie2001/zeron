@@ -233,3 +233,18 @@ test("a model its catalog doesn't list keeps its agent's mark and tab", function
 	expect(app:tree():find("Search Claude models", 1, true) ~= nil).to_be(false)
 	expect(app:error()).to_be_nil()
 end)
+
+test("custom models carry a Custom mark in the picker", function()
+	local app = mount("picker_fixture.luau")
+	app:resize(600, 700)
+	app:set_state("test_picker_extra_models", {
+		{ value = "gateway", label = "Gateway", harness = "claude", custom = true },
+	})
+	settle(app)
+	app:click('role:button "Model"')
+	settle(app)
+	expect(app:has('role:option ~"Gateway" >> ~"Custom"')).to_be(true)
+	expect(app:has('role:option ~"Sonnet" >> ~"Custom"')).to_be(false)
+	app:set_state("test_picker_extra_models", {})
+	expect(app:error()).to_be(nil)
+end)

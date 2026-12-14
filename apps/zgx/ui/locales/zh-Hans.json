@@ -912,6 +912,7 @@
       "none_matching": "没有匹配的{what}"
     },
     "model_picker": {
+      "custom": "自定义",
       "starred": "已加星标",
       "star": "加星标",
       "unstar": "移除星标",
@@ -1868,6 +1869,13 @@
         "custom_id": "模型 ID",
         "add": "添加",
         "custom": "自定义",
+        "custom_display_name": "显示名称",
+        "save_display_name": "保存显示名称",
+        "edit_custom": "编辑 {name}",
+        "close_custom_editor": "关闭 {name} 的编辑器",
+        "custom_efforts": "推理强度",
+        "custom_options": "选项",
+        "custom_presets_note": "若推理强度或选项全部未选，对应设置将复制第一个发现的模型。请只选择此模型实际支持的能力。",
         "remove_custom": "移除 {name}",
         "move_up": "上移 {name}",
         "move_down": "下移 {name}",
@@ -1887,6 +1895,15 @@
           "favorite_too_many": "最多可以收藏 500 个模型。",
           "listed": "此智能体已经列出了这个模型。",
           "newer_file": "这些设置由较新版本的 Zeron 保存。请更新 Zeron 后再修改。",
+          "label_control": "显示名称只能使用可打印字符。",
+          "label_too_long": "这个显示名称太长了。",
+          "unknown_effort": "请选择已知的推理强度。",
+          "duplicate_effort": "这个推理强度已经选择过了。",
+          "too_many_efforts": "最多选择 8 个推理强度。",
+          "unknown_option": "请选择已知选项。",
+          "unsupported_option": "此智能体不支持该选项。",
+          "duplicate_option": "这个选项已经选择过了。",
+          "too_many_options": "最多选择 8 个选项。",
           "couldnt_save": "无法保存更改。"
         }
       }

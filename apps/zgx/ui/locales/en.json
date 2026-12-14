@@ -912,6 +912,7 @@
       "none_matching": "No matching {what}"
     },
     "model_picker": {
+      "custom": "Custom",
       "starred": "Starred",
       "star": "Star",
       "unstar": "Unstar",
@@ -1868,6 +1869,13 @@
         "custom_id": "Model id",
         "add": "Add",
         "custom": "Custom",
+        "custom_display_name": "Display name",
+        "save_display_name": "Save display name",
+        "edit_custom": "Edit {name}",
+        "close_custom_editor": "Close editor for {name}",
+        "custom_efforts": "Reasoning efforts",
+        "custom_options": "Options",
+        "custom_presets_note": "Leaving all efforts or all options unselected copies that group from the first discovered model. Choose only capabilities this model supports.",
         "remove_custom": "Remove {name}",
         "move_up": "Move {name} up",
         "move_down": "Move {name} down",
@@ -1887,6 +1895,15 @@
           "favorite_too_many": "Up to 500 models can be starred.",
           "listed": "The agent already lists that model.",
           "newer_file": "A newer Zeron saved these settings. Update Zeron to change them.",
+          "label_control": "Use printable characters only in the display name.",
+          "label_too_long": "That display name is too long.",
+          "unknown_effort": "Choose a known reasoning effort.",
+          "duplicate_effort": "That reasoning effort is already chosen.",
+          "too_many_efforts": "Choose up to 8 reasoning efforts.",
+          "unknown_option": "Choose a known option.",
+          "unsupported_option": "This agent doesn't support that option.",
+          "duplicate_option": "That option is already chosen.",
+          "too_many_options": "Choose up to 8 options.",
           "couldnt_save": "Couldn't save the change."
         }
       }
