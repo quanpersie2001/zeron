@@ -357,6 +357,7 @@ return ui.component(function(props: Props): Node
 				svg_seed = m.harness,
 				hint = if m.provider then m.provider.name else nil,
 				hint_when_found = nil,
+				tag = if m.custom then locale.s("ds.model_picker.custom") else nil,
 			})
 		end
 		return out

@@ -7,7 +7,7 @@ export type Props = {
 	on_change: ((on: boolean) -> ())?,
 	label: (string | Message | () -> string)?,
 	description: (string | Message)?,
-	disabled: boolean?,
+	disabled: Props_disabled,
 	name: Label?,
 	bare: boolean?,
 }
@@ -93,8 +93,11 @@ local Checkbox = ui.component(function(props: Props): Node
 	local hovered = ui.use_state(false)
 	local on = reader(props.value)
 	local mixed = reader(props.mixed)
+	local function disabled(): boolean
+		return control.value(props.disabled) == true
+	end
 	local function flip()
-		if props.disabled then
+		if disabled() then
 			return
 		end
 		local next = if mixed() then true else not on()
@@ -137,10 +140,16 @@ local Checkbox = ui.component(function(props: Props): Node
 		role = "checkbox",
 		label = props.name or label,
 		checked = on,
-		focusable = not props.disabled,
-		disabled = props.disabled,
-		opacity = if props.disabled then "$zeron.disabled" else nil,
-		cursor = if props.disabled then nil else "pointer",
+		focusable = function(): boolean
+			return not disabled()
+		end,
+		disabled = disabled,
+		opacity = function(): any
+			return if disabled() then "$zeron.disabled" else nil
+		end,
+		cursor = function(): string?
+			return if disabled() then nil else "pointer"
+		end,
 		gap = "$space.2",
 		items = "start",
 		rounded = "$radius.sm",

@@ -643,6 +643,95 @@ local agent_models_file = ui.state("settings_stub_agent_models_file", nil :: str
 local agent_models_wait = ui.state("settings_stub_agent_models_wait", false)
 local pending_agent_models: { any } = {}
 
+local CUSTOM_EFFORTS = {
+	{ id = "low", label = "Low" },
+	{ id = "medium", label = "Medium" },
+	{ id = "high", label = "High" },
+	{ id = "xhigh", label = "Extra high" },
+	{ id = "max", label = "Max" },
+}
+local CLAUDE_CUSTOM_OPTIONS = {
+	{ id = "fastMode", label = "Fast Mode", optionId = "fastMode" },
+	{ id = "thinking", label = "Thinking", optionId = "thinking" },
+	{ id = "contextWindow", label = "200K Context Window", optionId = "contextWindow" },
+	{ id = "contextWindow1m", label = "1M Context Window", optionId = "contextWindow" },
+}
+local CODEX_CUSTOM_OPTIONS = {
+	{ id = "serviceTier", label = "Service Tier", optionId = "serviceTier" },
+}
+local ALL_CUSTOM_OPTIONS = { "fastMode", "thinking", "contextWindow", "contextWindow1m", "serviceTier" }
+
+local function clone_rows(list: { any }?): { any }
+	local out = {}
+	for _, row in list or {} do
+		local copy = table.clone(row)
+		copy.efforts = table.clone(if type(row.efforts) == "table" then row.efforts else {})
+		copy.options = table.clone(if type(row.options) == "table" then row.options else {})
+		table.insert(out, copy)
+	end
+	return out
+end
+
+local function clone_presets(list: { any }?): { any }
+	local out = {}
+	for _, row in list or {} do
+		table.insert(out, table.clone(row))
+	end
+	return out
+end
+
+local function custom_options_for(harness: string): { any }
+	return if harness == "claude-code" then CLAUDE_CUSTOM_OPTIONS elseif harness == "codex" then CODEX_CUSTOM_OPTIONS else {}
+end
+
+local function canonical_presets(names: { string }?, presets: { any }): { string }
+	local out: { string } = {}
+	local groups: { [string]: boolean } = {}
+	for _, preset in presets do
+		if table.find(names or {}, preset.id) then
+			local group = preset.optionId or preset.id
+			if not groups[group] then
+				groups[group] = true
+				table.insert(out, preset.id)
+			end
+		end
+	end
+	return out
+end
+
+local function preset_error(id: string, names: { string }, presets: { any }, kind: string): any?
+	if #names > 8 then
+		return { field = "custom", id = id, code = `too_many_{kind}` }
+	end
+	local seen: { [string]: boolean } = {}
+	local groups: { [string]: boolean } = {}
+	for _, name in names do
+		local preset = nil
+		for _, row in presets do
+			if row.id == name then
+				preset = row
+				break
+			end
+		end
+		if kind == "efforts" then
+			if not preset then
+				return { field = "custom", id = id, code = "unknown_effort" }
+			end
+		elseif not table.find(ALL_CUSTOM_OPTIONS, name) then
+			return { field = "custom", id = id, code = "unknown_option" }
+		elseif not preset then
+			return { field = "custom", id = id, code = "unsupported_option" }
+		end
+		local group = if preset then preset.optionId or preset.id else name
+		if seen[name] or (kind == "options" and groups[group]) then
+			return { field = "custom", id = id, code = `duplicate_{if kind == "efforts" then "effort" else "option"}` }
+		end
+		seen[name] = true
+		groups[group] = true
+	end
+	return nil
+end
+
 local function models_view(params: any): any
 	local key = `{params.targetDeviceId or ""}|{params.harness or ""}`
 	local v = agent_models:peek()[key]
@@ -650,10 +739,12 @@ local function models_view(params: any): any
 	return {
 		customSupported = custom_ok,
 		default = if v then v.default else nil,
-		custom = table.clone(if v and v.custom then v.custom else {}),
+		custom = clone_rows(if v and v.custom then v.custom else {}),
 		order = table.clone(if v and v.order then v.order else {}),
 		hidden = table.clone(if v and v.hidden then v.hidden else {}),
 		favorites = table.clone(if v and v.favorites then v.favorites else {}),
+		customEfforts = if custom_ok then clone_presets(CUSTOM_EFFORTS) else nil,
+		customOptions = if custom_ok then clone_presets(custom_options_for(params.harness or "")) else nil,
 		file = agent_models_file:peek(),
 	}
 end
@@ -702,12 +793,32 @@ local function answer_agent_models_now(method: string, params: any): any
 			if string.sub(put.id, 1, 1) == "-" then
 				table.insert(errors, { field = "custom", id = put.id, code = "dash" })
 			else
-				local known = false
-				for _, m in v.custom do
-					known = known or m.id == put.id
-				end
-				if not known then
-					table.insert(v.custom, { id = put.id, label = put.label })
+				local options_presets = custom_options_for(params.harness or "")
+				local effort_problem = if put.efforts then preset_error(put.id, put.efforts, CUSTOM_EFFORTS, "efforts") else nil
+				local option_problem = if put.options then preset_error(put.id, put.options, options_presets, "options") else nil
+				if effort_problem then
+					table.insert(errors, effort_problem)
+				elseif option_problem then
+					table.insert(errors, option_problem)
+				else
+					local at = nil
+					for i, m in v.custom do
+						if m.id == put.id then
+							at = i
+							break
+						end
+					end
+					local row = if at then v.custom[at] else { id = put.id, efforts = {}, options = {} }
+					row.label = put.label
+					if put.efforts then
+						row.efforts = canonical_presets(put.efforts, CUSTOM_EFFORTS)
+					end
+					if put.options then
+						row.options = canonical_presets(put.options, options_presets)
+					end
+					if not at then
+						table.insert(v.custom, row)
+					end
 				end
 			end
 		end

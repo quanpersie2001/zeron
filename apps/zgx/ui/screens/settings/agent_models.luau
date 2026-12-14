@@ -108,6 +108,38 @@ local function custom_ids(view: any?): { [string]: string | boolean }
 	return out
 end
 
+local function copy_strings(list: any): { string }
+	local out: { string } = {}
+	for _, value in if type(list) == "table" then list else {} do
+		if type(value) == "string" then
+			table.insert(out, value)
+		end
+	end
+	return out
+end
+
+local function custom_entry(view: any?, mid: string): any?
+	for _, m in if view then view.custom or {} else {} do
+		if type(m) == "table" and m.id == mid then
+			return m
+		end
+	end
+	return nil
+end
+
+local function same_strings(a: any, b: any): boolean
+	local left, right = copy_strings(a), copy_strings(b)
+	if #left ~= #right then
+		return false
+	end
+	for i, value in left do
+		if right[i] ~= value then
+			return false
+		end
+	end
+	return true
+end
+
 local function listed(id: string, catalog: any, view: any?): { any }
 	local out = {}
 	local seen: { [string]: boolean } = {}
@@ -116,9 +148,10 @@ local function listed(id: string, catalog: any, view: any?): { any }
 		if type(m) == "table" and m.harness == id then
 			local row = m
 			local mid = model_id(m.value)
-			if custom[mid] and not m.custom then
+			if custom[mid] then
 				row = table.clone(m)
 				row.custom = true
+				row.label = if type(custom[mid]) == "string" then custom[mid] else mid
 			end
 			seen[mid] = true
 			table.insert(out, row)
@@ -301,6 +334,15 @@ local function error_text(code: string?, field: string?): string
 		too_many = true,
 		listed = true,
 		newer_file = true,
+		label_control = true,
+		label_too_long = true,
+		unknown_effort = true,
+		duplicate_effort = true,
+		too_many_efforts = true,
+		unknown_option = true,
+		unsupported_option = true,
+		duplicate_option = true,
+		too_many_options = true,
 	}
 	if code and known[code] then
 		return ui.t(`settings.providers.models.errors.{code}`):get()
@@ -498,6 +540,233 @@ local function custom_changed(id: string, c: Context)
 	end
 end
 
+local function trimmed(text: string): string
+	return string.match(text, "^%s*(.-)%s*$") or ""
+end
+
+local function custom_put(entry: any): { [string]: any }
+	return {
+		id = entry.id,
+		label = entry.label,
+		efforts = copy_strings(entry.efforts),
+		options = copy_strings(entry.options),
+	}
+end
+
+local function same_custom(entry: any, put: { [string]: any }): boolean
+	return (if type(entry.label) == "string" then entry.label else "") == (if type(put.label) == "string" then put.label else "")
+		and same_strings(entry.efforts, put.efforts)
+		and same_strings(entry.options, put.options)
+end
+
+local function save_custom(id: string, c: Context, mid: string, mutate: (put: { [string]: any }) -> (), done: ((code: string?, field: string?) -> ())?)
+	save(id, c, function(): { [string]: any }?
+		if not editable(id, c) then
+			return nil
+		end
+		local entry = custom_entry(view_of(id, c), mid)
+		if not entry then
+			return nil
+		end
+		local put = custom_put(entry)
+		mutate(put)
+		if same_custom(entry, put) then
+			return nil
+		end
+		return { custom = { put = { put } } }
+	end, function(code: string?, field: string?)
+		if not code then
+			custom_changed(id, c)
+		end
+		if done then
+			done(code, field)
+		elseif code then
+			toast.show { title = error_text(code, field), tone = "danger" }
+		end
+	end)
+end
+
+local function option_group(view: any?, preset: string): string
+	for _, row in if view and type(view.customOptions) == "table" then view.customOptions else {} do
+		if type(row) == "table" and row.id == preset then
+			return if type(row.optionId) == "string" then row.optionId else preset
+		end
+	end
+	return preset
+end
+
+local function toggle_preset(view: any?, put: { [string]: any }, kind: string, preset: string, on: boolean)
+	local out: { string } = {}
+	local group = if kind == "options" then option_group(view, preset) else nil
+	for _, name in copy_strings(put[kind]) do
+		local keep = name ~= preset
+		if keep and on and group ~= nil then
+			keep = option_group(view, name) ~= group
+		end
+		if keep then
+			table.insert(out, name)
+		end
+	end
+	if on then
+		table.insert(out, preset)
+	end
+	put[kind] = out
+end
+
+local function custom_editor(id: string, c: Context, mid: string, editing: State<boolean>): Node
+	local device = device_id(c.shown_device())
+	local first = custom_entry(view_of(id, c), mid)
+	local label_text = ui.state(`settings_agent_model_label_{id}_{device}_{mid}`, if first and type(first.label) == "string" then first.label else "")
+	local label_error = ui.state(`settings_agent_model_label_error_{id}_{device}_{mid}`, "")
+	local label_focused = ui.state(`settings_agent_model_label_focused_{id}_{device}_{mid}`, false)
+	local label_dirty = ui.state(`settings_agent_model_label_dirty_{id}_{device}_{mid}`, false)
+	ui.effect(function()
+		local entry = custom_entry(view_of(id, c), mid)
+		local saved = if entry and type(entry.label) == "string" then entry.label else ""
+		if label_text:get() == saved then
+			label_dirty:set(false)
+		end
+		if not label_focused:get() and not label_dirty:get() and label_text:peek() ~= saved then
+			label_text:set(saved)
+		end
+	end)
+	local function commit_label(text: string)
+		local want = trimmed(text)
+		label_text:set(want)
+		local entry = custom_entry(view_of(id, c), mid)
+		local saved = if entry and type(entry.label) == "string" then entry.label else ""
+		if want == saved then
+			label_dirty:set(false)
+			label_error:set("")
+			return
+		end
+		label_dirty:set(true)
+		save_custom(id, c, mid, function(put: { [string]: any })
+			put.label = if want == "" then nil else want
+		end, function(code: string?, field: string?)
+			if code then
+				label_error:set(error_text(code, field))
+			else
+				label_error:set("")
+				label_dirty:set(false)
+			end
+		end)
+	end
+	local function preset_checkbox(kind: string, preset: any): Node
+		local name = if type(preset.label) == "string" then preset.label else preset.id
+		return ds.Checkbox {
+			value = function(): boolean
+				local entry = custom_entry(view_of(id, c), mid)
+				return entry ~= nil and has(entry[kind], preset.id)
+			end,
+			label = name,
+			name = name,
+			disabled = function(): boolean
+				return not editable(id, c)
+			end,
+			on_change = function(on: boolean)
+				save_custom(id, c, mid, function(put: { [string]: any })
+					toggle_preset(view_of(id, c), put, kind, preset.id, on)
+				end)
+			end,
+		}
+	end
+	local function preset_list(key: string): any
+		return ui.computed(function(): { any }
+			local v = view_of(id, c)
+			local rows: { any } = {}
+			for _, preset in if v and type(v[key]) == "table" then v[key] else {} do
+				if type(preset) == "table" and type(preset.id) == "string" then
+					table.insert(rows, preset)
+				end
+			end
+			return rows
+		end)
+	end
+	local effort_presets = preset_list("customEfforts")
+	local option_presets = preset_list("customOptions")
+	local function any_presets(): boolean
+		return #effort_presets:get() > 0 or #option_presets:get() > 0
+	end
+	local function preset_section(kind: string, presets: any, title: string): Node
+		return ui.show(function(): boolean
+			return #presets:get() > 0
+		end, ui.column {
+			w_full = true,
+			gap = "$zeron.space.tight",
+			quiet(ui.t(title)),
+			ui.column {
+				w_full = true,
+				gap = "$space.2",
+				ui.each(presets, function(preset: any): Node
+					return preset_checkbox(kind, preset)
+				end, {
+					key = function(preset: any): string
+						return preset.id
+					end,
+					w_full = true,
+				}),
+			},
+		})
+	end
+	local efforts = preset_section("efforts", effort_presets, "settings.providers.models.custom_efforts")
+	local options = preset_section("options", option_presets, "settings.providers.models.custom_options")
+	return ui.show(function(): boolean
+		return editing:get() and custom_entry(view_of(id, c), mid) ~= nil
+	end, ui.column {
+		w_full = true,
+		ds.Settings.Rule(),
+		ui.column {
+			w_full = true,
+			px = "$space.4",
+			py = "$space.3",
+			gap = "$space.3",
+			ui.column {
+				w_full = true,
+				gap = "$zeron.space.tight",
+				quiet(ui.t("settings.providers.models.custom_display_name")),
+				ds.TextField {
+					value = label_text,
+					name = ui.t("settings.providers.models.custom_display_name"),
+					placeholder = mid,
+					w_full = true,
+					disabled = function(): boolean
+						return not editable(id, c)
+					end,
+					error = function(): string?
+						local e = label_error:get()
+						return if e == "" then nil else e
+					end,
+					on_focus_change = function(on: boolean)
+						label_focused:set(on)
+					end,
+					on_commit = commit_label,
+				},
+				ui.row {
+					w_full = true,
+					justify = "end",
+					ds.Button {
+						ui.t("settings.providers.models.save_display_name"),
+						tone = "secondary",
+						size = "sm",
+						disabled = function(): boolean
+							local entry = custom_entry(view_of(id, c), mid)
+							local saved = if entry and type(entry.label) == "string" then entry.label else ""
+							return not editable(id, c) or trimmed(label_text:get()) == saved
+						end,
+						on_click = function()
+							commit_label(label_text:peek())
+						end,
+					},
+				},
+			},
+			ui.show(any_presets, quiet(ui.t("settings.providers.models.custom_presets_note"))),
+			efforts,
+			options,
+		},
+	})
+end
+
 local function move(id: string, c: Context, rows: any, value: string, by: number)
 	save(id, c, function(): { [string]: any }?
 		local view = view_of(id, c)
@@ -603,10 +872,15 @@ local function model_row(id: string, c: Context, rows: any, m: any, now: State<a
 			end)
 		end,
 	}
+	local function label_now(): string
+		return now:get().label or m.label
+	end
 	local function step(icon: Icon.Name, key: string, by: number): Node
 		return ds.IconButton {
 			icon = icon,
-			label = ui.t(key, { name = m.label }),
+			label = function(): string
+				return ui.t(key, { name = label_now() }):get()
+			end,
 			size = "sm",
 			tone = "quiet",
 			disabled = function(): boolean
@@ -629,16 +903,41 @@ local function model_row(id: string, c: Context, rows: any, m: any, now: State<a
 			end,
 		}
 	end
+	local editing = ui.state(`settings_agent_model_edit_{id}_{device_id(c.shown_device())}_{value}`, false)
+	local edit: Node? = nil
+	if m.custom then
+		edit = ds.IconButton {
+			icon = function(): Icon.Name
+				return if editing:get() then "close" else "pen"
+			end,
+			label = function(): string
+				return ui.t(if editing:get() then "settings.providers.models.close_custom_editor" else "settings.providers.models.edit_custom", { name = label_now() }):get()
+			end,
+			size = "sm",
+			tone = "quiet",
+			disabled = function(): boolean
+				return not editable(id, c)
+			end,
+			on_click = function()
+				if editable(id, c) then
+					editing:toggle()
+				end
+			end,
+		}
+	end
 	local control = ui.row {
 		gap = "$space.1",
 		items = "center",
 		star,
 		if m.missing then nil else step("arrow-up", "settings.providers.models.move_up", -1),
 		if m.missing then nil else step("arrow-down", "settings.providers.models.move_down", 1),
+		edit,
 		if m.custom
 			then ds.IconButton {
 				icon = "trash-bin-minimalistic",
-				label = ui.t("settings.providers.models.remove_custom", { name = m.label }),
+				label = function(): string
+					return ui.t("settings.providers.models.remove_custom", { name = label_now() }):get()
+				end,
 				size = "sm",
 				tone = "quiet",
 				disabled = function(): boolean
@@ -659,12 +958,10 @@ local function model_row(id: string, c: Context, rows: any, m: any, now: State<a
 			}
 			else switch,
 	}
-	return ui.div {
+	return ui.column {
 		w_full = true,
 		ds.Settings.Row {
-			label = function(): string
-				return now:get().label or m.label
-			end,
+			label = label_now,
 			badge = if m.custom then ds.Badge { ui.t("settings.providers.models.custom"), size = "sm" } else nil,
 			description = function(): string
 				local v = view()
@@ -694,6 +991,7 @@ local function model_row(id: string, c: Context, rows: any, m: any, now: State<a
 			end,
 			control = control,
 		},
+		if m.custom then custom_editor(id, c, model_id(value), editing) else nil,
 	}
 end
 
@@ -778,10 +1076,6 @@ local function default_select(id: string, c: Context, rows: any): Node
 			end,
 		},
 	}
-end
-
-local function trimmed(text: string): string
-	return string.match(text, "^%s*(.-)%s*$") or ""
 end
 
 local function add_custom(id: string, c: Context, rows: any)

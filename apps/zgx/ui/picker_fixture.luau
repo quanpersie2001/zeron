@@ -55,6 +55,7 @@ ui.every(16, function()
 	end
 end)
 local above = ui.state("test_picker_above", 0)
+local extra_models = ui.state("test_picker_extra_models", {} :: { ModelPicker.Model })
 
 return ui.column {
 	w_full = true,
@@ -78,7 +79,16 @@ return ui.column {
 			{ id = "codex", label = "Codex", mark = "openai" },
 			{ id = "devin", label = "Devin", mark = "devin" },
 		},
-		models = MODELS,
+		models = function(): { ModelPicker.Model }
+			local out: { ModelPicker.Model } = {}
+			for _, m in MODELS do
+				table.insert(out, m)
+			end
+			for _, m in extra_models:get() do
+				table.insert(out, m)
+			end
+			return out
+		end,
 		model_label = function(): string?
 			return if (ui.state("test_picker_model", nil :: string?):get() or ""):find("/", 1, true) then "Unlisted" else nil
 		end,

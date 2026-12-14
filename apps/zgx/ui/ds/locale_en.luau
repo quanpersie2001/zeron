@@ -729,6 +729,7 @@ return {
 	["ds.composer_mentions.what.skills"] = "skills",
 	["ds.composer_mentions.none_available"] = "No {what} available",
 	["ds.composer_mentions.none_matching"] = "No matching {what}",
+	["ds.model_picker.custom"] = "Custom",
 	["ds.model_picker.starred"] = "Starred",
 	["ds.model_picker.star"] = "Star",
 	["ds.model_picker.unstar"] = "Unstar",
