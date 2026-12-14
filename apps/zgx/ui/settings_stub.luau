@@ -653,6 +653,7 @@ local function models_view(params: any): any
 		custom = table.clone(if v and v.custom then v.custom else {}),
 		order = table.clone(if v and v.order then v.order else {}),
 		hidden = table.clone(if v and v.hidden then v.hidden else {}),
+		favorites = table.clone(if v and v.favorites then v.favorites else {}),
 		file = agent_models_file:peek(),
 	}
 end
@@ -687,6 +688,10 @@ local function answer_agent_models_now(method: string, params: any): any
 			local at = table.find(v.order, id)
 			if at then
 				table.remove(v.order, at)
+			end
+			local favorite_at = table.find(v.favorites, id)
+			if favorite_at then
+				table.remove(v.favorites, favorite_at)
 			end
 			if v.default == id then
 				v.default = nil
@@ -734,6 +739,20 @@ local function answer_agent_models_now(method: string, params: any): any
 	if patch.hidden and #v.hidden > 500 then
 		table.insert(errors, { field = "hidden", code = "too_many" })
 	end
+	if patch.favorite then
+		for _, change in patch.favorite do
+			table.insert(parts, `favorite-{if change.favorite then "add" else "remove"}={change.id}`)
+			local at = table.find(v.favorites, change.id)
+			if change.favorite and not at then
+				table.insert(v.favorites, change.id)
+			elseif not change.favorite and at then
+				table.remove(v.favorites, at)
+			end
+		end
+		if #v.favorites > 500 then
+			table.insert(errors, { field = "favorite", code = "too_many" })
+		end
+	end
 	if patch.default ~= nil then
 		table.insert(parts, `default={patch.default}`)
 		v.default = if patch.default == "" then nil else patch.default
@@ -745,7 +764,7 @@ local function answer_agent_models_now(method: string, params: any): any
 	if #errors > 0 then
 		return settled({ ok = false, errors = errors })
 	end
-	agent_models:set_key({ `{params.targetDeviceId or ""}|{params.harness or ""}` }, { default = v.default, custom = v.custom, order = v.order, hidden = v.hidden })
+	agent_models:set_key({ `{params.targetDeviceId or ""}|{params.harness or ""}` }, { default = v.default, custom = v.custom, order = v.order, hidden = v.hidden, favorites = v.favorites })
 	return settled({ ok = true, view = models_view(params) })
 end
 

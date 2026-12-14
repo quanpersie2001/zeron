@@ -459,6 +459,9 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			return chat
 		end,
 	}
+	local catalog_model_device = ui.computed(function(): string?
+		return (store.catalog:get() :: any).device
+	end)
 	local dictation = Dictation.bind(draft, function(): string
 		local edit = editing:get()
 		return `{chat}|{name}|{if edit then edit.item else ""}`
@@ -569,6 +572,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		project = project,
 		projects = where.projects,
 		device = device,
+		model_device = catalog_model_device,
 		devices = devices,
 		checkout = checkout,
 		branch = branch,

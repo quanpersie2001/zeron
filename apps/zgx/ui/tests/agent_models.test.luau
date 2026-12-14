@@ -7,6 +7,10 @@ end
 
 local function clear(app: any)
 	app:set_state("model_hidden", {})
+	app:set_state("model_favorites", {})
+	app:set_state("model_favorites_moved", 0)
+	app:set_state("settings_agent_models_held_claude-code", {})
+	app:set_state("settings_agent_models_held_device_claude-code", "")
 	app:set_state("settings_stub_agent_models", {})
 	app:set_state("settings_stub_agent_models_mode", "ok")
 	app:set_state("settings_stub_agent_models_wait", false)
@@ -872,6 +876,78 @@ test("models tab with no models still refreshes and adds a custom model", functi
 	app:frames(30)
 	expect(saved(app).custom[1].id).to_be("gateway/next")
 	expect(app:has(`{PAGE} >> role:button "Remove gateway/next"`)).to_be(true)
+	expect(app:error()).to_be(nil)
+	clear(app)
+end)
+
+test("models tab stars a hidden model without moving it until Show all", function()
+	local app = open(false)
+	catalog(app, claude_models())
+	app:set_state("settings_stub_agent_models", { ["|claude-code"] = { hidden = { "sonnet" } } })
+	models_tab(app, "Claude Code")
+	app:click(`{PAGE} >> role:button "Star Sonnet"`)
+	app:frames(10)
+	expect(asked(app, "settings.engine:SetAgentModels:claude-code:favorite-add=sonnet:here")).to_be(true)
+	expect(saved(app).favorites[1]).to_be("sonnet")
+	expect(shows(app, PAGE, "3 models · 1 favorites · 1 hidden")).to_be(true)
+	local tree = app:tree(PAGE)
+	local hidden_at = tree:find("Hidden", 1, true)
+	local sonnet_at = tree:find("Sonnet", 1, true)
+	expect(hidden_at ~= nil and sonnet_at ~= nil and hidden_at < sonnet_at).to_be(true)
+	app:click(`{PAGE} >> role:button "Show all"`)
+	app:frames(10)
+	tree = app:tree(PAGE)
+	local favorites_at = tree:find("Favorites", 1, true)
+	sonnet_at = tree:find("Sonnet", 1, true)
+	local all_at = tree:find("All", 1, true)
+	expect(favorites_at ~= nil and sonnet_at ~= nil and all_at ~= nil and favorites_at < sonnet_at and sonnet_at < all_at).to_be(true)
+	expect(app:error()).to_be(nil)
+	clear(app)
+end)
+
+test("models tab a missing favorite can only be unstarred", function()
+	local app = open(false)
+	catalog(app, claude_models())
+	app:set_state("settings_stub_agent_models", { ["|claude-code"] = { favorites = { "gone" } } })
+	models_tab(app, "Claude Code")
+	expect(shows(app, PAGE, "gone")).to_be(true)
+	expect(control_disabled(app, PAGE, 'switch "Show gone in the model picker"')).to_be(true)
+	expect(app:has(`{PAGE} >> role:button "Move gone up"`)).to_be(false)
+	app:click(`{PAGE} >> role:button "Unstar gone"`)
+	app:frames(10)
+	expect(asked(app, "settings.engine:SetAgentModels:claude-code:favorite-remove=gone:here")).to_be(true)
+	expect(#saved(app).favorites).to_be(0)
+	expect(shows(app, PAGE, "gone")).to_be(false)
+	expect(app:error()).to_be(nil)
+	clear(app)
+end)
+
+test("models tab capability hints come only from listed metadata", function()
+	local app = open(false)
+	app:set_state("chat.catalog", { state = "ready", complete = true, harnesses = {}, models = {} })
+	app:set_state("settings_stub_models", {
+		["|claude-code"] = {
+			{ id = "opus", label = "Opus", reasoningLevels = { "high" } },
+			{
+				id = "sonnet",
+				label = "Sonnet",
+				options = {
+					{
+						id = "fastMode",
+						label = "Fast mode",
+						defaultChoice = "off",
+						choices = { { id = "off", label = "Off" }, { id = "on", label = "On" } },
+					},
+				},
+			},
+			{ id = "haiku", label = "Haiku", default = true },
+			{ id = "auto", label = "Auto" },
+		},
+	})
+	models_tab(app, "Claude Code")
+	expect(shows(app, PAGE, "Fast mode · No reasoning")).to_be(true)
+	local _, hints = string.gsub(app:tree(PAGE), "No reasoning", "")
+	expect(hints).to_be(2)
 	expect(app:error()).to_be(nil)
 	clear(app)
 end)
