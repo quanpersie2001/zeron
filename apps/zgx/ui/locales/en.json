@@ -913,6 +913,8 @@
     },
     "model_picker": {
       "custom": "Custom",
+      "new": "New",
+      "older": "Older",
       "starred": "Starred",
       "star": "Star",
       "unstar": "Unstar",
@@ -934,7 +936,13 @@
       "not_found_hint": "Nothing in {where} matches “{q}”",
       "where_starred": "starred models",
       "where_models": "models",
-      "add_key": "Add {name} API key"
+      "add_key": "Add {name} API key",
+      "older_models_label": "Older models",
+      "older_count": "Older models ({n})",
+      "hide_older": "Hide older models",
+      "update_required": "Update required",
+      "update_needed": "Requires CLI {version} or newer.",
+      "update_row": "Update the CLI for {name}"
     },
     "effort_slider": {
       "reasoning": "Reasoning"
@@ -1864,6 +1872,8 @@
         "custom_id": "Model id",
         "add": "Add",
         "custom": "Custom",
+        "new": "New",
+        "older": "Older",
         "custom_display_name": "Display name",
         "save_display_name": "Save display name",
         "edit_custom": "Edit {name}",
@@ -1874,6 +1884,11 @@
         "remove_custom": "Remove {name}",
         "move_up": "Move {name} up",
         "move_down": "Move {name} down",
+        "update_required": "Update required",
+        "update_needed": "Requires CLI {version} or newer.",
+        "update_agent": "Update",
+        "update_required_title": "Models need a CLI update",
+        "update_required_note": "These models aren't selectable until this agent's CLI is updated.",
         "file_newer": "These model choices were saved by a newer Zeron, so this one isn't using them. Update Zeron to change them.",
         "file_unreadable": "Zeron couldn't read the saved model choices, so it's using the defaults.",
         "file_reset": "Zeron couldn't use the saved model choices. It keeps a copy and is using the defaults.",

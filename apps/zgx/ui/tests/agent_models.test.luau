@@ -107,7 +107,7 @@ local function agent(id: string, name: string, mark: string): any
 	}
 end
 
-local function catalog(app: any, models: { any }, device: string?)
+local function catalog(app: any, models: { any }, device: string?, updates: { any }?)
 	app:set_state("chat.catalog", {
 		state = "ready",
 		complete = true,
@@ -118,6 +118,7 @@ local function catalog(app: any, models: { any }, device: string?)
 			{ id = "muse", label = "Muse", mark = "muse" },
 		},
 		models = models,
+		update_required = updates,
 	})
 	app:frames(15)
 end
@@ -672,6 +673,45 @@ test("models tab moves a model up and keeps the new order", function()
 	expect(asked(app, "settings.engine:SetAgentModels:claude-code:order=sonnet,opus:here")).to_be(true)
 	local tree = app:tree(PAGE)
 	expect(tree:find("Sonnet", 1, true) < tree:find("Opus", 1, true)).to_be(true)
+	expect(app:error()).to_be(nil)
+	clear(app)
+end)
+
+test("models tab marks lifecycle rows and shows update-required models separately", function()
+	local app = open(false)
+	app:set_state("settings_stub_models", {
+		["|claude-code"] = {
+			models = {
+				{ id = "opus", label = "Opus" },
+				{ id = "sonnet", label = "Sonnet" },
+			},
+			lifecycle = {
+				opus = { legacy = true },
+				sonnet = { badge = "new" },
+			},
+			updateRequired = {
+				{ id = "next", label = "Claude Next", minCli = "2.1.330" },
+			},
+		},
+	})
+	models_tab(app, "Claude Code")
+	expect(shows(app, PAGE, "Opus")).to_be(true)
+	expect(shows(app, PAGE, "Older")).to_be(true)
+	expect(shows(app, PAGE, "Sonnet")).to_be(true)
+	expect(shows(app, PAGE, "New")).to_be(true)
+	expect(shows(app, PAGE, "Models need a CLI update")).to_be(true)
+	expect(shows(app, PAGE, "Claude Next")).to_be(true)
+	expect(shows(app, PAGE, "Requires CLI 2.1.330 or newer.")).to_be(true)
+	expect(app:has(`{PAGE} >> role:switch "Show Claude Next in the model picker"`)).to_be(false)
+	app:click(`{PAGE} >> role:button "Update"`)
+	app:frames(10)
+	expect(asked(app, "agents.update:claude-code")).to_be(true)
+	catalog(app, claude_models(), nil, {
+		{ value = "claude-code/next", label = "Claude Next", harness = "claude-code", min_cli = "2.1.330" },
+		{ value = "codex/next", label = "Codex Next", harness = "codex", min_cli = "2.1.330" },
+	})
+	expect(shows(app, PAGE, "Claude Next")).to_be(true)
+	expect(shows(app, PAGE, "Codex Next")).to_be(false)
 	expect(app:error()).to_be(nil)
 	clear(app)
 end)

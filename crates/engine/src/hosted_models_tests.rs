@@ -213,6 +213,96 @@ fn min_cli_on_an_existing_row_hides_it_from_an_older_known_cli() {
     }
 }
 
+#[test]
+fn lifecycle_marks_legacy_and_new_rows_without_changing_the_catalog() {
+    let list = hosted(serde_json::json!([
+        {"id": "claude-haiku-4-5", "legacy": true, "releasedAt": "2026-11-05"},
+        {"id": "claude-fable-5-2", "releasedAt": "2026-11-04"},
+        {"id": "claude-sonnet-5-5", "releasedAt": "2026-11-03"},
+        {"id": "claude-opus-5-5", "releasedAt": "2026-11-11"},
+        {"id": "claude-newest", "releasedAt": "2026-11-10"}
+    ]));
+    let now = NaiveDate::from_ymd_opt(2026, 11, 10).unwrap();
+    let mut discovered = catalog();
+    discovered.push(row("claude-newest", "Newest"));
+    let applied = apply_detailed_at(discovered.clone(), &list, None, Source::Cli, now);
+    assert_eq!(ids(&applied.models), ids(&discovered));
+    assert_eq!(applied.update_required, Vec::new());
+    assert_eq!(
+        applied.lifecycle["claude-haiku-4-5"],
+        ModelLifecycle { legacy: true, badge: None }
+    );
+    assert_eq!(
+        applied.lifecycle["claude-fable-5-2"],
+        ModelLifecycle { legacy: false, badge: Some("new".into()) }
+    );
+    assert_eq!(
+        applied.lifecycle["claude-newest"],
+        ModelLifecycle { legacy: false, badge: Some("new".into()) },
+        "a same-day release is new"
+    );
+    assert!(!applied.lifecycle.contains_key("claude-sonnet-5-5"), "seven days old is no longer new");
+    assert!(!applied.lifecycle.contains_key("claude-opus-5-5"), "a future release date is not new");
+}
+
+#[test]
+fn min_cli_blocked_rows_are_update_required_outside_the_models() {
+    let list = hosted(serde_json::json!([
+        {"id": "claude-fable-5-2", "label": "Fable Next", "minCli": "2.1.290"},
+        {"id": "claude-opus-5-5", "minCli": "2.1.290"},
+        {"id": "claude-fable-5-3", "label": "Fable 5.3", "minCli": "2.1.330"},
+        {"id": "claude-haiku-4-5", "hidden": true, "minCli": "2.1.290"}
+    ]));
+    let now = NaiveDate::from_ymd_opt(2026, 11, 10).unwrap();
+    let old = apply_detailed_at(catalog(), &list, Some("2.1.200"), Source::Cli, now);
+    assert_eq!(
+        ids(&old.models),
+        ["claude-opus-5-5", "claude-sonnet-5-5"],
+        "the default stays visible and neither blocked nor hidden rows join the selectable list"
+    );
+    assert_eq!(
+        old.update_required,
+        vec![
+            UpdateRequiredModel {
+                id: "claude-fable-5-2".into(),
+                label: "Fable Next".into(),
+                min_cli: "2.1.290".into(),
+            },
+            UpdateRequiredModel {
+                id: "claude-fable-5-3".into(),
+                label: "Fable 5.3".into(),
+                min_cli: "2.1.330".into(),
+            }
+        ]
+    );
+    assert_eq!(
+        serde_json::to_value(&old.update_required[0]).unwrap()["minCli"],
+        serde_json::json!("2.1.290")
+    );
+    for cli in [None, Some("not a version")] {
+        let unknown = apply_detailed_at(catalog(), &list, cli, Source::Cli, now);
+        assert_eq!(unknown.update_required, Vec::new(), "{cli:?}");
+    }
+
+    let empty = apply_detailed_at(Vec::new(), &list, Some("2.1.200"), Source::Cli, now);
+    assert!(empty.models.is_empty(), "an empty discovery result still offers no rows");
+    assert_eq!(
+        empty.update_required.iter().map(|update| update.id.as_str()).collect::<Vec<_>>(),
+        ["claude-fable-5-2", "claude-opus-5-5", "claude-fable-5-3"],
+        "blocked hosted rows remain update information even when discovery is empty"
+    );
+}
+
+#[test]
+fn bad_release_dates_and_legacy_defaults_are_rejected() {
+    for released in ["2026-1-1", "2026-02-30", "not-a-date"] {
+        let error = reject(list_of(serde_json::json!([{"id": "a", "releasedAt": released}])));
+        assert!(error.contains("releasedAt"), "{released}: {error}");
+    }
+    let error = reject(list_of(serde_json::json!([{"id": "a", "default": true, "legacy": true}])));
+    assert!(error.contains("legacy"), "{error}");
+}
+
 fn reject(value: serde_json::Value) -> String {
     validate(&serde_json::to_vec(&value).unwrap()).unwrap_err()
 }
@@ -308,6 +398,7 @@ fn the_staging_list_on_the_edge_is_valid() {
     let list = validate(include_bytes!("../../../edge/src/models/staging-v1.json")).unwrap();
     let claude = &list.harnesses["claude-code"];
     assert!(!claude.models.is_empty());
+    assert!(claude.models.iter().any(|model| model.legacy));
     let builtin = zeron_harness::claude::catalog::static_models();
     let models = apply(builtin.clone(), claude, Some("2.1.322"), Source::BuiltIn);
     for model in &builtin {

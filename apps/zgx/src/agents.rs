@@ -195,7 +195,7 @@ pub fn install(host: &ScriptHost) {
 
     let a = agents.clone();
     host.async_action("agents.update", move |id| {
-        let params = a.addressed(json!({ "harness": text(&id) }));
+        let params = harness_update_request(&id, a.target.borrow().as_deref());
         async move {
             engine::get()
                 .call("ApplyHarnessUpdate", params)
@@ -2176,6 +2176,32 @@ mod tests {
     }
 
     #[test]
+    fn harness_update_requests_keep_string_calls_and_can_target_the_model_catalog_device() {
+        assert_eq!(
+            harness_update_request(&Value::from("codex"), Some("settings-device")),
+            json!({ "harness": "codex", "targetDeviceId": "settings-device" })
+        );
+        let row = Value::record([
+            ("id", Value::from("codex")),
+            ("device", Value::from("catalog-device")),
+        ]);
+        assert_eq!(
+            harness_update_request(&row, Some("settings-device")),
+            json!({ "harness": "codex", "targetDeviceId": "catalog-device" })
+        );
+        let local_row = Value::record([("id", Value::from("codex"))]);
+        assert_eq!(
+            harness_update_request(&local_row, Some("settings-device")),
+            json!({ "harness": "codex" }),
+            "a catalog row without a remote device is local, not whatever settings last showed"
+        );
+        assert_eq!(
+            harness_update_request(&Value::from("codex"), None),
+            json!({ "harness": "codex" })
+        );
+    }
+
+    #[test]
     fn cloud_groups_follow_what_cloud_runs() {
         let named = |groups: &[Group]| -> Vec<(String, Option<String>, Option<String>)> {
             groups.iter().map(|g| (g.provider.clone(), g.login.clone(), g.key.clone())).collect()
@@ -2961,6 +2987,22 @@ pub(crate) fn addressed_to_shown(params: Json) -> Json {
 pub(crate) fn reload() {
     let agents = AGENTS.with(Rc::clone);
     engine::get().spawn(async move { agents.load().await });
+}
+
+fn harness_update_request(arg: &Value, shown: Option<&str>) -> Json {
+    let id = arg.field("id").map(text);
+    let object = id.is_some();
+    let harness = id.filter(|id| !id.is_empty()).unwrap_or_else(|| text(arg));
+    let device = arg
+        .field("device")
+        .map(text)
+        .filter(|device| !device.is_empty());
+    let target = if object {
+        device
+    } else {
+        device.or_else(|| shown.map(str::to_owned))
+    };
+    addressed_to(target.as_deref(), json!({ "harness": harness }))
 }
 
 fn addressed_to(target: Option<&str>, mut params: Json) -> Json {

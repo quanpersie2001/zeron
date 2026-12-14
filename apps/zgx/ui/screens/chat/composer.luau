@@ -1255,6 +1255,12 @@ local function Composer(): Node
 			models = function(): { ds.Model }
 				return Hidden.visible(store.catalog:get().models, model:get() or implied_model())
 			end,
+			update_required = function(): { ds.UpdateRequired }
+				return (store.catalog:get() :: any).update_required or {}
+			end,
+			on_update_required = function(harness: string)
+				ui.call("agents.update", { id = harness, device = (store.catalog:get() :: any).device }):after(function() end, function() end)
+			end,
 			accounts = accounts.accounts,
 			account_group = accounts.account_group,
 			on_account = accounts.on_account,

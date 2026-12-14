@@ -913,6 +913,8 @@
     },
     "model_picker": {
       "custom": "自定义",
+      "new": "新",
+      "older": "旧版",
       "starred": "已加星标",
       "star": "加星标",
       "unstar": "移除星标",
@@ -934,7 +936,13 @@
       "not_found_hint": "{where}中没有与“{q}”匹配的内容",
       "where_starred": "已加星标的模型",
       "where_models": "模型",
-      "add_key": "添加 {name} API 密钥"
+      "add_key": "添加 {name} API 密钥",
+      "older_models_label": "旧版模型",
+      "older_count": "旧版模型（{n}）",
+      "hide_older": "隐藏旧版模型",
+      "update_required": "需要更新",
+      "update_needed": "需要 CLI {version} 或更高版本。",
+      "update_row": "更新 CLI 以使用 {name}"
     },
     "effort_slider": {
       "reasoning": "推理强度"
@@ -1864,6 +1872,8 @@
         "custom_id": "模型 ID",
         "add": "添加",
         "custom": "自定义",
+        "new": "新",
+        "older": "旧版",
         "custom_display_name": "显示名称",
         "save_display_name": "保存显示名称",
         "edit_custom": "编辑 {name}",
@@ -1874,6 +1884,11 @@
         "remove_custom": "移除 {name}",
         "move_up": "上移 {name}",
         "move_down": "下移 {name}",
+        "update_required": "需要更新",
+        "update_needed": "需要 CLI {version} 或更高版本。",
+        "update_agent": "更新",
+        "update_required_title": "模型需要更新 CLI",
+        "update_required_note": "更新此代理的 CLI 后，才能选择这些模型。",
         "file_newer": "这些模型选择由较新版本的 Zeron 保存，因此当前版本不会使用它们。更新 Zeron 后才能更改。",
         "file_unreadable": "Zeron 无法读取保存的模型选择，因此正在使用默认设置。",
         "file_reset": "Zeron 无法使用保存的模型选择。它会保留一份副本，并使用默认设置。",
