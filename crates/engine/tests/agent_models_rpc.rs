@@ -93,7 +93,7 @@ async fn set_then_get_and_errors_are_values_that_change_nothing() {
         .unwrap();
     assert_eq!(
         empty,
-        json!({"customSupported": true, "default": null, "custom": [], "order": [], "hidden": []})
+        json!({"customSupported": true, "default": null, "custom": [], "order": [], "hidden": [], "favorites": []})
     );
 
     let set = client
@@ -103,13 +103,15 @@ async fn set_then_get_and_errors_are_values_that_change_nothing() {
                 "default": "listed-b",
                 "custom": {"put": [{"id": "gateway/next", "label": "Next"}]},
                 "order": ["gateway/next", "listed-b"],
-                "hidden": {"add": ["listed-a"]}
+                "hidden": {"add": ["listed-a"]},
+                "favorite": [{"id": "gateway/next", "favorite": true}, {"id": "gone", "favorite": true}]
             }}),
         )
         .await
         .unwrap();
     assert_eq!(set["ok"], json!(true), "{set}");
     assert_eq!(set["view"]["custom"], json!([{"id": "gateway/next", "label": "Next"}]));
+    assert_eq!(set["view"]["favorites"], json!(["gateway/next", "gone"]));
     let saved: Value =
         serde_json::from_slice(&std::fs::read(dir.path().join("agent-models.json")).unwrap()).unwrap();
     assert_eq!(saved["version"], json!(1));
@@ -164,12 +166,14 @@ async fn set_then_get_and_errors_are_values_that_change_nothing() {
     assert_eq!(with_prefs["default"], json!("listed-b"));
     assert_eq!(with_prefs["custom"], json!(["gateway/next"]));
     assert_eq!(with_prefs["hidden"], json!(["listed-a"]));
+    assert_eq!(with_prefs["favorites"], json!(["gateway/next"]));
     let pi = client
         .call(methods::LIST_MODELS, json!({"harness": "pi", "withPrefs": true}))
         .await
         .unwrap();
     assert_eq!(pi["default"], Value::Null);
     assert_eq!(pi["custom"], json!([]));
+    assert_eq!(pi["favorites"], json!([]));
     shutdown(core).await;
 }
 

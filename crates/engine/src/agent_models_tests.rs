@@ -48,7 +48,8 @@ fn settings_round_trip_through_an_owner_only_versioned_file() {
                 "default": "gpt-a",
                 "custom": {"put": [{"id": " gw/preview[1m] ", "label": " Preview "}, {"id": "plain"}]},
                 "order": ["plain", "gpt-a"],
-                "hidden": {"add": ["gpt-old"]}
+                "hidden": {"add": ["gpt-old"]},
+                "favorite": [{"id": "gpt-a", "favorite": true}]
             })),
         )
         .unwrap();
@@ -58,7 +59,8 @@ fn settings_round_trip_through_an_owner_only_versioned_file() {
             "default": "gpt-a",
             "custom": [{"id": "gw/preview[1m]", "label": "Preview"}, {"id": "plain"}],
             "order": ["plain", "gpt-a"],
-            "hidden": ["gpt-old"]
+            "hidden": ["gpt-old"],
+            "favorites": ["gpt-a"]
         }}})
     );
     #[cfg(unix)]
@@ -76,12 +78,13 @@ fn settings_round_trip_through_an_owner_only_versioned_file() {
             "default": "gpt-a",
             "custom": [{"id": "gw/preview[1m]", "label": "Preview"}, {"id": "plain"}],
             "order": ["plain", "gpt-a"],
-            "hidden": ["gpt-old"]
+            "hidden": ["gpt-old"],
+            "favorites": ["gpt-a"]
         })
     );
     assert_eq!(
         serde_json::to_value(reopened.view(HarnessId::Pi)).unwrap(),
-        json!({"customSupported": false, "default": null, "custom": [], "order": [], "hidden": []})
+        json!({"customSupported": false, "default": null, "custom": [], "order": [], "hidden": [], "favorites": []})
     );
 }
 
@@ -112,6 +115,25 @@ fn fields_patch_independently_and_an_empty_agent_leaves_the_file() {
     assert_eq!(file_json(tmp.path()), json!({"version": 1, "agents": {}}));
 }
 
+
+#[test]
+fn files_from_before_favorites_decode_with_none_starred() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_raw(
+        tmp.path(),
+        json!({"version": 1, "agents": {"codex": {"default": "gpt-a", "hidden": ["gpt-old"]}}}),
+    );
+    let store = AgentModels::open(tmp.path());
+    let stored = store.get(HarnessId::Codex);
+    assert_eq!(stored.default.as_deref(), Some("gpt-a"));
+    assert_eq!(stored.hidden, ["gpt-old"]);
+    assert!(stored.favorites.is_empty());
+    assert_eq!(
+        serde_json::to_value(store.view(HarnessId::Codex)).unwrap(),
+        json!({"customSupported": true, "default": "gpt-a", "custom": [], "order": [], "hidden": ["gpt-old"], "favorites": []})
+    );
+}
+
 #[test]
 fn unknown_keys_at_every_level_survive_a_save() {
     let tmp = tempfile::tempdir().unwrap();
@@ -121,7 +143,7 @@ fn unknown_keys_at_every_level_survive_a_save() {
             "version": 1,
             "future": {"a": 1},
             "agents": {
-                "codex": {"favorites": ["f"], "custom": [{"id": "c1", "efforts": ["low"]}]},
+                "codex": {"futureList": ["f"], "custom": [{"id": "c1", "efforts": ["low"]}]},
                 "registry:someone.agent": {"default": "m", "later": true}
             }
         }),
@@ -136,7 +158,7 @@ fn unknown_keys_at_every_level_survive_a_save() {
             "version": 1,
             "future": {"a": 1},
             "agents": {
-                "codex": {"favorites": ["f"], "custom": [{"id": "c1", "efforts": ["low"]}, {"id": "c2"}]},
+                "codex": {"futureList": ["f"], "custom": [{"id": "c1", "efforts": ["low"]}, {"id": "c2"}]},
                 "registry:someone.agent": {"default": "m", "later": true}
             }
         })
@@ -275,7 +297,7 @@ fn custom_models_are_only_for_claude_code_and_codex() {
 }
 
 #[test]
-fn removing_a_custom_model_drops_it_from_order_hidden_and_default() {
+fn removing_a_custom_model_drops_it_from_order_hidden_favorites_and_default() {
     let tmp = tempfile::tempdir().unwrap();
     let store = AgentModels::open(tmp.path());
     let id = HarnessId::Codex;
@@ -286,6 +308,7 @@ fn removing_a_custom_model_drops_it_from_order_hidden_and_default() {
                 "custom": {"put": [{"id": "c1"}, {"id": "c2"}]},
                 "order": ["c1", "c2", "gpt"],
                 "hidden": {"add": ["c2", "old"]},
+                "favorite": [{"id": "c2", "favorite": true}, {"id": "live", "favorite": true}],
                 "default": "c1"
             })),
         )
@@ -297,6 +320,7 @@ fn removing_a_custom_model_drops_it_from_order_hidden_and_default() {
     assert!(stored.custom.is_empty());
     assert_eq!(stored.order, ["gpt"]);
     assert_eq!(stored.hidden, ["old"]);
+    assert_eq!(stored.favorites, ["live"]);
     assert_eq!(stored.default, None);
 }
 
@@ -389,6 +413,78 @@ fn hidden_is_reported_only_for_listed_models_that_are_not_custom() {
     .unwrap();
     let merged = apply(HarnessId::Codex, vec![row("live-a"), row("live-b")], &stored);
     assert_eq!(listed_hidden(HarnessId::Codex, &stored, &merged), ["live-a"]);
+}
+
+#[test]
+fn favorites_patch_independently_and_keep_their_order() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = AgentModels::open(tmp.path());
+    let id = HarnessId::Codex;
+    store
+        .set(id, &patch(json!({"default": "gpt-a", "hidden": {"add": ["gpt-old"]}})))
+        .unwrap();
+    store
+        .set(
+            id,
+            &patch(json!({"favorite": [
+                {"id": "gpt-a", "favorite": true},
+                {"id": "gpt-b", "favorite": true},
+                {"id": "gpt-a", "favorite": true}
+            ]})),
+        )
+        .unwrap();
+    assert_eq!(store.get(id).favorites, ["gpt-a", "gpt-b"]);
+    assert_eq!(store.get(id).default.as_deref(), Some("gpt-a"));
+    assert_eq!(store.get(id).hidden, ["gpt-old"]);
+    store
+        .set(
+            id,
+            &patch(json!({"favorite": [
+                {"id": "missing", "favorite": false},
+                {"id": "gpt-a", "favorite": false}
+            ]})),
+        )
+        .unwrap();
+    assert_eq!(store.get(id).favorites, ["gpt-b"]);
+    assert_eq!(store.get(id).hidden, ["gpt-old"]);
+    store
+        .set(
+            id,
+            &patch(json!({"default": null, "hidden": {"remove": ["gpt-old"]}, "favorite": [{"id": "gpt-b", "favorite": false}]})),
+        )
+        .unwrap();
+    assert_eq!(file_json(tmp.path()), json!({"version": 1, "agents": {}}));
+}
+
+#[test]
+fn favorite_ids_are_checked_and_capped() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = AgentModels::open(tmp.path());
+    let id = HarnessId::Codex;
+    store.set(id, &patch(json!({"favorite": [{"id": "keep", "favorite": true}]}))).unwrap();
+    let before = std::fs::read(tmp.path().join(FILE_NAME)).unwrap();
+    assert_eq!(
+        codes(store.set(id, &patch(json!({"favorite": [{"id": "", "favorite": true}]})))),
+        [("favorite", Some("".to_string()), "empty")]
+    );
+    let many: Vec<_> = (0..=MAX_IDS).map(|n| json!({"id": format!("m{n}"), "favorite": true})).collect();
+    assert_eq!(
+        codes(store.set(id, &patch(json!({"favorite": many})))),
+        [("favorite", None, "too_many")]
+    );
+    assert_eq!(std::fs::read(tmp.path().join(FILE_NAME)).unwrap(), before);
+    assert_eq!(store.get(id).favorites, ["keep"]);
+}
+
+#[test]
+fn favorites_are_reported_only_for_listed_models_including_custom_models() {
+    let stored: StoredModels = serde_json::from_value(json!({
+        "custom": [{"id": "mine"}],
+        "favorites": ["live-a", "gone", "mine"]
+    }))
+    .unwrap();
+    let merged = apply(HarnessId::Codex, vec![row("live-a"), row("live-b")], &stored);
+    assert_eq!(listed_favorites(&stored, &merged), ["live-a", "mine"]);
 }
 
 #[test]

@@ -33,6 +33,8 @@ pub struct StoredModels {
     pub order: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hidden: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub favorites: Vec<String>,
     #[serde(flatten)]
     pub extra: Extra,
 }
@@ -43,6 +45,7 @@ impl StoredModels {
             && self.custom.is_empty()
             && self.order.is_empty()
             && self.hidden.is_empty()
+            && self.favorites.is_empty()
             && self.extra.is_empty()
     }
 }
@@ -77,6 +80,8 @@ pub struct ModelsPatch {
     pub order: Option<Vec<String>>,
     #[serde(default)]
     pub hidden: Option<HiddenPatch>,
+    #[serde(default)]
+    pub favorite: Option<Vec<FavoritePatch>>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -100,6 +105,12 @@ pub struct HiddenPatch {
     pub add: Vec<String>,
     #[serde(default)]
     pub remove: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct FavoritePatch {
+    pub id: String,
+    pub favorite: bool,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -136,6 +147,7 @@ pub struct ModelsView {
     custom: Vec<CustomView>,
     order: Vec<String>,
     hidden: Vec<String>,
+    favorites: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     file: Option<FileState>,
 }
@@ -295,6 +307,7 @@ impl AgentModels {
                 .collect(),
             order: stored.order,
             hidden: stored.hidden,
+            favorites: stored.favorites,
             file,
         }
     }
@@ -413,6 +426,15 @@ pub fn listed_hidden(id: HarnessId, stored: &StoredModels, models: &[Model]) -> 
         .collect()
 }
 
+pub fn listed_favorites(stored: &StoredModels, models: &[Model]) -> Vec<String> {
+    stored
+        .favorites
+        .iter()
+        .filter(|favorite| models.iter().any(|model| model.id == **favorite))
+        .cloned()
+        .collect()
+}
+
 fn check_id(id: &str) -> Result<(), &'static str> {
     if id.trim().is_empty() {
         Err("empty")
@@ -458,6 +480,7 @@ fn apply_patch(mut stored: StoredModels, patch: &ModelsPatch) -> Result<StoredMo
             }
             stored.order.retain(|entry| entry != id);
             stored.hidden.retain(|entry| entry != id);
+            stored.favorites.retain(|entry| entry != id);
             if stored.default.as_deref() == Some(id) {
                 stored.default = None;
             }
@@ -520,6 +543,25 @@ fn apply_patch(mut stored: StoredModels, patch: &ModelsPatch) -> Result<StoredMo
         }
         if stored.hidden.len() > MAX_IDS {
             errors.push(FieldError::new("hidden", None, "too_many"));
+        }
+    }
+    if let Some(favorites) = &patch.favorite {
+        for change in favorites {
+            if let Err(code) = check_id(&change.id) {
+                errors.push(FieldError::new("favorite", Some(&change.id), code));
+                continue;
+            }
+            let at = stored.favorites.iter().position(|id| id == &change.id);
+            match (change.favorite, at) {
+                (true, None) => stored.favorites.push(change.id.clone()),
+                (false, Some(index)) => {
+                    stored.favorites.remove(index);
+                }
+                _ => {}
+            }
+        }
+        if stored.favorites.len() > MAX_IDS {
+            errors.push(FieldError::new("favorite", None, "too_many"));
         }
     }
     if let Some(default) = &patch.default {
