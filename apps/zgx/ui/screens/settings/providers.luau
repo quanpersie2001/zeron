@@ -105,6 +105,10 @@ local function custom_binary(a: agents.Agent): boolean
 	return a.problem == "custom_binary"
 end
 
+local function binary_set(a: agents.Agent): boolean
+	return a.custom_binary == true or custom_binary(a)
+end
+
 local function listed(a: agents.Agent): boolean
 	return a.installed or custom_binary(a)
 end
@@ -650,7 +654,7 @@ local function more(): Node
 								name = a.name,
 								mark = a.mark,
 								icon = a.icon,
-								manual = not a.can_install,
+								manual = not a.can_install or binary_set(a),
 								action = ui.show(function()
 									return not on_cloud() and table.find(agents.runtime_fields(a.id), "binary") ~= nil
 								end, function(): Node

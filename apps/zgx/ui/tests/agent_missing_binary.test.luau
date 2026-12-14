@@ -151,6 +151,19 @@ test("an uninstalled agent offers choosing a binary only when its descriptor has
 	expect(asked(app, "settings.engine:GetAgentLaunch:fx:here")).to_be(true)
 end)
 
+
+test("a custom binary in More agents hides the install action", function()
+	local app = open()
+	local fx = missing_agent("fx", "Fx", { "binary", "env" })
+	fx.custom_binary = true
+	app:set_state("agents", { state = "ready", list = { fx } })
+	settle(app)
+	expect(shows(app, PAGE, "Fx")).to_be(true)
+	expect(app:has(`{PAGE} >> role:button "Choose an existing binary"`)).to_be(true)
+	expect(app:has(`{PAGE} >> role:button "Install"`)).to_be(false)
+	expect(app:error()).to_be_nil()
+end)
+
 test("saving a missing agent's binary puts it in Your agents", function()
 	local app = open()
 	app:command("settings_stub.missing_binary")
