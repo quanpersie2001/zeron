@@ -6,6 +6,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use serde::{Deserialize, Serialize};
 use zeron_proto::{HarnessId, Model};
 
+use crate::model_presets;
+
 const FILE_NAME: &str = "agent-models.json";
 const VERSION: u32 = 1;
 const MAX_ID: usize = 256;
@@ -21,6 +23,31 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 pub fn supports_custom(id: HarnessId) -> bool {
     matches!(id, HarnessId::ClaudeCode | HarnessId::Codex)
+}
+
+fn effort_preset_views(id: HarnessId) -> Vec<PresetView> {
+    if !supports_custom(id) {
+        return vec![];
+    }
+    model_presets::effort_presets()
+        .iter()
+        .map(|(id, label)| PresetView {
+            id: *id,
+            label: *label,
+            option_id: None,
+        })
+        .collect()
+}
+
+fn option_preset_views(id: HarnessId) -> Vec<PresetView> {
+    model_presets::option_presets(id)
+        .iter()
+        .map(|(id, label)| PresetView {
+            id: *id,
+            label: *label,
+            option_id: model_presets::option(*id).map(|option| option.id),
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -55,6 +82,10 @@ pub struct CustomModel {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub efforts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<String>,
     #[serde(flatten)]
     pub extra: Extra,
 }
@@ -97,6 +128,10 @@ pub struct CustomPut {
     pub id: String,
     #[serde(default)]
     pub label: Option<String>,
+    #[serde(default)]
+    pub efforts: Option<Vec<String>>,
+    #[serde(default)]
+    pub options: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -148,6 +183,10 @@ pub struct ModelsView {
     order: Vec<String>,
     hidden: Vec<String>,
     favorites: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    custom_efforts: Vec<PresetView>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    custom_options: Vec<PresetView>,
     #[serde(skip_serializing_if = "Option::is_none")]
     file: Option<FileState>,
 }
@@ -157,6 +196,17 @@ struct CustomView {
     id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     label: Option<String>,
+    efforts: Vec<String>,
+    options: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct PresetView {
+    id: &'static str,
+    label: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    option_id: Option<String>,
 }
 
 #[derive(Default)]
@@ -303,11 +353,15 @@ impl AgentModels {
                 .map(|custom| CustomView {
                     id: custom.id,
                     label: custom.label,
+                    efforts: model_presets::canonical_efforts(&custom.efforts),
+                    options: model_presets::canonical_options(id, &custom.options),
                 })
                 .collect(),
             order: stored.order,
             hidden: stored.hidden,
             favorites: stored.favorites,
+            custom_efforts: effort_preset_views(id),
+            custom_options: option_preset_views(id),
             file,
         }
     }
@@ -319,7 +373,7 @@ impl AgentModels {
         let mut state = lock(&self.state);
         retry_read(&self.path, &mut state).map_err(|error| vec![io_error(&error)])?;
         let current = state.agents.get(id.as_str()).cloned().unwrap_or_default();
-        let next = apply_patch(current, patch)?;
+        let next = apply_patch(id, current, patch)?;
         let mut agents = state.agents.clone();
         if next.is_empty() {
             agents.remove(id.as_str());
@@ -362,6 +416,9 @@ fn io_error(error: &std::io::Error) -> FieldError {
 
 pub fn apply(id: HarnessId, mut models: Vec<Model>, stored: &StoredModels) -> Vec<Model> {
     if supports_custom(id) {
+        let first = models
+            .first()
+            .map(|model| (model.reasoning_levels.clone(), model.options.clone()));
         for custom in &stored.custom {
             if check_custom_id(&custom.id).is_err()
                 || models.iter().any(|model| model.id == custom.id)
@@ -373,13 +430,29 @@ pub fn apply(id: HarnessId, mut models: Vec<Model>, stored: &StoredModels) -> Ve
                 .as_deref()
                 .filter(|label| check_label(label).is_ok())
                 .unwrap_or(&custom.id);
+            let reasoning_levels = if custom.efforts.is_empty() {
+                first.as_ref().map(|(levels, _)| levels.clone()).unwrap_or_default()
+            } else {
+                model_presets::canonical_efforts(&custom.efforts)
+                    .iter()
+                    .filter_map(|name| model_presets::effort(name))
+                    .collect()
+            };
+            let options = if custom.options.is_empty() {
+                first.as_ref().map(|(_, options)| options.clone()).unwrap_or_default()
+            } else {
+                model_presets::canonical_options(id, &custom.options)
+                    .iter()
+                    .filter_map(|name| model_presets::option(name))
+                    .collect()
+            };
             models.push(Model {
                 id: custom.id.clone(),
                 label: label.to_string(),
                 description: None,
                 provider: None,
-                reasoning_levels: vec![],
-                options: vec![],
+                reasoning_levels,
+                options,
                 default: false,
             });
         }
@@ -468,7 +541,47 @@ fn check_label(label: &str) -> Result<(), &'static str> {
     }
 }
 
-fn apply_patch(mut stored: StoredModels, patch: &ModelsPatch) -> Result<StoredModels, Vec<FieldError>> {
+fn check_efforts(names: &[String]) -> Result<Vec<String>, &'static str> {
+    if names.len() > model_presets::MAX_EFFORTS {
+        return Err("too_many_efforts");
+    }
+    let mut seen = HashSet::new();
+    for name in names {
+        if model_presets::effort(name).is_none() {
+            return Err("unknown_effort");
+        }
+        if !seen.insert(name.as_str()) {
+            return Err("duplicate_effort");
+        }
+    }
+    Ok(model_presets::canonical_efforts(names))
+}
+
+fn check_options(id: HarnessId, names: &[String]) -> Result<Vec<String>, &'static str> {
+    if names.len() > model_presets::MAX_OPTIONS {
+        return Err("too_many_options");
+    }
+    let mut seen = HashSet::new();
+    let mut option_ids = HashSet::new();
+    for name in names {
+        let Some(option) = model_presets::option(name) else {
+            return Err("unknown_option");
+        };
+        if !model_presets::supports_option(id, name) {
+            return Err("unsupported_option");
+        }
+        if !seen.insert(name.as_str()) || !option_ids.insert(option.id) {
+            return Err("duplicate_option");
+        }
+    }
+    Ok(model_presets::canonical_options(id, names))
+}
+
+fn apply_patch(
+    id: HarnessId,
+    mut stored: StoredModels,
+    patch: &ModelsPatch,
+) -> Result<StoredModels, Vec<FieldError>> {
     let mut errors = Vec::new();
     if let Some(custom) = &patch.custom {
         for id in &custom.remove {
@@ -503,11 +616,41 @@ fn apply_patch(mut stored: StoredModels, patch: &ModelsPatch) -> Result<StoredMo
                 errors.push(FieldError::new("custom", Some(id), code));
                 continue;
             }
+            let efforts = match &put.efforts {
+                Some(names) => match check_efforts(names) {
+                    Ok(names) => Some(names),
+                    Err(code) => {
+                        errors.push(FieldError::new("custom", Some(id), code));
+                        continue;
+                    }
+                },
+                None => None,
+            };
+            let options = match &put.options {
+                Some(names) => match check_options(id, names) {
+                    Ok(names) => Some(names),
+                    Err(code) => {
+                        errors.push(FieldError::new("custom", Some(id), code));
+                        continue;
+                    }
+                },
+                None => None,
+            };
             match stored.custom.iter_mut().find(|entry| entry.id == id) {
-                Some(entry) => entry.label = label.map(str::to_string),
+                Some(entry) => {
+                    entry.label = label.map(str::to_string);
+                    if let Some(efforts) = efforts {
+                        entry.efforts = efforts;
+                    }
+                    if let Some(options) = options {
+                        entry.options = options;
+                    }
+                }
                 None => stored.custom.push(CustomModel {
                     id: id.to_string(),
                     label: label.map(str::to_string),
+                    efforts: efforts.unwrap_or_default(),
+                    options: options.unwrap_or_default(),
                     extra: Extra::new(),
                 }),
             }

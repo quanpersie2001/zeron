@@ -63,6 +63,7 @@ pub mod managed;
 pub mod mcp_servers;
 mod hosted_models;
 mod model_catalogs;
+mod model_presets;
 pub mod model_publish;
 mod plugin_agents;
 pub mod plugins;

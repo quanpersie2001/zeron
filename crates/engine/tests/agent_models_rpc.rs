@@ -93,7 +93,24 @@ async fn set_then_get_and_errors_are_values_that_change_nothing() {
         .unwrap();
     assert_eq!(
         empty,
-        json!({"customSupported": true, "default": null, "custom": [], "order": [], "hidden": [], "favorites": []})
+        json!({
+            "customSupported": true,
+            "default": null,
+            "custom": [],
+            "order": [],
+            "hidden": [],
+            "favorites": [],
+            "customEfforts": [
+                {"id": "low", "label": "Low"},
+                {"id": "medium", "label": "Medium"},
+                {"id": "high", "label": "High"},
+                {"id": "xhigh", "label": "Extra high"},
+                {"id": "max", "label": "Max"}
+            ],
+            "customOptions": [
+                {"id": "serviceTier", "label": "Service Tier", "optionId": "serviceTier"}
+            ]
+        })
     );
 
     let set = client
@@ -101,7 +118,12 @@ async fn set_then_get_and_errors_are_values_that_change_nothing() {
             methods::SET_AGENT_MODELS,
             json!({"harness": "codex", "patch": {
                 "default": "listed-b",
-                "custom": {"put": [{"id": "gateway/next", "label": "Next"}]},
+                "custom": {"put": [{
+                    "id": "gateway/next",
+                    "label": "Next",
+                    "efforts": ["high", "low"],
+                    "options": ["serviceTier"]
+                }]},
                 "order": ["gateway/next", "listed-b"],
                 "hidden": {"add": ["listed-a"]},
                 "favorite": [{"id": "gateway/next", "favorite": true}, {"id": "gone", "favorite": true}]
@@ -110,7 +132,15 @@ async fn set_then_get_and_errors_are_values_that_change_nothing() {
         .await
         .unwrap();
     assert_eq!(set["ok"], json!(true), "{set}");
-    assert_eq!(set["view"]["custom"], json!([{"id": "gateway/next", "label": "Next"}]));
+    assert_eq!(
+        set["view"]["custom"],
+        json!([{
+            "id": "gateway/next",
+            "label": "Next",
+            "efforts": ["low", "high"],
+            "options": ["serviceTier"]
+        }])
+    );
     assert_eq!(set["view"]["favorites"], json!(["gateway/next", "gone"]));
     let saved: Value =
         serde_json::from_slice(&std::fs::read(dir.path().join("agent-models.json")).unwrap()).unwrap();
@@ -158,6 +188,8 @@ async fn set_then_get_and_errors_are_values_that_change_nothing() {
         .await
         .unwrap();
     assert_eq!(ids(&listed), ["gateway/next", "listed-b", "listed-a"]);
+    assert_eq!(listed[0]["reasoningLevels"], json!(["low", "high"]));
+    assert_eq!(listed[0]["options"][0]["id"], json!("serviceTier"));
     let with_prefs = client
         .call(methods::LIST_MODELS, json!({"harness": "codex", "withPrefs": true}))
         .await

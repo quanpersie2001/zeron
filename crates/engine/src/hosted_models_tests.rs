@@ -158,7 +158,7 @@ fn a_new_model_is_added_only_for_a_cli_known_to_be_new_enough() {
         serde_json::json!([{"id": "claude-fable-5-2", "order": 10}, {
             "id": "claude-fable-5-3", "label": "Fable 5.3", "order": 5, "minCli": "2.1.330",
             "efforts": ["low", "high", "max", "high"],
-            "options": ["fastMode", "somethingNew"]
+            "options": ["fastMode", "thinking"]
         }]),
     );
     for cli in [None, Some("2.1.329"), Some("not a version")] {
@@ -182,8 +182,10 @@ fn a_new_model_is_added_only_for_a_cli_known_to_be_new_enough() {
                 ReasoningLevel::Max
             ]
         );
-        assert_eq!(added.options.len(), 1);
-        assert_eq!(added.options[0].id, "fastMode");
+        assert_eq!(
+            added.options.iter().map(|option| option.id.as_str()).collect::<Vec<_>>(),
+            ["fastMode", "thinking"]
+        );
     }
     let ungated = hosted(serde_json::json!([{"id": "claude-fable-5-3", "label": "Fable 5.3"}]));
     assert_eq!(
@@ -258,6 +260,10 @@ fn bad_lists_are_rejected_whole() {
         (
             serde_json::json!([{"id": "a", "efforts": ["turbo"]}]),
             "effort",
+        ),
+        (
+            serde_json::json!([{"id": "a", "options": ["somethingNew"]}]),
+            "option",
         ),
         (
             serde_json::json!([{"id": "a", "default": true, "hidden": true}]),
