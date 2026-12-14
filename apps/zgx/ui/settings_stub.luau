@@ -681,7 +681,10 @@ local function clone_presets(list: { any }?): { any }
 end
 
 local function custom_options_for(harness: string): { any }
-	return if harness == "claude-code" then CLAUDE_CUSTOM_OPTIONS elseif harness == "codex" then CODEX_CUSTOM_OPTIONS else {}
+	return if harness == "claude-code"
+		then CLAUDE_CUSTOM_OPTIONS
+		elseif harness == "codex" then CODEX_CUSTOM_OPTIONS
+		else {}
 end
 
 local function canonical_presets(names: { string }?, presets: { any }): { string }

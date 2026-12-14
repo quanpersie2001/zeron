@@ -548,18 +548,24 @@ local function custom_put(entry: any): { [string]: any }
 	return {
 		id = entry.id,
 		label = entry.label,
-		efforts = copy_strings(entry.efforts),
-		options = copy_strings(entry.options),
 	}
 end
 
 local function same_custom(entry: any, put: { [string]: any }): boolean
-	return (if type(entry.label) == "string" then entry.label else "") == (if type(put.label) == "string" then put.label else "")
-		and same_strings(entry.efforts, put.efforts)
-		and same_strings(entry.options, put.options)
+	local same_label = (if type(entry.label) == "string" then entry.label else "")
+		== (if type(put.label) == "string" then put.label else "")
+	local same_efforts = put.efforts == nil or same_strings(entry.efforts, put.efforts)
+	local same_options = put.options == nil or same_strings(entry.options, put.options)
+	return same_label and same_efforts and same_options
 end
 
-local function save_custom(id: string, c: Context, mid: string, mutate: (put: { [string]: any }) -> (), done: ((code: string?, field: string?) -> ())?)
+local function save_custom(
+	id: string,
+	c: Context,
+	mid: string,
+	mutate: (put: { [string]: any }, entry: any) -> (),
+	done: ((code: string?, field: string?) -> ())?
+)
 	save(id, c, function(): { [string]: any }?
 		if not editable(id, c) then
 			return nil
@@ -569,7 +575,7 @@ local function save_custom(id: string, c: Context, mid: string, mutate: (put: { 
 			return nil
 		end
 		local put = custom_put(entry)
-		mutate(put)
+		mutate(put, entry)
 		if same_custom(entry, put) then
 			return nil
 		end
@@ -595,10 +601,10 @@ local function option_group(view: any?, preset: string): string
 	return preset
 end
 
-local function toggle_preset(view: any?, put: { [string]: any }, kind: string, preset: string, on: boolean)
+local function toggle_preset(view: any?, entry: any, put: { [string]: any }, kind: string, preset: string, on: boolean)
 	local out: { string } = {}
 	local group = if kind == "options" then option_group(view, preset) else nil
-	for _, name in copy_strings(put[kind]) do
+	for _, name in copy_strings(entry[kind]) do
 		local keep = name ~= preset
 		if keep and on and group ~= nil then
 			keep = option_group(view, name) ~= group
@@ -616,7 +622,8 @@ end
 local function custom_editor(id: string, c: Context, mid: string, editing: State<boolean>): Node
 	local device = device_id(c.shown_device())
 	local first = custom_entry(view_of(id, c), mid)
-	local label_text = ui.state(`settings_agent_model_label_{id}_{device}_{mid}`, if first and type(first.label) == "string" then first.label else "")
+	local first_label = if first and type(first.label) == "string" then first.label else ""
+	local label_text = ui.state(`settings_agent_model_label_{id}_{device}_{mid}`, first_label)
 	local label_error = ui.state(`settings_agent_model_label_error_{id}_{device}_{mid}`, "")
 	local label_focused = ui.state(`settings_agent_model_label_focused_{id}_{device}_{mid}`, false)
 	local label_dirty = ui.state(`settings_agent_model_label_dirty_{id}_{device}_{mid}`, false)
@@ -641,7 +648,7 @@ local function custom_editor(id: string, c: Context, mid: string, editing: State
 			return
 		end
 		label_dirty:set(true)
-		save_custom(id, c, mid, function(put: { [string]: any })
+		save_custom(id, c, mid, function(put: { [string]: any }, _entry: any)
 			put.label = if want == "" then nil else want
 		end, function(code: string?, field: string?)
 			if code then
@@ -665,8 +672,8 @@ local function custom_editor(id: string, c: Context, mid: string, editing: State
 				return not editable(id, c)
 			end,
 			on_change = function(on: boolean)
-				save_custom(id, c, mid, function(put: { [string]: any })
-					toggle_preset(view_of(id, c), put, kind, preset.id, on)
+				save_custom(id, c, mid, function(put: { [string]: any }, entry: any)
+					toggle_preset(view_of(id, c), entry, put, kind, preset.id, on)
 				end)
 			end,
 		}
@@ -911,7 +918,10 @@ local function model_row(id: string, c: Context, rows: any, m: any, now: State<a
 				return if editing:get() then "close" else "pen"
 			end,
 			label = function(): string
-				return ui.t(if editing:get() then "settings.providers.models.close_custom_editor" else "settings.providers.models.edit_custom", { name = label_now() }):get()
+				local key = if editing:get()
+					then "settings.providers.models.close_custom_editor"
+					else "settings.providers.models.edit_custom"
+				return ui.t(key, { name = label_now() }):get()
 			end,
 			size = "sm",
 			tone = "quiet",

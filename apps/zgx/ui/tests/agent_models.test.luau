@@ -585,10 +585,19 @@ end)
 test("models tab edits a custom model's display name and validated presets", function()
 	local app = open(false)
 	local list = claude_models()
-	table.insert(list, { value = "claude-code/gateway/next", label = "Old Gateway", harness = "claude-code", custom = true })
+	table.insert(list, {
+		value = "claude-code/gateway/next",
+		label = "Old Gateway",
+		harness = "claude-code",
+		custom = true,
+	})
 	catalog(app, list)
 	app:set_state("settings_stub_agent_models", {
-		["|claude-code"] = { custom = { { id = "gateway/next", efforts = { "low" }, options = { "fastMode" } } } },
+		["|claude-code"] = {
+			custom = {
+				{ id = "gateway/next", efforts = { "low", "futureEffort" }, options = { "fastMode", "futureOption" } },
+			},
+		},
 	})
 	models_tab(app, "Claude Code")
 	app:click(`{PAGE} >> role:button "Edit gateway/next"`)
@@ -599,8 +608,8 @@ test("models tab edits a custom model's display name and validated presets", fun
 	app:click(`{PAGE} >> role:button "Save display name"`)
 	app:frames(10)
 	expect(saved(app).custom[1].label).to_be("Gateway Next")
-	expect(table.concat(saved(app).custom[1].efforts, ",")).to_be("low")
-	expect(table.concat(saved(app).custom[1].options, ",")).to_be("fastMode")
+	expect(table.concat(saved(app).custom[1].efforts, ",")).to_be("low,futureEffort")
+	expect(table.concat(saved(app).custom[1].options, ",")).to_be("fastMode,futureOption")
 	expect(shows(app, PAGE, "Gateway Next")).to_be(true)
 
 	app:click(`{PAGE} >> role:checkbox "High"`)
