@@ -259,6 +259,15 @@ async fn the_login_command_gets_the_configured_env() {
         env.get(std::ffi::OsStr::new("CURSOR_LAUNCH_TEST")),
         Some(&Some(std::ffi::OsStr::new("configured")))
     );
+    assert_eq!(
+        env.get(std::ffi::OsStr::new("CLAUDE_CODE_ENTRYPOINT")),
+        Some(&Some(std::ffi::OsStr::new("zeron")))
+    );
+    assert_eq!(
+        env.get(std::ffi::OsStr::new("CLAUDECODE")),
+        Some(&None),
+        "login does not remove a parent's nested-agent marker"
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]

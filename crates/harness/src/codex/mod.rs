@@ -177,6 +177,7 @@ pub fn login_command(codex_home: &std::path::Path) -> Result<Command, HarnessErr
     crate::compose_child_path(&mut cmd, &exe);
     launch.apply_env(&mut cmd)?;
     cmd.arg("login").env("CODEX_HOME", codex_home);
+    crate::process::owned::configure(&mut cmd);
     Ok(cmd)
 }
 
@@ -221,11 +222,12 @@ impl CodexHarness {
         );
         if self.executable.is_none() {
             let probe = exe.clone();
-            let version =
-                tokio::task::spawn_blocking(move || crate::executable::binary_version(&probe))
-                    .await
-                    .ok()
-                    .flatten();
+            let version = tokio::task::spawn_blocking(move || {
+                crate::executable::binary_version_for(HarnessId::Codex, &probe)
+            })
+            .await
+            .ok()
+            .flatten();
             check_codex_version(version.as_ref())?;
         }
         Ok(exe)
@@ -377,7 +379,13 @@ impl CodexHarness {
                 }
                 let page = client.request("model/list", params).await?;
                 if legacy_model_page(&page) {
-                    tracing::warn!(binary_path = %exe.display(), binary_version = ?crate::executable::binary_version(&exe), "Model discovery response lacks hidden flags; CLI may be outdated");
+                    let binary_version =
+                        crate::executable::binary_version_for(HarnessId::Codex, &exe);
+                    tracing::warn!(
+                        binary_path = %exe.display(),
+                        binary_version = ?binary_version,
+                        "Model discovery response lacks hidden flags; CLI may be outdated"
+                    );
                 }
                 let (page_models, next_cursor) = parse_model_list_page(&page);
                 for (model, is_default) in page_models {

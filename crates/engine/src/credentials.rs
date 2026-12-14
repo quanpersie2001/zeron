@@ -1658,6 +1658,15 @@ impl CredentialBroker {
         {
             return Ok(());
         }
+        if zeron_harness::agent_launch::supports(harness)
+            && zeron_harness::agent_launch::get(harness).binary.is_some()
+        {
+            let name = zeron_proto::providers::provider_name(harness);
+            return Err(format!(
+                "{name} uses a binary set in Settings › Providers, so Zeron won't install one. \
+                 Clear the path to install it here."
+            ));
+        }
         let slot = lock(&self.inner.installs)
             .entry(harness)
             .or_default()
@@ -3423,6 +3432,66 @@ mod tests {
         assert!(GitIdentity::from_user("octo", &serde_json::json!({"login": "octo"})).is_none());
     }
     use super::*;
+
+
+    struct NoTokens;
+    #[async_trait::async_trait]
+    impl zeron_rpc::TokenSource for NoTokens {
+        async fn token(&self) -> Result<String, zeron_rpc::TokenError> {
+            Ok("token".into())
+        }
+    }
+
+    fn test_broker(home: &std::path::Path) -> CredentialBroker {
+        let identity = Arc::new(crate::runner::RunnerIdentity::generate_for_test(
+            "org-1",
+            "user-1",
+            "cloud-1",
+            "http://127.0.0.1:9",
+        ));
+        CredentialBroker::new(
+            BrokerConfig {
+                data_dir: home.join("data"),
+                home: home.to_path_buf(),
+                github_api: "http://127.0.0.1:9".into(),
+                claude_config_dir: home.join(".claude"),
+                claude_config_file: home.join(".claude.json"),
+                claude_env_login: false,
+                codex_env_login: false,
+                github_repo: None,
+                agents: AgentPaths::under(home),
+                env_logins: BTreeSet::new(),
+                install_missing: true,
+                antigravity_ccpa_upstream: None,
+            },
+            identity,
+            Arc::new(NoTokens),
+        )
+    }
+
+    #[tokio::test]
+    async fn cloud_install_is_refused_for_a_custom_binary() {
+        let _launch = crate::agent_launch::test_table();
+        let agent = HarnessId::Registry(
+            zeron_proto::RegistryAgent::new("cloud-custom-install-gate").unwrap(),
+        );
+        zeron_harness::agent_launch::set(
+            agent,
+            zeron_harness::agent_launch::AgentLaunch {
+                binary: Some(std::path::PathBuf::from("/configured/agent")),
+                ..Default::default()
+            },
+        );
+        let home = tempfile::tempdir().unwrap();
+        let broker = test_broker(home.path());
+        let error = broker.ensure_installed(agent).await.unwrap_err();
+        zeron_harness::agent_launch::set(
+            agent,
+            zeron_harness::agent_launch::AgentLaunch::default(),
+        );
+        assert!(error.contains("Settings › Providers"), "{error}");
+        assert!(error.contains("won't install"), "{error}");
+    }
 
     fn grant(access_token: &str) -> Grant {
         Grant {

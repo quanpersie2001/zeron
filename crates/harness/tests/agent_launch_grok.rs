@@ -342,6 +342,15 @@ async fn the_login_command_gets_the_configured_binary_and_env() {
         env.get(std::ffi::OsStr::new("GROK_LAUNCH_TEST")),
         Some(&Some(std::ffi::OsStr::new("configured-value")))
     );
+    assert_eq!(
+        env.get(std::ffi::OsStr::new("CLAUDE_CODE_ENTRYPOINT")),
+        Some(&Some(std::ffi::OsStr::new("zeron")))
+    );
+    assert_eq!(
+        env.get(std::ffi::OsStr::new("CLAUDECODE")),
+        Some(&None),
+        "cli_command login does not remove a parent's nested-agent marker"
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]

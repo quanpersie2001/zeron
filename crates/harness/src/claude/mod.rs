@@ -676,7 +676,8 @@ impl ClaudeHarness {
                     let launch = crate::agent_launch::get(HarnessId::ClaudeCode);
                     let exe = Self::resolve_executable_for(executable.as_deref(), &launch)?;
                     Ok::<Option<String>, HarnessError>(
-                        crate::executable::binary_version(&exe).map(|v| v.to_string()),
+                        crate::executable::binary_version_for(HarnessId::ClaudeCode, &exe)
+                            .map(|v| v.to_string()),
                     )
                 })
                 .await
@@ -937,7 +938,9 @@ impl Harness for ClaudeHarness {
     fn stops_when_idle(&self) -> bool {
         reports_background(
             self.executable_path()
-                .and_then(|path| crate::executable::binary_version(&path))
+                .and_then(|path| {
+                    crate::executable::binary_version_for(HarnessId::ClaudeCode, &path)
+                })
                 .as_ref(),
         )
     }
@@ -1016,7 +1019,10 @@ impl Harness for ClaudeHarness {
         let cli = self
             .resolve_executable()
             .ok()
-            .and_then(|p| crate::executable::binary_version(&p).map(|v| v.to_string()));
+            .and_then(|p| {
+                crate::executable::binary_version_for(HarnessId::ClaudeCode, &p)
+                    .map(|v| v.to_string())
+            });
         catalog::fallback_models(cli.as_deref())
     }
     async fn model_catalog(&self, force: bool) -> Result<crate::ModelCatalog, HarnessError> {

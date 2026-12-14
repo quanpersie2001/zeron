@@ -1001,7 +1001,7 @@ impl Server {
             let body = resp.text().await.unwrap_or_default();
             return Err(HarnessError::Protocol(format!(
                 "opencode GET {path}: {status} {}",
-                truncate_body(&body)
+                truncate_body(&crate::redacted_log_text(&body))
             )));
         }
         Ok(resp)
@@ -1300,7 +1300,10 @@ fn truncate_body(body: &str) -> String {
 }
 
 fn post_error_message(path: &str, status: reqwest::StatusCode, body: &str) -> String {
-    let base = format!("opencode POST {path}: {status} {}", truncate_body(body));
+    let base = format!(
+        "opencode POST {path}: {status} {}",
+        truncate_body(&crate::redacted_log_text(body))
+    );
     if status.is_server_error() {
         format!(
             "{base} (server-side fault; the body's ref keys the cause in \
@@ -5007,11 +5010,12 @@ const COLD_VERSION_TIMEOUT: Duration = Duration::from_secs(30);
 
 async fn opencode_version(exe: &std::path::Path) -> Option<semver::Version> {
     let cached_exe = exe.to_path_buf();
-    let cached =
-        tokio::task::spawn_blocking(move || crate::executable::binary_version(&cached_exe))
-            .await
-            .ok()
-            .flatten();
+    let cached = tokio::task::spawn_blocking(move || {
+        crate::executable::binary_version_for(HarnessId::Opencode, &cached_exe)
+    })
+    .await
+    .ok()
+    .flatten();
     if cached.is_some() {
         return cached;
     }
@@ -5021,6 +5025,9 @@ async fn opencode_version(exe: &std::path::Path) -> Option<semver::Version> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    crate::agent_launch::get(HarnessId::Opencode)
+        .apply_env(&mut cmd)
+        .ok()?;
     let output = tokio::time::timeout(COLD_VERSION_TIMEOUT, cmd.output())
         .await
         .ok()?

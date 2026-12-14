@@ -174,7 +174,7 @@ impl PiHarness {
     ) -> Result<Process, HarnessError> {
         let exe = self.resolve_executable_with_launch(launch)?;
         if self.executable.is_none() {
-            if let Some(version) = crate::executable::binary_version(&exe) {
+            if let Some(version) = crate::executable::binary_version_for(HarnessId::Pi, &exe) {
                 if version < semver::Version::new(0, 85, 1) {
                     return Err(HarnessError::Protocol(format!(
                         "Pi {version} is unsupported; update Pi to 0.85.1 or newer"
@@ -481,7 +481,7 @@ impl Harness for PiHarness {
             let version = self
                 .resolve_executable_with_launch(&launch)
                 .ok()
-                .and_then(|exe| crate::executable::binary_version(&exe));
+                .and_then(|exe| crate::executable::binary_version_for(HarnessId::Pi, &exe));
             args.extend(no_mcp_arg(version));
         }
         args.extend(append_system_prompt_args(&request));

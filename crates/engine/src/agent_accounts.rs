@@ -2171,6 +2171,7 @@ impl AgentAccounts {
         scan_url: fn(&str) -> Option<String>,
         requester: Option<&str>,
     ) -> Result<AgentLoginStart, EngineError> {
+        zeron_harness::process::owned::configure(&mut command);
         command
             .stdin(zeron_harness::process::Stdio::null())
             .stdout(zeron_harness::process::Stdio::piped())
@@ -2333,6 +2334,7 @@ impl AgentAccounts {
         if let Some(noop_browser) = ensure_noop_browser(&self.inner.config.root_dir()) {
             command.env("BROWSER", noop_browser);
         }
+        zeron_harness::process::owned::configure(&mut command);
         let child = zeron_harness::process::spawn_agent(&mut command).map_err(|err| {
             EngineError::Other(if err.kind() == std::io::ErrorKind::NotFound {
                 "The `codex` CLI was not found on this device — install it first.".into()
@@ -2696,6 +2698,7 @@ impl AgentAccounts {
             .stdin(zeron_harness::process::Stdio::null())
             .stdout(zeron_harness::process::Stdio::piped())
             .stderr(zeron_harness::process::Stdio::piped());
+        zeron_harness::process::owned::configure(&mut command);
         let cli = stores::cli_name(harness);
         let child = zeron_harness::process::spawn_agent(&mut command).map_err(|err| {
             EngineError::Other(if err.kind() == std::io::ErrorKind::NotFound {
@@ -3707,7 +3710,7 @@ impl AgentAccounts {
         match flow {
             Some(LoginFlow::Spawned { child, home, .. }) => {
                 if let Some(c) = lock(&child).as_mut() {
-                    let _ = c.start_kill();
+                    zeron_harness::process::kill_process_group(c);
                 }
                 let _ = std::fs::remove_dir_all(&home);
             }
@@ -7596,7 +7599,7 @@ struct KillOnDrop(Arc<Mutex<Option<zeron_harness::process::Child>>>);
 impl Drop for KillOnDrop {
     fn drop(&mut self) {
         if let Some(child) = lock(&self.0).as_mut() {
-            let _ = child.start_kill();
+            zeron_harness::process::kill_process_group(child);
         }
     }
 }
