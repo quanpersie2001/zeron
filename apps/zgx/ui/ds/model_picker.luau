@@ -13,6 +13,7 @@ local Tooltip = require("@self/tooltip")
 local PrivateText = require("@self/private_text")
 local context_usage = require("@self/context_usage")
 local locale = require("@self/locale")
+local favorite_store = require("@account/model_favorites")
 
 export type Harness = { id: string, label: string, mark: Mark.Name, icon: string?, auto: boolean? }
 export type Choice = { id: string, label: string }
@@ -28,6 +29,9 @@ export type Model = {
 	fast: boolean?,
 	options: { Option }?,
 	default: boolean?,
+	custom: boolean?,
+	hidden: boolean?,
+	favorite: boolean?,
 }
 export type Account = {
 	id: string,
@@ -58,6 +62,7 @@ export type Props = {
 	placement: { side: string?, align: string?, offset: number? }?,
 	bottom_up: boolean?,
 	favorites: State<{ [string]: boolean }>?,
+	device: State<string?>?,
 	open_with: State<number>?,
 	showing: State<boolean>?,
 	fold: (() -> number)?,
@@ -82,7 +87,6 @@ local function ordered(m: Model): { Option }
 end
 local STARRED = "*starred"
 
-local FAVORITES = ui.persist("model_favorites", {} :: { [string]: boolean })
 
 local function read(given: any): any
 	local out: any
@@ -273,11 +277,36 @@ return ui.component(function(props: Props): Node
 		now[opt.id] = if choice == opt.default then nil else choice
 		props.options:set(now)
 	end
-	local favorites: State<{ [string]: boolean }> = props.favorites or FAVORITES
+	local favorites: State<{ [string]: boolean }> = props.favorites or favorite_store.legacy
+	local function engine_row(value: string): Model?
+		local m = by_id:get()[value]
+		return if m and type(m.favorite) == "boolean" then m else nil
+	end
+	local function device(): string?
+		return if props.device then props.device:get() else nil
+	end
+	local function legacy_allowed(): boolean
+		return favorite_store.canonical_device(device()) == ""
+	end
 	local function starred(value: string): boolean
-		return favorites:get()[value] == true
+		local m = engine_row(value)
+		if m and m.favorite == true then
+			return true
+		end
+		return legacy_allowed() and favorites:get()[value] == true
 	end
 	local function toggle_star(value: string)
+		local m = engine_row(value)
+		if m then
+			local id = favorite_store.model_id(m.harness, value)
+			if id then
+				favorite_store.set(m.harness, id, not starred(value), device())
+			end
+			return
+		end
+		if not legacy_allowed() then
+			return
+		end
 		local now = table.clone(favorites:peek())
 		now[value] = if now[value] then nil else true
 		favorites:set(now)
@@ -411,6 +440,10 @@ return ui.component(function(props: Props): Node
 			end,
 		}
 		return ui.show(function(): boolean
+			local m = engine_row(item.value)
+			if (m and not favorite_store.can_write(device())) or (not m and not legacy_allowed()) then
+				return false
+			end
 			return lit() or starred(item.value)
 		end, IconButton(button))
 	end

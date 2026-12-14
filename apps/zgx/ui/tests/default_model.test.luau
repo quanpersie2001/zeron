@@ -1,3 +1,5 @@
+local Favorites = require("@account/model_favorites")
+
 local function settle(app: any)
 	app:frames(30)
 end
@@ -170,6 +172,94 @@ test("default model hidden models the engine refuses are forgotten, not sent aga
 	app:set_state("chat.catalog", catalog)
 	settle(app)
 	expect(moves(app)).to_be(sent)
+	app:set_state("settings_stub_agent_models", {})
+	expect(app:error()).to_be(nil)
+end)
+
+test("default model picker favorites kept on this computer move to the engine once", function()
+	local app = mount("shell_fixture.luau")
+	app:resize(1200, 900)
+	settle(app)
+	app:set_state("settings_stub_agent_models", {})
+	app:set_state("model_favorites", { ["claude-code/gone"] = true, ["claude-code/opus"] = true, ["claude-code/sonnet"] = true })
+	app:set_state("chat.catalog", {
+		state = "ready",
+		complete = true,
+		harnesses = { { id = "claude-code", label = "Claude", mark = "claude" } },
+		models = {
+			{ value = "claude-code/opus", label = "Opus", harness = "claude-code", favorite = false },
+			{ value = "claude-code/sonnet", label = "Sonnet", harness = "claude-code", favorite = false },
+		},
+	})
+	settle(app)
+	local calls = (app:state("settings_stub_calls") :: any) or {}
+	expect(table.find(calls, "settings.engine:SetAgentModels:claude-code:favorite-add=gone&favorite-add=opus&favorite-add=sonnet:here")).never.to_be_nil()
+	expect(next((app:state("model_favorites") or {}) :: any)).to_be(nil)
+	local saved = ((app:state("settings_stub_agent_models") :: any) or {})["|claude-code"]
+	expect(saved.favorites[1]).to_be("gone")
+	expect(saved.favorites[2]).to_be("opus")
+	expect(saved.favorites[3]).to_be("sonnet")
+	local sent = moves(app)
+	local catalog = table.clone(app:state("chat.catalog") :: any)
+	app:set_state("chat.catalog", catalog)
+	settle(app)
+	expect(moves(app)).to_be(sent)
+	app:set_state("settings_stub_agent_models", {})
+	expect(app:error()).to_be(nil)
+end)
+
+test("default model picker migration does not reimport a model unstarred in a pending save", function()
+	local app = mount("shell_fixture.luau")
+	app:resize(1200, 900)
+	settle(app)
+	app:set_state("settings_stub_agent_models", {})
+	app:set_state("settings_stub_agent_models_wait", true)
+	Favorites.set("claude-code", "sonnet", true, nil)
+	settle(app)
+	Favorites.set("claude-code", "sonnet", false, nil)
+	app:set_state("model_favorites", { ["claude-code/sonnet"] = true })
+	app:set_state("chat.catalog", {
+		state = "ready",
+		complete = true,
+		harnesses = { { id = "claude-code", label = "Claude", mark = "claude" } },
+		models = {
+			{ value = "claude-code/sonnet", label = "Sonnet", harness = "claude-code", favorite = false },
+		},
+	})
+	settle(app)
+	expect(moves(app)).to_be(1)
+	app:command("settings_stub.answer_agent_models")
+	settle(app)
+	expect(moves(app)).to_be(2)
+	app:command("settings_stub.answer_agent_models")
+	settle(app)
+	expect(moves(app)).to_be(2)
+	local saved = ((app:state("settings_stub_agent_models") :: any) or {})["|claude-code"]
+	expect(#saved.favorites).to_be(0)
+	expect(next((app:state("model_favorites") or {}) :: any)).to_be(nil)
+	app:set_state("settings_stub_agent_models_wait", false)
+	app:set_state("settings_stub_agent_models", {})
+	expect(app:error()).to_be(nil)
+end)
+
+test("default model picker favorites do not migrate from another device's catalog", function()
+	local app = mount("shell_fixture.luau")
+	app:resize(1200, 900)
+	settle(app)
+	app:set_state("settings_stub_agent_models", {})
+	app:set_state("model_favorites", { ["claude-code/opus"] = true })
+	app:set_state("chat.catalog", {
+		state = "ready",
+		complete = true,
+		device = "box",
+		harnesses = { { id = "claude-code", label = "Claude", mark = "claude" } },
+		models = {
+			{ value = "claude-code/opus", label = "Opus", harness = "claude-code", favorite = false },
+		},
+	})
+	settle(app)
+	expect(moves(app)).to_be(0)
+	expect((app:state("model_favorites") :: any)["claude-code/opus"]).to_be(true)
 	app:set_state("settings_stub_agent_models", {})
 	expect(app:error()).to_be(nil)
 end)

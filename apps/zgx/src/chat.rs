@@ -2912,7 +2912,8 @@ fn models_with_prefs(answer: &Json) -> Vec<Json> {
     let listed = |key: &str| -> Vec<&str> {
         answer[key].as_array().into_iter().flatten().filter_map(Json::as_str).collect()
     };
-    let (custom, hidden) = (listed("custom"), listed("hidden"));
+    let (custom, hidden, favorites) = (listed("custom"), listed("hidden"), listed("favorites"));
+    let has_favorites = answer.get("favorites").is_some();
     let chosen = answer["default"].as_str();
     let mut models = answer["models"].as_array().cloned().unwrap_or_default();
     for m in &mut models {
@@ -2922,6 +2923,9 @@ fn models_with_prefs(answer: &Json) -> Vec<Json> {
         }
         if hidden.contains(&id.as_str()) {
             m["hidden"] = Json::Bool(true);
+        }
+        if has_favorites {
+            m["favorite"] = Json::Bool(favorites.contains(&id.as_str()));
         }
         if chosen == Some(id.as_str()) {
             m["userDefault"] = Json::Bool(true);
@@ -3211,6 +3215,9 @@ fn model_value(harness: &str, m: &Json) -> Value {
         if m[wire].as_bool() == Some(true) {
             fields.push((key, Value::Bool(true)));
         }
+    }
+    if let Some(favorite) = m["favorite"].as_bool() {
+        fields.push(("favorite", Value::Bool(favorite)));
     }
     let provider = &m["provider"];
     if let (Some(pid), Some(name)) = (provider["id"].as_str(), provider["name"].as_str())
@@ -9493,20 +9500,23 @@ mod tests {
     }
 
     #[test]
-    fn a_model_list_with_preferences_marks_the_chosen_default_custom_and_hidden_rows() {
+    fn a_model_list_with_preferences_marks_the_chosen_default_custom_hidden_and_favorite_rows() {
         let bare = json!([{ "id": "a" }]);
         assert_eq!(models_with_prefs(&bare), vec![json!({ "id": "a" })]);
         let answer = json!({
             "models": [{ "id": "a", "default": true }, { "id": "b" }, { "id": "gw/c" }],
-            "default": "b", "custom": ["gw/c"], "hidden": ["a"]
+            "default": "b", "custom": ["gw/c"], "hidden": ["a"], "favorites": ["gw/c"]
         });
         let models = models_with_prefs(&answer);
         let flag = |m: &Value, k: &str| matches!(m.field(k), Some(Value::Bool(true)));
         let rows: Vec<Value> = models.iter().map(|m| model_value("codex", m)).collect();
         assert!(flag(&rows[0], "hidden") && flag(&rows[0], "default") && !flag(&rows[0], "user_default"));
         assert!(flag(&rows[1], "user_default") && !flag(&rows[1], "hidden"));
-        assert!(flag(&rows[2], "custom") && !flag(&rows[2], "hidden"));
+        assert!(flag(&rows[2], "custom") && !flag(&rows[2], "hidden") && flag(&rows[2], "favorite"));
+        assert!(matches!(rows[0].field("favorite"), Some(Value::Bool(false))));
         assert_eq!(rows[2].field("value").map(text).as_deref(), Some("codex/gw/c"));
+        let unmarked = json!({ "models": [{ "id": "a" }], "custom": [], "hidden": [] });
+        assert!(model_value("codex", &models_with_prefs(&unmarked)[0]).field("favorite").is_none());
     }
 
     #[test]

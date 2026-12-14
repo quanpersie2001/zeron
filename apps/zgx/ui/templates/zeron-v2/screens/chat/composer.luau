@@ -13,6 +13,7 @@ local shared = require("@app/screens/chat/shared")
 local sessions = require("@account/sessions")
 local cloud = require("@account/cloud")
 local Hidden = require("@account/hidden_models")
+local Favorites = require("@account/model_favorites")
 local LinkNotice = require("@app/screens/chat/link_notice")
 local CloudTray = require("@app/screens/chat/cloud_tray")
 local Held = require("@app/screens/chat/held")
@@ -408,6 +409,9 @@ local function Composer(): Node
 	end)
 
 	local catalog_device = ui.state("chat_catalog_device", nil :: string?)
+	local catalog_model_device = ui.computed(function(): string?
+		return (store.catalog:get() :: any).device
+	end)
 	local function run_device(): string?
 		local d = device:get()
 		if d == nil and session_id:get() == nil then
@@ -760,6 +764,7 @@ local function Composer(): Node
 	end)
 	ui.effect(function()
 		Hidden.move(store.catalog:get())
+		Favorites.move(store.catalog:get())
 	end)
 
 	local function agent(): string?
@@ -1260,6 +1265,7 @@ local function Composer(): Node
 				end
 			end,
 			device = device,
+			model_device = catalog_model_device,
 			devices = where.devices,
 			checkout = checkout,
 			branch = branch,
