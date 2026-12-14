@@ -5,7 +5,9 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use zeron_proto::{HarnessId, Model, ModelOption, ModelOptionChoice, ReasoningLevel};
+use zeron_proto::{HarnessId, Model, ReasoningLevel};
+
+use crate::model_presets::{effort, option};
 
 pub const SCHEMA: u32 = 1;
 pub const PATH: &str = "/models/v1.json";
@@ -127,6 +129,9 @@ pub fn validate(bytes: &[u8]) -> Result<HostedList, String> {
             if model.efforts.iter().any(|e| effort(e).is_none()) {
                 return fail(format!("{}: unknown effort", model.id));
             }
+            if model.options.iter().any(|o| option(o).is_none()) {
+                return fail(format!("{}: unknown option", model.id));
+            }
             if model.default && model.hidden {
                 return fail(format!("{}: hidden and default", model.id));
             }
@@ -137,51 +142,6 @@ pub fn validate(bytes: &[u8]) -> Result<HostedList, String> {
         }
     }
     Ok(list)
-}
-
-fn effort(name: &str) -> Option<ReasoningLevel> {
-    Some(match name {
-        "low" => ReasoningLevel::Low,
-        "medium" => ReasoningLevel::Medium,
-        "high" => ReasoningLevel::High,
-        "xhigh" => ReasoningLevel::XHigh,
-        "max" => ReasoningLevel::Max,
-        _ => return None,
-    })
-}
-
-fn select(id: &str, label: &str, choices: [(&str, &str); 2], default: &str) -> ModelOption {
-    ModelOption {
-        id: id.into(),
-        label: label.into(),
-        choices: choices
-            .into_iter()
-            .map(|(id, label)| ModelOptionChoice {
-                id: id.into(),
-                label: label.into(),
-            })
-            .collect(),
-        default_choice: default.into(),
-    }
-}
-
-fn option(name: &str) -> Option<ModelOption> {
-    let toggle = |id, label| select(id, label, [("off", "Off"), ("on", "On")], "off");
-    let window = |default| {
-        select(
-            "contextWindow",
-            "Context Window",
-            [("200k", "200K"), ("1m", "1M")],
-            default,
-        )
-    };
-    Some(match name {
-        "fastMode" => toggle("fastMode", "Fast Mode"),
-        "thinking" => toggle("thinking", "Thinking"),
-        "contextWindow" => window("200k"),
-        "contextWindow1m" => window("1m"),
-        _ => return None,
-    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

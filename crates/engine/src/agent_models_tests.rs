@@ -76,10 +76,23 @@ fn settings_round_trip_through_an_owner_only_versioned_file() {
         json!({
             "customSupported": true,
             "default": "gpt-a",
-            "custom": [{"id": "gw/preview[1m]", "label": "Preview"}, {"id": "plain"}],
+            "custom": [
+                {"id": "gw/preview[1m]", "label": "Preview", "efforts": [], "options": []},
+                {"id": "plain", "efforts": [], "options": []}
+            ],
             "order": ["plain", "gpt-a"],
             "hidden": ["gpt-old"],
-            "favorites": ["gpt-a"]
+            "favorites": ["gpt-a"],
+            "customEfforts": [
+                {"id": "low", "label": "Low"},
+                {"id": "medium", "label": "Medium"},
+                {"id": "high", "label": "High"},
+                {"id": "xhigh", "label": "Extra high"},
+                {"id": "max", "label": "Max"}
+            ],
+            "customOptions": [
+                {"id": "serviceTier", "label": "Service Tier", "optionId": "serviceTier"}
+            ]
         })
     );
     assert_eq!(
@@ -130,7 +143,24 @@ fn files_from_before_favorites_decode_with_none_starred() {
     assert!(stored.favorites.is_empty());
     assert_eq!(
         serde_json::to_value(store.view(HarnessId::Codex)).unwrap(),
-        json!({"customSupported": true, "default": "gpt-a", "custom": [], "order": [], "hidden": ["gpt-old"], "favorites": []})
+        json!({
+            "customSupported": true,
+            "default": "gpt-a",
+            "custom": [],
+            "order": [],
+            "hidden": ["gpt-old"],
+            "favorites": [],
+            "customEfforts": [
+                {"id": "low", "label": "Low"},
+                {"id": "medium", "label": "Medium"},
+                {"id": "high", "label": "High"},
+                {"id": "xhigh", "label": "Extra high"},
+                {"id": "max", "label": "Max"}
+            ],
+            "customOptions": [
+                {"id": "serviceTier", "label": "Service Tier", "optionId": "serviceTier"}
+            ]
+        })
     );
 }
 
@@ -143,7 +173,7 @@ fn unknown_keys_at_every_level_survive_a_save() {
             "version": 1,
             "future": {"a": 1},
             "agents": {
-                "codex": {"futureList": ["f"], "custom": [{"id": "c1", "efforts": ["low"]}]},
+                "codex": {"futureList": ["f"], "custom": [{"id": "c1", "futureChoice": ["x"]}]},
                 "registry:someone.agent": {"default": "m", "later": true}
             }
         }),
@@ -158,7 +188,7 @@ fn unknown_keys_at_every_level_survive_a_save() {
             "version": 1,
             "future": {"a": 1},
             "agents": {
-                "codex": {"futureList": ["f"], "custom": [{"id": "c1", "efforts": ["low"]}, {"id": "c2"}]},
+                "codex": {"futureList": ["f"], "custom": [{"id": "c1", "futureChoice": ["x"]}, {"id": "c2"}]},
                 "registry:someone.agent": {"default": "m", "later": true}
             }
         })
@@ -341,7 +371,8 @@ fn custom_models_follow_the_catalog_and_order_sorts_the_list() {
     let merged = apply(HarnessId::Codex, catalog.clone(), &stored);
     assert_eq!(ids(&merged), ["nolabel", "live-c", "live-a", "live-b", "gw/new"]);
     assert_eq!(merged[0].label, "nolabel");
-    assert!(merged[0].reasoning_levels.is_empty() && !merged[0].default);
+    assert_eq!(merged[0].reasoning_levels, [zeron_proto::ReasoningLevel::High]);
+    assert!(!merged[0].default);
     assert_eq!(merged[3].label, "LIVE-B");
     assert_eq!(merged[4].label, "Gateway new");
     assert_eq!(listed_custom(HarnessId::Codex, &stored, &merged), ["gw/new", "live-b", "nolabel"]);
@@ -485,6 +516,140 @@ fn favorites_are_reported_only_for_listed_models_including_custom_models() {
     .unwrap();
     let merged = apply(HarnessId::Codex, vec![row("live-a"), row("live-b")], &stored);
     assert_eq!(listed_favorites(&stored, &merged), ["live-a", "mine"]);
+}
+
+
+#[test]
+fn custom_efforts_and_options_are_validated_canonicalized_and_preserved() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = AgentModels::open(tmp.path());
+    let id = HarnessId::ClaudeCode;
+    store
+        .set(id, &patch(json!({"custom": {"put": [{"id": "c", "label": "Old"}]}})))
+        .unwrap();
+    let before = std::fs::read(tmp.path().join(FILE_NAME)).unwrap();
+    for (value, code) in [
+        (json!({"custom": {"put": [{"id": "c", "efforts": ["turbo"]}]}}), "unknown_effort"),
+        (json!({"custom": {"put": [{"id": "c", "efforts": ["low", "low"]}]}}), "duplicate_effort"),
+        (json!({"custom": {"put": [{"id": "c", "options": ["unknown"]}]}}), "unknown_option"),
+        (json!({"custom": {"put": [{"id": "c", "options": ["serviceTier"]}]}}), "unsupported_option"),
+        (
+            json!({"custom": {"put": [{"id": "c", "options": ["contextWindow", "contextWindow1m"]}]}}),
+            "duplicate_option",
+        ),
+    ] {
+        assert_eq!(
+            codes(store.set(id, &patch(value.clone()))),
+            [("custom", Some("c".to_string()), code)],
+            "{value}"
+        );
+    }
+    let many_efforts: Vec<_> = (0..=model_presets::MAX_EFFORTS).map(|_| "low").collect();
+    assert_eq!(
+        codes(store.set(id, &patch(json!({"custom": {"put": [{"id": "c", "efforts": many_efforts}]}})))),
+        [("custom", Some("c".to_string()), "too_many_efforts")]
+    );
+    let many_options: Vec<_> = (0..=model_presets::MAX_OPTIONS).map(|_| "fastMode").collect();
+    assert_eq!(
+        codes(store.set(id, &patch(json!({"custom": {"put": [{"id": "c", "options": many_options}]}})))),
+        [("custom", Some("c".to_string()), "too_many_options")]
+    );
+    assert_eq!(std::fs::read(tmp.path().join(FILE_NAME)).unwrap(), before);
+
+    store
+        .set(
+            id,
+            &patch(json!({"custom": {"put": [{
+                "id": "c",
+                "label": "Named",
+                "efforts": ["high", "low", "max"],
+                "options": ["contextWindow1m", "thinking"]
+            }]}})),
+        )
+        .unwrap();
+    assert_eq!(
+        file_json(tmp.path()),
+        json!({"version": 1, "agents": {"claude-code": {"custom": [{
+            "id": "c",
+            "label": "Named",
+            "efforts": ["low", "high", "max"],
+            "options": ["thinking", "contextWindow1m"]
+        }]}}})
+    );
+    let view = serde_json::to_value(store.view(id)).unwrap();
+    assert_eq!(
+        view["customOptions"],
+        json!([
+            {"id": "fastMode", "label": "Fast Mode", "optionId": "fastMode"},
+            {"id": "thinking", "label": "Thinking", "optionId": "thinking"},
+            {"id": "contextWindow", "label": "200K Context Window", "optionId": "contextWindow"},
+            {"id": "contextWindow1m", "label": "1M Context Window", "optionId": "contextWindow"}
+        ])
+    );
+    let pi_view = serde_json::to_value(store.view(HarnessId::Pi)).unwrap();
+    assert!(pi_view.get("customEfforts").is_none());
+    assert!(pi_view.get("customOptions").is_none());
+
+    store
+        .set(id, &patch(json!({"custom": {"put": [{"id": "c", "label": "Renamed"}]}})))
+        .unwrap();
+    let stored = store.get(id);
+    assert_eq!(stored.custom[0].label.as_deref(), Some("Renamed"));
+    assert_eq!(stored.custom[0].efforts, ["low", "high", "max"]);
+    assert_eq!(stored.custom[0].options, ["thinking", "contextWindow1m"]);
+
+    store
+        .set(id, &patch(json!({"custom": {"put": [{"id": "c", "efforts": [], "options": []}]}})))
+        .unwrap();
+    assert_eq!(
+        file_json(tmp.path()),
+        json!({"version": 1, "agents": {"claude-code": {"custom": [{"id": "c"}]}}})
+    );
+}
+
+#[test]
+fn custom_presets_shape_catalog_rows_and_empty_presets_copy_the_first_model() {
+    let mut first = row("live-a");
+    first.options = vec![model_presets::option("fastMode").unwrap()];
+    let stored: StoredModels = serde_json::from_value(json!({
+        "custom": [
+            {"id": "fallback", "label": "Fallback"},
+            {
+                "id": "picked",
+                "label": "Picked",
+                "efforts": ["max", "low"],
+                "options": ["contextWindow1m", "thinking"]
+            }
+        ]
+    }))
+    .unwrap();
+    let merged = apply(HarnessId::ClaudeCode, vec![first.clone()], &stored);
+    let fallback = merged.iter().find(|model| model.id == "fallback").unwrap();
+    assert_eq!(fallback.reasoning_levels, first.reasoning_levels);
+    assert_eq!(fallback.options, first.options);
+    let picked = merged.iter().find(|model| model.id == "picked").unwrap();
+    assert_eq!(
+        picked.reasoning_levels,
+        [zeron_proto::ReasoningLevel::Low, zeron_proto::ReasoningLevel::Max]
+    );
+    assert_eq!(
+        picked.options.iter().map(|option| option.id.as_str()).collect::<Vec<_>>(),
+        ["thinking", "contextWindow"]
+    );
+    let window = picked.options.iter().find(|option| option.id == "contextWindow").unwrap();
+    assert_eq!(window.default_choice, "1m");
+    assert_eq!(window.choices.iter().map(|choice| choice.id.as_str()).collect::<Vec<_>>(), ["200k", "1m"]);
+
+    let stored: StoredModels = serde_json::from_value(json!({
+        "custom": [{"id": "codex-custom", "efforts": ["xhigh"], "options": ["serviceTier"]}]
+    }))
+    .unwrap();
+    let merged = apply(HarnessId::Codex, vec![row("gpt-live")], &stored);
+    let picked = merged.iter().find(|model| model.id == "codex-custom").unwrap();
+    assert_eq!(picked.reasoning_levels, [zeron_proto::ReasoningLevel::XHigh]);
+    assert_eq!(picked.options.len(), 1);
+    assert_eq!(picked.options[0].id, "serviceTier");
+    assert_eq!(picked.options[0].default_choice, "default");
 }
 
 #[test]
