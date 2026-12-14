@@ -2560,6 +2560,7 @@ impl AcpHarness {
         let mut cmd = Command::new(&exe);
         cmd.args(args);
         crate::compose_child_path(&mut cmd, &exe);
+        crate::process::owned::configure(&mut cmd);
         launch.apply_env(&mut cmd)?;
         self.configure_adapter_environment(&mut cmd, &exe);
         let user_home = crate::executable::home_dir();
@@ -2588,7 +2589,6 @@ impl AcpHarness {
         if let Some(dir) = &scratch {
             dir.apply(&mut cmd);
         }
-        crate::process::owned::configure(&mut cmd);
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -2694,6 +2694,7 @@ impl AcpHarness {
             if let Some(home) = std::env::var_os("HOME") {
                 cmd.current_dir(home);
             }
+            crate::process::owned::configure(&mut cmd);
             for (key, value) in &registry_env {
                 cmd.env(key, value);
             }
@@ -2709,7 +2710,6 @@ impl AcpHarness {
             if let Some(dir) = &openers {
                 prepend_path(&mut cmd, dir);
             }
-            crate::process::owned::configure(&mut cmd);
             cmd
         };
         let mut cmd = command(&[], &[]);
@@ -3342,8 +3342,8 @@ impl AcpHarness {
         let mut cmd = Command::new(&exe);
         cmd.args(launch_args).args(args);
         crate::compose_child_path(&mut cmd, &exe);
-        launch.apply_env(&mut cmd)?;
         crate::process::owned::configure(&mut cmd);
+        launch.apply_env(&mut cmd)?;
         Ok(cmd)
     }
 

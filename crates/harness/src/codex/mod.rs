@@ -175,9 +175,9 @@ pub fn login_command(codex_home: &std::path::Path) -> Result<Command, HarnessErr
     let exe = CodexHarness::new().resolve_executable_with_launch(&launch)?;
     let mut cmd = Command::new(&exe);
     crate::compose_child_path(&mut cmd, &exe);
+    crate::process::owned::configure(&mut cmd);
     launch.apply_env(&mut cmd)?;
     cmd.arg("login").env("CODEX_HOME", codex_home);
-    crate::process::owned::configure(&mut cmd);
     Ok(cmd)
 }
 
