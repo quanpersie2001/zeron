@@ -2800,6 +2800,8 @@ mod access_tests {
         let one_m = with_options("claude-opus-5-5", json!({"contextWindow": "1m"}));
         assert!(!caps_context_at_200k(&one_m));
         assert_eq!(model_arg(&one_m).as_deref(), Some("claude-opus-5-5[1m]"));
+        let custom_one_m = with_options("gateway/custom", json!({"contextWindow": "1m"}));
+        assert_eq!(model_arg(&custom_one_m).as_deref(), Some("gateway/custom[1m]"));
         assert!(!caps_context_at_200k(&with_options(
             "claude-haiku-4-5",
             json!({})

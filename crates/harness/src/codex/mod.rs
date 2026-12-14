@@ -3035,6 +3035,20 @@ mod tests {
     }
 
     #[test]
+    fn the_service_tier_option_is_read_for_an_unknown_custom_model() {
+        let mut request = run_request(AccessMode::FullAccess, false);
+        request.model = Some("gateway/custom".into());
+        request
+            .model_options
+            .insert("serviceTier".into(), Value::String("fast".into()));
+        assert_eq!(service_tier(&request).as_deref(), Some("fast"));
+        request
+            .model_options
+            .insert("serviceTier".into(), Value::String("default".into()));
+        assert_eq!(service_tier(&request), None);
+    }
+
+    #[test]
     fn each_access_mode_has_its_own_policy_and_sandbox() {
         let wire = |access, title_only| {
             let (policy, sandbox) = permissions(access, title_only);
