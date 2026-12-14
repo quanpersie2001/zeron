@@ -735,14 +735,21 @@ local function preset_error(id: string, names: { string }, presets: { any }, kin
 	return nil
 end
 
-local function models_view(params: any): any
+local function models_view(params: any, raw: boolean?): any
 	local key = `{params.targetDeviceId or ""}|{params.harness or ""}`
 	local v = agent_models:peek()[key]
 	local custom_ok = params.harness == "claude-code" or params.harness == "codex"
+	local custom = clone_rows(if v and v.custom then v.custom else {})
+	if not raw then
+		for _, row in custom do
+			row.efforts = canonical_presets(row.efforts, CUSTOM_EFFORTS)
+			row.options = canonical_presets(row.options, custom_options_for(params.harness or ""))
+		end
+	end
 	return {
 		customSupported = custom_ok,
 		default = if v then v.default else nil,
-		custom = clone_rows(if v and v.custom then v.custom else {}),
+		custom = custom,
 		order = table.clone(if v and v.order then v.order else {}),
 		hidden = table.clone(if v and v.hidden then v.hidden else {}),
 		favorites = table.clone(if v and v.favorites then v.favorites else {}),
@@ -764,7 +771,7 @@ local function answer_agent_models_now(method: string, params: any): any
 		return settled(models_view(params))
 	end
 	local patch = params.patch or {}
-	local v = models_view(params)
+	local v = models_view(params, true)
 	local errors = {}
 	local parts: { string } = {}
 	if patch.custom then

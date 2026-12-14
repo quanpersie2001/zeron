@@ -612,6 +612,8 @@ test("models tab edits a custom model's display name and validated presets", fun
 	expect(table.concat(saved(app).custom[1].options, ",")).to_be("fastMode,futureOption")
 	expect(shows(app, PAGE, "Gateway Next")).to_be(true)
 
+	app:scroll("#setting-models", 400)
+	app:frames(10)
 	app:click(`{PAGE} >> role:checkbox "High"`)
 	app:frames(10)
 	expect(table.concat(saved(app).custom[1].efforts, ",")).to_be("low,high")
@@ -630,6 +632,8 @@ end)
 
 test("models tab edits a Codex custom model's service tier preset", function()
 	local app = open(false)
+	app:set_state("agents", { state = "ready", list = { agent("codex", "Codex", "openai") } })
+	app:frames(20)
 	catalog(app, { { value = "codex/gpt", label = "GPT", harness = "codex" } })
 	app:set_state("settings_stub_agent_models", {
 		["|codex"] = { custom = { { id = "gateway/codex", efforts = {}, options = {} } } },
@@ -638,6 +642,8 @@ test("models tab edits a Codex custom model's service tier preset", function()
 	app:click(`{PAGE} >> role:button "Edit gateway/codex"`)
 	app:frames(10)
 	expect(app:has(`{PAGE} >> role:checkbox "Fast Mode"`)).to_be(false)
+	app:scroll("#setting-models", 400)
+	app:frames(10)
 	app:click(`{PAGE} >> role:checkbox "Service Tier"`)
 	app:frames(10)
 	expect(table.concat(saved(app, "|codex").custom[1].options, ",")).to_be("serviceTier")

@@ -7,7 +7,7 @@ export type Props = {
 	on_change: ((on: boolean) -> ())?,
 	label: (string | Message | () -> string)?,
 	description: (string | Message)?,
-	disabled: Props_disabled,
+	disabled: (boolean | () -> boolean)?,
 	name: Label?,
 	bare: boolean?,
 }
