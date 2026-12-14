@@ -3093,7 +3093,7 @@ fn merge_harnesses_preserving_inconclusive(
 
 fn merge_remote_harnesses_preserving_inconclusive(
     previous_harnesses: &[Json],
-    previous_models: Option<&HashMap<String, ModelRows>>>,
+    previous_models: Option<&HashMap<String, ModelRows>>,
     listed: &[Json],
     device: &str,
 ) -> (Vec<Json>, Vec<String>, Vec<String>, Option<u64>) {

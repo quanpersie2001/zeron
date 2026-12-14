@@ -251,16 +251,15 @@ end)
 
 test("older models stay behind their agent's disclosure unless active or starred", function()
 	local app = mount("picker_fixture.luau")
-	app:resize(700, 700)
+	app:resize(600, 700)
 	app:set_state("test_picker_extra_models", {
 		{ value = "oldsonnet", label = "Sonnet Old", harness = "claude", legacy = true },
 		{ value = "starredsonnet", label = "Sonnet Kept", harness = "claude", legacy = true },
 		{ value = "nextsonnet", label = "Sonnet Next", harness = "claude", badge = "new" },
 	})
 	app:set_state("test_picker_favorites", { starredsonnet = true })
-	app:click('role:button "Model"')
 	settle(app)
-	app:click('role:tab "Claude"')
+	app:click('role:button "Model"')
 	settle(app)
 	expect(app:has('role:option ~"Sonnet Old"')).to_be(false)
 	expect(app:has('role:option ~"Sonnet Kept"')).to_be(true)
@@ -280,13 +279,12 @@ end)
 
 test("models needing a newer cli are update rows, never picker options", function()
 	local app = mount("picker_fixture.luau")
-	app:resize(700, 700)
+	app:resize(600, 700)
 	app:set_state("test_picker_update_required", {
 		{ value = "claude/next", label = "Claude Next", harness = "claude", min_cli = "2.1.330" },
 	})
-	app:click('role:button "Model"')
 	settle(app)
-	app:click('role:tab "Claude"')
+	app:click('role:button "Model"')
 	settle(app)
 	expect(app:has('role:option ~"Claude Next"')).to_be(false)
 	expect(app:has('~"Update required"')).to_be(true)

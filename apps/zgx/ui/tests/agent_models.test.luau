@@ -679,6 +679,7 @@ end)
 
 test("models tab marks lifecycle rows and shows update-required models separately", function()
 	local app = open(false)
+	catalog(app, {})
 	app:set_state("settings_stub_models", {
 		["|claude-code"] = {
 			models = {
