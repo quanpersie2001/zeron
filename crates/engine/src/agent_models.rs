@@ -578,7 +578,7 @@ fn check_options(id: HarnessId, names: &[String]) -> Result<Vec<String>, &'stati
 }
 
 fn apply_patch(
-    id: HarnessId,
+    harness: HarnessId,
     mut stored: StoredModels,
     patch: &ModelsPatch,
 ) -> Result<StoredModels, Vec<FieldError>> {
@@ -627,7 +627,7 @@ fn apply_patch(
                 None => None,
             };
             let options = match &put.options {
-                Some(names) => match check_options(id, names) {
+                Some(names) => match check_options(harness, names) {
                     Ok(names) => Some(names),
                     Err(code) => {
                         errors.push(FieldError::new("custom", Some(id), code));
