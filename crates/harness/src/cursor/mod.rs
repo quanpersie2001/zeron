@@ -208,9 +208,9 @@ pub async fn login_command(store_path: &std::path::Path) -> Result<Command, Harn
     let mut cmd = Command::new(&exe);
     cmd.args(&args);
     crate::compose_child_path(&mut cmd, &exe);
+    crate::process::owned::configure(&mut cmd);
     launch.apply_env(&mut cmd)?;
     cmd.arg("login").arg(store_path);
-    crate::process::owned::configure(&mut cmd);
     Ok(cmd)
 }
 
