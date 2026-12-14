@@ -186,9 +186,7 @@ local function hold_row(held: any, m: any, view: any?)
 	if held:peek()[m.value] ~= nil then
 		return
 	end
-	local next = table.clone(held:peek())
-	next[m.value] = actual_group(m, view)
-	held:set(next)
+	held:set_key({ m.value }, actual_group(m, view))
 end
 
 local function has_fast(m: any): boolean
@@ -576,7 +574,7 @@ local function model_row(id: string, c: Context, rows: any, m: any, now: State<a
 			return if favorite_on() then "star-bold" else "star"
 		end,
 		label = function()
-			return ui.t(if favorite_on() then "settings.providers.models.unstar" else "settings.providers.models.star", { name = m.label })
+			return ui.t(if favorite_on() then "settings.providers.models.unstar" else "settings.providers.models.star", { name = m.label }):get()
 		end,
 		size = "sm",
 		tone = "quiet",

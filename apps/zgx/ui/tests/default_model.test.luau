@@ -1,5 +1,3 @@
-local Favorites = require("@account/model_favorites")
-
 local function settle(app: any)
 	app:frames(30)
 end
@@ -214,9 +212,9 @@ test("default model picker migration does not reimport a model unstarred in a pe
 	settle(app)
 	app:set_state("settings_stub_agent_models", {})
 	app:set_state("settings_stub_agent_models_wait", true)
-	Favorites.set("claude-code", "sonnet", true, nil)
+	app:command("fixture.star")
 	settle(app)
-	Favorites.set("claude-code", "sonnet", false, nil)
+	app:command("fixture.unstar")
 	app:set_state("model_favorites", { ["claude-code/sonnet"] = true })
 	app:set_state("chat.catalog", {
 		state = "ready",
@@ -259,6 +257,23 @@ test("default model picker favorites do not migrate from another device's catalo
 	})
 	settle(app)
 	expect(moves(app)).to_be(0)
+	expect((app:state("model_favorites") :: any)["claude-code/opus"]).to_be(true)
+	app:set_state("settings_stub_agent_models", {})
+	expect(app:error()).to_be(nil)
+end)
+
+test("default model picker keeps local stars when migration exceeds the limit", function()
+	local app = mount("shell_fixture.luau")
+	settle(app)
+	local full = {}
+	for i = 1, 500 do
+		table.insert(full, `model-{i}`)
+	end
+	app:set_state("settings_stub_agent_models", { ["|claude-code"] = { favorites = full } })
+	app:set_state("model_favorites", { ["claude-code/opus"] = true })
+	app:set_state("chat.catalog", { state = "ready", complete = true, harnesses = { { id = "claude-code", label = "Claude", mark = "claude" } }, models = {} })
+	settle(app)
+	expect(moves(app)).to_be(1)
 	expect((app:state("model_favorites") :: any)["claude-code/opus"]).to_be(true)
 	app:set_state("settings_stub_agent_models", {})
 	expect(app:error()).to_be(nil)
