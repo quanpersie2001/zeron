@@ -11,6 +11,8 @@ local route = require("@app/screens/shell/route")
 local art = require("@app/screens/shell/art")
 local shared = require("@app/screens/chat/shared")
 local sessions = require("@account/sessions")
+local Agents = require("@account/agents")
+local UsageFallback = require("@account/usage_fallback")
 local cloud = require("@account/cloud")
 local Hidden = require("@account/hidden_models")
 local Favorites = require("@account/model_favorites")
@@ -155,6 +157,17 @@ local function same_pick(a: { [string]: any }?, b: { [string]: any }?): boolean
 	end
 	return true
 end
+local function draft_has_content(): boolean
+	if Draft.has_text(shared.text:peek()) or #shared.cargo:peek() > 0 then
+		return true
+	end
+	if #ComposerAtoms.live(shared.atoms) > 0 then
+		return true
+	end
+	local quotes = shared.quotes:peek()
+	return type(quotes) == "table" and next(quotes) ~= nil
+end
+
 local TRAY = ui.state("chat_tray", nil :: ("todos" | "tasks" | "queue")?)
 
 local function Composer(): Node
@@ -196,6 +209,9 @@ local function Composer(): Node
 	local reach = ui.state("chat_reach", nil :: string?)
 	local locals: { [string]: State<any> } =
 		{ model = model, effort = effort, fast = fast, options = options, access = access, plan = plan }
+	local fallback_due = ui.state("chat_composer_usage_fallback_due", true)
+	local fallback_seed = ui.state("chat_composer_usage_fallback_for", nil :: string?)
+	local fallback_shadow = ui.state("chat_composer_usage_fallback_shadow", nil :: any)
 
 	local applied: { [string]: any } = {}
 	local was = ui.state("chat_composer_was", "?" :: string?)
@@ -325,6 +341,11 @@ local function Composer(): Node
 		local picked: { [string]: any } = {}
 		for _, k in FIELDS do
 			picked[k] = locals[k]:get()
+		end
+		local shadow = fallback_shadow:peek()
+		if type(shadow) == "table" and picked.model == shadow.target then
+			picked.model = shadow.seed
+			picked.effort = shadow.effort
 		end
 		local where: { [string]: any } = {
 			checkout = checkout:get(),
@@ -679,7 +700,7 @@ local function Composer(): Node
 		if mine then
 			if mine.key then
 				local said = table.clone(mine)
-				said.text = ui.t(mine.key):get()
+				said.text = ui.t(mine.key, mine.params or {}):get()
 				return said
 			end
 			return mine
@@ -732,6 +753,9 @@ local function Composer(): Node
 		if session_id:get() ~= nil or was:get() ~= nil then
 			default_due:set(true)
 			default_for:set(nil)
+			fallback_due:set(true)
+			fallback_seed:set(nil)
+			fallback_shadow:set(nil)
 			return
 		end
 		local c = store.catalog:get()
@@ -739,6 +763,9 @@ local function Composer(): Node
 			return
 		end
 		local picked = model:peek()
+		if picked == nil then
+			return
+		end
 		if default_for:peek() == nil then
 			default_for:set(picked or "")
 		elseif default_for:peek() ~= (picked or "") then
@@ -761,6 +788,131 @@ local function Composer(): Node
 				effort:set(chosen.effort)
 			end)
 		end
+		fallback_seed:set(if chosen then chosen.value else model:peek())
+	end)
+
+	local function finish_fallback()
+		fallback_due:set(false)
+	end
+	local function clear_usage_notice()
+		local mine = own_notice:peek()
+		local usage_notice = type(mine) == "table"
+			and (mine.key == "chat.composer.usage_offer_account" or mine.key == "chat.composer.usage_fallback_applied")
+		if usage_notice then
+			own_notice:set(nil)
+		end
+	end
+	ui.effect(function()
+		local c = store.catalog:get()
+		local account_maps = Agents.on_device:get()
+		shared.text:get()
+		shared.cargo:get()
+		shared.atoms:get()
+		shared.quotes:get()
+		if session_id:get() ~= nil or was:get() ~= nil then
+			return
+		end
+		if not fallback_due:get() then
+			return
+		end
+		local seed = fallback_seed:get()
+		if seed == nil or seed == "" then
+			return
+		end
+		if model:get() ~= seed or draft_has_content() then
+			finish_fallback()
+			return
+		end
+		local d = run_device()
+		if d == Where.CLOUD or cloud.on_device(d) then
+			finish_fallback()
+			return
+		end
+		if c.state ~= "ready" or (c :: any).complete ~= true or not shows_catalog_of(d) then
+			return
+		end
+		local fallback = (c :: any).usage_fallback
+		if UsageFallback.fallback_value(fallback) == nil then
+			return
+		end
+		local current = UsageFallback.row_for_value(c.models, seed)
+		if current == nil then
+			finish_fallback()
+			return
+		end
+		local key = UsageFallback.account_key(d)
+		local account_map = account_maps[key]
+		if account_map == nil then
+			return
+		end
+		local provider = if type(current.provider) == "table" then current.provider.id else nil
+		local rows = UsageFallback.accounts_on(account_map, current.harness, provider)
+		if rows == nil or #rows == 0 then
+			finish_fallback()
+			return
+		end
+		local now = ui.now() / 1000
+		local active = nil
+		for _, account in rows do
+			if account.active then
+				active = account
+				break
+			end
+		end
+		if active ~= nil and UsageFallback.account_state(active, now) == "unknown" and UsageFallback.account_pending(active) then
+			return
+		end
+		local verdict = UsageFallback.evaluate(rows, now)
+		if verdict.kind == "unknown" then
+			if UsageFallback.pending(rows) then
+				return
+			end
+			finish_fallback()
+			return
+		end
+		if verdict.kind == "none" then
+			finish_fallback()
+			return
+		end
+		finish_fallback()
+		local agent_label = current.harness
+		for _, h in c.harnesses or {} do
+			if h.id == current.harness then
+				agent_label = h.label or h.id
+				break
+			end
+		end
+		if verdict.kind == "offer" then
+			own_notice:set {
+				tone = "warning",
+				key = "chat.composer.usage_offer_account",
+				params = { agent = agent_label, account = verdict.account.email or verdict.account.id },
+				action = ui.t("chat.composer.usage_choose_account"):get(),
+				action_id = "usage_accounts",
+				dismissable = true,
+			}
+			return
+		end
+		if verdict.kind ~= "exhausted" then
+			return
+		end
+		local visible = Hidden.visible(c.models)
+		local target = UsageFallback.find_model(visible, fallback.harness, fallback.model)
+		if target == nil or target.value == seed then
+			return
+		end
+		local from = current.label or seed
+		fallback_shadow:set({ seed = seed, effort = effort:peek(), target = target.value })
+		ui.batch(function()
+			model:set(target.value)
+			effort:set(target.effort)
+		end)
+		own_notice:set {
+			tone = "info",
+			key = "chat.composer.usage_fallback_applied",
+			params = { from = from, to = target.label or target.value },
+			dismissable = true,
+		}
 	end)
 	ui.effect(function()
 		Hidden.move(store.catalog:get())
@@ -1222,6 +1374,13 @@ local function Composer(): Node
 			end,
 			plan = plan,
 			model = model,
+			on_model = function(_value: string)
+				if session_id:peek() == nil and fallback_seed:peek() ~= nil then
+					fallback_due:set(false)
+				end
+				fallback_shadow:set(nil)
+				clear_usage_notice()
+			end,
 			effort = effort,
 			fast = fast,
 			options = options,
@@ -1250,7 +1409,10 @@ local function Composer(): Node
 			end,
 			accounts = accounts.accounts,
 			account_group = accounts.account_group,
-			on_account = accounts.on_account,
+			on_account = function(harness: string, id: string)
+				clear_usage_notice()
+				accounts.on_account(harness, id)
+			end,
 			on_accounts_open = accounts.on_accounts_open,
 			usage = function(): ds.ComposerUsage?
 				local s = open()
@@ -1433,7 +1595,14 @@ local function Composer(): Node
 			on_dismiss_notice = function()
 				own_notice:set(nil)
 			end,
-			on_notice_action = machine.wake,
+			on_notice_action = function()
+				local mine = own_notice:peek()
+				if type(mine) == "table" and mine.action_id == "usage_accounts" then
+					shared.open_model_picker()
+				else
+					machine.wake()
+				end
+			end,
 			alerts = machine.alerts,
 			on_alert_action = machine.on_alert,
 			on_dismiss_alert = machine.dismiss,

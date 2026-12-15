@@ -15,6 +15,7 @@ local agent_fields = require("@app/screens/settings/agent_fields")
 local agent_runtime = require("@app/screens/settings/agent_runtime")
 local sign_in_terminal = require("@app/screens/settings/sign_in_terminal")
 local cloud = require("@account/cloud")
+local usage_fallback = require("@app/screens/settings/usage_fallback")
 
 local M = {}
 
@@ -37,6 +38,11 @@ M.TITLE = "Providers"
 
 local SEARCH_ROWS = {
 	{ key = "agents", title = ui.t("settings.providers.agents.label"), terms = ui.t("settings.providers.agents.terms") },
+	{
+		key = "usage_fallback",
+		title = ui.t("settings.providers.usage_fallback.label"),
+		terms = ui.t("settings.providers.usage_fallback.terms"),
+	},
 	{
 		key = "native_subagents",
 		title = ui.t("settings.providers.native_subagents.label"),
@@ -171,6 +177,9 @@ end
 
 local search_skips = ui.computed(function(): string
 	local out = {}
+	if on_cloud() then
+		table.insert(out, "usage_fallback")
+	end
 	if now().state ~= "looking" then
 		for _, f in agent_fields.LIST do
 			if on_cloud() or #runtime_ids(shown(), f.name) == 0 then
@@ -707,7 +716,18 @@ local function body(k: string): Node
 	if k == "cloud" then
 		return ui.column { w_full = true, gap = "$space.6", cards() }
 	end
-	return ui.column { w_full = true, gap = "$space.6", cards(), more() }
+	return ui.column {
+		w_full = true,
+		gap = "$space.6",
+		cards(),
+		usage_fallback.view {
+			shown_device = shown_device,
+			device_name = device_name,
+			engine_params = engine_params,
+			agents = installed,
+		},
+		more(),
+	}
 end
 
 local function agents_page(): Node

@@ -1840,6 +1840,19 @@
         "unavailable": "{name} can't hide its own MCP servers, so it keeps them beside Zeron's.",
         "terms": "mcp servers connectors built-in duplicates tokens chatgpt apps claude.ai own hide"
       },
+      "usage_fallback": {
+        "label": "Usage fallback",
+        "row_label": "Fallback model",
+        "description": "Choose what a brand-new chat uses when its default model is out of usage.",
+        "row_description": "Off unless you choose a model. Only new drafts on this device use it; Zeron first offers another account you can switch to.",
+        "off": "Off",
+        "terms": "usage fallback quota limit exhausted default model account new chat",
+        "outdated": "Update Zeron on {device} to choose a fallback model.",
+        "couldnt_load": "Couldn't load the fallback model choice.",
+        "couldnt_save": "Couldn't save the fallback model",
+        "unavailable_group": "Unavailable",
+        "unavailable": "This model isn't currently visible."
+      },
       "models": {
         "tab": "Models",
         "terms": "models picker show hide opus sonnet default custom order refresh",
@@ -3474,6 +3487,9 @@
     },
     "composer": {
       "account_not_switched": "Couldn't switch accounts",
+      "usage_offer_account": "{agent} is out of usage on this account. {account} is available — choose it yourself to switch.",
+      "usage_choose_account": "Choose account",
+      "usage_fallback_applied": "Usage is exhausted for {from}. This new draft will use {to}.",
       "placeholder": "Ask anything, @ to mention…",
       "comments": "{n, plural, one {# comment} other {# comments}}",
       "edit_conflict": "The queued message changed meanwhile: your edit wasn't saved",

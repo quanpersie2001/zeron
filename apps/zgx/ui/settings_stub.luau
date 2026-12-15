@@ -651,6 +651,7 @@ local agent_models_mode = ui.state("settings_stub_agent_models_mode", "ok")
 local agent_models_file = ui.state("settings_stub_agent_models_file", nil :: string?)
 local agent_models_wait = ui.state("settings_stub_agent_models_wait", false)
 local pending_agent_models: { any } = {}
+local usage_fallbacks = ui.state("settings_stub_usage_fallbacks", {} :: { [string]: any })
 
 local CUSTOM_EFFORTS = {
 	{ id = "low", label = "Low" },
@@ -910,6 +911,43 @@ local function answer_agent_models(method: string, params: any): any
 	return p
 end
 
+local function copy_fallback(value: any): any
+	if type(value) ~= "table" then
+		return nil
+	end
+	return { harness = value.harness, model = value.model }
+end
+
+local function usage_fallback_view(params: any): any
+	local key = params.targetDeviceId or ""
+	return { usageFallback = copy_fallback(usage_fallbacks:peek()[key]) }
+end
+
+local function answer_usage_fallback(method: string, params: any): any
+	local key = params.targetDeviceId or ""
+	log(`settings.engine:{method}:{key}`)
+	if method == "GetUsageFallback" then
+		return settled(usage_fallback_view(params))
+	end
+	local fallback = params.fallback
+	if fallback == ui.null then
+		fallback = nil
+	end
+	if fallback ~= nil then
+		local good = type(fallback) == "table"
+			and type(fallback.harness) == "string"
+			and fallback.harness ~= ""
+			and not string.find(fallback.harness, "/", 1, true)
+			and type(fallback.model) == "string"
+			and fallback.model ~= ""
+		if not good then
+			return settled({ ok = false, errors = { { field = "fallback", code = "empty" } } })
+		end
+	end
+	usage_fallbacks:set_key({ key }, copy_fallback(fallback))
+	return settled({ ok = true, view = usage_fallback_view(params) })
+end
+
 local function find(list: { any }, id: string): number?
 	for i, item in list do
 		if item.id == id then
@@ -1076,6 +1114,9 @@ local answers: { [string]: (arg: any) -> any } = {
 		end
 		if m == "GetAgentModels" or m == "SetAgentModels" then
 			return answer_agent_models(m, arg.params or {})
+		end
+		if m == "GetUsageFallback" or m == "SetUsageFallback" then
+			return answer_usage_fallback(m, arg.params or {})
 		end
 		if m == "GetAgentLaunch" or m == "SetAgentLaunch" then
 			log_launch(m, arg.params or {})

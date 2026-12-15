@@ -1840,6 +1840,19 @@
         "unavailable": "{name} 无法隐藏自带的 MCP 服务器，会与 Zeron 的一起使用。",
         "terms": "mcp 服务器 连接器 内置 重复 token chatgpt 应用 claude.ai 自带 隐藏"
       },
+      "usage_fallback": {
+        "label": "用量回退",
+        "row_label": "回退模型",
+        "description": "当默认模型的用量耗尽时，选择全新聊天要使用的模型。",
+        "row_description": "除非你选择模型，否则保持关闭。仅此设备上的新草稿会使用；Zeron 会先提供可切换的其他账户。",
+        "off": "关闭",
+        "terms": "用量 回退 配额 限制 耗尽 默认 模型 账户 新聊天 usage fallback quota limit exhausted default model account new chat",
+        "outdated": "请更新 {device} 上的 Zeron 以选择回退模型。",
+        "couldnt_load": "无法加载回退模型选择。",
+        "couldnt_save": "无法保存回退模型",
+        "unavailable_group": "不可用",
+        "unavailable": "此模型当前不可见。"
+      },
       "models": {
         "tab": "模型",
         "terms": "models picker show hide opus sonnet default custom order refresh 模型 选择器 显示 隐藏 默认 自定义 顺序 刷新",
@@ -3474,6 +3487,9 @@
     },
     "composer": {
       "account_not_switched": "无法切换账号",
+      "usage_offer_account": "{agent} 在当前账户的用量已耗尽。{account} 可用——请自行选择它以切换。",
+      "usage_choose_account": "选择账户",
+      "usage_fallback_applied": "{from} 的用量已耗尽。此新草稿将使用 {to}。",
       "placeholder": "随便问，用 @ 提及…",
       "comments": "{n, plural, other {# 条评论}}",
       "edit_conflict": "队列中的消息已更改：你的编辑未保存",
