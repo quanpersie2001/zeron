@@ -1047,9 +1047,8 @@ pub fn acp_url_elicitation_host(url: &str) -> Option<&str> {
         }
         (host, port)
     } else {
-        let host_end = authority.find(':').unwrap_or(authority.len());
-        let host = &authority[..host_end];
-        let port = (host_end < authority.len()).then_some(&authority[host_end + 1..]);
+        let (host, port) = authority.split_once(':')
+            .map_or((authority, None), |(host, port)| (host, Some(port)));
         if host.is_empty()
             || host.len() > 253
             || !host
@@ -1061,7 +1060,7 @@ pub fn acp_url_elicitation_host(url: &str) -> Option<&str> {
         (host, port)
     };
     if let Some(port) = port {
-        if port.parse::<u16>().is_err() {
+        if !port.bytes().all(|b| b.is_ascii_digit()) || port.parse::<u16>().is_err() {
             return None;
         }
     }
@@ -1707,6 +1706,7 @@ mod todo_item_tests {
             "http://auth.example.com/approve",
             "https://user@auth.example.com/approve",
             "https://auth.example.com:65536/approve",
+            "https://auth.example.com:+443/approve",
             "https://[not-ipv6]/approve",
             "https:///approve",
             "https://auth.example.com/approve secret",

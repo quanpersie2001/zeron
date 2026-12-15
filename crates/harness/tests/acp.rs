@@ -1591,20 +1591,27 @@ async fn registry_url_elicitation_rejects_out_of_scope_requests_without_asking()
 
 #[tokio::test]
 async fn registry_url_elicitation_agent_cancellation_resolves_pending_prompt() {
-    let (controls, asked) = input_capture_controls(Some(ACP_URL_ELICITATION_OPEN_LABEL));
-    let events = run_to_end(
-        &registry_harness(),
-        request("scenario:url-elicitation-agent-cancel"),
-        controls,
-    )
-    .await;
+    // Wait for the input bridge before cancelling, without racing an immediate answer.
+    let tmp = tempfile::tempdir().unwrap();
+    let ready = tmp.path().join("prompt-ready");
+    let mut req = request("scenario:url-elicitation-agent-cancel");
+    req.env.insert("FAKE_PROMPT_READY".into(), ready.to_string_lossy().into_owned());
+    let (mut controls, _steer, _token) = controls();
+    let (tx, mut rx) = mpsc::channel(1);
+    controls.request_input = Box::new(move |_| {
+        let (answer, pending) = oneshot::channel();
+        tx.try_send(answer).unwrap();
+        std::fs::write(&ready, b"ready").unwrap();
+        pending
+    });
+    let events = run_to_end(&registry_harness(), req, controls).await;
     assert!(
         event_texts(&events)
             .iter()
             .any(|text| text == "url-elicitation-agent-cancel:cancel"),
         "{events:?}"
     );
-    assert_eq!(asked.lock().unwrap().len(), 1, "{events:?}");
+    assert!(rx.try_recv().expect("prompt was issued").is_closed());
 }
 
 #[tokio::test]

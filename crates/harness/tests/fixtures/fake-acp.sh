@@ -301,6 +301,7 @@ case "$promptline" in
 
 *scenario:url-elicitation-agent-cancel*)
   emit "{\"id\":89,\"method\":\"elicitation/create\",\"params\":{\"sessionId\":\"$SID\",\"mode\":\"url\",\"elicitationId\":\"el-cancel\",\"message\":\"Approve this device\",\"url\":\"https://auth.example.com/approve?device=fake&secret=query\"}}"
+  while [ ! -f "$FAKE_PROMPT_READY" ]; do sleep 0.02; done
   emit '{"method":"$/cancel_request","params":{"requestId":89}}'
   read -r ans || exit 1
   action=unknown
