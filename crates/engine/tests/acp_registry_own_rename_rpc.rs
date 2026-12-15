@@ -154,6 +154,13 @@ async fn own_agent_rename_changes_only_the_display_name_and_keeps_identity() {
         .unwrap();
     assert_eq!(other["agent"]["id"], "own.other-agent", "{other}");
 
+    let other_id = RegistryAgent::new("own.other-agent").unwrap();
+    assert!(matches!(
+        reg::rename_own(other_id, "Halcyon Studio", reg::generation(other_id)),
+        Err(reg::RenameOwnError::NameInUse(_))
+    ));
+    assert!(reg::add_own("Halcyon Studio", &program.to_string_lossy()).is_err());
+
     let long = "x".repeat(81);
     for (name, needle) in [
         ("   ".to_string(), "a name is needed"),
@@ -213,11 +220,11 @@ async fn own_agent_rename_changes_only_the_display_name_and_keeps_identity() {
 
     let stale = reg::generation(agent);
     reg::remove_with(agent, || Ok(())).unwrap();
-    let readded = reg::add_own("Halcyon Studio", &format!("\"{}\" --acp", program.display())).unwrap();
+    let readded = reg::add_own("Halcyon agent", &format!("\"{}\" --acp", program.display())).unwrap();
     assert_eq!(readded.id, "own.halcyon-agent");
     let raced = reg::rename_own(agent, "Halcyon Again", stale).unwrap_err();
     assert!(matches!(raced, reg::RenameOwnError::Changed), "{raced:?}");
-    assert_eq!(reg::record(agent).unwrap().name, "Halcyon Studio");
+    assert_eq!(reg::record(agent).unwrap().name, "Halcyon agent");
 
     core.shutdown().await;
     unsafe { std::env::remove_var("ZERON_AGENTS_DIR") };
