@@ -13,7 +13,10 @@ fn agent_launch_method(method: &str) -> bool {
 }
 
 fn agent_models_method(method: &str) -> bool {
-    matches!(method, "GetAgentModels" | "SetAgentModels")
+    matches!(
+        method,
+        "GetAgentModels" | "SetAgentModels" | "GetUsageFallback" | "SetUsageFallback"
+    )
 }
 
 const ENGINE_METHODS: &[&str] = &[
@@ -31,6 +34,8 @@ const ENGINE_METHODS: &[&str] = &[
     "SetAgentLaunch",
     "GetAgentModels",
     "SetAgentModels",
+    "GetUsageFallback",
+    "SetUsageFallback",
     "GetZeronMcpOnly",
     "SetZeronMcpOnly",
     "GetBackgroundSettings",
@@ -287,6 +292,11 @@ fn engine_action(host: &ScriptHost) {
             if method == "SetAgentLaunch" && answer.as_ref().ok().is_some_and(|answer| answer["ok"].as_bool() == Some(true)) {
                 crate::chat::harnesses_changed(target.as_deref());
                 crate::agents::reload();
+            }
+            if method == "SetUsageFallback"
+                && answer.as_ref().ok().is_some_and(|answer| answer["ok"].as_bool() == Some(true))
+            {
+                crate::chat::usage_fallback_changed(target.as_deref());
             }
             if let Ok(reply) = &answer
                 && let Some(harness) = models_refresh(&method, &params, reply)
@@ -940,6 +950,8 @@ mod tests {
         assert!(ENGINE_METHODS.contains(&"ListModels"));
         assert!(ENGINE_METHODS.contains(&"GetAgentModels"));
         assert!(ENGINE_METHODS.contains(&"SetAgentModels"));
+        assert!(ENGINE_METHODS.contains(&"GetUsageFallback"));
+        assert!(ENGINE_METHODS.contains(&"SetUsageFallback"));
     }
 
     #[test]
