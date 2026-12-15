@@ -1720,7 +1720,7 @@ mod tests {
             kind: zeron_harness::acp_registry::Kind::Binary,
             description: String::new(),
             authors: Vec::new(),
-            program: missing,
+            program: missing.clone(),
             args: Vec::new(),
             env: Default::default(),
             icon_svg: None,
