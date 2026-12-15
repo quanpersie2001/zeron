@@ -823,6 +823,8 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		approval = asks.approval,
 		can_always = asks.can_always,
 		on_approve = asks.on_approve,
+		on_open_url = asks.on_open_url,
+		on_cancel = asks.on_cancel,
 		on_deny = asks.on_deny,
 		queue = asks.queue,
 		can_steer = function(): boolean

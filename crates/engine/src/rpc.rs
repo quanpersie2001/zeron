@@ -2708,6 +2708,7 @@ fn forwardable(method: &str) -> bool {
             | methods::LIST_SKILLS
             | methods::LIST_COMMANDS
             | methods::QUEUE_COMMAND
+            | methods::INPUT_URL
             | methods::TAKE_PROJECT_ACTION_SETUP
             | methods::WATCH_DOC_MESSAGES
             | methods::WATCH_QUEUE
@@ -3926,6 +3927,17 @@ impl RpcService for EngineRpc {
                     .queue_command_with_transfers(&p.chat_id, p.command, p.transfers)
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&serde_json::json!({ "commandId": command_id }))
+            }
+            methods::INPUT_URL => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct InputUrlParams {
+                    chat_id: String,
+                    request_id: String,
+                }
+                let p: InputUrlParams = parse_params(params)?;
+                let url = self.sessions.input_url(&p.chat_id, &p.request_id);
+                RpcReply::value(&serde_json::json!({ "url": url }))
             }
             methods::WARM_START => {
                 #[derive(Deserialize)]
@@ -7704,6 +7716,9 @@ mod tests {
         assert!(forwardable(methods::RENAME_AGENT_ACCOUNT));
         assert!(!zeron_rpc::local_only(methods::RENAME_AGENT_ACCOUNT));
         assert!(forwardable(methods::QUEUE_COMMAND));
+        assert!(forwardable(methods::INPUT_URL));
+        assert!(!zeron_rpc::local_only(methods::INPUT_URL));
+        assert!(!zeron_rpc::agent_allowed(methods::INPUT_URL));
         assert!(forwardable(methods::SEARCH_FILES));
         assert!(forwardable(methods::SEARCH_GIT_HISTORY));
         assert!(forwardable(methods::FETCH_ALL));

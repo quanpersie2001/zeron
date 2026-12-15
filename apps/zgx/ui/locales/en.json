@@ -839,6 +839,12 @@
     "composer_ask": {
       "question": "Question",
       "approval": "Approval",
+      "sign_in": "Sign in",
+      "open_sign_in": "Open the sign-in page?",
+      "destination": "Destination: {host}",
+      "open": "Open",
+      "decline": "Decline",
+      "cancel": "Cancel",
       "close": "Close without answering",
       "close_esc": "Close without answering · Esc",
       "multi": "Select one or more options."

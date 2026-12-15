@@ -23,8 +23,10 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use zeron_proto::{
-    AccessMode, AgentEvent, DoneStatus, HarnessId, Model, ModelOption, ModelOptionChoice,
-    ReasoningLevel, RunRequest, SlashCommand, SteeringMode, UserInputAnswer, UserInputQuestion,
+    ACP_URL_ELICITATION_DECLINE_LABEL, ACP_URL_ELICITATION_OPEN_LABEL,
+    ACP_URL_ELICITATION_QUESTION_ID, AccessMode, AgentEvent, DoneStatus, HarnessId, Model,
+    ModelOption, ModelOptionChoice, ReasoningLevel, RunRequest, SlashCommand, SteeringMode,
+    UserInputAnswer, UserInputQuestion, acp_url_elicitation_host, valid_acp_url_elicitation,
 };
 
 use crate::jsonrpc::{Incoming, RpcClient};
@@ -4600,6 +4602,9 @@ fn initialize_params(harness: HarnessId) -> Value {
     if harness == HarnessId::Devin {
         capabilities["_meta"] = json!({ "cognition.ai/subagentSupport": true });
     }
+    if matches!(harness, HarnessId::Registry(_)) {
+        capabilities["elicitation"] = json!({ "url": {} });
+    }
     json!({
         "protocolVersion": 1,
         "clientInfo": {
@@ -5267,6 +5272,14 @@ fn handle_server_request(
             }
             Vec::new()
         }
+        "elicitation/create" => {
+            if params.get("mode").and_then(Value::as_str) == Some("url") {
+                client.respond(&id, json!({ "action": "cancel" }));
+            } else {
+                client.respond_error(&id, -32602, "elicitation mode is not advertised");
+            }
+            Vec::new()
+        }
         _ => {
             tracing::debug!(target: "zeron_harness::acp", "unhandled server request: {}", crate::redacted_log_text(method));
             client.respond_error(&id, -32601, &format!("unsupported method: {method}"));
@@ -5292,7 +5305,9 @@ fn is_user_question(options: &[Value]) -> bool {
 
 #[derive(Default)]
 struct PendingQuestions {
-    unanswered: std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
+    unanswered: std::sync::Arc<
+        std::sync::Mutex<Vec<(Value, Value, tokio::sync::oneshot::Sender<()>)>>,
+    >,
     tasks: tokio::task::JoinSet<()>,
 }
 
@@ -5301,27 +5316,47 @@ impl PendingQuestions {
         &mut self,
         client: RpcClient,
         id: Value,
+        cancelled: Value,
         answer: impl std::future::Future<Output = Value> + Send + 'static,
     ) {
         while self.tasks.try_join_next().is_some() {}
-        self.lock().push(id.clone());
+        let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
+        self.lock().push((id.clone(), cancelled, cancel_tx));
         let unanswered = std::sync::Arc::clone(&self.unanswered);
         self.tasks.spawn(async move {
-            let result = answer.await;
-            let mut unanswered = unanswered
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(index) = unanswered.iter().position(|pending| *pending == id) {
-                unanswered.remove(index);
-                client.respond(&id, result);
+            tokio::select! {
+                result = answer => {
+                    let mut unanswered = unanswered
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if let Some(index) = unanswered.iter().position(|(pending, _, _)| *pending == id) {
+                        unanswered.remove(index);
+                        client.respond(&id, result);
+                    }
+                }
+                _ = cancel_rx => {}
             }
         });
     }
 
+    fn cancel(&mut self, client: &RpcClient, request_id: &Value) {
+        let pending = {
+            let mut unanswered = self.lock();
+            let index = unanswered
+                .iter()
+                .position(|(pending, _, _)| pending == request_id);
+            index.map(|index| unanswered.remove(index))
+        };
+        if let Some((id, cancelled, cancel)) = pending {
+            let _ = cancel.send(());
+            client.respond(&id, cancelled);
+        }
+    }
+
     fn cancel_all(&mut self, client: &RpcClient) {
         self.tasks.abort_all();
-        for id in std::mem::take(&mut *self.lock()) {
-            client.respond(&id, json!({ "outcome": { "outcome": "cancelled" } }));
+        for (id, cancelled, _) in std::mem::take(&mut *self.lock()) {
+            client.respond(&id, cancelled);
         }
     }
 
@@ -5329,7 +5364,9 @@ impl PendingQuestions {
         self.lock().is_empty()
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<Value>> {
+    fn lock(
+        &self,
+    ) -> std::sync::MutexGuard<'_, Vec<(Value, Value, tokio::sync::oneshot::Sender<()>)>> {
         self.unanswered
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -5360,12 +5397,72 @@ fn permission_options(params: &Value) -> Vec<Value> {
         .unwrap_or_default()
 }
 
+fn cancelled_request_response(method: &str) -> Value {
+    if method == "elicitation/create" {
+        json!({ "action": "cancel" })
+    } else {
+        json!({"outcome": {"outcome": "cancelled"}})
+    }
+}
+
+fn valid_live_url_elicitation(params: &Value) -> Option<&str> {
+    let url = params.get("url").and_then(Value::as_str)?;
+    let known_request = params
+        .get("elicitationId")
+        .and_then(Value::as_str)
+        .is_some_and(|id| !id.trim().is_empty() && id.len() <= 128);
+    let session_scoped = params.get("sessionId").is_some()
+        && !params
+            .as_object()
+            .is_some_and(|params| params.contains_key("requestId"))
+        && params
+            .get("toolCallId")
+            .is_none_or(|id| id.is_null() || id.is_string());
+    (known_request
+        && session_scoped
+        && params.get("message").is_some_and(Value::is_string)
+        && params.get("mode").and_then(Value::as_str) == Some("url")
+        && valid_acp_url_elicitation(url))
+    .then_some(url)
+}
+
+fn url_elicitation_question(agent_name: &str, url: &str) -> Option<UserInputQuestion> {
+    let host = acp_url_elicitation_host(url)?;
+    Some(UserInputQuestion {
+        id: ACP_URL_ELICITATION_QUESTION_ID.to_owned(),
+        header: "Sign in".into(),
+        question: format!("{agent_name} wants to open a sign-in page on {host}."),
+        options: vec![
+            ACP_URL_ELICITATION_OPEN_LABEL.to_owned(),
+            ACP_URL_ELICITATION_DECLINE_LABEL.to_owned(),
+        ],
+        multi_select: false,
+        prefill: Some(url.to_owned()),
+        multiline: false,
+        note: Some(host.to_owned()),
+    })
+}
+
+fn url_elicitation_answer(question: &UserInputQuestion, answers: &[UserInputAnswer]) -> Value {
+    match answers
+        .iter()
+        .find(|answer| answer.question_id == question.id)
+        .and_then(|answer| answer.labels.first())
+        .map(String::as_str)
+    {
+        Some(label) if label == ACP_URL_ELICITATION_OPEN_LABEL => json!({ "action": "accept" }),
+        Some(label) if label == ACP_URL_ELICITATION_DECLINE_LABEL => json!({ "action": "decline" }),
+        _ => json!({ "action": "cancel" }),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn handle_server_request_live(
     client: &RpcClient,
     id: Value,
     method: &str,
     params: &Value,
+    harness: HarnessId,
     request_input: &std::sync::Arc<RequestInputFn>,
     session_id: &str,
     questions: &mut PendingQuestions,
@@ -5377,7 +5474,42 @@ fn handle_server_request_live(
         .and_then(Value::as_str)
         .is_some_and(|id| id != session_id)
     {
-        client.respond(&id, json!({"outcome": {"outcome": "cancelled"}}));
+        client.respond(&id, cancelled_request_response(method));
+        return Vec::new();
+    }
+    if method == "elicitation/create" && !matches!(harness, HarnessId::Registry(_)) {
+        client.respond_error(&id, -32602, "url elicitation is not advertised for this agent");
+        return Vec::new();
+    }
+    if method == "elicitation/create" {
+        if params.get("mode").and_then(Value::as_str) != Some("url") {
+            client.respond_error(&id, -32602, "elicitation mode is not advertised");
+            return Vec::new();
+        }
+        let Some(url) = valid_live_url_elicitation(params) else {
+            client.respond(&id, json!({ "action": "decline" }));
+            return Vec::new();
+        };
+        if params.get("sessionId").and_then(Value::as_str) != Some(session_id) {
+            client.respond(&id, json!({ "action": "decline" }));
+            return Vec::new();
+        }
+        let Some(question) = url_elicitation_question(agent_name, url) else {
+            client.respond(&id, json!({ "action": "decline" }));
+            return Vec::new();
+        };
+        let request_input = std::sync::Arc::clone(request_input);
+        questions.spawn(
+            client.clone(),
+            id,
+            json!({ "action": "cancel" }),
+            async move {
+                let answers = (request_input)(vec![question.clone()])
+                    .await
+                    .unwrap_or_default();
+                url_elicitation_answer(&question, &answers)
+            },
+        );
         return Vec::new();
     }
     if method != "session/request_permission" {
@@ -5394,12 +5526,17 @@ fn handle_server_request_live(
         }
         let question = permission::question(agent_name, params);
         let request_input = std::sync::Arc::clone(request_input);
-        questions.spawn(client.clone(), id, async move {
-            let answers = (request_input)(vec![question.clone()])
-                .await
-                .unwrap_or_default();
-            permission::outcome(&options, crate::approval::approved(&question, &answers))
-        });
+        questions.spawn(
+            client.clone(),
+            id,
+            json!({"outcome": {"outcome": "cancelled"}}),
+            async move {
+                let answers = (request_input)(vec![question.clone()])
+                    .await
+                    .unwrap_or_default();
+                permission::outcome(&options, crate::approval::approved(&question, &answers))
+            },
+        );
         return Vec::new();
     }
     let names: Vec<String> = options
@@ -5427,27 +5564,32 @@ fn handle_server_request_live(
         multi_select: false,
     };
     let request_input = std::sync::Arc::clone(request_input);
-    questions.spawn(client.clone(), id, async move {
-        let answers = (request_input)(vec![question.clone()])
-            .await
-            .unwrap_or_default();
-        let picked = answers
-            .iter()
-            .find(|a| a.question_id == question.id)
-            .and_then(|a| a.labels.first())
-            .and_then(|label| {
-                options
-                    .iter()
-                    .find(|o| o.get("name").and_then(Value::as_str) == Some(label.as_str()))
-            })
-            .and_then(|o| o.get("optionId").and_then(Value::as_str));
-        match picked {
-            Some(option_id) => {
-                json!({ "outcome": { "outcome": "selected", "optionId": option_id } })
+    questions.spawn(
+        client.clone(),
+        id,
+        json!({"outcome": {"outcome": "cancelled"}}),
+        async move {
+            let answers = (request_input)(vec![question.clone()])
+                .await
+                .unwrap_or_default();
+            let picked = answers
+                .iter()
+                .find(|a| a.question_id == question.id)
+                .and_then(|a| a.labels.first())
+                .and_then(|label| {
+                    options
+                        .iter()
+                        .find(|o| o.get("name").and_then(Value::as_str) == Some(label.as_str()))
+                })
+                .and_then(|o| o.get("optionId").and_then(Value::as_str));
+            match picked {
+                Some(option_id) => {
+                    json!({ "outcome": { "outcome": "selected", "optionId": option_id } })
+                }
+                None => json!({ "outcome": { "outcome": "cancelled" } }),
             }
-            None => json!({ "outcome": { "outcome": "cancelled" } }),
-        }
-    });
+        },
+    );
     Vec::new()
 }
 
@@ -7102,6 +7244,12 @@ async fn run_session(session: Session) {
                             {
                                 continue;
                             }
+                            if method == "$/cancel_request" {
+                                if let Some(request_id) = params.get("requestId") {
+                                    questions.cancel(&client, request_id);
+                                }
+                                continue;
+                            }
                             let opens_tool = update_opens_tool(&method, &params);
                             let predecessor_still_active =
                                 pending_steer_cutover.is_some_and(|c| !c.predecessor_settled);
@@ -7175,13 +7323,16 @@ async fn run_session(session: Session) {
                         }
                         Incoming::Request { id, method, params } => {
                             if (preempt_sent || stopping || interrupted)
-                                && method == "session/request_permission"
+                                && matches!(
+                                    method.as_str(),
+                                    "session/request_permission" | "elicitation/create"
+                                )
                                 && params
                                     .get("sessionId")
                                     .and_then(Value::as_str)
                                     .is_none_or(|sid| sid == session_id)
                             {
-                                client.respond(&id, json!({ "outcome": { "outcome": "cancelled" } }));
+                                client.respond(&id, cancelled_request_response(&method));
                             } else {
                                 let req_tool_id = params
                                     .get("toolCall")
@@ -7224,6 +7375,7 @@ async fn run_session(session: Session) {
                                     id,
                                     &method,
                                     &params,
+                                    harness,
                                     &request_input,
                                     &session_id,
                                     &mut questions,
@@ -7439,6 +7591,12 @@ async fn run_session(session: Session) {
             inc = incoming.recv() => match inc {
                 Some(Incoming::Notification { method, params }) => {
                     if params.get("sessionId").and_then(Value::as_str).is_some_and(|id| id != session_id) {
+                        continue;
+                    }
+                    if method == "$/cancel_request" {
+                        if let Some(request_id) = params.get("requestId") {
+                            questions.cancel(&client, request_id);
+                        }
                         continue;
                     }
                     let boilerplate = method == "session/update"
@@ -7670,13 +7828,16 @@ async fn run_session(session: Session) {
                 Some(Incoming::Request { id, method, params }) => {
                     prompt_stall_deadline = None;
                     if (preempt_sent || stopping || interrupted)
-                        && method == "session/request_permission"
+                        && matches!(
+                            method.as_str(),
+                            "session/request_permission" | "elicitation/create"
+                        )
                         && params
                             .get("sessionId")
                             .and_then(Value::as_str)
                             .is_none_or(|sid| sid == session_id)
                     {
-                        client.respond(&id, json!({ "outcome": { "outcome": "cancelled" } }));
+                        client.respond(&id, cancelled_request_response(&method));
                     } else {
                         let req_tool_id = params
                             .get("toolCall")
@@ -7718,6 +7879,7 @@ async fn run_session(session: Session) {
                             id,
                             &method,
                             &params,
+                            harness,
                             &request_input,
                             &session_id,
                             &mut questions,
@@ -7851,6 +8013,12 @@ async fn run_session(session: Session) {
                                     {
                                         continue;
                                     }
+                                    if method == "$/cancel_request" {
+                                        if let Some(request_id) = params.get("requestId") {
+                                            questions.cancel(&client, request_id);
+                                        }
+                                        continue;
+                                    }
                                     let opens_tool = update_opens_tool(&method, &params);
                                     let events =
                                         session_update_events(&method, &params, &session_id, &mut subagents);
@@ -7874,14 +8042,30 @@ async fn run_session(session: Session) {
                                     }
                                 }
                                 Incoming::Request { id, method, params } => {
+                                    if preempt_sent
+                                        && matches!(
+                                            method.as_str(),
+                                            "session/request_permission" | "elicitation/create"
+                                        )
+                                        && params
+                                            .get("sessionId")
+                                            .and_then(Value::as_str)
+                                            .is_none_or(|sid| sid == session_id)
+                                    {
+                                        client.respond(&id, cancelled_request_response(&method));
+                                        continue;
+                                    }
                                     for ev in handle_server_request_live(
                                         &client,
                                         id,
                                         &method,
                                         &params,
+                                        harness,
                                         &request_input,
-                                &session_id, &mut questions,
-                                access, agent_name,
+                                        &session_id,
+                                        &mut questions,
+                                        access,
+                                        agent_name,
                                     ) {
                                         if !send(&event_tx, ev).await {
                                             consumer_gone = true;

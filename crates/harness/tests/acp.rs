@@ -11,8 +11,9 @@ use zeron_harness::{
     AcpHarness, CancellationToken, Harness, HarnessError, RunControls, SteerMessage,
 };
 use zeron_proto::{
-    AccessMode, AgentEvent, DoneStatus, HarnessId, ReasoningLevel, RunRequest, SandboxLevel,
-    SteeringMode, TodoItem, TodoStatus, ToolCall, UserInputAnswer,
+    ACP_URL_ELICITATION_DECLINE_LABEL, ACP_URL_ELICITATION_OPEN_LABEL, AccessMode, AgentEvent,
+    DoneStatus, HarnessId, ReasoningLevel, RegistryAgent, RunRequest, SandboxLevel, SteeringMode,
+    TodoItem, TodoStatus, ToolCall, UserInputAnswer, UserInputQuestion,
 };
 
 fn fixture_path() -> PathBuf {
@@ -30,6 +31,11 @@ fn fixture_path() -> PathBuf {
 
 fn harness() -> AcpHarness {
     AcpHarness::grok().with_executable(fixture_path())
+}
+
+fn registry_harness() -> AcpHarness {
+    AcpHarness::registry(RegistryAgent::new("fake").expect("registry id"), "Fake")
+        .with_executable(fixture_path())
 }
 
 fn request(prompt: &str) -> RunRequest {
@@ -1408,6 +1414,257 @@ fn answering_controls(
         ..controls
     };
     (controls, asked)
+}
+
+fn input_capture_controls(
+    answer: Option<&'static str>,
+) -> (
+    RunControls,
+    std::sync::Arc<std::sync::Mutex<Vec<UserInputQuestion>>>,
+) {
+    let (controls, _steer, _token) = controls();
+    let asked: std::sync::Arc<std::sync::Mutex<Vec<UserInputQuestion>>> = Default::default();
+    let record = asked.clone();
+    let controls = RunControls {
+        request_input: Box::new(move |questions| {
+            record.lock().unwrap().extend(questions.iter().cloned());
+            let (tx, rx) = oneshot::channel();
+            if let Some(answer) = answer {
+                let _ = tx.send(
+                    questions
+                        .iter()
+                        .map(|q| UserInputAnswer {
+                            question_id: q.id.clone(),
+                            labels: vec![answer.into()],
+                        })
+                        .collect(),
+                );
+            }
+            rx
+        }),
+        ..controls
+    };
+    (controls, asked)
+}
+
+fn cancelling_input_controls() -> (
+    RunControls,
+    std::sync::Arc<std::sync::Mutex<Vec<UserInputQuestion>>>,
+) {
+    let (mut controls, _steer, _token) = controls();
+    let asked: std::sync::Arc<std::sync::Mutex<Vec<UserInputQuestion>>> = Default::default();
+    let record = asked.clone();
+    controls.request_input = Box::new(move |questions| {
+        record.lock().unwrap().extend(questions.iter().cloned());
+        let (tx, rx) = oneshot::channel();
+        let _ = tx.send(Vec::new());
+        rx
+    });
+    (controls, asked)
+}
+
+fn event_texts(events: &[AgentEvent]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::TextDelta { text } => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn registry_url_elicitation_asks_and_accepts_only_the_user_choice() {
+    let (controls, asked) = input_capture_controls(Some(ACP_URL_ELICITATION_OPEN_LABEL));
+    let events = run_to_end(
+        &registry_harness(),
+        request("scenario:url-elicitation-accept"),
+        controls,
+    )
+    .await;
+    assert!(
+        event_texts(&events)
+            .iter()
+            .any(|text| text == "url-elicitation:advertised:accepted"),
+        "{events:?}"
+    );
+    let asked = asked.lock().unwrap();
+    assert_eq!(asked.len(), 1, "auto-approve must not answer elicitation itself");
+    let q = &asked[0];
+    assert_eq!(q.note.as_deref(), Some("auth.example.com"));
+    assert!(q.question.contains("auth.example.com"), "{q:?}");
+    assert!(!q.question.contains("secret=query"), "{q:?}");
+    assert!(!q.question.contains('/'), "{q:?}");
+    assert_eq!(
+        q.prefill.as_deref(),
+        Some("https://auth.example.com/approve?device=fake&secret=query"),
+        "the harness keeps the validated URL in memory only until the user chooses"
+    );
+    assert_eq!(
+        q.options,
+        vec![
+            ACP_URL_ELICITATION_OPEN_LABEL.to_owned(),
+            ACP_URL_ELICITATION_DECLINE_LABEL.to_owned()
+        ]
+    );
+}
+
+#[tokio::test]
+async fn registry_url_elicitation_can_be_declined() {
+    let (controls, asked) = input_capture_controls(Some(ACP_URL_ELICITATION_DECLINE_LABEL));
+    let events = run_to_end(
+        &registry_harness(),
+        request("scenario:url-elicitation-decline"),
+        controls,
+    )
+    .await;
+    assert!(
+        event_texts(&events)
+            .iter()
+            .any(|text| text == "url-elicitation:advertised:declined"),
+        "{events:?}"
+    );
+    assert_eq!(asked.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn registry_url_elicitation_empty_answer_is_cancelled() {
+    let (controls, asked) = cancelling_input_controls();
+    let events = run_to_end(
+        &registry_harness(),
+        request("scenario:url-elicitation-accept"),
+        controls,
+    )
+    .await;
+    assert!(
+        event_texts(&events)
+            .iter()
+            .any(|text| text == "url-elicitation:advertised:cancel"),
+        "{events:?}"
+    );
+    assert_eq!(asked.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn registry_url_elicitation_declines_invalid_urls_without_asking() {
+    for scenario in [
+        "scenario:url-elicitation-invalid-http",
+        "scenario:url-elicitation-missing-id",
+        "scenario:url-elicitation-too-long",
+    ] {
+        let (controls, asked) = input_capture_controls(Some(ACP_URL_ELICITATION_OPEN_LABEL));
+        let events = run_to_end(&registry_harness(), request(scenario), controls).await;
+        assert!(
+            event_texts(&events)
+                .iter()
+                .any(|text| text == "url-elicitation:advertised:declined"),
+            "{scenario}: {events:?}"
+        );
+        assert!(
+            asked.lock().unwrap().is_empty(),
+            "{scenario}: invalid elicitation must never reach the user"
+        );
+    }
+}
+
+#[tokio::test]
+async fn registry_url_elicitation_rejects_out_of_scope_requests_without_asking() {
+    for (scenario, expected) in [
+        ("scenario:url-elicitation-wrong-session", "url-elicitation-scope:wrong:cancel"),
+        (
+            "scenario:url-elicitation-request-scoped",
+            "url-elicitation-scope:request:declined",
+        ),
+    ] {
+        let (controls, asked) = input_capture_controls(Some(ACP_URL_ELICITATION_OPEN_LABEL));
+        let events = run_to_end(&registry_harness(), request(scenario), controls).await;
+        assert!(
+            event_texts(&events).iter().any(|text| text == expected),
+            "{scenario}: {events:?}"
+        );
+        assert!(
+            asked.lock().unwrap().is_empty(),
+            "{scenario}: out-of-scope elicitation must never reach the user"
+        );
+    }
+}
+
+#[tokio::test]
+async fn registry_url_elicitation_agent_cancellation_resolves_pending_prompt() {
+    let (controls, asked) = input_capture_controls(Some(ACP_URL_ELICITATION_OPEN_LABEL));
+    let events = run_to_end(
+        &registry_harness(),
+        request("scenario:url-elicitation-agent-cancel"),
+        controls,
+    )
+    .await;
+    assert!(
+        event_texts(&events)
+            .iter()
+            .any(|text| text == "url-elicitation-agent-cancel:cancel"),
+        "{events:?}"
+    );
+    assert_eq!(asked.lock().unwrap().len(), 1, "{events:?}");
+}
+
+#[tokio::test]
+async fn non_registry_acp_agents_do_not_advertise_or_answer_url_elicitation() {
+    let (controls, asked) = input_capture_controls(Some(ACP_URL_ELICITATION_OPEN_LABEL));
+    let events = run_to_end(&harness(), request("scenario:url-elicitation-accept"), controls).await;
+    assert!(
+        event_texts(&events)
+            .iter()
+            .any(|text| text == "url-elicitation:missing:unsupported"),
+        "{events:?}"
+    );
+    assert!(asked.lock().unwrap().is_empty(), "{events:?}");
+}
+
+#[tokio::test]
+async fn stopping_cancels_a_pending_registry_url_elicitation() {
+    let (mut controls, _steer, token) = controls();
+    let (asked_tx, mut asked_rx) = mpsc::channel::<()>(1);
+    let held: std::sync::Arc<std::sync::Mutex<Vec<oneshot::Sender<Vec<UserInputAnswer>>>>> =
+        Default::default();
+    let held_cb = held.clone();
+    controls.request_input = Box::new(move |_| {
+        let (tx, rx) = oneshot::channel();
+        held_cb.lock().unwrap().push(tx);
+        let _ = asked_tx.try_send(());
+        rx
+    });
+    let mut stream = registry_harness()
+        .run(request("scenario:url-elicitation-hang"), controls)
+        .await
+        .expect("run starts");
+    tokio::time::timeout(Duration::from_secs(5), asked_rx.recv())
+        .await
+        .expect("elicitation reaches the input bridge")
+        .expect("input bridge channel open");
+    token.cancel();
+    let mut events = Vec::new();
+    while let Some(item) = tokio::time::timeout(Duration::from_secs(10), stream.next())
+        .await
+        .expect("cancel settles in time")
+    {
+        events.push(item.expect("stream event"));
+    }
+    assert!(
+        event_texts(&events)
+            .iter()
+            .any(|text| text == "url-elicitation-cancel:cancel"),
+        "{events:?}"
+    );
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            AgentEvent::Done {
+                status: DoneStatus::Interrupted,
+                ..
+            }
+        )),
+        "{events:?}"
+    );
 }
 
 async fn antigravity_permissions(

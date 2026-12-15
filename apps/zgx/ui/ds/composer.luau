@@ -159,6 +159,8 @@ export type Props = {
 	on_close_question: (() -> ())?,
 	approval: State<ask.Approval?>?,
 	on_approve: ((scope: "once" | "always") -> ())?,
+	on_open_url: (() -> ())?,
+	on_cancel: (() -> ())?,
 	on_deny: (() -> ())?,
 	can_always: (boolean | () -> boolean)?,
 
@@ -1431,7 +1433,28 @@ return ui.component(function(props: Props): Node
 				},
 			}),
 			ui.show(function()
-				return approval() ~= nil
+				local a = approval()
+				return a ~= nil and a.url == true
+			end, ui.row {
+				hook = false,
+				gap = "$space.2",
+				items = "center",
+				Button { locale.t("ds.composer_ask.cancel"), size = "sm", tone = "ghost", on_click = props.on_cancel },
+				Button { locale.t("ds.composer_ask.decline"), size = "sm", tone = "secondary", on_click = props.on_deny },
+				Button {
+					locale.t("ds.composer_ask.open"),
+					size = "sm",
+					shape = "pill",
+					on_click = function()
+						if props.on_open_url then
+							props.on_open_url()
+						end
+					end,
+				},
+			}),
+			ui.show(function()
+				local a = approval()
+				return a ~= nil and a.url ~= true
 			end, ui.row {
 				hook = false,
 				gap = "$space.2",

@@ -278,6 +278,85 @@ case "$promptline" in
   emit "{\"id\":$pid,\"result\":{\"stopReason\":\"end_turn\"}}"
   ;;
 
+*scenario:url-elicitation-hang*)
+  emit "{\"id\":89,\"method\":\"elicitation/create\",\"params\":{\"sessionId\":\"$SID\",\"mode\":\"url\",\"elicitationId\":\"el-hang\",\"message\":\"Approve this device\",\"url\":\"https://auth.example.com/approve?device=fake&secret=query\"}}"
+  got_response=0
+  got_cancel=0
+  action=none
+  while read -r inputline; do
+    if has "$inputline" '"id":89'; then
+      got_response=1
+      has "$inputline" '"action":"cancel"' && action=cancel
+      has "$inputline" '"action":"accept"' && action=accepted
+      has "$inputline" '"action":"decline"' && action=declined
+    fi
+    if has "$inputline" '"method":"session/cancel"'; then
+      got_cancel=1
+    fi
+    [ "$got_response" -eq 1 ] && [ "$got_cancel" -eq 1 ] && break
+  done
+  update "{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"url-elicitation-cancel:$action\"}}"
+  emit "{\"id\":$pid,\"result\":{\"stopReason\":\"cancelled\"}}"
+  ;;
+
+*scenario:url-elicitation-agent-cancel*)
+  emit "{\"id\":89,\"method\":\"elicitation/create\",\"params\":{\"sessionId\":\"$SID\",\"mode\":\"url\",\"elicitationId\":\"el-cancel\",\"message\":\"Approve this device\",\"url\":\"https://auth.example.com/approve?device=fake&secret=query\"}}"
+  emit '{"method":"$/cancel_request","params":{"requestId":89}}'
+  read -r ans || exit 1
+  action=unknown
+  has "$ans" '"action":"cancel"' && action=cancel
+  update "{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"url-elicitation-agent-cancel:$action\"}}"
+  emit "{\"id\":$pid,\"result\":{\"stopReason\":\"end_turn\"}}"
+  ;;
+
+*scenario:url-elicitation-wrong-session*)
+  emit "{\"id\":89,\"method\":\"elicitation/create\",\"params\":{\"sessionId\":\"other\",\"mode\":\"url\",\"elicitationId\":\"el-other\",\"message\":\"Approve this device\",\"url\":\"https://auth.example.com/approve?device=fake&secret=query\"}}"
+  read -r ans || exit 1
+  action=unknown
+  has "$ans" '"action":"cancel"' && action=cancel
+  update "{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"url-elicitation-scope:wrong:$action\"}}"
+  emit "{\"id\":$pid,\"result\":{\"stopReason\":\"end_turn\"}}"
+  ;;
+
+*scenario:url-elicitation-request-scoped*)
+  emit "{\"id\":89,\"method\":\"elicitation/create\",\"params\":{\"requestId\":12,\"mode\":\"url\",\"elicitationId\":\"el-request\",\"message\":\"Approve this device\",\"url\":\"https://auth.example.com/approve?device=fake&secret=query\"}}"
+  read -r ans || exit 1
+  action=unknown
+  has "$ans" '"action":"decline"' && action=declined
+  update "{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"url-elicitation-scope:request:$action\"}}"
+  emit "{\"id\":$pid,\"result\":{\"stopReason\":\"end_turn\"}}"
+  ;;
+
+*scenario:url-elicitation*)
+  cap=missing
+  has "$INIT_LINE" '"elicitation":{"url":{}}' && cap=advertised
+  url="https://auth.example.com/approve?device=fake&secret=query"
+  elid="el-1"
+  case "$promptline" in
+    *invalid-http*) url="http://auth.example.com/approve?device=fake&secret=query" ;;
+    *missing-id*) elid="" ;;
+    *too-long*)
+      url="https://auth.example.com/"
+      while [ ${#url} -le 4096 ]; do
+        url="${url}a"
+      done
+      ;;
+  esac
+  if [ -n "$elid" ]; then
+    emit "{\"id\":89,\"method\":\"elicitation/create\",\"params\":{\"sessionId\":\"$SID\",\"mode\":\"url\",\"elicitationId\":\"$elid\",\"message\":\"Approve this device\",\"url\":\"$url\"}}"
+  else
+    emit "{\"id\":89,\"method\":\"elicitation/create\",\"params\":{\"sessionId\":\"$SID\",\"mode\":\"url\",\"message\":\"Approve this device\",\"url\":\"$url\"}}"
+  fi
+  read -r ans || exit 1
+  action=unknown
+  has "$ans" '"error"' && action=unsupported
+  has "$ans" '"action":"accept"' && action=accepted
+  has "$ans" '"action":"decline"' && action=declined
+  has "$ans" '"action":"cancel"' && action=cancel
+  update "{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"url-elicitation:$cap:$action\"}}"
+  emit "{\"id\":$pid,\"result\":{\"stopReason\":\"end_turn\"}}"
+  ;;
+
 *scenario:permission*)
   emit "{\"id\":77,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"$SID\",\"toolCall\":{\"toolCallId\":\"t1\"},\"options\":[{\"optionId\":\"once\",\"name\":\"Allow once\",\"kind\":\"allow_once\"},{\"optionId\":\"always\",\"name\":\"Always allow\",\"kind\":\"allow_always\"},{\"optionId\":\"no\",\"name\":\"Reject\",\"kind\":\"reject_once\"}]}}"
   read -r ans || exit 1

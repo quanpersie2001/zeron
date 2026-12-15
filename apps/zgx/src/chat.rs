@@ -6,6 +6,10 @@ use std::{
 };
 
 use serde_json::{Value as Json, json};
+use zeron_proto::{
+    ACP_URL_ELICITATION_DECLINE_LABEL, ACP_URL_ELICITATION_OPEN_LABEL,
+    ACP_URL_ELICITATION_QUESTION_ID, valid_acp_url_elicitation,
+};
 use zgx_desktop::WindowContext;
 use zgx_script::{ScriptHost, Shared, Value};
 
@@ -1123,6 +1127,11 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     host.async_action("chat.respond", move |args| {
         let v = pick(&args);
         { let allowed = crate::plugins::preview::refuse("chat.respond"); async move { allowed?; v.respond(args).await.map(|_| Value::Nil).map_err(String::from) } }
+    });
+    let pick = which.clone();
+    host.async_action("chat.open_url", move |args| {
+        let v = pick(&args);
+        { let allowed = crate::plugins::preview::refuse("chat.open_url"); async move { allowed?; v.open_input_url(args).await.map(|_| Value::Nil).map_err(String::from) } }
     });
     host.async_action("chat.respond_child", |args| {
         let allowed = crate::plugins::preview::refuse("chat.respond_child");
@@ -4269,6 +4278,51 @@ impl View {
         sent
     }
 
+    async fn open_input_url(self: &Rc<Self>, args: Value) -> Result<(), Outcome> {
+        let id = args.field("id").map(text).unwrap_or_default();
+        let request = args.field("request").map(text).unwrap_or_default();
+        let questions = {
+            let open = self.open.borrow();
+            let open = open.as_ref().filter(|o| o.id == id).ok_or("missing")?;
+            asked(open.entries.iter().rev().filter_map(|e| e.json.as_ref()))
+                .filter(|p| p["requestId"].as_str() == Some(&request))
+                .map(|p| p["questions"].as_array().cloned().unwrap_or_default())
+                .ok_or("missing")?
+        };
+        if !is_url_elicitation(&questions) {
+            return Err("missing");
+        }
+        let chats = CHATS.with(Rc::clone);
+        let mut params = json!({ "chatId": id.clone(), "requestId": request.clone() });
+        if let Some(t) = chats.chat(&id).and_then(|c| chats.send_target(&id, &c)) {
+            params["targetDeviceId"] = json!(t);
+        }
+        let reply = engine::get()
+            .call("InputUrl", params)
+            .await
+            .map_err(|e| engine::outcome(&e))?;
+        let url = reply["url"]
+            .as_str()
+            .filter(|url| valid_acp_url_elicitation(*url))
+            .ok_or("missing")?;
+        crate::auth::open_sign_in(url).map_err(|_| "failed")?;
+        let result = command(
+            &id,
+            json!({
+                "kind": "respondInput",
+                "requestId": request,
+                "answers": single(&questions, ACP_URL_ELICITATION_OPEN_LABEL),
+            }),
+        )
+        .await;
+        if let Some(open) = self.open.borrow_mut().as_mut() {
+            open.answers.clear();
+            open.answering = None;
+        }
+        self.publish_session();
+        result
+    }
+
     async fn respond(self: &Rc<Self>, args: Value) -> Result<(), Outcome> {
         let id = args.field("id").map(text).unwrap_or_default();
         let request = args.field("request").map(text).unwrap_or_default();
@@ -4281,8 +4335,14 @@ impl View {
                 .map(|p| p["questions"].as_array().cloned().unwrap_or_default())
                 .ok_or("missing")?
         };
+        let url_elicitation = is_url_elicitation(&questions);
+        if url_elicitation && !matches!(decision.as_str(), "deny" | "cancel") {
+            return Err("missing");
+        }
         let answers: Vec<Json> = match decision.as_str() {
             "once" | "always" => single(&questions, "Yes"),
+            "cancel" if url_elicitation => Vec::new(),
+            "deny" if url_elicitation => single(&questions, ACP_URL_ELICITATION_DECLINE_LABEL),
             "deny" if is_approval(&questions) => single(&questions, "No"),
             "deny" => Vec::new(),
             _ => {
@@ -7179,9 +7239,20 @@ fn is_approval(questions: &[Json]) -> bool {
     }
 }
 
+fn is_url_elicitation(questions: &[Json]) -> bool {
+    questions.len() == 1 && {
+        let q = &questions[0];
+        let options: Vec<&str> = q["options"].as_array().into_iter().flatten().filter_map(Json::as_str).collect();
+        q["id"].as_str() == Some(ACP_URL_ELICITATION_QUESTION_ID)
+            && options == [ACP_URL_ELICITATION_OPEN_LABEL, ACP_URL_ELICITATION_DECLINE_LABEL]
+            && q["note"].as_str().is_some_and(|host| !host.is_empty())
+            && q["question"].as_str().is_some_and(|question| !question.is_empty())
+    }
+}
+
 fn pickable(questions: &[Json]) -> Vec<&str> {
     let [q] = questions else { return Vec::new() };
-    if is_approval(questions) || q["multiSelect"].as_bool() == Some(true) {
+    if is_approval(questions) || is_url_elicitation(questions) || q["multiSelect"].as_bool() == Some(true) {
         return Vec::new();
     }
     let options: Vec<&str> = q["options"].as_array().into_iter().flatten().filter_map(Json::as_str).collect();
@@ -7225,6 +7296,19 @@ fn approval_parts<'a>(words: &'a str, note: Option<&str>) -> (Option<&'a str>, O
 fn ask_value(part: &Json, answered: usize) -> Option<Value> {
     let request = part["requestId"].as_str()?;
     let questions = part["questions"].as_array()?;
+    if is_url_elicitation(questions) {
+        let host = questions[0]["note"].as_str().unwrap_or_default();
+        let title = questions[0]["question"].as_str().unwrap_or_default();
+        return Some(Value::record([
+            ("request", Value::from(request)),
+            ("kind", Value::from("approval")),
+            ("approval", Value::record([
+                ("url", Value::Bool(true)),
+                ("host", Value::from(host)),
+                ("title", Value::from(title)),
+            ])),
+        ]));
+    }
     if is_approval(questions) {
         let q = &questions[0];
         let words = q["question"].as_str().unwrap_or_default();
