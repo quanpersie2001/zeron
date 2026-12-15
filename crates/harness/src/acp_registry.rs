@@ -18,6 +18,19 @@ pub const ICON_ORIGIN: &str = "https://cdn.agentclientprotocol.com/";
 
 const MAX_INDEX_BYTES: usize = 1024 * 1024;
 const MAX_AGENTS: usize = 512;
+const MAX_URL_BYTES: usize = 2048;
+const MAX_COMMAND_BYTES: usize = 1024;
+const MAX_PACKAGE_BYTES: usize = 256;
+const MAX_NAME_BYTES: usize = 80;
+const MAX_VERSION_BYTES: usize = 64;
+const MAX_DESCRIPTION_BYTES: usize = 600;
+const MAX_AUTHORS: usize = 16;
+const MAX_AUTHOR_BYTES: usize = 120;
+const MAX_LICENSE_BYTES: usize = 120;
+const MAX_COMPAT_NAME_BYTES: usize = 160;
+const MAX_COMPAT_DESCRIPTION_BYTES: usize = 1024;
+const MAX_COMPAT_AUTHOR_BYTES: usize = 256;
+const MAX_COMPAT_LICENSE_BYTES: usize = 128;
 pub const MAX_ICON_BYTES: usize = 16 * 1024;
 const MAX_ARCHIVE_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_EXTRACTED_BYTES: u64 = 3 * 1024 * 1024 * 1024;
@@ -118,27 +131,82 @@ pub fn parse_index(bytes: &[u8]) -> Result<Vec<Entry>, String> {
         .ok_or("the registry index has no agents")?;
     let mut out: Vec<Entry> = Vec::new();
     for raw in agents.iter().take(MAX_AGENTS) {
-        let mut raw = raw.clone();
-        if let Some(binary) = raw.pointer_mut("/distribution/binary").and_then(serde_json::Value::as_object_mut) {
+        let mut normalized = raw.clone();
+        if let Some(binary) = normalized
+            .pointer_mut("/distribution/binary")
+            .and_then(serde_json::Value::as_object_mut)
+        {
             binary.retain(|platform, _| PLATFORMS.contains(&platform.as_str()));
         }
-        let Ok(mut entry) = serde_json::from_value::<Entry>(raw) else {
+        let Ok(mut entry) = serde_json::from_value::<Entry>(normalized) else {
+            skipped_index_entry(raw, "shape");
             continue;
         };
-        if valid(&entry) && !out.iter().any(|e| e.id == entry.id) {
-            let d = &mut entry.distribution;
-            for env in d
-                .binary
-                .values_mut()
-                .map(|t| &mut t.env)
-                .chain(d.npx.iter_mut().chain(d.uvx.iter_mut()).map(|p| &mut p.env))
-            {
-                leave_out_reserved(&entry.id, env);
-            }
-            out.push(entry);
+        if !clamp_display_fields(&mut entry) {
+            skipped_index_entry(raw, "display field");
+            continue;
         }
+        if let Some(reason) = invalid_reason(&entry) {
+            skipped_index_entry(raw, reason);
+            continue;
+        }
+        if out.iter().any(|e| e.id == entry.id) {
+            skipped_index_entry(raw, "duplicate id");
+            continue;
+        }
+        let d = &mut entry.distribution;
+        for env in d
+            .binary
+            .values_mut()
+            .map(|t| &mut t.env)
+            .chain(d.npx.iter_mut().chain(d.uvx.iter_mut()).map(|p| &mut p.env))
+        {
+            leave_out_reserved(&entry.id, env);
+        }
+        out.push(entry);
     }
     Ok(out)
+}
+
+fn skipped_index_entry(raw: &serde_json::Value, reason: &'static str) {
+    let id: String = raw
+        .get("id")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .chars()
+        .take(128)
+        .collect();
+    tracing::debug!(agent = ?id, reason, "a registry agent entry was skipped");
+}
+
+fn truncate_to_bytes(text: &mut String, max: usize) {
+    if text.len() <= max {
+        return;
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.truncate(end);
+}
+
+fn clamp_display_fields(entry: &mut Entry) -> bool {
+    if entry.name.len() > MAX_COMPAT_NAME_BYTES
+        || entry.description.len() > MAX_COMPAT_DESCRIPTION_BYTES
+        || entry.authors.iter().any(|a| a.len() > MAX_COMPAT_AUTHOR_BYTES)
+        || entry.license.as_deref().is_some_and(|l| l.len() > MAX_COMPAT_LICENSE_BYTES)
+    {
+        return false;
+    }
+    truncate_to_bytes(&mut entry.name, MAX_NAME_BYTES);
+    truncate_to_bytes(&mut entry.description, MAX_DESCRIPTION_BYTES);
+    for author in &mut entry.authors {
+        truncate_to_bytes(author, MAX_AUTHOR_BYTES);
+    }
+    if let Some(license) = &mut entry.license {
+        truncate_to_bytes(license, MAX_LICENSE_BYTES);
+    }
+    true
 }
 
 fn short(text: &str, max: usize) -> bool {
@@ -146,15 +214,16 @@ fn short(text: &str, max: usize) -> bool {
 }
 
 pub fn safe_url(url: &str) -> bool {
-    reqwest::Url::parse(url).is_ok_and(|u| {
-        let loopback = u.scheme() == "http"
-            && matches!(u.host_str(), Some("127.0.0.1" | "localhost"))
-            && std::env::var("ZERON_ACP_REGISTRY_LOOPBACK").is_ok_and(|v| v == "1");
-        (u.scheme() == "https" || loopback)
-            && u.host_str().is_some()
-            && u.username().is_empty()
-            && u.password().is_none()
-    })
+    url.len() <= MAX_URL_BYTES
+        && reqwest::Url::parse(url).is_ok_and(|u| {
+            let loopback = u.scheme() == "http"
+                && matches!(u.host_str(), Some("127.0.0.1" | "localhost"))
+                && std::env::var("ZERON_ACP_REGISTRY_LOOPBACK").is_ok_and(|v| v == "1");
+            (u.scheme() == "https" || loopback)
+                && u.host_str().is_some()
+                && u.username().is_empty()
+                && u.password().is_none()
+        })
 }
 
 pub fn index_url() -> String {
@@ -205,6 +274,9 @@ fn args_ok(args: &[String]) -> bool {
 }
 
 pub fn npm_pin(spec: &str) -> Option<(&str, &str)> {
+    if spec.len() > MAX_PACKAGE_BYTES {
+        return None;
+    }
     let at = spec.rfind('@').filter(|&at| at > 0)?;
     let (name, version) = (&spec[..at], &spec[at + 1..]);
     let exact = semver::Version::parse(version).is_ok();
@@ -219,6 +291,9 @@ pub fn npm_pin(spec: &str) -> Option<(&str, &str)> {
 }
 
 pub fn uv_pin(spec: &str) -> Option<(&str, &str)> {
+    if spec.len() > MAX_PACKAGE_BYTES {
+        return None;
+    }
     let (name, version) = spec.split_once("==").or_else(|| spec.split_once('@'))?;
     let name_ok = !name.is_empty()
         && name.len() <= 128
@@ -243,53 +318,117 @@ fn relative_cmd(cmd: &str) -> Option<PathBuf> {
     (out.components().count() > 0 && !cmd.starts_with('/')).then_some(out)
 }
 
-const PLATFORMS: [&str; 6] = [
+const PLATFORMS: [&str; 8] = [
     "darwin-aarch64",
     "darwin-x86_64",
     "linux-aarch64",
+    "linux-aarch64-musl",
     "linux-x86_64",
+    "linux-x86_64-musl",
     "windows-aarch64",
     "windows-x86_64",
 ];
 
-fn valid(e: &Entry) -> bool {
-    let d = &e.distribution;
-    RegistryAgent::new(&e.id).is_some()
-        && !e.id.contains('.')
-        && short(&e.name, 80)
-        && short(&e.version, 64)
-        && e.description.len() <= 600
-        && e.authors.len() <= 16
-        && e.authors.iter().all(|a| a.len() <= 120)
-        && e.license.as_deref().is_none_or(|l| l.len() <= 120)
-        && [&e.repository, &e.website, &e.icon]
-            .iter()
-            .all(|u| u.as_deref().is_none_or(safe_url))
-        && (!d.binary.is_empty() || d.npx.is_some() || d.uvx.is_some())
-        && d.binary.iter().all(|(platform, t)| {
-            PLATFORMS.contains(&platform.as_str())
-                && safe_url(&t.archive)
-                && relative_cmd(&t.cmd).is_some()
-                && args_ok(&t.args)
-                && env_ok(&t.env)
-                && t.sha256.as_deref().is_none_or(|h| {
-                    h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit())
-                })
-        })
-        && d.npx.as_ref().is_none_or(|p| npm_pin(&p.package).is_some() && args_ok(&p.args) && env_ok(&p.env))
-        && d.uvx.as_ref().is_none_or(|p| uv_pin(&p.package).is_some() && args_ok(&p.args) && env_ok(&p.env))
+fn safe_version(text: &str) -> bool {
+    let mut bytes = text.bytes();
+    short(text, MAX_VERSION_BYTES)
+        && bytes.next().is_some_and(|b| b.is_ascii_alphanumeric())
+        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-'))
 }
 
-pub fn platform() -> Option<&'static str> {
-    Some(match (std::env::consts::OS, std::env::consts::ARCH) {
+fn invalid_reason(e: &Entry) -> Option<&'static str> {
+    let d = &e.distribution;
+    if RegistryAgent::new(&e.id).is_none() {
+        return Some("id");
+    }
+    if e.id.starts_with(OWN_PREFIX) {
+        return Some("own id prefix");
+    }
+    if !short(&e.name, MAX_NAME_BYTES) {
+        return Some("name");
+    }
+    if !safe_version(&e.version) {
+        return Some("version");
+    }
+    if e.description.len() > MAX_DESCRIPTION_BYTES {
+        return Some("description");
+    }
+    if e.authors.len() > MAX_AUTHORS || e.authors.iter().any(|a| a.len() > MAX_AUTHOR_BYTES) {
+        return Some("authors");
+    }
+    if e.license.as_deref().is_some_and(|l| l.len() > MAX_LICENSE_BYTES) {
+        return Some("license");
+    }
+    if [&e.repository, &e.website, &e.icon]
+        .iter()
+        .any(|u| u.as_deref().is_some_and(|u| !safe_url(u)))
+    {
+        return Some("metadata url");
+    }
+    if d.binary.is_empty() && d.npx.is_none() && d.uvx.is_none() {
+        return Some("distribution");
+    }
+    if d.binary.iter().any(|(platform, t)| {
+        !PLATFORMS.contains(&platform.as_str())
+            || !safe_url(&t.archive)
+            || t.cmd.len() > MAX_COMMAND_BYTES
+            || t.cmd.contains('\0')
+            || relative_cmd(&t.cmd).is_none()
+            || !args_ok(&t.args)
+            || !env_ok(&t.env)
+            || t.sha256.as_deref().is_some_and(|h| {
+                h.len() != 64 || h.bytes().any(|b| !b.is_ascii_hexdigit())
+            })
+    }) {
+        return Some("binary distribution");
+    }
+    if d.npx.as_ref().is_some_and(|p| {
+        npm_pin(&p.package).is_none() || !args_ok(&p.args) || !env_ok(&p.env)
+    }) {
+        return Some("npx distribution");
+    }
+    if d.uvx.as_ref().is_some_and(|p| {
+        uv_pin(&p.package).is_none() || !args_ok(&p.args) || !env_ok(&p.env)
+    }) {
+        return Some("uvx distribution");
+    }
+    None
+}
+
+fn valid(e: &Entry) -> bool {
+    invalid_reason(e).is_none()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LinuxLibc {
+    Gnu,
+    Musl,
+}
+
+fn host_linux_libc() -> LinuxLibc {
+    if cfg!(all(target_os = "linux", target_env = "musl")) {
+        LinuxLibc::Musl
+    } else {
+        LinuxLibc::Gnu
+    }
+}
+
+fn platform_target(os: &str, arch: &str, linux_libc: LinuxLibc) -> Option<&'static str> {
+    Some(match (os, arch) {
         ("macos", "aarch64") => "darwin-aarch64",
         ("macos", "x86_64") => "darwin-x86_64",
+        ("linux", "aarch64") if linux_libc == LinuxLibc::Musl => "linux-aarch64-musl",
         ("linux", "aarch64") => "linux-aarch64",
+        ("linux", "x86_64") if linux_libc == LinuxLibc::Musl => "linux-x86_64-musl",
         ("linux", "x86_64") => "linux-x86_64",
         ("windows", "aarch64") => "windows-aarch64",
         ("windows", "x86_64") => "windows-x86_64",
         _ => return None,
     })
+}
+
+pub fn platform() -> Option<&'static str> {
+    platform_target(std::env::consts::OS, std::env::consts::ARCH, host_linux_libc())
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -309,17 +448,44 @@ impl Choice<'_> {
     }
 }
 
+fn target_candidates<'a>(
+    platform: Option<&'a str>,
+    explicit_executable_override: bool,
+) -> impl Iterator<Item = &'a str> {
+    let windows_fallback = (platform == Some("windows-aarch64")).then_some("windows-x86_64");
+    let glibc_fallback = if explicit_executable_override {
+        platform.and_then(|p| p.strip_suffix("-musl"))
+    } else {
+        None
+    };
+    [platform, windows_fallback, glibc_fallback].into_iter().flatten()
+}
+
 pub fn choose(entry: &Entry) -> Option<Choice<'_>> {
-    choose_for(entry, platform())
+    choose_with_override(entry, false)
+}
+
+pub fn choose_with_override(
+    entry: &Entry,
+    explicit_executable_override: bool,
+) -> Option<Choice<'_>> {
+    choose_for_with_override(entry, platform(), explicit_executable_override)
 }
 
 fn choose_for<'a>(entry: &'a Entry, platform: Option<&str>) -> Option<Choice<'a>> {
+    choose_for_with_override(entry, platform, false)
+}
+
+fn choose_for_with_override<'a>(
+    entry: &'a Entry,
+    platform: Option<&str>,
+    explicit_executable_override: bool,
+) -> Option<Choice<'a>> {
     let d = &entry.distribution;
-    if let Some(platform) = platform {
-        let fallback = (platform == "windows-aarch64").then_some("windows-x86_64");
-        if let Some(t) = d.binary.get(platform).or_else(|| fallback.and_then(|f| d.binary.get(f))) {
-            return Some(Choice::Binary(t));
-        }
+    if let Some(t) = target_candidates(platform, explicit_executable_override)
+        .find_map(|candidate| d.binary.get(candidate))
+    {
+        return Some(Choice::Binary(t));
     }
     d.npx.as_ref().map(Choice::Npx).or_else(|| d.uvx.as_ref().map(Choice::Uvx))
 }
@@ -333,8 +499,8 @@ pub enum Readiness {
     NoBuild,
 }
 
-pub fn readiness(entry: &Entry) -> Readiness {
-    match choose(entry) {
+fn readiness_for(choice: Option<Choice<'_>>) -> Readiness {
+    match choice {
         None => Readiness::NoBuild,
         Some(Choice::Binary(_)) => Readiness::Ready,
         Some(Choice::Npx(_)) if crate::adapter_install::find_npm().is_some() => Readiness::Ready,
@@ -344,12 +510,24 @@ pub fn readiness(entry: &Entry) -> Readiness {
     }
 }
 
+pub fn readiness(entry: &Entry) -> Readiness {
+    readiness_with_override(entry, false)
+}
+
+pub fn readiness_with_override(entry: &Entry, explicit_executable_override: bool) -> Readiness {
+    readiness_for(choose_with_override(entry, explicit_executable_override))
+}
+
 fn find_uv() -> Option<PathBuf> {
     crate::executable::find_on_paths("uv", Vec::new())
 }
 
 pub fn checksum(entry: &Entry) -> Option<bool> {
-    match choose(entry)? {
+    checksum_with_override(entry, false)
+}
+
+pub fn checksum_with_override(entry: &Entry, explicit_executable_override: bool) -> Option<bool> {
+    match choose_with_override(entry, explicit_executable_override)? {
         Choice::Binary(t) => Some(t.sha256.is_some()),
         _ => None,
     }
@@ -1462,6 +1640,30 @@ mod tests {
         })
     }
 
+    fn registry_agent_json(id: &str) -> serde_json::Value {
+        serde_json::json!({
+            "id": id,
+            "name": "Agent",
+            "version": "1.0.0",
+            "description": "x",
+            "distribution": { "npx": { "package": "agent@1.0.0" } }
+        })
+    }
+
+    fn entries_in(agents: Vec<serde_json::Value>) -> Vec<Entry> {
+        let index = serde_json::json!({ "agents": agents });
+        parse_index(&serde_json::to_vec(&index).unwrap()).unwrap()
+    }
+
+    fn ids_in(agents: Vec<serde_json::Value>) -> Vec<String> {
+        entries_in(agents).into_iter().map(|e| e.id).collect()
+    }
+
+    fn assert_ids(agents: Vec<serde_json::Value>, expected: &[&str]) {
+        let ids = ids_in(agents);
+        assert_eq!(ids.iter().map(String::as_str).collect::<Vec<_>>(), expected.to_vec());
+    }
+
     #[test]
     fn a_version_a_chat_runs_from_is_kept() {
         let dir = std::path::Path::new("/data/acp-registry/agent/1.0.0");
@@ -1487,6 +1689,140 @@ mod tests {
     }
 
     #[test]
+    fn display_fields_are_clamped_and_compat_limits_are_enforced_entry_by_entry() {
+        let with = |id: &str, field: &str, value: serde_json::Value| {
+            let mut agent = registry_agent_json(id);
+            agent[field] = value;
+            agent
+        };
+        let mut clamped = registry_agent_json("clamped-display");
+        clamped["name"] = serde_json::json!("n".repeat(MAX_COMPAT_NAME_BYTES));
+        clamped["description"] = serde_json::json!("d".repeat(MAX_COMPAT_DESCRIPTION_BYTES));
+        clamped["authors"] = serde_json::json!(["a".repeat(MAX_COMPAT_AUTHOR_BYTES)]);
+        clamped["license"] = serde_json::json!("l".repeat(MAX_COMPAT_LICENSE_BYTES));
+        let entries = entries_in(vec![clamped.clone()]);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name.len(), MAX_NAME_BYTES);
+        assert_eq!(entries[0].description.len(), MAX_DESCRIPTION_BYTES);
+        assert_eq!(entries[0].authors[0].len(), MAX_AUTHOR_BYTES);
+        assert_eq!(entries[0].license.as_deref().map(str::len), Some(MAX_LICENSE_BYTES));
+        let mut unicode = "n".repeat(MAX_NAME_BYTES - 1);
+        unicode.push('é');
+        truncate_to_bytes(&mut unicode, MAX_NAME_BYTES);
+        assert_eq!(unicode, "n".repeat(MAX_NAME_BYTES - 1));
+        assert_ids(
+            vec![
+                clamped,
+                with("long-name", "name", serde_json::json!("n".repeat(MAX_COMPAT_NAME_BYTES + 1))),
+                with(
+                    "long-description",
+                    "description",
+                    serde_json::json!("d".repeat(MAX_COMPAT_DESCRIPTION_BYTES + 1)),
+                ),
+                with("many-authors", "authors", serde_json::json!(vec!["a"; MAX_AUTHORS + 1])),
+                with(
+                    "long-author",
+                    "authors",
+                    serde_json::json!(["a".repeat(MAX_COMPAT_AUTHOR_BYTES + 1)]),
+                ),
+                with(
+                    "long-license",
+                    "license",
+                    serde_json::json!("l".repeat(MAX_COMPAT_LICENSE_BYTES + 1)),
+                ),
+                registry_agent_json("limits-tail"),
+            ],
+            &["clamped-display", "limits-tail"],
+        );
+    }
+
+    #[test]
+    fn dotted_ids_are_accepted_but_own_ids_stay_reserved() {
+        assert_ids(
+            vec![
+                registry_agent_json("team.agent"),
+                registry_agent_json("own.team"),
+                registry_agent_json("plain"),
+            ],
+            &["team.agent", "plain"],
+        );
+    }
+
+    #[test]
+    fn versions_are_safe_directory_components() {
+        let too_long = "1".repeat(65);
+        for version in [".", "..", "", "1 2", "1/2", too_long.as_str()] {
+            let mut agent = registry_agent_json("bad-version");
+            agent["version"] = serde_json::json!(version);
+            assert_ids(vec![agent], &[]);
+        }
+        let longest = "1".repeat(64);
+        for version in ["1", "1.2.3+build.4", "v2", longest.as_str()] {
+            let mut agent = registry_agent_json("good-version");
+            agent["version"] = serde_json::json!(version);
+            assert_ids(vec![agent], &["good-version"]);
+        }
+    }
+
+    #[test]
+    fn registry_urls_commands_and_package_specs_are_bounded() {
+        let long_url = |len: usize| {
+            let prefix = "https://example.com/";
+            format!("{}{}", prefix, "u".repeat(len - prefix.len()))
+        };
+        let long_package = |len: usize| {
+            let prefix = "a@1.0.0+";
+            format!("{}{}", prefix, "b".repeat(len - prefix.len()))
+        };
+        let binary_agent = |id: &str, archive: String, cmd: String| {
+            let mut agent = registry_agent_json(id);
+            agent["distribution"] = serde_json::json!({
+                "binary": { "linux-x86_64": { "archive": archive, "cmd": cmd } }
+            });
+            agent
+        };
+        let mut metadata = registry_agent_json("bounded-metadata");
+        metadata["repository"] = serde_json::json!(long_url(MAX_URL_BYTES));
+        let mut package = registry_agent_json("bounded-package");
+        package["distribution"] = serde_json::json!({
+            "npx": { "package": long_package(MAX_PACKAGE_BYTES) }
+        });
+        let mut bad_metadata = registry_agent_json("long-metadata-url");
+        bad_metadata["website"] = serde_json::json!(long_url(MAX_URL_BYTES + 1));
+        let mut bad_package = registry_agent_json("long-package");
+        bad_package["distribution"] = serde_json::json!({
+            "npx": { "package": long_package(MAX_PACKAGE_BYTES + 1) }
+        });
+        assert!(safe_url(&long_url(MAX_URL_BYTES)));
+        assert!(!safe_url(&long_url(MAX_URL_BYTES + 1)));
+        assert_ids(
+            vec![
+                metadata,
+                binary_agent(
+                    "bounded-binary",
+                    long_url(MAX_URL_BYTES),
+                    "c".repeat(MAX_COMMAND_BYTES),
+                ),
+                package,
+                bad_metadata,
+                binary_agent(
+                    "long-archive",
+                    long_url(MAX_URL_BYTES + 1),
+                    "./agent".into(),
+                ),
+                binary_agent(
+                    "long-command",
+                    "https://example.com/agent.tar.gz".into(),
+                    "c".repeat(MAX_COMMAND_BYTES + 1),
+                ),
+                bad_package,
+                registry_agent_json("bounded-tail"),
+            ],
+            &["bounded-metadata", "bounded-binary", "bounded-package", "bounded-tail"],
+        );
+    }
+
+    #[test]
     fn builds_for_platforms_zeron_does_not_know_are_ignored() {
         let index = serde_json::json!({ "agents": [
             { "id": "kilo", "name": "Kilo", "version": "1.0.0", "distribution": { "binary": {
@@ -1504,12 +1840,28 @@ mod tests {
         ] });
         let entries = parse_index(&serde_json::to_vec(&index).unwrap()).unwrap();
         let ids: Vec<&str> = entries.iter().map(|e| e.id.as_str()).collect();
-        assert_eq!(ids, ["kilo", "musl-and-npm"]);
-        assert_eq!(entries[0].distribution.binary.keys().collect::<Vec<_>>(), ["darwin-aarch64"]);
-        assert!(matches!(choose_for(&entries[0], Some("darwin-aarch64")), Some(Choice::Binary(_))));
-        assert_eq!(choose_for(&entries[0], Some("linux-x86_64")), None);
-        assert!(entries[1].distribution.binary.is_empty());
-        assert!(matches!(choose_for(&entries[1], Some("linux-x86_64")), Some(Choice::Npx(_))));
+        assert_eq!(ids, ["kilo", "musl-only", "musl-and-npm"]);
+        let entry = |id: &str| entries.iter().find(|e| e.id == id).unwrap();
+        let kilo = entry("kilo");
+        assert_eq!(
+            kilo.distribution.binary.keys().collect::<Vec<_>>(),
+            ["darwin-aarch64", "linux-x86_64-musl"]
+        );
+        assert!(matches!(choose_for(kilo, Some("darwin-aarch64")), Some(Choice::Binary(_))));
+        assert_eq!(choose_for(kilo, Some("linux-x86_64")), None);
+        assert!(matches!(
+            choose_for(kilo, Some("linux-x86_64-musl")),
+            Some(Choice::Binary(t)) if t.archive.ends_with("-musl.tar.gz")
+        ));
+        assert_eq!(choose_for(entry("musl-only"), Some("linux-x86_64")), None);
+        assert!(matches!(
+            choose_for(entry("musl-only"), Some("linux-x86_64-musl")),
+            Some(Choice::Binary(_))
+        ));
+        assert!(matches!(
+            choose_for(entry("musl-and-npm"), Some("linux-x86_64")),
+            Some(Choice::Npx(_))
+        ));
     }
 
     #[test]
@@ -1521,6 +1873,93 @@ mod tests {
         assert_eq!(choose_for(goose, Some("linux-aarch64")), None);
         assert!(matches!(choose_for(&entries[0], Some("linux-aarch64")), Some(Choice::Npx(_))));
         assert!(matches!(choose_for(&entries[2], None), Some(Choice::Uvx(p)) if p.env["FAST_AGENT_MODEL"] == "codexplan"));
+    }
+
+    #[test]
+    fn platform_targets_are_musl_aware() {
+        assert_eq!(
+            platform_target("linux", "x86_64", LinuxLibc::Musl),
+            Some("linux-x86_64-musl")
+        );
+        assert_eq!(
+            platform_target("linux", "aarch64", LinuxLibc::Musl),
+            Some("linux-aarch64-musl")
+        );
+        assert_eq!(platform_target("linux", "x86_64", LinuxLibc::Gnu), Some("linux-x86_64"));
+        assert_eq!(platform_target("macos", "aarch64", LinuxLibc::Musl), Some("darwin-aarch64"));
+        assert_eq!(platform_target("windows", "aarch64", LinuxLibc::Gnu), Some("windows-aarch64"));
+        assert_eq!(platform_target("freebsd", "x86_64", LinuxLibc::Gnu), None);
+        assert_eq!(platform_target("linux", "arm", LinuxLibc::Musl), None);
+    }
+
+    #[test]
+    fn musl_hosts_never_take_glibc_without_an_explicit_override() {
+        assert_eq!(
+            target_candidates(Some("linux-x86_64-musl"), false).collect::<Vec<_>>(),
+            ["linux-x86_64-musl"]
+        );
+        assert_eq!(
+            target_candidates(Some("linux-x86_64-musl"), true).collect::<Vec<_>>(),
+            ["linux-x86_64-musl", "linux-x86_64"]
+        );
+        let gnu = serde_json::json!({ "archive": "https://x.dev/agent-gnu.tar.gz", "cmd": "./agent" });
+        let musl = serde_json::json!({ "archive": "https://x.dev/agent-musl.tar.gz", "cmd": "./agent" });
+        let index = serde_json::json!({ "agents": [
+            { "id": "both-libcs", "name": "x", "version": "1", "distribution": { "binary": {
+                "linux-x86_64": gnu.clone(),
+                "linux-x86_64-musl": musl
+            } } },
+            { "id": "glibc-only", "name": "x", "version": "1", "distribution": { "binary": {
+                "linux-x86_64": gnu.clone()
+            } } },
+            { "id": "glibc-and-npm", "name": "x", "version": "1", "distribution": {
+                "binary": { "linux-x86_64": gnu },
+                "npx": { "package": "agent@1.0.0" }
+            } }
+        ] });
+        let entries = parse_index(&serde_json::to_vec(&index).unwrap()).unwrap();
+        let entry = |id: &str| entries.iter().find(|e| e.id == id).unwrap();
+        let both = entry("both-libcs");
+        assert!(matches!(
+            choose_for(both, Some("linux-x86_64-musl")),
+            Some(Choice::Binary(t)) if t.archive.ends_with("-musl.tar.gz")
+        ));
+        assert!(matches!(
+            choose_for_with_override(both, Some("linux-x86_64-musl"), true),
+            Some(Choice::Binary(t)) if t.archive.ends_with("-musl.tar.gz")
+        ));
+        assert!(matches!(
+            choose_for(both, Some("linux-x86_64")),
+            Some(Choice::Binary(t)) if t.archive.ends_with("-gnu.tar.gz")
+        ));
+        assert_eq!(choose_for(entry("glibc-only"), Some("linux-x86_64-musl")), None);
+        assert!(matches!(
+            choose_for(entry("glibc-and-npm"), Some("linux-x86_64-musl")),
+            Some(Choice::Npx(_))
+        ));
+        assert!(matches!(
+            choose_for_with_override(entry("glibc-and-npm"), Some("linux-x86_64-musl"), true),
+            Some(Choice::Binary(t)) if t.archive.ends_with("-gnu.tar.gz")
+        ));
+    }
+
+    #[test]
+    fn windows_arm64_prefers_native_then_the_x64_fallback() {
+        assert_eq!(
+            target_candidates(Some("windows-aarch64"), false).collect::<Vec<_>>(),
+            ["windows-aarch64", "windows-x86_64"]
+        );
+        let index = serde_json::json!({ "agents": [
+            { "id": "windows-agent", "name": "x", "version": "1", "distribution": { "binary": {
+                "windows-aarch64": { "archive": "https://x.dev/agent-arm.zip", "cmd": "./agent.exe" },
+                "windows-x86_64": { "archive": "https://x.dev/agent-x64.zip", "cmd": "./agent.exe" }
+            } } }
+        ] });
+        let entries = parse_index(&serde_json::to_vec(&index).unwrap()).unwrap();
+        assert!(matches!(
+            choose_for(&entries[0], Some("windows-aarch64")),
+            Some(Choice::Binary(t)) if t.archive.ends_with("-arm.zip")
+        ));
     }
 
     #[test]
