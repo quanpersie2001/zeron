@@ -80,6 +80,12 @@ local SEARCH_ROWS = {
 		terms = ui.t("settings.providers.skills_separate.terms"),
 	},
 }
+table.insert(SEARCH_ROWS, {
+	key = "agent_rename",
+	title = ui.t("settings.providers.rename.label"),
+	section = ui.t("settings.providers.agent_settings"),
+	terms = ui.t("settings.providers.rename.terms"),
+})
 for _, row in agent_fields.search_rows(ui.t("settings.providers.agent_settings")) do
 	table.insert(SEARCH_ROWS, row)
 end
@@ -203,6 +209,16 @@ local search_skips = ui.computed(function(): string
 		table.insert(out, "usage_fallback")
 	end
 	if now().state ~= "looking" then
+		local renameable = false
+		for _, a in shown() do
+			if string.sub(a.id, 1, 8) == "acp.own." and a.can_rename == true then
+				renameable = true
+				break
+			end
+		end
+		if on_cloud() or not renameable then
+			table.insert(out, "agent_rename")
+		end
 		for _, f in agent_fields.LIST do
 			if on_cloud() or #runtime_ids(shown(), f.name) == 0 then
 				table.insert(out, f.key)
@@ -235,6 +251,17 @@ local function search_agent(key: string): string?
 		return nil
 	end
 	local list = installed()
+	if key == "agent_rename" then
+		if on_cloud() then
+			return nil
+		end
+		for _, a in shown() do
+			if string.sub(a.id, 1, 8) == "acp.own." and a.can_rename == true then
+				return a.id
+			end
+		end
+		return nil
+	end
 	local preferred = SEARCH_AGENTS[key]
 	local field = agent_fields.keyed(key)
 	if key == "zeron_mcp_only" then

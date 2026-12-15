@@ -334,6 +334,7 @@ pub(crate) fn handles(method: &str) -> bool {
             | methods::SIGN_OUT_ACP_AGENT
             | methods::SET_ACP_AGENT_KEY
             | methods::ADD_OWN_AGENT
+            | methods::RENAME_OWN_AGENT
     )
 }
 
@@ -445,6 +446,12 @@ struct OwnParams {
     command: String,
     #[serde(default)]
     env: String,
+}
+
+#[derive(Deserialize)]
+struct RenameOwnParams {
+    id: String,
+    name: String,
 }
 
 fn agent_of(id: &str) -> Result<RegistryAgent, RpcError> {
@@ -586,6 +593,19 @@ pub(crate) async fn dispatch(
             forget_sign_in(agent);
             tracing::info!(agent = agent.registry_id(), var = %p.var, set = !value.is_empty(), "registry agent key set");
             RpcReply::value(&json!({ "ok": true }))
+        }
+        methods::RENAME_OWN_AGENT => {
+            let p: RenameOwnParams = parse(params)?;
+            let agent = agent_of(&p.id)?;
+            let generation = reg::generation(agent);
+            let record = reg::rename_own(agent, &p.name, generation)
+                .map_err(|e| RpcError::Failed(e.to_string()))?;
+            registry.register_registry_agent(&record);
+            let agent = {
+                let cache = service.cache();
+                service.listings(&cache).into_iter().find(|l| l.id == record.id)
+            };
+            RpcReply::value(&json!({ "agent": agent, "harnesses": registry.descriptors_for(true) }))
         }
         methods::ADD_OWN_AGENT => {
             let p: OwnParams = parse(params)?;
@@ -877,6 +897,8 @@ mod tests {
         assert!(handles(methods::LIST_ACP_REGISTRY));
         assert!(handles(methods::ADD_ACP_AGENT));
         assert!(handles(methods::REMOVE_ACP_AGENT));
+        assert!(handles(methods::ADD_OWN_AGENT));
+        assert!(handles(methods::RENAME_OWN_AGENT));
         assert!(!handles(methods::LIST_HARNESSES));
     }
 

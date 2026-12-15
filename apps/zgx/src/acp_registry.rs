@@ -98,12 +98,19 @@ fn actions(host: &ScriptHost) {
             }
         } }
     });
-    let r = registry;
+    let r = registry.clone();
     host.async_action("acp_registry.add_own", move |args| {
         let r = r.clone();
         let field = |k: &str| args.field(k).map(text).unwrap_or_default();
         let params = json!({ "name": field("name"), "command": field("command"), "env": field("env") });
         { let allowed = crate::plugins::preview::refuse("acp_registry.add_own"); async move { allowed?; r.add_own(params).await } }
+    });
+    let r = registry;
+    host.async_action("acp_registry.rename_own", move |args| {
+        let r = r.clone();
+        let field = |k: &str| args.field(k).map(text).unwrap_or_default();
+        let params = json!({ "id": field("id"), "name": field("name") });
+        { let allowed = crate::plugins::preview::refuse("acp_registry.rename_own"); async move { allowed?; r.rename_own(params).await } }
     });
 }
 
@@ -265,6 +272,28 @@ impl Registry {
             Err(error) => {
                 eprintln!("zeron-zgx: acp registry: your agent wasn't added: {error}");
                 Err(reason(&error))
+            }
+        }
+    }
+
+    async fn rename_own(self: Rc<Self>, params: Json) -> Result<Value, String> {
+        let params = self.addressed(params);
+        let target = params["targetDeviceId"].as_str().map(str::to_owned);
+        match engine::get().call("RenameOwnAgent", params).await {
+            Ok(reply) => {
+                self.take(&reply["agent"]);
+                self.publish();
+                crate::chat::harnesses_changed(target.as_deref());
+                crate::agents::reload();
+                Ok(Value::Nil)
+            }
+            Err(error) => {
+                eprintln!("zeron-zgx: acp registry: your agent wasn't renamed: {error}");
+                if error.to_ascii_lowercase().contains("unknown method") {
+                    Err("outdated".into())
+                } else {
+                    Err(reason(&error))
+                }
             }
         }
     }

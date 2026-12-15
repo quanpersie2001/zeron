@@ -195,6 +195,129 @@ local function own(id: string): boolean
 	return string.sub(id, 1, 8) == "acp.own."
 end
 
+local function trimmed(text: string): string
+	return string.match(text, "^%s*(.-)%s*$") or ""
+end
+
+local function rename_open(id: string): State<boolean>
+	return ui.state(`settings_agent_rename_open_{id}`, false)
+end
+
+local function rename_text(id: string): State<string>
+	return ui.state(`settings_agent_rename_text_{id}`, "")
+end
+
+local function rename_error(id: string): State<string>
+	return ui.state(`settings_agent_rename_error_{id}`, "")
+end
+
+local function rename_busy(id: string): State<boolean>
+	return ui.state(`settings_agent_rename_busy_{id}`, false)
+end
+
+local function can_rename(id: string): boolean
+	local a = find_agent(id)
+	return own(id) and a ~= nil and a.can_rename == true and not cx().on_cloud()
+end
+
+local function rename_problem(err: any): string
+	local m = if type(err) == "table" then err.message else tostring(err)
+	if m == "outdated" then
+		return ui.t("settings.providers.runtime.outdated", { device = cx().device_name() }):get()
+	end
+	if m == "offline" then
+		return ui.t("settings.providers.add.failed_offline", { device = cx().device_name() }):get()
+	end
+	return m or ""
+end
+
+local function save_rename(id: string)
+	local a = find_agent(id)
+	local entry = if a then string.match(a.id, "^acp%.(.+)$") else nil
+	local name = trimmed(rename_text(id):peek())
+	if not a or not entry or name == "" or name == a.name or rename_busy(id):peek() then
+		return
+	end
+	rename_busy(id):set(true)
+	rename_error(id):set("")
+	registry.rename_own(entry, name):after(function()
+		rename_busy(id):set(false)
+		rename_open(id):set(false)
+	end, function(err: any)
+		rename_busy(id):set(false)
+		rename_error(id):set(rename_problem(err))
+	end)
+end
+
+local function rename_row(id: string): Node
+	return ds.Settings.Row {
+		label = ui.t("settings.providers.rename.label"),
+		description = ui.t("settings.providers.rename.description"),
+		control = ds.Button {
+			ui.t("settings.providers.rename.action"),
+			tone = "secondary",
+			size = "sm",
+			on_click = function()
+				local a = find_agent(id)
+				if not a then
+					return
+				end
+				rename_text(id):set(a.name)
+				rename_error(id):set("")
+				rename_open(id):set(true)
+			end,
+		},
+	}
+end
+
+local function rename_dialog(id: string): Node
+	return ds.Dialog {
+		open = rename_open(id),
+		size = "sm",
+		hold = function(): boolean
+			return rename_busy(id):get()
+		end,
+		title = function(): string
+			local a = find_agent(id)
+			return ui.t("settings.providers.rename.title", { name = if a then a.name else id }):get()
+		end,
+		body = ui.t("settings.providers.rename.body"),
+		confirm = {
+			label = ui.t("common.save"),
+			keep_open = true,
+			busy = function(): boolean
+				return rename_busy(id):get()
+			end,
+			disabled = function(): boolean
+				local a = find_agent(id)
+				local name = trimmed(rename_text(id):get())
+				return rename_busy(id):get() or name == "" or (a ~= nil and name == a.name)
+			end,
+			on_click = function()
+				save_rename(id)
+			end,
+		},
+		ds.TextField {
+			value = rename_text(id),
+			name = ui.t("settings.providers.rename.field"),
+			placeholder = ui.t("settings.providers.rename.placeholder"),
+			w_full = true,
+			autofocus = true,
+			select_on_focus = true,
+			disabled = function(): boolean
+				return rename_busy(id):get()
+			end,
+			error = function(): string?
+				local e = rename_error(id):get()
+				return if e == "" then nil else e
+			end,
+			on_commit = function()
+				save_rename(id)
+			end,
+		},
+	}
+end
+
 local function agent_installed(id: string): boolean
 	local a = find_agent(id)
 	return a ~= nil and a.installed
@@ -496,6 +619,11 @@ local function rows(id: string, nav: add_agent.Nav, c: Controls): Node
 	return ui.column {
 		w_full = true,
 		ui.show(function()
+			return can_rename(id)
+		end, ds.Settings.Group {
+			search.anchor("agent_rename", rename_row(id)),
+		}),
+		ui.show(function()
 			return agent_installed(id)
 		end, group(true)),
 		ui.show(function()
@@ -620,12 +748,16 @@ function M.page(id: string, nav: add_agent.Nav): Node
 		end
 		return missing()
 	end
-	return add_agent.sub_page(
-		add_agent.back(ui.t("settings.providers.title"), "agents", nav),
-		ui.presence(function(): string
-			return availability(id)
-		end, body, { w_full = true, enter = { opacity = { 0, 1 }, duration = 120 }, exit = { opacity = 0, duration = 60 }, mode = "wait" })
-	)
+	return ui.column {
+		w_full = true,
+		add_agent.sub_page(
+			add_agent.back(ui.t("settings.providers.title"), "agents", nav),
+			ui.presence(function(): string
+				return availability(id)
+			end, body, { w_full = true, enter = { opacity = { 0, 1 }, duration = 120 }, exit = { opacity = 0, duration = 60 }, mode = "wait" })
+		),
+		rename_dialog(id),
+	}
 end
 
 return M

@@ -43,6 +43,7 @@ pub mod methods {
     pub const SIGN_OUT_ACP_AGENT: &str = "SignOutAcpAgent";
     pub const SET_ACP_AGENT_KEY: &str = "SetAcpAgentKey";
     pub const ADD_OWN_AGENT: &str = "AddOwnAgent";
+    pub const RENAME_OWN_AGENT: &str = "RenameOwnAgent";
     pub const GET_TITLE_SETTINGS: &str = "GetTitleSettings";
     pub const SET_TITLE_SETTINGS: &str = "SetTitleSettings";
     pub const GET_COMMIT_CREDIT: &str = "GetCommitCredit";
@@ -1059,6 +1060,7 @@ mod tests {
             methods::READ_TOOL_OUTPUT,
             methods::GET_AGENT_LAUNCH,
             methods::SET_AGENT_LAUNCH,
+            methods::RENAME_OWN_AGENT,
             methods::GET_AGENT_MODELS,
             methods::SET_AGENT_MODELS,
             methods::GET_USAGE_FALLBACK,

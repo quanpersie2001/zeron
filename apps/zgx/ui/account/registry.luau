@@ -42,6 +42,10 @@ function M.add_own(name: string, command: string, env: string): any
 	return ui.call("acp_registry.add_own", { name = name, command = command, env = env })
 end
 
+function M.rename_own(id: string, name: string): any
+	return ui.call("acp_registry.rename_own", { id = id, name = name })
+end
+
 function M.find(id: string): Agent?
 	for _, a in M.now:get().agents do
 		if a.id == id then

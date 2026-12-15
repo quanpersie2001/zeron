@@ -50,6 +50,7 @@ pub const BLOCKED: &[&str] = &[
     "agents.remove",
     "acp_registry.add",
     "acp_registry.add_own",
+    "acp_registry.rename_own",
     "acp_registry.remove",
     "acp_registry.env_get",
     "acp_registry.env_set",
@@ -1489,11 +1490,11 @@ return ui.column { P {} }"#;
     #[test]
     fn preview_refuses_the_dangerous_actions_only() {
         set(None);
-        for action in ["terminal.start", "settings.agent_launch"] {
+        for action in ["terminal.start", "settings.agent_launch", "acp_registry.rename_own"] {
             assert!(refuse(action).is_ok(), "nothing in preview: {action} allowed");
         }
         set(Some(Preview { id: "agent".into(), name: "Agent's".into() }));
-        for action in ["terminal.start", "terminal.write", "account.sign_out", "account.delete", "plugins.install", "templates.use", "files.write", "chat.send", "chat.respond", "chat.retry", "chat.queue_edit", "chat.queue_finish", "chat.configure", "files.open_external", "github.forget", "github.disconnect", "settings.agent_launch"] {
+        for action in ["terminal.start", "terminal.write", "account.sign_out", "account.delete", "plugins.install", "templates.use", "files.write", "chat.send", "chat.respond", "chat.retry", "chat.queue_edit", "chat.queue_finish", "chat.configure", "files.open_external", "github.forget", "github.disconnect", "settings.agent_launch", "acp_registry.rename_own"] {
             assert!(refuse(action).is_err(), "{action}");
         }
         for action in ["files.read", "files.list", "chat.open", "appearance", "templates.review", "sessions.seen"] {
@@ -1685,6 +1686,7 @@ return ui.column {{ ui.text {{ id = "out", function() return out:get() end }} }}
             ("agents.sign_out", r#""acp.tool""#),
             ("plugins.set_off", r#"{ id = "focus", off = true }"#),
             ("acp_registry.remove", r#""own.helper""#),
+            ("acp_registry.rename_own", r#"{ id = "own.helper", name = "Helper" }"#),
             ("acp_registry.env_get", r#""own.helper""#),
             ("settings.engine", r#"{ method = "GetAgentModels", params = { harness = "codex" } }"#),
             ("settings.engine", r#"{ method = "SetAgentModels", params = { harness = "codex", patch = {} } }"#),

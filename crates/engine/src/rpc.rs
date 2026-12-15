@@ -2702,6 +2702,7 @@ fn forwardable(method: &str) -> bool {
             | methods::SIGN_OUT_ACP_AGENT
             | methods::SET_ACP_AGENT_KEY
             | methods::ADD_OWN_AGENT
+            | methods::RENAME_OWN_AGENT
             | methods::INSTALL_HARNESS
             | methods::CANCEL_INSTALL
             | methods::GET_TITLE_SETTINGS
@@ -3477,6 +3478,7 @@ impl RpcService for EngineRpc {
                     | methods::SET_ACP_AGENT_ENV
                     | methods::SET_ACP_AGENT_KEY
                     | methods::ADD_OWN_AGENT
+                    | methods::RENAME_OWN_AGENT
                     | methods::ADD_ACP_AGENT
                     | methods::REMOVE_ACP_AGENT
             );

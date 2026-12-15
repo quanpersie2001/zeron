@@ -176,6 +176,7 @@ impl RpcService for RecordingService {
                 | methods::SET_ACP_AGENT_ENV
                 | methods::SET_ACP_AGENT_KEY
                 | methods::ADD_OWN_AGENT
+                | methods::RENAME_OWN_AGENT
                 | methods::START_AGENT_LOGIN
                 | methods::REMOVE_ACP_AGENT
         ) {
@@ -279,6 +280,8 @@ async fn local_get_and_set_are_forwarded_with_their_params() {
         "env": "MODE=added"
     });
     let added = client.call(methods::ADD_OWN_AGENT, add_own_params.clone()).await;
+    let rename_params = json!({"targetDeviceId": "device-b", "id": own.id, "name": "Remote renamed"});
+    let renamed = client.call(methods::RENAME_OWN_AGENT, rename_params.clone()).await;
     let login_params = json!({"targetDeviceId": "device-b", "harness": format!("acp.{}", own.id)});
     let viewer_service = viewer.rpc_service();
     let _ = zeron_rpc::with_caller(
@@ -294,6 +297,7 @@ async fn local_get_and_set_are_forwarded_with_their_params() {
     assert_eq!(set_key.unwrap()["ok"], json!(true));
     assert_eq!(got_env.unwrap()["env"], json!("MODE=remote\nsecret REMOTE_KEY\n"));
     assert_eq!(added.unwrap()["agent"]["name"], json!("Remote added"));
+    assert_eq!(renamed.unwrap()["agent"]["name"], json!("Remote renamed"));
     assert!(removed.is_ok(), "{removed:?}");
     let mut relayed_login = login_params.clone();
     relayed_login["requesterDeviceId"] = json!("device-a");
@@ -308,6 +312,7 @@ async fn local_get_and_set_are_forwarded_with_their_params() {
             (methods::SET_ACP_AGENT_KEY.to_owned(), key_params),
             (methods::GET_ACP_AGENT_ENV.to_owned(), get_env_params),
             (methods::ADD_OWN_AGENT.to_owned(), add_own_params),
+            (methods::RENAME_OWN_AGENT.to_owned(), rename_params),
             (methods::START_AGENT_LOGIN.to_owned(), peer_login),
             (methods::START_AGENT_LOGIN.to_owned(), relayed_login),
             (methods::REMOVE_ACP_AGENT.to_owned(), remove_params),
@@ -478,6 +483,7 @@ async fn agents_peers_and_cloud_targets_may_not_change_launch_settings() {
     for (method, params) in [
         (methods::GET_AGENT_LAUNCH, json!({"harness": "pi"})),
         (methods::SET_AGENT_LAUNCH, patch.clone()),
+        (methods::RENAME_OWN_AGENT, json!({"id": "own.remote", "name": "Renamed"})),
     ] {
         let error = agent.call(method, params).await.unwrap_err();
         assert!(error.to_string().contains("isn't open to agents"), "{method}: {error}");
@@ -502,6 +508,10 @@ async fn agents_peers_and_cloud_targets_may_not_change_launch_settings() {
         (
             methods::ADD_OWN_AGENT,
             json!({"targetDeviceId": "device-b", "name": "Peer agent", "command": "/tmp/x", "env": "PATH=/tmp/x"}),
+        ),
+        (
+            methods::RENAME_OWN_AGENT,
+            json!({"targetDeviceId": "device-b", "id": "own.remote", "name": "Peer renamed"}),
         ),
         (methods::ADD_ACP_AGENT, json!({"targetDeviceId": "device-b", "id": "remote-agent"})),
         (methods::REMOVE_ACP_AGENT, json!({"targetDeviceId": "device-b", "id": "own.remote"})),
@@ -564,6 +574,10 @@ async fn agents_peers_and_cloud_targets_may_not_change_launch_settings() {
                 methods::ADD_OWN_AGENT,
                 json!({"targetDeviceId": target, "name": "Cloud agent", "command": "/tmp/x", "env": "TOKEN=x"}),
             ),
+            (
+                methods::RENAME_OWN_AGENT,
+                json!({"targetDeviceId": target, "id": "own.remote", "name": "Cloud renamed"}),
+            ),
             (methods::ADD_ACP_AGENT, json!({"targetDeviceId": target, "id": "remote-agent"})),
             (methods::REMOVE_ACP_AGENT, json!({"targetDeviceId": target, "id": "own.remote"})),
         ] {
@@ -602,6 +616,7 @@ async fn cloud_peers_may_not_use_launch_settings_but_other_peers_may() {
             methods::ADD_OWN_AGENT,
             json!({"name": "Peer agent", "command": "/tmp/x", "env": "PATH=/tmp/x"}),
         ),
+        (methods::RENAME_OWN_AGENT, json!({"id": "own.remote", "name": "Peer renamed"})),
         (methods::ADD_ACP_AGENT, json!({"id": "remote-agent"})),
         (methods::REMOVE_ACP_AGENT, json!({"id": "own.remote"})),
     ] {
