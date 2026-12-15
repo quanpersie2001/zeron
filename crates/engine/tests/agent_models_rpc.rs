@@ -210,6 +210,64 @@ async fn set_then_get_and_errors_are_values_that_change_nothing() {
 }
 
 #[tokio::test]
+async fn usage_fallback_round_trips_through_rpc_and_model_preferences() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = assemble(dir.path());
+    let client = zeron_rpc::memory_client(core.rpc_service());
+    let empty = client.call(methods::GET_USAGE_FALLBACK, json!({})).await.unwrap();
+    assert_eq!(empty, json!({"usageFallback": null}));
+    let error = client.call(methods::SET_USAGE_FALLBACK, json!({})).await.unwrap_err();
+    assert!(
+        matches!(error, RpcError::BadParams(message) if message == "expected {fallback}"),
+        "{error}"
+    );
+
+    let set = client
+        .call(
+            methods::SET_USAGE_FALLBACK,
+            json!({"fallback": {"harness": "pi", "model": "openai/gpt"}}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(set["ok"], json!(true), "{set}");
+    assert_eq!(set["view"]["usageFallback"], json!({"harness": "pi", "model": "openai/gpt"}));
+    let got = client.call(methods::GET_USAGE_FALLBACK, json!({})).await.unwrap();
+    assert_eq!(got["usageFallback"], json!({"harness": "pi", "model": "openai/gpt"}));
+    let models = client
+        .call(methods::LIST_MODELS, json!({"harness": "codex", "withPrefs": true}))
+        .await
+        .unwrap();
+    assert_eq!(models["usageFallback"], json!({"harness": "pi", "model": "openai/gpt"}));
+
+    let refused = client
+        .call(
+            methods::SET_USAGE_FALLBACK,
+            json!({"fallback": {"harness": "bad/agent", "model": "x"}}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        refused,
+        json!({"ok": false, "errors": [{"field": "fallback", "id": "bad/agent", "code": "slash"}]})
+    );
+    let got = client.call(methods::GET_USAGE_FALLBACK, json!({})).await.unwrap();
+    assert_eq!(got["usageFallback"], json!({"harness": "pi", "model": "openai/gpt"}));
+
+    let cleared = client
+        .call(methods::SET_USAGE_FALLBACK, json!({"fallback": null}))
+        .await
+        .unwrap();
+    assert_eq!(cleared["ok"], json!(true));
+    assert_eq!(cleared["view"]["usageFallback"], Value::Null);
+    let models = client
+        .call(methods::LIST_MODELS, json!({"harness": "codex", "withPrefs": true}))
+        .await
+        .unwrap();
+    assert!(models.get("usageFallback").is_none());
+    shutdown(core).await;
+}
+
+#[tokio::test]
 async fn agents_cloud_and_forwarding_peers_may_not_use_model_settings() {
     let dir = tempfile::tempdir().unwrap();
     let core = assemble(dir.path());
@@ -218,6 +276,8 @@ async fn agents_cloud_and_forwarding_peers_may_not_use_model_settings() {
     for (method, params) in [
         (methods::GET_AGENT_MODELS, json!({"harness": "codex"})),
         (methods::SET_AGENT_MODELS, patch.clone()),
+        (methods::GET_USAGE_FALLBACK, json!({})),
+        (methods::SET_USAGE_FALLBACK, json!({"fallback": null})),
     ] {
         let error = agent.call(method, params).await.unwrap_err();
         assert!(error.to_string().contains("isn't open to agents"), "{method}: {error}");
@@ -227,6 +287,8 @@ async fn agents_cloud_and_forwarding_peers_may_not_use_model_settings() {
     for (method, params) in [
         (methods::GET_AGENT_MODELS, json!({"harness": "codex"})),
         (methods::SET_AGENT_MODELS, patch.clone()),
+        (methods::GET_USAGE_FALLBACK, json!({})),
+        (methods::SET_USAGE_FALLBACK, json!({"fallback": null})),
     ] {
         let error = zeron_rpc::with_caller(
             zeron_rpc::Caller::Peer { device: Some("cloud-runner-1".into()) },
