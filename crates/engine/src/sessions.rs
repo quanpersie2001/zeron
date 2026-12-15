@@ -12,7 +12,7 @@ use zeron_doc::{
 use zeron_harness::{CancellationToken, Harness, RunControls, SteerMessage, TurnControl};
 use zeron_proto::{
     AgentEvent, DoneStatus, HarnessId, RunRequest, Session, SessionStatus, UserInputAnswer,
-    UserInputQuestion,
+    UserInputQuestion, is_acp_url_elicitation, valid_acp_url_elicitation,
 };
 
 use crate::doc_host::{ChatDocHandle, DocHost};
@@ -39,6 +39,14 @@ pub enum SteerOutcome {
 struct PendingInput {
     turn_gen: u64,
     tx: oneshot::Sender<Vec<UserInputAnswer>>,
+    url: Option<String>,
+}
+
+fn strip_sensitive_input_prefills(mut questions: Vec<UserInputQuestion>) -> Vec<UserInputQuestion> {
+    if is_acp_url_elicitation(&questions) {
+        questions[0].prefill = None;
+    }
+    questions
 }
 
 type PendingInputs = Arc<Mutex<HashMap<String, PendingInput>>>;
@@ -1635,6 +1643,16 @@ impl SessionsEngine {
             let turn_state = turn_state.clone();
             let turn_for_input = turn.clone();
             Box::new(move |questions: Vec<UserInputQuestion>| {
+                let input_url = if is_acp_url_elicitation(&questions) {
+                    questions[0]
+                        .prefill
+                        .as_deref()
+                        .filter(|url| valid_acp_url_elicitation(*url))
+                        .map(str::to_owned)
+                } else {
+                    None
+                };
+                let questions = strip_sensitive_input_prefills(questions);
                 let (mut tx, rx) = oneshot::channel();
                 let (answer_tx, answer_rx) = oneshot::channel();
                 let request_id = new_id();
@@ -1654,6 +1672,7 @@ impl SessionsEngine {
                         PendingInput {
                             turn_gen,
                             tx: answer_tx,
+                            url: input_url,
                         },
                     );
                 }
@@ -1667,11 +1686,12 @@ impl SessionsEngine {
                     tokio::select! {
                         answer = answer_rx => if let Ok(answer) = answer { let _ = tx.send(answer); },
                         _ = tx.closed() => {
-                            lock(&pending).remove(&request_id);
-                            let _ = engine_tx.send(AgentEvent::InputResolved {
-                                request_id,
-                                answers: Some(Vec::new()),
-                            });
+                            if lock(&pending).remove(&request_id).is_some() {
+                                let _ = engine_tx.send(AgentEvent::InputResolved {
+                                    request_id,
+                                    answers: Some(Vec::new()),
+                                });
+                            }
                         }
                     }
                 });
@@ -2468,6 +2488,15 @@ impl SessionsEngine {
             answers: Some(answers),
         });
         Ok(true)
+    }
+
+    pub fn input_url(&self, chat_id: &str, request_id: &str) -> Option<String> {
+        let pending = lock(&self.inner.runs)
+            .get(chat_id)
+            .map(|h| h.pending_inputs.clone())?;
+        lock(&pending)
+            .get(request_id)
+            .and_then(|entry| entry.url.clone())
     }
 
     pub(crate) fn reviving(&self, chat_id: &str) -> bool {
@@ -11255,6 +11284,7 @@ mod tests {
                 PendingInput {
                     turn_gen: 1,
                     tx: tx1,
+                    url: None,
                 },
             );
             map.insert(
@@ -11262,6 +11292,7 @@ mod tests {
                 PendingInput {
                     turn_gen: 2,
                     tx: tx2,
+                    url: None,
                 },
             );
         }
@@ -11919,5 +11950,29 @@ mod tests {
             &[normalized_entry],
             Some((&journal, "chat-norm-cli")),
         ));
+    }
+
+    #[test]
+    fn acp_url_elicitation_prefill_is_stripped_before_events_and_transcripts() {
+        let secret = "https://auth.example.com/approve?device=fake&secret=query";
+        let questions = vec![UserInputQuestion {
+            id: zeron_proto::ACP_URL_ELICITATION_QUESTION_ID.into(),
+            header: "Sign in".into(),
+            question: "Fake wants to open a sign-in page on auth.example.com.".into(),
+            options: vec![
+                zeron_proto::ACP_URL_ELICITATION_OPEN_LABEL.into(),
+                zeron_proto::ACP_URL_ELICITATION_DECLINE_LABEL.into(),
+            ],
+            multi_select: false,
+            prefill: Some(secret.into()),
+            multiline: false,
+            note: Some("auth.example.com".into()),
+        }];
+        let stripped = strip_sensitive_input_prefills(questions);
+        assert_eq!(stripped[0].prefill, None);
+        assert_eq!(stripped[0].note.as_deref(), Some("auth.example.com"));
+        assert!(!stripped[0].question.contains("secret=query"));
+        let serialized = serde_json::to_string(&stripped).expect("questions serialize");
+        assert!(!serialized.contains("secret=query"), "{serialized}");
     }
 }

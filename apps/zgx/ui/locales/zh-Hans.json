@@ -839,6 +839,12 @@
     "composer_ask": {
       "question": "问题",
       "approval": "批准",
+      "sign_in": "登录",
+      "open_sign_in": "打开登录页面？",
+      "destination": "目标：{host}",
+      "open": "打开",
+      "decline": "拒绝",
+      "cancel": "取消",
       "close": "关闭而不回答",
       "close_esc": "关闭而不回答 · Esc",
       "multi": "选择一个或多个选项。"

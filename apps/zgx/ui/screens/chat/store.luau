@@ -174,6 +174,14 @@ function M.deny(id: string, request: string)
 	quietly(ui.call("chat.respond", { id = id, request = request, decision = "deny" }))
 end
 
+function M.open_url(id: string, request: string)
+	quietly(ui.call("chat.open_url", { id = id, request = request }))
+end
+
+function M.cancel(id: string, request: string)
+	quietly(ui.call("chat.respond", { id = id, request = request, decision = "cancel" }))
+end
+
 function M.question_back(id: string, request: string): any
 	return ui.call("chat.question_back", { id = id, request = request })
 end
