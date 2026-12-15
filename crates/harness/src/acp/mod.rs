@@ -1958,6 +1958,25 @@ fn still_signed_out(error: &HarnessError) -> bool {
         || text.contains("please log in")
 }
 
+fn with_stderr_tail(error: HarnessError, tail: &crate::StderrTail) -> HarnessError {
+    let error = crate::redacted_error(error);
+    let Some(stderr) = tail.snapshot() else {
+        return error;
+    };
+    let add = |message: String| format!("{message}\nstderr tail:\n{stderr}");
+    match error {
+        HarnessError::NotInstalled(message) => HarnessError::NotInstalled(add(message)),
+        HarnessError::Protocol(message) => HarnessError::Protocol(add(message)),
+        HarnessError::Install(message) => HarnessError::Install(add(message)),
+        HarnessError::NotSignedIn(message) => HarnessError::NotSignedIn(add(message)),
+        HarnessError::Discovery(mut failure) => {
+            failure.message = add(failure.message);
+            failure.into()
+        }
+        HarnessError::Io(error) => std::io::Error::new(error.kind(), add(error.to_string())).into(),
+    }
+}
+
 async fn report_lines(
     stream: impl tokio::io::AsyncRead + Unpin,
     on_progress: std::sync::Arc<dyn Fn(SignInProgress) + Send + Sync>,
@@ -2909,7 +2928,7 @@ impl AcpHarness {
     }
 
     pub async fn registry_sign_in_state(&self) -> Result<RegistrySignIn, HarnessError> {
-        let (mut child, client, mut incoming, initialized) = self.start_registry().await?;
+        let (mut child, client, mut incoming, initialized, stderr_tail) = self.start_registry().await?;
         let home = std::env::var("HOME").unwrap_or_else(|_| "/".into());
         let session = tokio::time::timeout(
             self.model_discovery_timeout * 3,
@@ -2924,13 +2943,17 @@ impl AcpHarness {
         .await;
         client.close_stdin_for_teardown();
         shutdown_child(&mut child, self.kill_grace).await;
+        stderr_tail.wait_closed().await;
         let display_name = self.spec.display_name;
         let signed_in = match session {
             Ok(Ok(started)) => Some(started),
             Ok(Err(error)) if still_signed_out(&error) => None,
-            Ok(Err(error)) => return Err(error),
+            Ok(Err(error)) => return Err(with_stderr_tail(error, &stderr_tail)),
             Err(_) => {
-                return Err(HarnessError::Protocol(format!("{display_name} didn't say whether it's signed in")));
+                return Err(with_stderr_tail(
+                    HarnessError::Protocol(format!("{display_name} didn't say whether it's signed in")),
+                    &stderr_tail,
+                ));
             }
         };
         let account = signed_in
@@ -2947,7 +2970,7 @@ impl AcpHarness {
     }
 
     pub async fn sign_out_registry(&self) -> Result<(), HarnessError> {
-        let (mut child, client, mut incoming, initialized) = self.start_registry().await?;
+        let (mut child, client, mut incoming, initialized, stderr_tail) = self.start_registry().await?;
         let display_name = self.spec.display_name;
         let outcome = if initialized.pointer("/agentCapabilities/auth/logout").is_none() {
             Err(HarnessError::Protocol(format!("{display_name} doesn't offer signing out")))
@@ -2960,10 +2983,13 @@ impl AcpHarness {
         };
         client.close_stdin_for_teardown();
         shutdown_child(&mut child, self.kill_grace).await;
-        outcome
+        stderr_tail.wait_closed().await;
+        outcome.map_err(|error| with_stderr_tail(error, &stderr_tail))
     }
 
-    async fn start_registry(&self) -> Result<(crate::process::Child, RpcClient, mpsc::Receiver<Incoming>, Value), HarnessError> {
+    async fn start_registry(
+        &self,
+    ) -> Result<(crate::process::Child, RpcClient, mpsc::Receiver<Incoming>, Value, crate::StderrTail), HarnessError> {
         let display_name = self.spec.display_name;
         let launch = self.launch_settings();
         let (exe, args, registry_env) = self.registry_program(&launch).await?;
@@ -2978,32 +3004,54 @@ impl AcpHarness {
         }
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .kill_on_drop(true);
         let mut child = crate::process::spawn_agent(&mut cmd).map_err(|e| {
             crate::executable::spawn_error(e, None, || crate::executable::binary_hint(&exe))
         }).map_err(crate::redacted_error)?;
+        let stderr_tail = crate::StderrTail::default();
+        if let Some(stderr) = child.stderr.take() {
+            let tail = stderr_tail.clone();
+            tokio::spawn(async move {
+                let mut lines = crate::lossy_lines::lossy_lines(stderr);
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let line = crate::redact::strip_ansi(&line);
+                    tracing::debug!(target: "zeron_harness::acp", "registry stderr: {}", crate::redacted_log_text(&line));
+                    tail.push(&line);
+                }
+                tail.close();
+            });
+        }
         let (client, incoming) = match (child.stdin.take(), child.stdout.take()) {
             (Some(stdin), Some(stdout)) => RpcClient::new(stdin, stdout),
             _ => {
                 shutdown_child(&mut child, self.kill_grace).await;
-                return Err(HarnessError::Protocol("agent child has no stdio".into()));
+                stderr_tail.wait_closed().await;
+                return Err(with_stderr_tail(
+                    HarnessError::Protocol("agent child has no stdio".into()),
+                    &stderr_tail,
+                ));
             }
         };
         let mut params = initialize_params(self.spec.id);
         params["clientCapabilities"]["auth"] = json!({ "terminal": true });
         params["clientCapabilities"]["_meta"]["terminal-auth"] = json!(true);
         match tokio::time::timeout(self.handshake_timeout, client.request("initialize", params)).await {
-            Ok(Ok(initialized)) => Ok((child, client, incoming, initialized)),
+            Ok(Ok(initialized)) => Ok((child, client, incoming, initialized, stderr_tail)),
             Ok(Err(error)) => {
                 client.close_stdin_for_teardown();
                 shutdown_child(&mut child, self.kill_grace).await;
-                Err(error)
+                stderr_tail.wait_closed().await;
+                Err(with_stderr_tail(error, &stderr_tail))
             }
             Err(_) => {
                 client.close_stdin_for_teardown();
                 shutdown_child(&mut child, self.kill_grace).await;
-                Err(HarnessError::Protocol(format!("{display_name} didn't start")))
+                stderr_tail.wait_closed().await;
+                Err(with_stderr_tail(
+                    HarnessError::Protocol(format!("{display_name} didn't start")),
+                    &stderr_tail,
+                ))
             }
         }
     }

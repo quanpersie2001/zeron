@@ -279,6 +279,18 @@ pub(crate) fn from_registry(agent: RegistryAgent) -> bool {
     reg::record(agent).is_some_and(|r| r.kind != reg::Kind::Own)
 }
 
+pub(crate) fn cached_no_build(id: &str) -> bool {
+    let Some(service) = SERVICE.get() else {
+        return false;
+    };
+    let cache = service.cache();
+    cache
+        .entries
+        .iter()
+        .find(|entry| entry.id == id)
+        .is_some_and(|entry| reg::readiness(entry) == Readiness::NoBuild)
+}
+
 pub(crate) async fn latest_version(harness: HarnessId) -> Result<String, String> {
     let agent = harness.registry().ok_or("not an agent from the registry")?;
     let service = service().map_err(|e| e.to_string())?;
@@ -472,7 +484,13 @@ pub(crate) async fn dispatch(
             let p: IdParams = parse(params)?;
             let agent = agent_of(&p.id)?;
             let harness = HarnessId::Registry(agent);
-            let record = match (read_record(agent)?, updates) {
+            let saved = read_record(agent)?;
+            let custom_binary = zeron_harness::agent_launch::get(harness).binary.is_some();
+            let repair = saved.as_ref().is_some_and(|record| {
+                record.kind != reg::Kind::Own && !custom_binary && !record.program.is_file()
+            });
+            let record = match (saved, updates) {
+                (Some(_), _) if repair => service.add(&p.id, || Ok(())).await?,
                 (Some(_), Some(updates)) => {
                     updates.check_one(harness).await.map_err(RpcError::Failed)?;
                     updates.apply(harness).await.map_err(RpcError::Failed)?;
@@ -485,8 +503,10 @@ pub(crate) async fn dispatch(
             if let Some(updates) = updates {
                 updates.track(harness);
             }
-            let cache = service.cache();
-            let agent = service.listings(&cache).into_iter().find(|l| l.id == p.id);
+            let agent = {
+                let cache = service.cache();
+                service.listings(&cache).into_iter().find(|l| l.id == p.id)
+            };
             RpcReply::value(&json!({ "agent": agent, "harnesses": registry.descriptors_for(true) }))
         }
         methods::REMOVE_ACP_AGENT => {
@@ -585,8 +605,10 @@ pub(crate) async fn dispatch(
                 return Err(error);
             }
             registry.register_registry_agent(&record);
-            let cache = service.cache();
-            let agent = service.listings(&cache).into_iter().find(|l| l.id == record.id);
+            let agent = {
+                let cache = service.cache();
+                service.listings(&cache).into_iter().find(|l| l.id == record.id)
+            };
             RpcReply::value(&json!({ "agent": agent, "harnesses": registry.descriptors_for(true) }))
         }
         other => Err(RpcError::UnknownMethod(other.to_owned())),

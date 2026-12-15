@@ -18,7 +18,7 @@ fn agents() -> &'static Path {
     static ROOT: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
     ROOT.get_or_init(|| {
         let root = tempfile::tempdir().unwrap();
-        for mode in ["droid", "droid-stale", "droid-cli", "droid-signed-in", "signed-in-email", "elicit", "kimi", "gemini", "two-ways"] {
+        for mode in ["droid", "droid-stale", "droid-cli", "droid-signed-in", "signed-in-email", "elicit", "kimi", "gemini", "two-ways", "noisy-probe", "noisy-signout"] {
             let dir = root.path().join(format!("fake-{mode}"));
             std::fs::create_dir_all(&dir).unwrap();
             let state = dir.join("state");
@@ -283,4 +283,44 @@ async fn an_agent_whose_secret_cant_be_read_isnt_started_to_sign_in_or_out() {
         .to_string();
     assert!(error.contains("TOKEN couldn't be read"), "{error}");
     agent_launch::set(id, AgentLaunch::default());
+}
+
+fn remember_noisy_secret(mode: &str, secret: &str) -> HarnessId {
+    let id = HarnessId::Registry(RegistryAgent::new(&format!("fake-{mode}")).unwrap());
+    agent_launch::set(
+        id,
+        AgentLaunch {
+            env: [("NOISY_SECRET".to_owned(), secret.to_owned())].into(),
+            secrets: ["NOISY_SECRET".to_owned()].into(),
+            ..AgentLaunch::default()
+        },
+    );
+    id
+}
+
+fn assert_noisy_tail(error: &str, explosion: &str, secret: &str) {
+    assert!(error.contains(explosion), "{error}");
+    assert!(error.contains("stderr tail"), "{error}");
+    assert!(error.contains("[redacted]"), "{error}");
+    assert!(!error.contains(secret), "{error}");
+    assert!(!error.contains('\u{1b}'), "{error}");
+    assert!(!error.contains("noise 0"), "the tail is bounded: {error}");
+}
+
+#[tokio::test]
+async fn a_probe_error_carries_a_bounded_sanitized_stderr_tail() {
+    let secret = "noisy-probe-secret-4821";
+    let id = remember_noisy_secret("noisy-probe", secret);
+    let error = harness("noisy-probe").registry_sign_in_state().await.unwrap_err().to_string();
+    agent_launch::set(id, AgentLaunch::default());
+    assert_noisy_tail(&error, "probe exploded", secret);
+}
+
+#[tokio::test]
+async fn a_sign_out_error_carries_a_bounded_sanitized_stderr_tail() {
+    let secret = "noisy-sign-out-secret-7319";
+    let id = remember_noisy_secret("noisy-signout", secret);
+    let error = harness("noisy-signout").sign_out_registry().await.unwrap_err().to_string();
+    agent_launch::set(id, AgentLaunch::default());
+    assert_noisy_tail(&error, "sign-out exploded", secret);
 }

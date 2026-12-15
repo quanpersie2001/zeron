@@ -999,7 +999,20 @@ impl HarnessRegistry {
                         .binary
                         .as_deref()
                         .is_some_and(|binary| !zeron_harness::agent_launch::launchable_file(binary));
-                if custom_binary_problem {
+                let registry_record = id.registry().and_then(zeron_harness::acp_registry::record);
+                let mut problem = custom_binary_problem.then(|| "custom_binary".to_string());
+                if problem.is_none()
+                    && !configured_binary
+                    && let Some(agent) = id.registry()
+                    && let Some(record) = registry_record.as_ref()
+                {
+                    if !record.program.is_file() {
+                        problem = Some("registry_missing".to_string());
+                    } else if crate::acp_registry::cached_no_build(agent.registry_id()) {
+                        problem = Some("registry_no_build".to_string());
+                    }
+                }
+                if problem.is_some() {
                     descriptor.installed = false;
                 }
                 descriptor.enabled = Some(allowed && descriptor.installed);
@@ -1008,17 +1021,14 @@ impl HarnessRegistry {
                 descriptor.probe_retry_after_ms =
                     descriptor.probe_inconclusive.then_some(probe_retry_after_ms).flatten();
                 descriptor.can_install = zeron_harness::install::can_install(*id);
-                descriptor.problem =
-                    custom_binary_problem.then(|| "custom_binary".to_string());
+                descriptor.problem = problem;
                 descriptor.custom_binary = configured_binary;
                 descriptor.fields = zeron_harness::agent_launch::fields(*id)
                     .iter()
                     .map(|field| field.as_str().to_string())
                     .collect();
-                if descriptor.icon.is_none()
-                    && let Some(agent) = id.registry()
-                {
-                    descriptor.icon = zeron_harness::acp_registry::record(agent).and_then(|r| r.icon_svg);
+                if descriptor.icon.is_none() {
+                    descriptor.icon = registry_record.and_then(|r| r.icon_svg);
                 }
                 Some(descriptor)
             })
@@ -1682,6 +1692,73 @@ mod tests {
             serde_json::to_value(&described).unwrap()["customBinary"],
             serde_json::json!(true)
         );
+    }
+
+    #[test]
+    fn a_missing_registry_program_is_a_problem_unless_a_custom_binary_runs_it() {
+        let _test = crate::agent_launch::test_table();
+        let tmp = tempfile::tempdir().unwrap();
+        let before = std::env::var_os("ZERON_AGENTS_DIR");
+        struct Restore(Option<std::ffi::OsString>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                unsafe {
+                    match self.0.take() {
+                        Some(value) => std::env::set_var("ZERON_AGENTS_DIR", value),
+                        None => std::env::remove_var("ZERON_AGENTS_DIR"),
+                    }
+                }
+            }
+        }
+        let _restore = Restore(before);
+        unsafe { std::env::set_var("ZERON_AGENTS_DIR", tmp.path()) };
+        let missing = binary_file(tmp.path(), "missing-program", true);
+        let record = zeron_harness::acp_registry::Record {
+            id: "missing-program-agent".into(),
+            name: "Missing Program".into(),
+            version: "1.0.0".into(),
+            kind: zeron_harness::acp_registry::Kind::Binary,
+            description: String::new(),
+            authors: Vec::new(),
+            program: missing,
+            args: Vec::new(),
+            env: Default::default(),
+            icon_svg: None,
+            verified: false,
+        };
+        let dir = tmp.path().join(&record.id);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("agent.json"), serde_json::to_vec(&record).unwrap()).unwrap();
+        std::fs::remove_file(&missing).unwrap();
+        let registry = HarnessRegistry::new();
+        registry.register_registry_agent(&record);
+        let id = HarnessId::Registry(zeron_proto::RegistryAgent::new(&record.id).unwrap());
+        let describe = || {
+            registry
+                .descriptors()
+                .into_iter()
+                .find(|descriptor| descriptor.id == id)
+                .unwrap()
+        };
+        let described = describe();
+        assert_eq!(described.problem.as_deref(), Some("registry_missing"));
+        assert!(!described.installed);
+        assert_eq!(described.enabled, Some(false));
+
+        zeron_harness::agent_launch::set(
+            id,
+            zeron_harness::agent_launch::AgentLaunch {
+                binary: Some(binary_file(tmp.path(), "custom-agent", true)),
+                ..Default::default()
+            },
+        );
+        let described = describe();
+        assert_eq!(described.problem, None);
+        assert!(described.installed);
+        assert!(described.custom_binary);
+
+        zeron_harness::agent_launch::set(id, zeron_harness::agent_launch::AgentLaunch::default());
+        assert_eq!(describe().problem.as_deref(), Some("registry_missing"));
     }
 
     #[test]

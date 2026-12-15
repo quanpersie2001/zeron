@@ -1930,6 +1930,16 @@
           "too_many_options": "Choose up to 8 options.",
           "couldnt_save": "Couldn't save the change."
         }
+      },
+      "problem": {
+        "registry_missing": {
+          "message": "Its installed files are missing.",
+          "action": "Reinstall",
+          "failed": "Couldn't reinstall {name}"
+        },
+        "registry_no_build": {
+          "message": "The registry has no build for this device."
+        }
       }
     },
     "devices": {
