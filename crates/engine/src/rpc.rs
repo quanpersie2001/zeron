@@ -61,6 +61,7 @@ fn is_context_changed_error(error: &zeron_harness::HarnessError) -> bool {
 
 fn list_models_prefs_reply(
     stored: &crate::agent_models::StoredModels,
+    usage_fallback: Option<&crate::agent_models::UsageFallback>,
     harness: HarnessId,
     listed: &crate::model_catalogs::ListedModels,
 ) -> Result<serde_json::Value, serde_json::Error> {
@@ -80,6 +81,9 @@ fn list_models_prefs_reply(
                 "updateRequired".into(),
                 serde_json::to_value(&listed.update_required)?,
             );
+        }
+        if let Some(fallback) = usage_fallback {
+            object.insert("usageFallback".into(), serde_json::to_value(fallback)?);
         }
     }
     Ok(reply)
@@ -592,8 +596,20 @@ struct SetAgentModelsParams {
     patch: crate::agent_models::ModelsPatch,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetUsageFallbackParams {
+    fallback: Option<crate::agent_models::UsageFallback>,
+}
+
 fn agent_models_method(method: &str) -> bool {
-    matches!(method, methods::GET_AGENT_MODELS | methods::SET_AGENT_MODELS)
+    matches!(
+        method,
+        methods::GET_AGENT_MODELS
+            | methods::SET_AGENT_MODELS
+            | methods::GET_USAGE_FALLBACK
+            | methods::SET_USAGE_FALLBACK
+    )
 }
 
 fn no_cloud_launch_settings(method: &str) -> RpcError {
@@ -2704,6 +2720,8 @@ fn forwardable(method: &str) -> bool {
             | methods::SET_AGENT_LAUNCH
             | methods::GET_AGENT_MODELS
             | methods::SET_AGENT_MODELS
+            | methods::GET_USAGE_FALLBACK
+            | methods::SET_USAGE_FALLBACK
             | methods::SET_HARNESS_ENABLED
             | methods::LIST_MODELS
             | methods::LIST_SKILLS
@@ -3780,6 +3798,28 @@ impl RpcService for EngineRpc {
                     Err(errors) => RpcReply::value(&serde_json::json!({"ok": false, "errors": errors})),
                 }
             }
+            methods::GET_USAGE_FALLBACK => {
+                let store = crate::agent_models::AgentModels::shared(self.repos.data_dir());
+                RpcReply::value(&store.usage_fallback_view())
+            }
+            methods::SET_USAGE_FALLBACK => {
+                if params.get("fallback").is_none() {
+                    return Err(RpcError::BadParams("expected {fallback}".into()));
+                }
+                let p: SetUsageFallbackParams = serde_json::from_value(params)
+                    .map_err(|_| RpcError::BadParams("expected {fallback}".into()))?;
+                let store = crate::agent_models::AgentModels::shared(self.repos.data_dir());
+                let (result, view) = tokio::task::spawn_blocking(move || {
+                    let result = store.set_usage_fallback(p.fallback);
+                    (result, store.usage_fallback_view())
+                })
+                .await
+                .map_err(|e| RpcError::Failed(e.to_string()))?;
+                match result {
+                    Ok(()) => RpcReply::value(&serde_json::json!({"ok": true, "view": view})),
+                    Err(errors) => RpcReply::value(&serde_json::json!({"ok": false, "errors": errors})),
+                }
+            }
             methods::SET_CODE_MODE => {
                 let p: SetHarnessEnabledParams = parse_params(params)?;
                 self.registry
@@ -3828,9 +3868,10 @@ impl RpcService for EngineRpc {
                     plugins.agents().observe_models(p.harness, &listed.models);
                 }
                 if p.with_prefs {
-                    let stored = crate::agent_models::AgentModels::shared(self.repos.data_dir())
-                        .get(p.harness);
-                    let reply = list_models_prefs_reply(&stored, p.harness, &listed)
+                    let store = crate::agent_models::AgentModels::shared(self.repos.data_dir());
+                    let stored = store.get(p.harness);
+                    let usage_fallback = store.usage_fallback();
+                    let reply = list_models_prefs_reply(&stored, usage_fallback.as_ref(), p.harness, &listed)
                         .map_err(|e| RpcError::Failed(e.to_string()))?;
                     return RpcReply::value(&reply);
                 }
@@ -7135,7 +7176,7 @@ mod tests {
             }],
         };
         let stored = crate::agent_models::StoredModels::default();
-        let reply = list_models_prefs_reply(&stored, HarnessId::Codex, &listed).unwrap();
+        let reply = list_models_prefs_reply(&stored, None, HarnessId::Codex, &listed).unwrap();
         let selectable: Vec<&str> = reply["models"]
             .as_array()
             .unwrap()
@@ -7153,7 +7194,7 @@ mod tests {
             models: vec![model("plain")],
             ..Default::default()
         };
-        let reply = list_models_prefs_reply(&stored, HarnessId::Codex, &plain).unwrap();
+        let reply = list_models_prefs_reply(&stored, None, HarnessId::Codex, &plain).unwrap();
         assert!(reply.get("lifecycle").is_none());
         assert!(reply.get("updateRequired").is_none());
     }

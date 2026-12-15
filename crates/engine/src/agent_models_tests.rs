@@ -128,6 +128,82 @@ fn fields_patch_independently_and_an_empty_agent_leaves_the_file() {
     assert_eq!(file_json(tmp.path()), json!({"version": 1, "agents": {}}));
 }
 
+#[test]
+fn usage_fallback_round_trips_at_file_scope_and_survives_agent_writes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = AgentModels::open(tmp.path());
+    store
+        .set(HarnessId::Codex, &patch(json!({"default": "gpt-a"})))
+        .unwrap();
+    store
+        .set_usage_fallback(Some(UsageFallback::new("pi".into(), "openai/gpt".into())))
+        .unwrap();
+    assert_eq!(
+        file_json(tmp.path()),
+        json!({
+            "version": 1,
+            "agents": {"codex": {"default": "gpt-a"}},
+            "usageFallback": {"harness": "pi", "model": "openai/gpt"}
+        })
+    );
+    assert_eq!(
+        serde_json::to_value(store.usage_fallback_view()).unwrap(),
+        json!({"usageFallback": {"harness": "pi", "model": "openai/gpt"}})
+    );
+    store
+        .set(HarnessId::Codex, &patch(json!({"order": ["gpt-a"]})))
+        .unwrap();
+    assert_eq!(file_json(tmp.path())["usageFallback"]["model"], json!("openai/gpt"));
+    let reopened = AgentModels::open(tmp.path());
+    assert_eq!(
+        reopened.usage_fallback(),
+        Some(UsageFallback::new("pi".into(), "openai/gpt".into()))
+    );
+    reopened.set_usage_fallback(None).unwrap();
+    assert_eq!(
+        file_json(tmp.path()),
+        json!({"version": 1, "agents": {"codex": {"default": "gpt-a", "order": ["gpt-a"]}}})
+    );
+}
+
+#[test]
+fn usage_fallback_validation_and_malformed_legacy_values_are_conservative() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = AgentModels::open(tmp.path());
+    assert_eq!(
+        codes(store.set_usage_fallback(Some(UsageFallback::new("bad/agent".into(), "x".into())))),
+        vec![("fallback", Some("bad/agent".into()), "slash")]
+    );
+    assert_eq!(
+        codes(store.set_usage_fallback(Some(UsageFallback::new("pi".into(), "".into())))),
+        vec![("fallback", Some("".into()), "empty")]
+    );
+    assert!(!tmp.path().join(FILE_NAME).exists());
+
+    write_raw(
+        tmp.path(),
+        json!({
+            "version": 1,
+            "agents": {},
+            "usageFallback": {"harness": "", "model": "x"},
+            "future": {"kept": true}
+        }),
+    );
+    let store = AgentModels::open(tmp.path());
+    assert_eq!(store.usage_fallback(), None);
+    store
+        .set(HarnessId::Codex, &patch(json!({"default": "gpt-a"})))
+        .unwrap();
+    assert_eq!(
+        file_json(tmp.path()),
+        json!({
+            "version": 1,
+            "agents": {"codex": {"default": "gpt-a"}},
+            "usageFallback": {"harness": "", "model": "x"},
+            "future": {"kept": true}
+        })
+    );
+}
 
 #[test]
 fn files_from_before_favorites_decode_with_none_starred() {

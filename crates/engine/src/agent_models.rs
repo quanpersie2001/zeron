@@ -78,6 +78,32 @@ impl StoredModels {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct UsageFallback {
+    pub harness: String,
+    pub model: String,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+impl UsageFallback {
+    pub fn new(harness: String, model: String) -> Self {
+        Self {
+            harness,
+            model,
+            extra: Extra::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageFallbackView {
+    pub usage_fallback: Option<UsageFallback>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<FileState>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct CustomModel {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -212,6 +238,7 @@ struct PresetView {
 #[derive(Default)]
 struct State {
     agents: BTreeMap<String, StoredModels>,
+    usage_fallback: Option<UsageFallback>,
     extra: Extra,
     write_blocked: bool,
     file: Option<FileState>,
@@ -219,6 +246,7 @@ struct State {
     bad_entries_kept: bool,
     reset_all: bool,
     saved_since_reset: BTreeSet<String>,
+    usage_fallback_saved_since_reset: bool,
 }
 
 #[derive(Deserialize)]
@@ -238,12 +266,15 @@ struct RawFile {
 struct FileRef<'a> {
     version: u32,
     agents: &'a BTreeMap<String, StoredModels>,
+    #[serde(rename = "usageFallback", skip_serializing_if = "Option::is_none")]
+    usage_fallback: Option<&'a UsageFallback>,
     #[serde(flatten)]
     extra: &'a Extra,
 }
 
 struct Parsed {
     agents: BTreeMap<String, StoredModels>,
+    usage_fallback: Option<UsageFallback>,
     extra: Extra,
     bad_entries: BTreeSet<String>,
 }
@@ -275,6 +306,7 @@ impl AgentModels {
             Ok(bytes) => match parse(&bytes) {
                 Parse::Current(parsed) => State {
                     agents: parsed.agents,
+                    usage_fallback: parsed.usage_fallback,
                     extra: parsed.extra,
                     bad_entries: parsed.bad_entries,
                     ..Default::default()
@@ -389,7 +421,7 @@ impl AgentModels {
                     _ => {}
                 }
             }
-            write_file(&self.path, &agents, &state.extra)
+            write_file(&self.path, &agents, state.usage_fallback.as_ref(), &state.extra)
         })();
         written.map_err(|error| vec![io_error(&error)])?;
         state.agents = agents;
@@ -397,6 +429,64 @@ impl AgentModels {
         state.bad_entries.remove(id.as_str());
         state.bad_entries_kept = true;
         state.saved_since_reset.insert(id.as_str().to_string());
+        Ok(())
+    }
+
+    pub fn usage_fallback(&self) -> Option<UsageFallback> {
+        lock(&self.state).usage_fallback.clone()
+    }
+
+    pub fn usage_fallback_view(&self) -> UsageFallbackView {
+        let state = lock(&self.state);
+        UsageFallbackView {
+            usage_fallback: state.usage_fallback.clone(),
+            file: if state.write_blocked {
+                state.file
+            } else if state.reset_all && !state.usage_fallback_saved_since_reset {
+                Some(FileState::Reset)
+            } else {
+                None
+            },
+        }
+    }
+
+    pub fn set_usage_fallback(
+        &self,
+        fallback: Option<UsageFallback>,
+    ) -> Result<(), Vec<FieldError>> {
+        if let Some(fallback) = &fallback {
+            let mut errors = Vec::new();
+            if let Err(code) = check_harness_key(&fallback.harness) {
+                errors.push(FieldError::new("fallback", Some(&fallback.harness), code));
+            }
+            if let Err(code) = check_id(&fallback.model) {
+                errors.push(FieldError::new("fallback", Some(&fallback.model), code));
+            }
+            if !errors.is_empty() {
+                return Err(errors);
+            }
+        }
+        let mut state = lock(&self.state);
+        retry_read(&self.path, &mut state).map_err(|error| vec![io_error(&error)])?;
+        let mut extra = state.extra.clone();
+        extra.remove("usageFallback");
+        let written = (|| {
+            if !state.bad_entries.is_empty() && !state.bad_entries_kept {
+                match copy_aside(&self.path, &bad_path(&self.path)) {
+                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                        return Err(error);
+                    }
+                    _ => {}
+                }
+            }
+            write_file(&self.path, &state.agents, fallback.as_ref(), &extra)
+        })();
+        written.map_err(|error| vec![io_error(&error)])?;
+        state.usage_fallback = fallback;
+        state.extra = extra;
+        state.file = None;
+        state.usage_fallback_saved_since_reset = true;
+        state.bad_entries_kept = true;
         Ok(())
     }
 
@@ -515,6 +605,15 @@ fn check_id(id: &str) -> Result<(), &'static str> {
         Err("too_long")
     } else if id.chars().any(char::is_control) {
         Err("control")
+    } else {
+        Ok(())
+    }
+}
+
+fn check_harness_key(id: &str) -> Result<(), &'static str> {
+    check_id(id)?;
+    if id.contains('/') {
+        Err("slash")
     } else {
         Ok(())
     }
@@ -740,6 +839,20 @@ fn parse(bytes: &[u8]) -> Parse {
         return Parse::Corrupt;
     };
     extra.remove("version");
+    let raw_fallback = extra.remove("usageFallback");
+    let mut usage_fallback = None;
+    if let Some(raw) = raw_fallback {
+        match serde_json::from_value::<UsageFallback>(raw.clone()) {
+            Ok(fallback)
+                if check_harness_key(&fallback.harness).is_ok() && check_id(&fallback.model).is_ok() =>
+            {
+                usage_fallback = Some(fallback);
+            }
+            _ => {
+                extra.insert("usageFallback".into(), raw);
+            }
+        }
+    }
     let mut agents = BTreeMap::new();
     let mut bad_entries = BTreeSet::new();
     for (agent, value) in raw {
@@ -759,6 +872,7 @@ fn parse(bytes: &[u8]) -> Parse {
     }
     Parse::Current(Parsed {
         agents,
+        usage_fallback,
         extra,
         bad_entries,
     })
@@ -783,6 +897,7 @@ fn retry_read(path: &Path, state: &mut State) -> std::io::Result<()> {
         Parse::Current(parsed) => {
             *state = State {
                 agents: parsed.agents,
+                usage_fallback: parsed.usage_fallback,
                 extra: parsed.extra,
                 bad_entries: parsed.bad_entries,
                 ..Default::default()
@@ -845,6 +960,7 @@ fn copy_aside(path: &Path, bad: &Path) -> std::io::Result<()> {
 fn write_file(
     path: &Path,
     agents: &BTreeMap<String, StoredModels>,
+    usage_fallback: Option<&UsageFallback>,
     extra: &Extra,
 ) -> std::io::Result<()> {
     let parent = path
@@ -862,6 +978,7 @@ fn write_file(
     let mut bytes = serde_json::to_vec_pretty(&FileRef {
         version: VERSION,
         agents,
+        usage_fallback,
         extra,
     })
     .map_err(std::io::Error::other)?;
