@@ -420,6 +420,9 @@ local function save(id: string, c: Context, build: () -> { [string]: any }?, don
 				if done then
 					done(nil, nil)
 				end
+				if writes.canonical_device(device) == "" then
+					hidden.move(store.catalog:peek())
+				end
 			else
 				local code, field = first_error(v)
 				settle(code or "couldnt_save", field)
@@ -873,6 +876,13 @@ local function model_row(id: string, c: Context, rows: any, m: any, now: State<a
 					return nil
 				end
 				return { hidden = if on then { remove = { mid } } else { add = { mid } } }
+			end, function(code: string?, field: string?)
+				if code then
+					toast.show { title = error_text(code, field), tone = "danger" }
+				else
+					hidden.apply_catalog(id, mid, not on, c.shown_device())
+					hidden.forget_id(id, mid, c.shown_device())
+				end
 			end)
 		end,
 	}
@@ -992,6 +1002,7 @@ local function model_row(id: string, c: Context, rows: any, m: any, now: State<a
 							toast.show { title = error_text(code, field), tone = "danger" }
 						else
 							favorite_migration.forget_id(id, model_id(value), c.shown_device())
+							hidden.forget_id(id, model_id(value), c.shown_device())
 							custom_changed(id, c)
 						end
 					end)
@@ -1041,7 +1052,10 @@ local function model_row(id: string, c: Context, rows: any, m: any, now: State<a
 end
 
 local function choose_all(id: string, c: Context, rows: any)
+	local touched: { string } = {}
+	local touched_hidden = false
 	save(id, c, function(): { [string]: any }?
+		touched = {}
 		local view = view_of(id, c)
 		local list = rows:peek()
 		if #list == 0 or not view or not editable(id, c) then
@@ -1055,6 +1069,8 @@ local function choose_all(id: string, c: Context, rows: any)
 			end
 		end
 		if #shown > 0 then
+			touched = shown
+			touched_hidden = false
 			return { hidden = { remove = shown } }
 		end
 		local first = nil
@@ -1081,7 +1097,21 @@ local function choose_all(id: string, c: Context, rows: any)
 				table.insert(hide, model_id(m.value))
 			end
 		end
-		return if #hide > 0 then { hidden = { add = hide } } else nil
+		if #hide == 0 then
+			return nil
+		end
+		touched = hide
+		touched_hidden = true
+		return { hidden = { add = hide } }
+	end, function(code: string?, field: string?)
+		if code then
+			toast.show { title = error_text(code, field), tone = "danger" }
+		else
+			for _, mid in touched do
+				hidden.apply_catalog(id, mid, touched_hidden, c.shown_device())
+				hidden.forget_id(id, mid, c.shown_device())
+			end
+		end
 	end)
 end
 

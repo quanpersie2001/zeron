@@ -780,6 +780,14 @@ local function answer_agent_models_now(method: string, params: any): any
 		log(`settings.engine:GetAgentModels:{params.harness or ""}:{target}`)
 		return settled(models_view(params))
 	end
+	local file_state = agent_models_file:peek()
+	if file_state == "newer" or file_state == "unreadable" then
+		log(`settings.engine:SetAgentModels:{params.harness or ""}:file:{target}`)
+		return settled({
+			ok = false,
+			errors = { { field = "file", code = if file_state == "newer" then "newer_file" else "couldnt_save" } },
+		})
+	end
 	local patch = params.patch or {}
 	local v = models_view(params, true)
 	local errors = {}
@@ -860,8 +868,16 @@ local function answer_agent_models_now(method: string, params: any): any
 		end
 		for _, id in patch.hidden.add or {} do
 			table.insert(parts, `hidden-add={id}`)
-			if string.sub(id, 1, 1) == "-" then
-				table.insert(errors, { field = "hidden", id = id, code = "dash" })
+			local invalid = nil
+			if string.find(id, "%S") == nil then
+				invalid = "empty"
+			elseif #id > 256 then
+				invalid = "too_long"
+			elseif string.find(id, "%c") ~= nil then
+				invalid = "control"
+			end
+			if invalid then
+				table.insert(errors, { field = "hidden", id = id, code = invalid })
 			elseif not table.find(v.hidden, id) then
 				table.insert(v.hidden, id)
 			end
