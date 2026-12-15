@@ -103,6 +103,12 @@ async fn registry_agents_are_listed_added_as_harnesses_and_removed() {
         json!({ "id": "elsewhere-added", "name": "Elsewhere Added", "version": "1.0.0", "kind": "binary", "program": fixture }).to_string(),
     )
     .unwrap();
+    std::fs::create_dir_all(dir.path().join("agents/delisted-agent")).unwrap();
+    std::fs::write(
+        dir.path().join("agents/delisted-agent/agent.json"),
+        json!({ "id": "delisted-agent", "name": "Delisted", "version": "1.0.0", "kind": "binary", "program": fixture }).to_string(),
+    )
+    .unwrap();
     let mut newer = index.clone();
     newer["agents"][0]["version"] = json!("2.1.0");
     serve(vec![
@@ -140,6 +146,13 @@ async fn registry_agents_are_listed_added_as_harnesses_and_removed() {
     assert!(find(&listed["agents"], "id", "elsewhere-agent").is_none(), "{listed}");
     let elsewhere = find(&listed["agents"], "id", "elsewhere-added").expect("an added agent stays listed");
     assert_eq!(elsewhere["readiness"], "no-build", "{elsewhere}");
+    let harnesses = client.call(methods::LIST_HARNESSES, json!({ "includeRegistry": true })).await.unwrap();
+    let no_build = find(&harnesses, "id", "acp.elsewhere-added").expect("an added agent without a build stays listed");
+    assert_eq!(no_build["problem"], "registry_no_build", "{no_build}");
+    assert_eq!(no_build["installed"], false, "{no_build}");
+    let delisted = find(&harnesses, "id", "acp.delisted-agent").expect("a delisted agent stays listed");
+    assert_eq!(delisted["installed"], true, "{delisted}");
+    assert!(delisted.get("problem").is_none(), "{delisted}");
     assert!(client.call(methods::ADD_ACP_AGENT, json!({ "id": "claude-acp" })).await.is_err());
     assert!(client.call(methods::ADD_ACP_AGENT, json!({ "id": "opencode-v2" })).await.is_err());
     let error = client.call(methods::ADD_ACP_AGENT, json!({ "id": "elsewhere-agent" })).await.unwrap_err();

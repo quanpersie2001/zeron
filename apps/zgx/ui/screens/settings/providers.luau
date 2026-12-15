@@ -111,12 +111,39 @@ local function custom_binary(a: agents.Agent): boolean
 	return a.problem == "custom_binary"
 end
 
+local CLOUD = "cloud"
+local function on_cloud(): boolean
+	return now().target == CLOUD
+end
+
+local function registry_problem(a: agents.Agent): boolean
+	return a.problem == "registry_missing" or a.problem == "registry_no_build"
+end
+
 local function binary_set(a: agents.Agent): boolean
 	return a.custom_binary == true or custom_binary(a)
 end
 
+local function registry_entry(a: agents.Agent): registry.Agent?
+	if (a :: any).registry ~= true then
+		return nil
+	end
+	return registry.of_harness(a.id)
+end
+
+local function repairable(a: agents.Agent): boolean
+	if on_cloud() then
+		return false
+	end
+	local entry = registry_entry(a)
+	if a.problem ~= "registry_missing" or entry == nil then
+		return false
+	end
+	return entry.added ~= nil and not entry.delisted and entry.own ~= true and entry.readiness ~= "no-build"
+end
+
 local function listed(a: agents.Agent): boolean
-	return a.installed or custom_binary(a)
+	return a.installed or custom_binary(a) or registry_problem(a)
 end
 
 local function installed(): { agents.Agent }
@@ -150,11 +177,6 @@ local function here(): string?
 	end
 	return nil
 end
-local CLOUD = "cloud"
-local function on_cloud(): boolean
-	return now().target == CLOUD
-end
-
 local SEARCH_AGENTS: { [string]: { string } } = {
 	native_subagents = { "claude-code" },
 	code_mode = { "codex", "muse" },
@@ -528,13 +550,42 @@ local function card(row: State<agents.Agent>): Node
 			return (row:get() :: any).cloud_note
 		end,
 		problem = function(): string?
-			return if custom_binary(row:get()) then ui.t("settings.providers.custom_binary.message"):get() else nil
+			local a = row:get()
+			if custom_binary(a) then
+				return ui.t("settings.providers.custom_binary.message"):get()
+			elseif a.problem == "registry_missing" then
+				return ui.t("settings.providers.problem.registry_missing.message"):get()
+			elseif a.problem == "registry_no_build" then
+				return ui.t("settings.providers.problem.registry_no_build.message"):get()
+			end
+			return nil
 		end,
 		problem_action = function(): string?
-			return ui.t("settings.providers.custom_binary.action"):get()
+			local a = row:get()
+			if custom_binary(a) then
+				return ui.t("settings.providers.custom_binary.action"):get()
+			elseif repairable(a) then
+				return ui.t("settings.providers.problem.registry_missing.action"):get()
+			end
+			return nil
 		end,
 		on_problem_action = function()
-			go("settings:" .. id, "runtime")
+			local a = row:get()
+			if custom_binary(a) then
+				go("settings:" .. id, "runtime")
+			elseif repairable(a) then
+				local entry = registry_entry(a)
+				if entry then
+					registry.add(entry.id):after(function() end, function(err: any)
+						local message = if type(err) == "table" then err.message else tostring(err)
+						toast.show {
+							title = ui.t("settings.providers.problem.registry_missing.failed", { name = a.name }),
+							body = message,
+							tone = "danger",
+						}
+					end)
+				end
+			end
 		end,
 		groups = if first.groups
 			then function()

@@ -729,7 +729,8 @@ impl StderrTail {
     const KEEP_BYTES: usize = 700;
 
     pub(crate) fn push(&self, line: &str) {
-        let line = crate::agent_launch::redact(line);
+        let line = crate::redact::strip_ansi(line);
+        let line = crate::agent_launch::redact(&line);
         let line = line.trim();
         if line.is_empty() {
             return;

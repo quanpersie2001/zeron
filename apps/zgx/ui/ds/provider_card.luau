@@ -1358,14 +1358,16 @@ function M.Card(c: CardProps): Node
 					danger = true,
 					lead = M.disc(Icon { name = "danger-triangle", size = 16 }, "danger"),
 					control = if c.problem_action and c.on_problem_action
-						then Button {
+						then ui.show(function(): boolean
+							return ((c.problem_action :: any)() or "") ~= ""
+						end, Button {
 							function(): string
 								return (c.problem_action :: any)() or ""
 							end,
 							tone = "secondary",
 							size = "sm",
 							on_click = c.on_problem_action,
-						}
+						})
 						else nil,
 				},
 			}

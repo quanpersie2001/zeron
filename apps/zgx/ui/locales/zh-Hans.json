@@ -1935,6 +1935,16 @@
           "too_many_options": "最多选择 8 个选项。",
           "couldnt_save": "无法保存更改。"
         }
+      },
+      "problem": {
+        "registry_missing": {
+          "message": "它的安装文件缺失。",
+          "action": "重新安装",
+          "failed": "无法重新安装 {name}"
+        },
+        "registry_no_build": {
+          "message": "注册表没有适用于此设备的构建。"
+        }
       }
     },
     "devices": {
