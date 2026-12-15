@@ -608,6 +608,7 @@ const BUILD_REST: std::time::Duration = std::time::Duration::from_millis(5);
 struct ModelRows {
     rows: Vec<Json>,
     update_required: Vec<Json>,
+    usage_fallback: Option<Json>,
 }
 
 impl ModelRows {
@@ -629,6 +630,7 @@ impl From<Vec<Json>> for ModelRows {
         Self {
             rows,
             update_required: Vec::new(),
+            usage_fallback: None,
         }
     }
 }
@@ -2131,6 +2133,28 @@ impl Chats {
         }
     }
 
+    fn refresh_all_models(self: &Rc<Self>, device: &str) {
+        let here = self.here.borrow().clone();
+        if !(device.is_empty() || here.as_deref() == Some(device)) {
+            self.refresh_models(device, "", false);
+            return;
+        }
+        let mut ids: Vec<String> = self
+            .harnesses
+            .borrow()
+            .iter()
+            .filter_map(|h| h["id"].as_str().map(str::to_owned))
+            .collect();
+        for id in self.models.borrow().keys() {
+            if !ids.contains(id) {
+                ids.push(id.clone());
+            }
+        }
+        for id in ids {
+            self.refresh_models(device, &id, false);
+        }
+    }
+
     fn harnesses_changed(self: &Rc<Self>, device: Option<&str>) {
         let here = self.here.borrow().clone();
         let target = device.filter(|d| !d.is_empty() && here.as_deref() != Some(*d));
@@ -2847,6 +2871,10 @@ pub(crate) fn models_changed(device: Option<&str>, harness: &str) {
     CHATS.with(|c| c.clone().refresh_models(device.unwrap_or_default(), harness, false));
 }
 
+pub(crate) fn usage_fallback_changed(device: Option<&str>) {
+    CHATS.with(|c| c.clone().refresh_all_models(device.unwrap_or_default()));
+}
+
 pub(crate) fn harnesses_changed(device: Option<&str>) {
     CHATS.with(|c| c.clone().harnesses_changed(device));
 }
@@ -2970,6 +2998,7 @@ fn models_with_prefs(answer: &Json) -> ModelRows {
     ModelRows {
         rows: models,
         update_required: answer["updateRequired"].as_array().cloned().unwrap_or_default(),
+        usage_fallback: answer.get("usageFallback").filter(|fallback| fallback.is_object()).cloned(),
     }
 }
 
@@ -3177,6 +3206,9 @@ fn catalog_of(listed: &[Json], by: &HashMap<String, ModelRows>, done: bool, devi
     ];
     if !update_required.is_empty() {
         fields.push(("update_required", Value::List(update_required.into())));
+    }
+    if let Some(fallback) = by.values().find_map(|rows| rows.usage_fallback.as_ref()) {
+        fields.push(("usage_fallback", json_value(fallback.clone())));
     }
     if let Some(device) = device {
         fields.push(("device", Value::from(device)));
@@ -9592,13 +9624,15 @@ mod tests {
                 "old": { "legacy": true },
                 "new": { "badge": "new" }
             },
-            "updateRequired": [{ "id": "next", "label": "Next", "minCli": "2.1.330" }]
+            "updateRequired": [{ "id": "next", "label": "Next", "minCli": "2.1.330" }],
+            "usageFallback": { "harness": "pi", "model": "gpt-5.5" }
         });
         let rows = models_with_prefs(&answer);
         assert_eq!(rows.rows.len(), 2);
         assert_eq!(rows.rows[0]["legacy"], json!(true));
         assert_eq!(rows.rows[1]["badge"], json!("new"));
         assert_eq!(rows.update_required, vec![json!({ "id": "next", "label": "Next", "minCli": "2.1.330" })]);
+        assert_eq!(rows.usage_fallback, Some(json!({ "harness": "pi", "model": "gpt-5.5" })));
         assert!(matches!(model_value("codex", &rows.rows[0]).field("legacy"), Some(Value::Bool(true))));
         assert_eq!(model_value("codex", &rows.rows[1]).field("badge").map(text).as_deref(), Some("new"));
 
@@ -9614,6 +9648,9 @@ mod tests {
         assert_eq!(updates[0].field("value").map(text).as_deref(), Some("codex/next"));
         assert_eq!(updates[0].field("label").map(text).as_deref(), Some("Next"));
         assert_eq!(updates[0].field("min_cli").map(text).as_deref(), Some("2.1.330"));
+        let fallback = catalog.field("usage_fallback").expect("the configured fallback");
+        assert_eq!(fallback.field("harness").map(text).as_deref(), Some("pi"));
+        assert_eq!(fallback.field("model").map(text).as_deref(), Some("gpt-5.5"));
 
         let mut only_updates = HashMap::new();
         only_updates.insert(
@@ -9621,6 +9658,7 @@ mod tests {
             ModelRows {
                 rows: vec![],
                 update_required: vec![json!({ "id": "next", "label": "Next", "minCli": "2.1.330" })],
+                usage_fallback: None,
             },
         );
         let catalog = catalog_of(&harnesses, &only_updates, true, None);

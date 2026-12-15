@@ -2,6 +2,20 @@ local M = {}
 
 export type Reset = { id: string, title: string, scope: string?, expires: number? }
 export type ResetWord = { state: string, why: string? }
+export type UsageWindow = { label: string, used: number, resets: number? }
+export type DeviceAccount = {
+	id: string,
+	email: string,
+	plan: string,
+	active: boolean,
+	can_switch: boolean?,
+	windows: { UsageWindow }?,
+	fetched: number?,
+	error: string?,
+	provider: string?,
+	group: string?,
+}
+
 export type Account = {
 	id: string,
 	email: string,

@@ -2063,10 +2063,14 @@ fn device_accounts_value(accounts: &[Json], cloud: bool) -> Value {
             .into_iter()
             .flatten()
             .map(|w| {
-                Value::record([
+                let mut fields = vec![
                     ("label", Value::from(w["label"].as_str().unwrap_or_default())),
                     ("used", Value::from(w["usedFraction"].as_f64().unwrap_or(0.).clamp(0., 1.))),
-                ])
+                ];
+                if let Some(at) = w["resetsAt"].as_str().and_then(epoch_secs) {
+                    fields.push(("resets", Value::from(at as f64)));
+                }
+                Value::record(fields)
             })
             .collect();
         let mut fields = vec![
@@ -2077,6 +2081,9 @@ fn device_accounts_value(accounts: &[Json], cloud: bool) -> Value {
             ("can_switch", Value::Bool(can_switch(account, cloud))),
             ("windows", Value::List(windows.into())),
         ];
+        if let Some(at) = account["usageFetchedAt"].as_i64() {
+            fields.push(("fetched", Value::from(at as f64 / 1000.)));
+        }
         if let Some(provider) = account["provider"].as_str().filter(|_| zeron_proto::providers::groups_by_provider(id)) {
             fields.push(("provider", Value::from(provider)));
             fields.push(("group", Value::from(zeron_proto::providers::account_group_label(id, provider).as_str())));
@@ -2302,7 +2309,8 @@ mod tests {
     fn a_device_lists_only_agents_that_sign_in_and_report_usage() {
         let value = device_accounts_value(&[
             json!({ "id": "a", "harness": "claude-code", "email": "a@example.test", "active": true, "switchable": true,
-                "planLabel": "Max", "usageWindows": [{ "label": "Week", "usedFraction": 1.4 }] }),
+                "planLabel": "Max", "usageFetchedAt": 1_793_540_000_000,
+                "usageWindows": [{ "label": "Week", "usedFraction": 1.4, "resetsAt": "2026-11-01T15:45:00Z" }] }),
             json!({ "id": "b", "harness": "antigravity", "active": true, "switchable": true }),
             json!({ "id": "c", "harness": "hermes", "active": true, "switchable": true, "usageError": "no" }),
             json!({ "id": "d", "harness": "acp.someone", "active": true }),
@@ -2314,6 +2322,8 @@ mod tests {
         assert!(rows[0].field("can_switch").is_some_and(Value::truthy));
         let windows = rows[0].field("windows").unwrap().list().to_vec();
         assert_eq!(windows[0].field("used").and_then(Value::as_f64), Some(1.0));
+        assert_eq!(windows[0].field("resets").and_then(Value::as_f64), Some(1_793_547_900.0));
+        assert_eq!(rows[0].field("fetched").and_then(Value::as_f64), Some(1_793_540_000.0));
         let antigravity = value.field("antigravity").expect("antigravity").list().to_vec();
         assert!(antigravity[0].field("windows").unwrap().list().is_empty());
         assert!(value.field("acp.someone").is_none());
