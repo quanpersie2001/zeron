@@ -717,12 +717,19 @@ impl AcpRegistry {
         let mut out: Vec<Listing> = cache
             .entries
             .iter()
-            .filter(|e| {
-                records.contains_key(&e.id)
-                    || (reg::built_in(&e.id).is_none() && reg::choose(e).is_some())
+            .filter_map(|e| {
+                let explicit_executable_override = RegistryAgent::new(&e.id).is_some_and(|agent| {
+                    zeron_harness::agent_launch::get(HarnessId::Registry(agent))
+                        .binary
+                        .as_ref()
+                        .is_some_and(|path| !path.as_os_str().is_empty())
+                });
+                let choice = reg::choose_with_override(e, explicit_executable_override);
+                (records.contains_key(&e.id)
+                    || (reg::built_in(&e.id).is_none() && choice.is_some()))
+                .then_some((e, explicit_executable_override, choice))
             })
-            .map(|e| {
-                let choice = reg::choose(e);
+            .map(|(e, explicit_executable_override, choice)| {
                 let host = match &choice {
                     Some(reg::Choice::Binary(t)) => reqwest::Url::parse(&t.archive)
                         .ok()
@@ -742,9 +749,9 @@ impl AcpRegistry {
                     repository: e.repository.clone(),
                     website: e.website.clone(),
                     kind: choice.as_ref().map(reg::Choice::kind),
-                    readiness: reg::readiness(e),
+                    readiness: reg::readiness_with_override(e, explicit_executable_override),
                     host,
-                    checksum: reg::checksum(e),
+                    checksum: reg::checksum_with_override(e, explicit_executable_override),
                     built_in: reg::built_in(&e.id).map(str::to_owned),
                     added: records.get(&e.id).map(|r| r.version.clone()),
                     adding: adding.contains(&e.id),
