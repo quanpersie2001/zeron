@@ -60,6 +60,7 @@ test("Providers' fallback model is opt-in, device-scoped, and saved through the 
 	expect(app:has(`{PAGE} >> "Fallback model"`)).to_be(true)
 	expect(app:has(`{PAGE} >> "Off"`)).to_be(true)
 	expect(asked(app, "settings.engine:GetUsageFallback:")).to_be(true)
+	expect(asked(app, "settings.engine:ListModels:claude-code:here")).to_be(false)
 
 	app:click(`{PAGE} >> role:button "Fallback model"`)
 	app:frames(10)

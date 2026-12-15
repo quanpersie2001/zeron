@@ -2309,7 +2309,7 @@ mod tests {
     fn a_device_lists_only_agents_that_sign_in_and_report_usage() {
         let value = device_accounts_value(&[
             json!({ "id": "a", "harness": "claude-code", "email": "a@example.test", "active": true, "switchable": true,
-                "planLabel": "Max", "usageFetchedAt": 1_793_540_000_000,
+                "planLabel": "Max", "usageFetchedAt": 1_793_540_000_000_i64,
                 "usageWindows": [{ "label": "Week", "usedFraction": 1.4, "resetsAt": "2026-11-01T15:45:00Z" }] }),
             json!({ "id": "b", "harness": "antigravity", "active": true, "switchable": true }),
             json!({ "id": "c", "harness": "hermes", "active": true, "switchable": true, "usageError": "no" }),

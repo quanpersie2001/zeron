@@ -1388,7 +1388,8 @@ local function Composer(): Node
 			plan = plan,
 			model = model,
 			on_model = function(_value: string)
-				if session_id:peek() == nil and fallback_seed:peek() ~= nil then
+				if session_id:peek() == nil then
+					default_due:set(false)
 					fallback_due:set(false)
 				end
 				fallback_shadow:set(nil)

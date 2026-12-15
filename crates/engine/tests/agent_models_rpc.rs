@@ -216,9 +216,9 @@ async fn usage_fallback_round_trips_through_rpc_and_model_preferences() {
     let client = zeron_rpc::memory_client(core.rpc_service());
     let empty = client.call(methods::GET_USAGE_FALLBACK, json!({})).await.unwrap();
     assert_eq!(empty, json!({"usageFallback": null}));
-    let error = client.call(methods::SET_USAGE_FALLBACK, json!({})).await.unwrap_err();
+    let error = core.rpc_service().handle(methods::SET_USAGE_FALLBACK, json!({})).await.err().unwrap();
     assert!(
-        matches!(error, RpcError::BadParams(message) if message == "expected {fallback}"),
+        matches!(error, RpcError::BadParams(ref message) if message == "expected {fallback}"),
         "{error}"
     );
 

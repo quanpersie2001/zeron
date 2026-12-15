@@ -20,6 +20,7 @@ export type Props = {
 	disabled: Props_disabled,
 	name: Label?,
 	on_change: ((value: any) -> ())?,
+	on_open: (() -> ())?,
 	w: number?,
 	w_full: boolean?,
 }
@@ -33,6 +34,14 @@ return ui.component(function(props: Props): Node
 	local size: control.Size = props.size or "md"
 	local value = props.value
 	local open = ui.use_state(false)
+	if props.on_open then
+		local on_open = props.on_open
+		ui.effect(function()
+			if open:get() then
+				on_open()
+			end
+		end)
+	end
 	local hovered = ui.use_state(false)
 	local lit = ui.use_state(0)
 	local box = ui.ref()

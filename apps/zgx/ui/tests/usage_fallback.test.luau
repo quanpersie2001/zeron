@@ -77,7 +77,7 @@ local function publish_accounts(app: any, rows: { any })
 end
 
 local function future(): number
-	return ui.now() / 1000 + 3600
+	return 4102444800
 end
 
 local function seeding_app(): any
@@ -126,6 +126,8 @@ test("a non-exhausted account is offered through the existing picker instead of 
 	local notice = app:state("chat_own_notice") :: any
 	expect(notice and notice.key).to_be("chat.composer.usage_offer_account")
 	expect(notice and notice.action_id).to_be("usage_accounts")
+	app:click('role:button "Open Alerts"')
+	settle(app)
 	app:click('role:button "Choose account"')
 	settle(app)
 	local opened_now = ((app:state("chat.composer.open_model") or 0) :: number)
@@ -136,15 +138,18 @@ end)
 
 test("usage fallback never replaces an explicit model pick", function()
 	local app = seeding_app()
+	settle(app)
 	app:click('role:button "Model"')
+	settle(app)
+	app:click(".folded")
+	settle(app)
+	app:click('role:option "Sonnet"')
 	app:frames(10)
-	app:click('role:option "Fusion"')
-	app:frames(10)
-	expect(app:state("chat_model")).to_be("fusion")
-	catalog_with_fallback(app, "sonnet")
+	expect(app:state("chat_model")).to_be("sonnet")
+	catalog_with_fallback(app, "opus")
 	publish_accounts(app, { account("full", true, 1, future()) })
 	settle(app)
-	expect(app:state("chat_model")).to_be("fusion")
+	expect(app:state("chat_model")).to_be("sonnet")
 	expect(app:state("chat_own_notice")).to_be(nil)
 	expect(app:error()).to_be(nil)
 end)
@@ -177,7 +182,7 @@ end)
 
 test("unknown expired and missing usage never trigger the fallback", function()
 	for _, row in {
-		account("expired", true, 1, ui.now() / 1000 - 1),
+		account("expired", true, 1, 0),
 		account("timeless", true, 1, nil),
 		account("error", true, 1, future(), { error = "usage unavailable" }),
 	} do

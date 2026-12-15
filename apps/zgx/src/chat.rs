@@ -2133,26 +2133,20 @@ impl Chats {
         }
     }
 
-    fn refresh_all_models(self: &Rc<Self>, device: &str) {
-        let here = self.here.borrow().clone();
-        if !(device.is_empty() || here.as_deref() == Some(device)) {
-            self.refresh_models(device, "", false);
+    fn usage_fallback_changed(self: &Rc<Self>, device: &str, fallback: Option<&Json>) {
+        let local = device.is_empty() || self.here.borrow().as_deref() == Some(device);
+        if !local {
+            self.invalidate_remote(device);
+            if self.showing_remote(device) {
+                self.reload_remote();
+            }
             return;
         }
-        let mut ids: Vec<String> = self
-            .harnesses
-            .borrow()
-            .iter()
-            .filter_map(|h| h["id"].as_str().map(str::to_owned))
-            .collect();
-        for id in self.models.borrow().keys() {
-            if !ids.contains(id) {
-                ids.push(id.clone());
-            }
+        // The setting is device-wide. Do not launch one discovery per agent on each edit.
+        for rows in self.models.borrow_mut().values_mut() {
+            rows.usage_fallback = fallback.cloned();
         }
-        for id in ids {
-            self.refresh_models(device, &id, false);
-        }
+        self.publish_catalog();
     }
 
     fn harnesses_changed(self: &Rc<Self>, device: Option<&str>) {
@@ -2871,8 +2865,8 @@ pub(crate) fn models_changed(device: Option<&str>, harness: &str) {
     CHATS.with(|c| c.clone().refresh_models(device.unwrap_or_default(), harness, false));
 }
 
-pub(crate) fn usage_fallback_changed(device: Option<&str>) {
-    CHATS.with(|c| c.clone().refresh_all_models(device.unwrap_or_default()));
+pub(crate) fn usage_fallback_changed(device: Option<&str>, fallback: Option<&Json>) {
+    CHATS.with(|c| c.clone().usage_fallback_changed(device.unwrap_or_default(), fallback));
 }
 
 pub(crate) fn harnesses_changed(device: Option<&str>) {
@@ -3207,7 +3201,12 @@ fn catalog_of(listed: &[Json], by: &HashMap<String, ModelRows>, done: bool, devi
     if !update_required.is_empty() {
         fields.push(("update_required", Value::List(update_required.into())));
     }
-    if let Some(fallback) = by.values().find_map(|rows| rows.usage_fallback.as_ref()) {
+    // A partial refresh must not resurrect a cleared preference from a stale agent.
+    let mut prefs = listed.iter().filter_map(|h| by.get(h["id"].as_str()?))
+        .filter(|rows| rows.has_any()).map(|rows| rows.usage_fallback.as_ref());
+    if let Some(Some(fallback)) = prefs.next()
+        && prefs.all(|other| other == Some(fallback))
+    {
         fields.push(("usage_fallback", json_value(fallback.clone())));
     }
     if let Some(device) = device {
@@ -9663,6 +9662,10 @@ mod tests {
         let fallback = catalog.field("usage_fallback").expect("the configured fallback");
         assert_eq!(fallback.field("harness").map(text).as_deref(), Some("pi"));
         assert_eq!(fallback.field("model").map(text).as_deref(), Some("gpt-5.5"));
+
+        let mixed = [harnesses[0].clone(), json!({ "id": "pi" })];
+        by.insert("pi".into(), vec![json!({ "id": "another" })].into());
+        assert!(catalog_of(&mixed, &by, true, None).field("usage_fallback").is_none());
 
         let mut only_updates = HashMap::new();
         only_updates.insert(
