@@ -1701,6 +1701,16 @@
       },
       "dialog_body": "On {device}. Changes apply as you make them.",
       "dialog_body_cloud": "For every Cloud chat, on whichever machine runs it. Changes apply as you make them.",
+      "rename": {
+        "label": "Name",
+        "terms": "rename display name agent",
+        "description": "Only how it shows changes. Its id stays the same, so chats, model choices and launch settings still belong to it.",
+        "action": "Rename",
+        "title": "Rename {name}",
+        "body": "This changes only the name shown in Zeron. Its command, settings, accounts and chats stay with the same agent.",
+        "field": "Name",
+        "placeholder": "Halcyon agent"
+      },
       "done": "Done",
       "updates": "Updates",
       "settings_gone_title": "This agent isn't on {device}",

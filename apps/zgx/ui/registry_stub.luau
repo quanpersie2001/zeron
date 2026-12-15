@@ -3,6 +3,7 @@ local agents = require("@account/agents")
 
 local calls = ui.state("registry_stub_calls", {} :: { string })
 local fail_next = ui.state("registry_stub_fail_next", false)
+local rename_fail_next = ui.state("registry_stub_rename_fail_next", false)
 local old_engine = ui.state("registry_stub_old_engine", false)
 
 local GEMINI = [[<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24"><path fill="currentColor" d="M11.04 19.32Q12 21.51 12 24q0-2.49.93-4.68.96-2.19 2.58-3.81t3.81-2.55Q21.51 12 24 12q-2.49 0-4.68-.93a12.3 12.3 0 0 1-3.81-2.58 12.3 12.3 0 0 1-2.58-3.81Q12 2.49 12 0q0 2.49-.96 4.68-.93 2.19-2.55 3.81a12.3 12.3 0 0 1-3.81 2.58Q2.49 12 0 12q2.49 0 4.68.96 2.19.93 3.81 2.55t2.55 3.81"/></svg>]]
@@ -108,6 +109,7 @@ local function list_agent(a: any, on: boolean)
 			installing = false,
 			login = "idle",
 			accounts = {},
+			can_rename = if old_engine:peek() then nil elseif a.own then true else nil,
 			fields = if old_engine:peek() then nil elseif a.own then { "binary", "args", "env", "sign_in_method" } else { "binary", "env", "sign_in_method" },
 		})
 	end
@@ -147,6 +149,40 @@ stub.add_own = function(name: string, command: string, _env: string): any
 	list_agent(a, true)
 	return settled(nil)
 end
+local function trimmed(text: string): string
+	return string.match(text, "^%s*(.-)%s*$") or ""
+end
+
+local function own_slug(name: string): string
+	return "own." .. string.gsub(string.lower(name), "[^%w]+", "-")
+end
+
+stub.rename_own = function(id: string, name: string): any
+	local clean = trimmed(name)
+	calls:push(`registry.rename_own:{id}:{clean}`)
+	if rename_fail_next:peek() then
+		rename_fail_next:set(false)
+		return settled(`there's already an agent called {clean}`)
+	end
+	local a = find(id)
+	if not a or not a.own then
+		return settled("only an agent you added can be renamed")
+	end
+	if clean == "" then
+		return settled("a name is needed")
+	end
+	local wanted = own_slug(clean)
+	for _, other in model do
+		if other.own and other.id ~= id and other.id == wanted then
+			return settled(`there's already an agent called {clean}`)
+		end
+	end
+	a.name = clean
+	publish()
+	list_agent(a, true)
+	return settled(nil)
+end
+
 stub.remove = function(id: string): any
 	calls:push(`registry.remove:{id}`)
 	local a = find(id)
@@ -380,6 +416,13 @@ ui.command {
 	title = "The next add fails",
 	run = function()
 		fail_next:set(true)
+	end,
+}
+ui.command {
+	id = "registry_stub.fail_rename",
+	title = "The next own-agent rename fails",
+	run = function()
+		rename_fail_next:set(true)
 	end,
 }
 ui.command {

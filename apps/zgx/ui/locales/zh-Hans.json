@@ -1701,6 +1701,16 @@
       },
       "dialog_body": "位于 {device}。更改立即生效。",
       "dialog_body_cloud": "适用于所有云端对话，无论由哪台机器运行。更改立即生效。",
+      "rename": {
+        "label": "名称",
+        "terms": "重命名 显示名称 智能体 rename display name agent",
+        "description": "仅更改显示名称。它的 id 保持不变，因此聊天、模型选择和启动设置仍属于它。",
+        "action": "重命名",
+        "title": "重命名 {name}",
+        "body": "仅更改 Zeron 中显示的名称。它的命令、设置、账户和聊天仍属于同一个智能体。",
+        "field": "名称",
+        "placeholder": "Halcyon 智能体"
+      },
       "done": "完成",
       "updates": "更新",
       "settings_gone_title": "{device}上没有该智能体",

@@ -48,6 +48,7 @@ export type Agent = {
 	installed: boolean,
 	problem: string?,
 	custom_binary: boolean?,
+	can_rename: boolean?,
 	fields: { string }?,
 	can_install: boolean,
 	enabled: boolean,

@@ -972,13 +972,92 @@ pub(crate) fn split_command_with_mode(
     Ok(words)
 }
 
-pub fn add_own(name: &str, command: &str) -> Result<Record, HarnessError> {
-    let name = name.trim();
-    if !short(name, 80) {
-        return Err(HarnessError::Install("a name is needed".into()));
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OwnNameError {
+    Empty,
+    TooLong,
+    Control,
+    NoLetterOrDigit,
+}
+
+impl std::fmt::Display for OwnNameError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Empty => "a name is needed",
+            Self::TooLong => "a name can be at most 80 bytes",
+            Self::Control => "a name can't hold control characters",
+            Self::NoLetterOrDigit => "the name needs a letter or digit",
+        })
     }
-    let id = own_id(name).ok_or_else(|| HarnessError::Install("the name needs a letter or digit".into()))?;
+}
+
+impl std::error::Error for OwnNameError {}
+
+#[derive(Debug)]
+pub enum RenameOwnError {
+    NotAdded,
+    NotOwn,
+    InvalidName(OwnNameError),
+    NameInUse(String),
+    Changed,
+    Io(std::io::Error),
+}
+
+impl std::fmt::Display for RenameOwnError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotAdded => f.write_str("the agent isn't added on this device"),
+            Self::NotOwn => f.write_str("only an agent you added can be renamed"),
+            Self::InvalidName(error) => write!(f, "{error}"),
+            Self::NameInUse(name) => write!(f, "there's already an agent called {name}"),
+            Self::Changed => f.write_str("the agent changed meanwhile; try again"),
+            Self::Io(error) => write!(f, "the renamed agent couldn't be saved ({error})"),
+        }
+    }
+}
+
+impl std::error::Error for RenameOwnError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::InvalidName(error) => Some(error),
+            Self::Io(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+fn checked_own_name(name: &str) -> Result<(String, String), OwnNameError> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(OwnNameError::Empty);
+    }
+    if name.len() > MAX_NAME_BYTES {
+        return Err(OwnNameError::TooLong);
+    }
+    if name.chars().any(char::is_control) {
+        return Err(OwnNameError::Control);
+    }
+    debug_assert!(short(name, MAX_NAME_BYTES));
+    let id = own_id(name).ok_or(OwnNameError::NoLetterOrDigit)?;
+    Ok((name.to_owned(), id))
+}
+
+fn mutations() -> &'static std::sync::Mutex<()> {
+    static MUTATIONS: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    MUTATIONS.get_or_init(Default::default)
+}
+
+pub fn add_own(name: &str, command: &str) -> Result<Record, HarnessError> {
+    let (name, id) = checked_own_name(name).map_err(|error| {
+        HarnessError::Install(match error {
+            OwnNameError::Empty | OwnNameError::TooLong | OwnNameError::Control => {
+                "a name is needed".into()
+            }
+            OwnNameError::NoLetterOrDigit => "the name needs a letter or digit".into(),
+        })
+    })?;
     let agent = RegistryAgent::new(&id).expect("an own id is a registry id");
+    let _mutation = mutations().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if record(agent).is_some() {
         return Err(HarnessError::Install(format!("there's already an agent called {name}")));
     }
@@ -1049,10 +1128,48 @@ pub fn remove(agent: RegistryAgent) -> Result<(), HarnessError> {
     })
 }
 
+pub fn rename_own(
+    agent: RegistryAgent,
+    name: &str,
+    expected_generation: u64,
+) -> Result<Record, RenameOwnError> {
+    let (name, wanted) = checked_own_name(name).map_err(RenameOwnError::InvalidName)?;
+    let _mutation = mutations().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut record = read_record(agent)
+        .map_err(RenameOwnError::Io)?
+        .ok_or(RenameOwnError::NotAdded)?;
+    if record.kind != Kind::Own {
+        return Err(RenameOwnError::NotOwn);
+    }
+    if generation(agent) != expected_generation {
+        return Err(RenameOwnError::Changed);
+    }
+    if wanted != record.id {
+        let wanted_agent = RegistryAgent::new(&wanted).expect("an own id is a registry id");
+        if let Some(existing) = read_record(wanted_agent).map_err(RenameOwnError::Io)? {
+            return Err(RenameOwnError::NameInUse(existing.name));
+        }
+    }
+    if record.name == name {
+        return Ok(record);
+    }
+    record.name = name;
+    let dir = agent_dir(agent).ok_or(RenameOwnError::NotAdded)?;
+    next_generation(agent);
+    write_record(&dir, &record).map_err(|error| match error {
+        HarnessError::Io(error) => RenameOwnError::Io(error),
+        other => {
+            RenameOwnError::Io(std::io::Error::new(std::io::ErrorKind::Other, other.to_string()))
+        }
+    })?;
+    Ok(record)
+}
+
 pub fn remove_with(
     agent: RegistryAgent,
     forget: impl FnOnce() -> std::io::Result<()>,
 ) -> Result<(), HarnessError> {
+    let _mutation = mutations().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let removed = remove_out_of_sight(agent, forget);
     next_generation(agent);
     removed
@@ -1686,6 +1803,24 @@ mod tests {
         assert!(entries[5].distribution.binary["linux-x86_64"].env.is_empty());
         assert!(parse_index(b"{\"agents\": 3}").is_err());
         assert!(parse_index(&vec![b' '; MAX_INDEX_BYTES + 1]).is_err());
+    }
+
+    #[test]
+    fn own_names_are_trimmed_and_checked_the_same_way_for_adding_and_renaming() {
+        assert_eq!(
+            checked_own_name("  Halcyon agent  ").unwrap(),
+            ("Halcyon agent".to_string(), "own.halcyon-agent".to_string())
+        );
+        assert_eq!(checked_own_name("   ").unwrap_err(), OwnNameError::Empty);
+        assert_eq!(
+            checked_own_name(&"x".repeat(MAX_NAME_BYTES + 1)).unwrap_err(),
+            OwnNameError::TooLong
+        );
+        assert_eq!(checked_own_name("Halcyon\nline").unwrap_err(), OwnNameError::Control);
+        assert_eq!(
+            checked_own_name("!!!").unwrap_err(),
+            OwnNameError::NoLetterOrDigit
+        );
     }
 
     #[test]

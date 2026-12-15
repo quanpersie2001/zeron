@@ -35,6 +35,8 @@ pub struct HarnessDescriptor {
     pub problem: Option<String>,
     #[serde(default)]
     pub custom_binary: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_rename: bool,
     #[serde(default)]
     pub fields: Vec<String>,
 }
@@ -76,6 +78,7 @@ fn describe(harness: &dyn Harness) -> HarnessDescriptor {
         probe_retry_after_ms: None,
         problem: None,
         custom_binary: false,
+        can_rename: false,
         fields: Vec::new(),
     }
 }
@@ -1023,6 +1026,9 @@ impl HarnessRegistry {
                 descriptor.can_install = zeron_harness::install::can_install(*id);
                 descriptor.problem = problem;
                 descriptor.custom_binary = configured_binary;
+                descriptor.can_rename = registry_record
+                    .as_ref()
+                    .is_some_and(|record| record.kind == zeron_harness::acp_registry::Kind::Own);
                 descriptor.fields = zeron_harness::agent_launch::fields(*id)
                     .iter()
                     .map(|field| field.as_str().to_string())
@@ -1108,6 +1114,7 @@ fn full_registry() -> HarnessRegistry {
             probe_retry_after_ms: None,
             problem: None,
             custom_binary: false,
+            can_rename: false,
             fields: Vec::new(),
             id: HarnessId::ClaudeCode,
             name: "Claude Code".into(),
@@ -1136,6 +1143,7 @@ fn full_registry() -> HarnessRegistry {
             probe_retry_after_ms: None,
             problem: None,
             custom_binary: false,
+            can_rename: false,
             fields: Vec::new(),
             id: HarnessId::Codex,
             name: "Codex".into(),
@@ -1167,6 +1175,7 @@ fn full_registry() -> HarnessRegistry {
             probe_retry_after_ms: None,
             problem: None,
             custom_binary: false,
+            can_rename: false,
             fields: Vec::new(),
             id: HarnessId::Cursor,
             name: "Cursor".into(),
@@ -1189,6 +1198,7 @@ fn full_registry() -> HarnessRegistry {
             probe_retry_after_ms: None,
             problem: None,
             custom_binary: false,
+            can_rename: false,
             fields: Vec::new(),
             id: HarnessId::Devin,
             name: "Devin".into(),
@@ -1211,6 +1221,7 @@ fn full_registry() -> HarnessRegistry {
             probe_retry_after_ms: None,
             problem: None,
             custom_binary: false,
+            can_rename: false,
             fields: Vec::new(),
             id: HarnessId::Grok,
             name: "Grok".into(),
@@ -1237,6 +1248,7 @@ fn full_registry() -> HarnessRegistry {
             probe_retry_after_ms: None,
             problem: None,
             custom_binary: false,
+            can_rename: false,
             fields: Vec::new(),
             id: HarnessId::Hermes,
             name: "Hermes".into(),
@@ -1259,6 +1271,7 @@ fn full_registry() -> HarnessRegistry {
             probe_retry_after_ms: None,
             problem: None,
             custom_binary: false,
+            can_rename: false,
             fields: Vec::new(),
             id: HarnessId::Fx,
             name: "fx".into(),
@@ -1281,6 +1294,7 @@ fn full_registry() -> HarnessRegistry {
             probe_retry_after_ms: None,
             problem: None,
             custom_binary: false,
+            can_rename: false,
             fields: Vec::new(),
             id: HarnessId::Pi,
             name: "Pi".into(),
@@ -1303,6 +1317,7 @@ fn full_registry() -> HarnessRegistry {
             probe_retry_after_ms: None,
             problem: None,
             custom_binary: false,
+            can_rename: false,
             fields: Vec::new(),
             id: HarnessId::Omp,
             name: "Oh My Pi".into(),
@@ -1353,6 +1368,7 @@ fn full_registry() -> HarnessRegistry {
             probe_retry_after_ms: None,
             problem: None,
             custom_binary: false,
+            can_rename: false,
             fields: Vec::new(),
             id: HarnessId::Antigravity,
             name: "Antigravity".into(),
@@ -1375,6 +1391,7 @@ fn full_registry() -> HarnessRegistry {
             probe_retry_after_ms: None,
             problem: None,
             custom_binary: false,
+            can_rename: false,
             fields: Vec::new(),
             id: HarnessId::Muse,
             name: "Muse Code".into(),
@@ -1405,6 +1422,7 @@ mod tests {
             probe_retry_after_ms: None,
             problem: None,
             custom_binary: false,
+            can_rename: false,
             fields: Vec::new(),
             id: HarnessId::Mock,
             name: "Mock".into(),
@@ -1440,6 +1458,7 @@ mod tests {
                 probe_retry_after_ms: None,
                 problem: None,
                 custom_binary: false,
+                can_rename: false,
                 fields: Vec::new(),
                 id: HarnessId::Mock,
                 name: "Lazy Mock".into(),
@@ -1590,6 +1609,7 @@ mod tests {
         let claude = parse("claude-code");
         assert!(claude.installed);
         assert!(!claude.can_install);
+        assert!(!claude.can_rename);
         assert_eq!(claude.enabled, None);
         assert_eq!(claude.problem, None);
         assert!(descriptor_enabled(&claude));
@@ -1609,6 +1629,7 @@ mod tests {
                 probe_retry_after_ms: None,
                 problem: None,
                 custom_binary: false,
+                can_rename: false,
                 fields: Vec::new(),
                 id,
                 name: format!("{id:?}"),
@@ -1892,6 +1913,7 @@ mod tests {
                 probe_retry_after_ms: None,
                 problem: None,
                 custom_binary: false,
+                can_rename: false,
                 fields: Vec::new(),
                 id: HarnessId::Grok,
                 name: "Grok".into(),
@@ -2737,6 +2759,7 @@ mod gate_tests {
                 probe_retry_after_ms: None,
                 problem: None,
                 custom_binary: false,
+                can_rename: false,
                 fields: Vec::new(),
                 id: HarnessId::ClaudeCode,
                 name: "Claude Code".into(),
