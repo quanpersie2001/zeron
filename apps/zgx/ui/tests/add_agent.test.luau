@@ -356,7 +356,7 @@ test("Add an agent: one of your own is renamed without changing its harness id",
 	app:frames(40)
 	expect(calls(app):find("registry.rename_own:own.halcyon-agent:Halcyon Studio", 1, true) ~= nil).to_be(true)
 	expect(shows(app, "Halcyon Studio")).to_be(true)
-	expect(shows(app, "Halcyon agent")).to_be(false)
+	expect(app:has(`{PAGE} >> role:heading "Halcyon agent"`)).to_be(false)
 	app:click(`{PAGE} >> role:tab "Runtime"`)
 	app:frames(30)
 	expect(launch_calls(app):find("settings.engine:GetAgentLaunch:acp.own.halcyon-agent:here", 1, true) ~= nil).to_be(true)

@@ -1047,6 +1047,13 @@ fn mutations() -> &'static std::sync::Mutex<()> {
     MUTATIONS.get_or_init(Default::default)
 }
 
+// A rename changes the label, not the directory id. Both remain reserved.
+fn own_label_in_use(slug: &str, except: Option<&str>) -> Option<Record> {
+    records().into_iter().find(|r| {
+        r.kind == Kind::Own && Some(r.id.as_str()) != except && own_id(&r.name).as_deref() == Some(slug)
+    })
+}
+
 pub fn add_own(name: &str, command: &str) -> Result<Record, HarnessError> {
     let (name, id) = checked_own_name(name).map_err(|error| {
         HarnessError::Install(match error {
@@ -1058,7 +1065,7 @@ pub fn add_own(name: &str, command: &str) -> Result<Record, HarnessError> {
     })?;
     let agent = RegistryAgent::new(&id).expect("an own id is a registry id");
     let _mutation = mutations().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if record(agent).is_some() {
+    if record(agent).is_some() || own_label_in_use(&id, None).is_some() {
         return Err(HarnessError::Install(format!("there's already an agent called {name}")));
     }
     let mut words = split_command(command).map_err(HarnessError::Install)?;
@@ -1153,15 +1160,18 @@ pub fn rename_own(
     if record.name == name {
         return Ok(record);
     }
+    if let Some(existing) = own_label_in_use(&wanted, Some(&record.id)) {
+        return Err(RenameOwnError::NameInUse(existing.name));
+    }
     record.name = name;
     let dir = agent_dir(agent).ok_or(RenameOwnError::NotAdded)?;
-    next_generation(agent);
     write_record(&dir, &record).map_err(|error| match error {
         HarnessError::Io(error) => RenameOwnError::Io(error),
         other => {
             RenameOwnError::Io(std::io::Error::new(std::io::ErrorKind::Other, other.to_string()))
         }
     })?;
+    next_generation(agent);
     Ok(record)
 }
 
