@@ -1841,6 +1841,7 @@
         "terms": "mcp 服务器 连接器 内置 重复 token chatgpt 应用 claude.ai 自带 隐藏"
       },
       "usage_fallback": {
+        "loading": "正在加载模型…",
         "label": "用量回退",
         "row_label": "回退模型",
         "description": "当默认模型的用量耗尽时，选择全新聊天要使用的模型。",

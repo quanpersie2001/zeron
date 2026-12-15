@@ -64,6 +64,9 @@ local function load(c: Context)
 	if now.device == device and now.state ~= "idle" then
 		return
 	end
+	model_requests += 1
+	model_rows:set({ state = "idle", device = device, key = "", rows = {} })
+	choice:set("")
 	pref_requests += 1
 	local request = pref_requests
 	pref:set({ state = "loading", device = device, fallback = nil, file = nil })
@@ -106,13 +109,13 @@ local function load_models(c: Context)
 	model_rows:set({ state = "loading", device = device, key = key, rows = {} })
 	local out: { any } = {}
 	local function finish()
-		if request ~= model_requests then
+		if request ~= model_requests or device_key(c.shown_device()) ~= device then
 			return
 		end
 		model_rows:set({ state = "ready", device = device, key = key, rows = out })
 	end
 	local function step(i: number)
-		if request ~= model_requests then
+		if request ~= model_requests or device_key(c.shown_device()) ~= device then
 			return
 		end
 		local a = list[i]
@@ -121,7 +124,7 @@ local function load_models(c: Context)
 			return
 		end
 		host.call("settings.engine", { method = "ListModels", params = c.engine_params({ harness = a.id, withPrefs = true }) }):after(function(answer: any)
-			if request ~= model_requests then
+			if request ~= model_requests or device_key(c.shown_device()) ~= device then
 				return
 			end
 			local hidden: { [string]: boolean } = {}
@@ -173,6 +176,9 @@ local function save(c: Context, value: string)
 	}):after(function(answer: any)
 		saving:set(false)
 		dirty:set(false)
+		if device_key(c.shown_device()) ~= device then
+			return
+		end
 		if type(answer) == "table" and answer.ok == true and type(answer.view) == "table" then
 			pref:set({
 				state = "ready",
@@ -199,9 +205,6 @@ function M.view(c: Context): Node
 		load(c)
 	end)
 	ui.effect(function()
-		load_models(c)
-	end)
-	ui.effect(function()
 		local now = pref:get()
 		if not dirty:get() and now.state == "ready" and now.device == device_key(c.shown_device()) then
 			choice:set(value_of(now.fallback))
@@ -210,7 +213,9 @@ function M.view(c: Context): Node
 	local function options(): { any }
 		local out = { { value = "", label = ui.t("settings.providers.usage_fallback.off"):get() } }
 		local rows = model_rows:get()
-		if rows.device == device_key(c.shown_device()) and rows.state == "ready" then
+		if rows.device == device_key(c.shown_device()) and rows.state == "loading" then
+			table.insert(out, { value = false, label = ui.t("settings.providers.usage_fallback.loading"):get(), disabled = true })
+		elseif rows.device == device_key(c.shown_device()) and rows.state == "ready" then
 			for _, row in rows.rows do
 				table.insert(out, row)
 			end
@@ -263,11 +268,14 @@ function M.view(c: Context): Node
 					control = ds.Select {
 						value = choice,
 						options = options,
+						on_open = function()
+							load_models(c)
+						end,
 						name = ui.t("settings.providers.usage_fallback.row_label"),
 						size = "sm",
 						w = 260,
 						disabled = function(): boolean
-							return saving:get() or state() ~= "ready" or #options() <= 1
+							return saving:get() or state() ~= "ready"
 						end,
 						on_change = function(value: any)
 							if type(value) == "string" then

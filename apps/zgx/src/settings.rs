@@ -294,9 +294,11 @@ fn engine_action(host: &ScriptHost) {
                 crate::agents::reload();
             }
             if method == "SetUsageFallback"
-                && answer.as_ref().ok().is_some_and(|answer| answer["ok"].as_bool() == Some(true))
+                && let Ok(saved) = &answer
+                && saved["ok"] == true
             {
-                crate::chat::usage_fallback_changed(target.as_deref());
+                let fallback = saved["view"].get("usageFallback").filter(|v| v.is_object());
+                crate::chat::usage_fallback_changed(target.as_deref(), fallback);
             }
             if let Ok(reply) = &answer
                 && let Some(harness) = models_refresh(&method, &params, reply)

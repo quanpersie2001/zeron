@@ -1841,6 +1841,7 @@
         "terms": "mcp servers connectors built-in duplicates tokens chatgpt apps claude.ai own hide"
       },
       "usage_fallback": {
+        "loading": "Loading models…",
         "label": "Usage fallback",
         "row_label": "Fallback model",
         "description": "Choose what a brand-new chat uses when its default model is out of usage.",

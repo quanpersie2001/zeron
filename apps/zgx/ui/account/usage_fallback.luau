@@ -1,6 +1,3 @@
-local cloud = require("@account/cloud")
-local sessions = require("@account/sessions")
-
 local M = {}
 
 export type Evaluation = {
@@ -9,6 +6,7 @@ export type Evaluation = {
 }
 
 local function here_device(): string?
+	local sessions = require("@account/sessions")
 	for _, d in sessions.devices:get() or {} do
 		if d.here then
 			return d.id
@@ -21,6 +19,7 @@ function M.account_key(device: string?): string
 	if device == nil or device == here_device() then
 		return ""
 	end
+	local cloud = require("@account/cloud")
 	if cloud.on_device(device) or device == cloud.device() then
 		return "cloud"
 	end
