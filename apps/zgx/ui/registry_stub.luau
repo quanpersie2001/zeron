@@ -103,6 +103,7 @@ local function list_agent(a: any, on: boolean)
 			version = if a.added ~= "" then a.added else nil,
 			latest = if a.added and a.added ~= "" and a.added ~= a.version then a.version else nil,
 			icon = a.icon,
+			problem = if a.readiness == "no-build" then "registry_no_build" else nil,
 			installed = true,
 			can_install = false,
 			enabled = true,
@@ -431,6 +432,21 @@ ui.command {
 	run = function()
 		local g = find("gemini")
 		g.version = "0.67.0"
+		publish()
+		if g.added then
+			list_agent(g, true)
+		end
+	end,
+}
+ui.command {
+	id = "registry_stub.no_build",
+	title = "The registry has no Gemini CLI build for this device",
+	run = function()
+		local g = find("gemini")
+		g.readiness = "no-build"
+		g.kind = nil
+		g.host = nil
+		g.checksum = nil
 		publish()
 		if g.added then
 			list_agent(g, true)

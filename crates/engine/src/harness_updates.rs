@@ -492,10 +492,12 @@ fn update_plan(
         return Err("This copy is set in Settings › Providers. Update it yourself, or clear the path.".into());
     }
     if let Some(agent) = harness.registry() {
-        return if crate::acp_registry::from_registry(agent) {
-            Ok(UpdatePlan::Registry(agent))
-        } else {
+        return if !crate::acp_registry::from_registry(agent) {
             Err("an agent of your own updates itself".into())
+        } else if crate::acp_registry::cached_no_build(agent.registry_id()) {
+            Err("the registry has no build for this device".into())
+        } else {
+            Ok(UpdatePlan::Registry(agent))
         };
     }
     if ownership::mise_managed(executable) {

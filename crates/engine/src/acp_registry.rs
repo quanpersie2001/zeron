@@ -291,6 +291,32 @@ pub(crate) fn cached_no_build(id: &str) -> bool {
         .is_some_and(|entry| reg::readiness(entry) == Readiness::NoBuild)
 }
 
+#[cfg(test)]
+pub(crate) fn seed_no_build_for_test(id: &str) {
+    let service = SERVICE.get_or_init(|| {
+        Arc::new(AcpRegistry::new(
+            std::env::temp_dir().join(format!("zeron-acp-registry-test-{}", std::process::id())),
+        ))
+    });
+    let mut cache = service.cache();
+    cache.loaded = true;
+    if cache.entries.iter().any(|entry| entry.id == id) {
+        return;
+    }
+    cache.entries.push(Entry {
+        id: id.into(),
+        name: id.into(),
+        version: "1".into(),
+        description: String::new(),
+        authors: Vec::new(),
+        license: None,
+        repository: None,
+        website: None,
+        icon: None,
+        distribution: Default::default(),
+    });
+}
+
 pub(crate) async fn latest_version(harness: HarnessId) -> Result<String, String> {
     let agent = harness.registry().ok_or("not an agent from the registry")?;
     let service = service().map_err(|e| e.to_string())?;

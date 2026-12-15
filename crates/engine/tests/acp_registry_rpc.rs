@@ -86,7 +86,7 @@ async fn registry_agents_are_listed_added_as_harnesses_and_removed() {
               "distribution": { "npx": { "package": "opencode-acp@1.0.0" } } },
             { "id": "elsewhere-agent", "name": "Elsewhere", "version": "1.0.0", "description": "No build here.",
               "distribution": { "binary": { elsewhere: { "archive": "http://127.0.0.1:PORT/fake.tar.gz", "cmd": "./agent" } } } },
-            { "id": "elsewhere-added", "name": "Elsewhere Added", "version": "1.0.0", "description": "No build here, added earlier.",
+            { "id": "elsewhere-added", "name": "Elsewhere Added", "version": "1.1.0", "description": "No build here, added earlier.",
               "distribution": { "binary": { elsewhere: { "archive": "http://127.0.0.1:PORT/fake.tar.gz", "cmd": "./agent" } } } }
         ]
     });
@@ -149,7 +149,15 @@ async fn registry_agents_are_listed_added_as_harnesses_and_removed() {
     let harnesses = client.call(methods::LIST_HARNESSES, json!({ "includeRegistry": true })).await.unwrap();
     let no_build = find(&harnesses, "id", "acp.elsewhere-added").expect("an added agent without a build stays listed");
     assert_eq!(no_build["problem"], "registry_no_build", "{no_build}");
-    assert_eq!(no_build["installed"], false, "{no_build}");
+    assert_eq!(no_build["installed"], true, "{no_build}");
+    assert_eq!(no_build["enabled"], true, "{no_build}");
+    let statuses = client
+        .call(methods::CHECK_HARNESS_UPDATES, json!({ "harness": "acp.elsewhere-added" }))
+        .await
+        .unwrap();
+    let status = find(&statuses, "harness", "acp.elsewhere-added").expect("a no-build update status");
+    assert_eq!(status["latestVersion"], "1.1.0", "{status}");
+    assert_eq!(status["canApply"], false, "{status}");
     let delisted = find(&harnesses, "id", "acp.delisted-agent").expect("a delisted agent stays listed");
     assert_eq!(delisted["installed"], true, "{delisted}");
     assert!(delisted.get("problem").is_none(), "{delisted}");

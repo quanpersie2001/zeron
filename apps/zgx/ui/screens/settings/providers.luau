@@ -587,6 +587,10 @@ local function card(row: State<agents.Agent>): Node
 			end
 			return nil
 		end,
+		problem_locks_switch = function(): boolean
+			local a = row:get()
+			return a.problem ~= "registry_no_build" or not a.installed
+		end,
 		problem_action = function(): string?
 			local a = row:get()
 			if custom_binary(a) then

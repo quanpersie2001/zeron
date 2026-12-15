@@ -1015,7 +1015,7 @@ impl HarnessRegistry {
                         problem = Some("registry_no_build".to_string());
                     }
                 }
-                if problem.is_some() {
+                if matches!(problem.as_deref(), Some("custom_binary" | "registry_missing")) {
                     descriptor.installed = false;
                 }
                 descriptor.enabled = Some(allowed && descriptor.installed);
@@ -1780,6 +1780,83 @@ mod tests {
 
         zeron_harness::agent_launch::set(id, zeron_harness::agent_launch::AgentLaunch::default());
         assert_eq!(describe().problem.as_deref(), Some("registry_missing"));
+    }
+
+    #[test]
+    fn a_registry_no_build_warning_keeps_a_runnable_install_and_user_choices() {
+        let _test = crate::agent_launch::test_table();
+        let tmp = tempfile::tempdir().unwrap();
+        let before = std::env::var_os("ZERON_AGENTS_DIR");
+        struct Restore(Option<std::ffi::OsString>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                unsafe {
+                    match self.0.take() {
+                        Some(value) => std::env::set_var("ZERON_AGENTS_DIR", value),
+                        None => std::env::remove_var("ZERON_AGENTS_DIR"),
+                    }
+                }
+            }
+        }
+        let _restore = Restore(before);
+        unsafe { std::env::set_var("ZERON_AGENTS_DIR", tmp.path()) };
+        let program = binary_file(tmp.path(), "runnable-registry-program", true);
+        let record = zeron_harness::acp_registry::Record {
+            id: "no-build-keeps-runnable".into(),
+            name: "No Build Runnable".into(),
+            version: "1.0.0".into(),
+            kind: zeron_harness::acp_registry::Kind::Binary,
+            description: String::new(),
+            authors: Vec::new(),
+            program,
+            args: Vec::new(),
+            env: Default::default(),
+            icon_svg: None,
+            verified: false,
+        };
+        let dir = tmp.path().join(&record.id);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("agent.json"), serde_json::to_vec(&record).unwrap()).unwrap();
+        crate::acp_registry::seed_no_build_for_test(&record.id);
+        let registry = HarnessRegistry::new();
+        test_slot(&registry, HarnessId::Pi, true);
+        registry.register_registry_agent(&record);
+        let id = HarnessId::Registry(zeron_proto::RegistryAgent::new(&record.id).unwrap());
+        let describe = || {
+            registry
+                .descriptors()
+                .into_iter()
+                .find(|descriptor| descriptor.id == id)
+                .unwrap()
+        };
+
+        let described = describe();
+        assert_eq!(described.problem.as_deref(), Some("registry_no_build"));
+        assert!(described.installed);
+        assert_eq!(described.enabled, Some(true));
+
+        registry.set_enabled(id, false).unwrap();
+        let described = describe();
+        assert_eq!(described.problem.as_deref(), Some("registry_no_build"));
+        assert!(described.installed);
+        assert_eq!(described.enabled, Some(false));
+        registry.set_enabled(id, true).unwrap();
+        assert_eq!(describe().enabled, Some(true));
+
+        zeron_harness::agent_launch::set(
+            id,
+            zeron_harness::agent_launch::AgentLaunch {
+                binary: Some(binary_file(tmp.path(), "custom-agent", true)),
+                ..Default::default()
+            },
+        );
+        let described = describe();
+        assert_eq!(described.problem, None);
+        assert!(described.installed);
+        assert!(described.custom_binary);
+
+        zeron_harness::agent_launch::set(id, zeron_harness::agent_launch::AgentLaunch::default());
+        assert_eq!(describe().problem.as_deref(), Some("registry_no_build"));
     }
 
     #[test]
