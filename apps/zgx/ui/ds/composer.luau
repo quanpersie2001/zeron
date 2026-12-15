@@ -79,6 +79,7 @@ export type Props = {
 	access_auto: (() -> boolean)?,
 	plan: State<boolean>?,
 	model: State<string?>,
+	on_model: ((value: string) -> ())?,
 	effort: State<string?>,
 	fast: State<boolean>?,
 	options: State<{ [string]: string }>?,
@@ -1288,6 +1289,7 @@ return ui.component(function(props: Props): Node
 	local model = ui.presence(side, function(at: string): Node
 		return ModelPicker {
 			model = props.model,
+			on_model = props.on_model,
 			effort = props.effort,
 			fast = props.fast,
 			options = props.options,

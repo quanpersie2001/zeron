@@ -52,6 +52,7 @@ export type Props = {
 	on_account: ((harness: string, id: string) -> ())?,
 	on_accounts_open: (() -> ())?,
 	model: State<string?>,
+	on_model: ((value: string) -> ())?,
 	effort: State<string?>,
 	fast: State<boolean>?,
 	options: State<{ [string]: string }>?,
@@ -1046,6 +1047,9 @@ return ui.component(function(props: Props): Node
 		end,
 		keep_open = true,
 		on_choose = function(v: string)
+			if props.on_model then
+				props.on_model(v)
+			end
 			props.model:set(v)
 			expanded:set(false)
 			tab:set(nil)
