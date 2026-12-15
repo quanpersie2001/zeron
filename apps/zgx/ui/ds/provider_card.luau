@@ -184,6 +184,7 @@ export type CardProps = {
 	key_request_seen: (() -> ())?,
 	note: (() -> string?)?,
 	problem: (() -> string?)?,
+	problem_locks_switch: (() -> boolean)?,
 	problem_action: (() -> string?)?,
 	on_problem_action: (() -> ())?,
 	can_add: (() -> boolean)?,
@@ -1272,6 +1273,9 @@ function M.Card(c: CardProps): Node
 		local p = problem()
 		return p ~= nil and p ~= ""
 	end
+	local function problem_locks_switch(): boolean
+		return if c.problem_locks_switch then c.problem_locks_switch() else true
+	end
 	local head = Settings.Row {
 		label = provider.name,
 		description = function()
@@ -1312,7 +1316,7 @@ function M.Card(c: CardProps): Node
 					value = c.enabled,
 					label = locale.t("ds.provider_card.enabled", { name = provider.name }) :: any,
 					disabled = function(): boolean
-						return troubled() and not c.enabled:get()
+						return troubled() and problem_locks_switch() and not c.enabled:get()
 					end,
 				},
 		},

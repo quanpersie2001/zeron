@@ -391,12 +391,14 @@ function M.agent_page(id: string, nav: Nav): Node
 							end,
 						},
 						if outdated
-							then ds.Button {
+							then ui.show(function()
+								return now().readiness ~= "no-build"
+							end, ds.Button {
 								ui.t("settings.providers.add.update_to", { version = a.version }),
 								tone = "secondary",
 								size = "sm",
 								on_click = add,
-							}
+							})
 							else nil,
 					},
 				},

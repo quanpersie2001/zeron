@@ -405,12 +405,56 @@ enum LinuxLibc {
     Musl,
 }
 
-fn host_linux_libc() -> LinuxLibc {
+fn build_linux_libc() -> LinuxLibc {
     if cfg!(all(target_os = "linux", target_env = "musl")) {
         LinuxLibc::Musl
     } else {
         LinuxLibc::Gnu
     }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn linux_libc_from_ldd_output(stdout: &[u8], stderr: &[u8]) -> Option<LinuxLibc> {
+    let output = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(stdout),
+        String::from_utf8_lossy(stderr)
+    )
+    .to_ascii_lowercase();
+    if output.contains("gnu libc") || output.contains("glibc") {
+        Some(LinuxLibc::Gnu)
+    } else if output.contains("musl libc") {
+        Some(LinuxLibc::Musl)
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn runtime_linux_libc() -> Option<LinuxLibc> {
+    ["/usr/bin/ldd", "/bin/ldd"].into_iter().find_map(|ldd| {
+        let output = std::process::Command::new(ldd)
+            .arg("--version")
+            .env_clear()
+            .env("LC_ALL", "C")
+            .output()
+            .ok()?;
+        linux_libc_from_ldd_output(&output.stdout, &output.stderr)
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn runtime_linux_libc() -> Option<LinuxLibc> {
+    None
+}
+
+fn host_linux_libc_from(runtime: Option<LinuxLibc>, built: LinuxLibc) -> LinuxLibc {
+    runtime.unwrap_or(built)
+}
+
+fn host_linux_libc() -> LinuxLibc {
+    static HOST: std::sync::OnceLock<LinuxLibc> = std::sync::OnceLock::new();
+    *HOST.get_or_init(|| host_linux_libc_from(runtime_linux_libc(), build_linux_libc()))
 }
 
 fn platform_target(os: &str, arch: &str, linux_libc: LinuxLibc) -> Option<&'static str> {
@@ -1262,22 +1306,17 @@ pub async fn install(entry: &Entry, icon_svg: Option<String>) -> Result<Record, 
     } else {
         dir.join(format!(".tmp-{}-{}", safe_component(&entry.version), std::process::id()))
     };
-    let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(&tmp)?;
-    let staged = stage(entry, &choice, &tmp).await;
-    let (relative, verified) = match staged {
-        Ok(found) => found,
-        Err(e) => {
-            let _ = std::fs::remove_dir_all(&tmp);
-            return Err(e);
-        }
+    let mut replacement = if in_place {
+        VersionReplacement::in_place(version_dir.clone())?
+    } else {
+        let _ = remove_path(&tmp);
+        VersionReplacement::staged(version_dir.clone(), tmp.clone())
     };
+    std::fs::create_dir_all(&tmp)?;
+    let (relative, verified) = stage(entry, &choice, &tmp).await?;
     std::fs::write(tmp.join(MARKER), &entry.version)?;
     if !in_place {
-        if version_dir.exists() {
-            let _ = std::fs::remove_dir_all(&version_dir);
-        }
-        crate::adapter_install::rename_into_place(&tmp, &version_dir).await?;
+        replacement.replace().await?;
     }
     let (args, env) = match &choice {
         Choice::Binary(t) => (t.args.clone(), t.env.clone()),
@@ -1299,6 +1338,7 @@ pub async fn install(entry: &Entry, icon_svg: Option<String>) -> Result<Record, 
     let previous = record_in(&dir).map(|r| r.program);
     next_generation(agent);
     write_record(&dir, &record)?;
+    replacement.commit();
     if let Ok(children) = std::fs::read_dir(&dir) {
         let running = crate::acp::running_command_lines();
         for child in children.filter_map(Result::ok) {
@@ -1319,6 +1359,202 @@ fn version_in_use(version_dir: &Path, running: Option<&[String]>) -> bool {
         let dir = version_dir.to_string_lossy();
         lines.iter().any(|line| line.contains(&*dir))
     })
+}
+
+const BACKUP_PREFIX: &str = ".backup-";
+const BACKUP_CONTENTS: &str = "contents";
+
+struct MovedVersion {
+    holder: PathBuf,
+    contents: PathBuf,
+}
+
+fn path_present(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
+}
+
+fn remove_path(path: &Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_dir() => std::fs::remove_dir_all(path),
+        Ok(_) => std::fs::remove_file(path),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+fn new_backup_holder(target: &Path) -> std::io::Result<PathBuf> {
+    let parent = target.parent().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "a registry version has no parent")
+    })?;
+    let name = target.file_name().unwrap_or_else(|| std::ffi::OsStr::new("")).to_string_lossy();
+    for attempt in 0..100_u32 {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or_default();
+        let holder = parent.join(format!(
+            "{BACKUP_PREFIX}{name}-{}-{nanos}-{attempt}",
+            std::process::id()
+        ));
+        match std::fs::create_dir(&holder) {
+            Ok(()) => return Ok(holder),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "no unique registry backup directory",
+    ))
+}
+
+fn move_path_aside(path: &Path) -> std::io::Result<MovedVersion> {
+    let holder = new_backup_holder(path)?;
+    let contents = holder.join(BACKUP_CONTENTS);
+    match std::fs::rename(path, &contents) {
+        Ok(()) => Ok(MovedVersion { holder, contents }),
+        Err(error) => {
+            let _ = std::fs::remove_dir(&holder);
+            Err(error)
+        }
+    }
+}
+
+fn move_version_aside(target: &Path) -> std::io::Result<Option<MovedVersion>> {
+    match std::fs::symlink_metadata(target) {
+        Ok(_) => move_path_aside(target).map(Some),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn clear_target_for_rollback(target: &Path) {
+    if !path_present(target) {
+        return;
+    }
+    if let Err(error) = remove_path(target) {
+        match move_path_aside(target) {
+            Ok(_) => tracing::warn!(
+                target: "zeron_harness::acp_registry",
+                "{} couldn't be removed while rolling back ({error}), so it was moved aside",
+                target.display()
+            ),
+            Err(aside) => tracing::warn!(
+                target: "zeron_harness::acp_registry",
+                "{} couldn't be removed while rolling back ({error}) or moved aside ({aside})",
+                target.display()
+            ),
+        }
+    }
+}
+
+struct VersionReplacement {
+    target: PathBuf,
+    staging: PathBuf,
+    moved_aside: Option<MovedVersion>,
+    in_place: bool,
+    staged_in_target: bool,
+    committed: bool,
+}
+
+impl VersionReplacement {
+    fn in_place(target: PathBuf) -> std::io::Result<Self> {
+        let moved_aside = move_version_aside(&target)?;
+        Ok(Self {
+            staging: target.clone(),
+            target,
+            moved_aside,
+            in_place: true,
+            staged_in_target: true,
+            committed: false,
+        })
+    }
+
+    fn staged(target: PathBuf, staging: PathBuf) -> Self {
+        Self {
+            target,
+            staging,
+            moved_aside: None,
+            in_place: false,
+            staged_in_target: false,
+            committed: false,
+        }
+    }
+
+    async fn replace(&mut self) -> std::io::Result<()> {
+        if self.in_place {
+            return Ok(());
+        }
+        if self.moved_aside.is_none() {
+            self.moved_aside = move_version_aside(&self.target)?;
+        }
+        crate::adapter_install::rename_into_place(&self.staging, &self.target).await?;
+        self.staged_in_target = true;
+        Ok(())
+    }
+
+    fn target_is_ours(&self) -> bool {
+        self.in_place || self.staged_in_target
+    }
+
+    fn rollback(&mut self) {
+        if !self.in_place && !self.staged_in_target
+            && let Err(error) = remove_path(&self.staging)
+        {
+            tracing::warn!(
+                target: "zeron_harness::acp_registry",
+                "{} left files behind while rolling back: {error}",
+                self.staging.display()
+            );
+        }
+        if self.target_is_ours() {
+            clear_target_for_rollback(&self.target);
+        }
+        if let Some(moved) = self.moved_aside.take() {
+            if path_present(&self.target) {
+                tracing::warn!(
+                    target: "zeron_harness::acp_registry",
+                    "{} wasn't restored because {} still exists",
+                    moved.contents.display(),
+                    self.target.display()
+                );
+            } else if let Err(error) = std::fs::rename(&moved.contents, &self.target) {
+                tracing::warn!(
+                    target: "zeron_harness::acp_registry",
+                    "{} wasn't restored to {}: {error}",
+                    moved.contents.display(),
+                    self.target.display()
+                );
+            } else if let Err(error) = std::fs::remove_dir(&moved.holder) {
+                tracing::warn!(
+                    target: "zeron_harness::acp_registry",
+                    "{} left an empty backup directory behind: {error}",
+                    moved.holder.display()
+                );
+            }
+        }
+    }
+
+    fn commit(mut self) {
+        self.committed = true;
+        if let Some(moved) = self.moved_aside.take()
+            && let Err(error) = std::fs::remove_dir_all(&moved.holder)
+        {
+            tracing::warn!(
+                target: "zeron_harness::acp_registry",
+                "{} left a replaced registry version behind: {error}",
+                moved.holder.display()
+            );
+        }
+    }
+}
+
+impl Drop for VersionReplacement {
+    fn drop(&mut self) {
+        if !self.committed {
+            self.rollback();
+        }
+    }
 }
 
 fn safe_component(text: &str) -> String {
@@ -1791,6 +2027,192 @@ mod tests {
         assert_eq!(ids.iter().map(String::as_str).collect::<Vec<_>>(), expected.to_vec());
     }
 
+    fn test_record(id: &str, version: &str, program: PathBuf) -> Record {
+        Record {
+            id: id.into(),
+            name: format!("{id} name"),
+            version: version.into(),
+            kind: Kind::Binary,
+            description: String::new(),
+            authors: Vec::new(),
+            program,
+            args: Vec::new(),
+            env: Default::default(),
+            icon_svg: None,
+            verified: false,
+        }
+    }
+
+    fn backup_names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .filter(|name| name.starts_with(BACKUP_PREFIX))
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn old_version(dir: &Path) -> PathBuf {
+        let target = dir.join("1.0.0");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("run"), "old").unwrap();
+        std::fs::write(target.join(MARKER), "1.0.0").unwrap();
+        target
+    }
+
+    fn assert_old_version_was_restored(target: &Path) {
+        assert_eq!(std::fs::read_to_string(target.join("run")).unwrap(), "old");
+        assert_eq!(std::fs::read_to_string(target.join(MARKER)).unwrap(), "1.0.0");
+    }
+
+    #[test]
+    fn in_place_rollback_restores_the_same_version_after_a_marker_failure() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("agent");
+        let target = old_version(&dir);
+        let earlier_backup = dir.join(".backup-earlier");
+        std::fs::create_dir_all(&earlier_backup).unwrap();
+        std::fs::write(earlier_backup.join("keep"), "keep").unwrap();
+
+        let replacement = VersionReplacement::in_place(target.clone()).unwrap();
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("run"), "new").unwrap();
+        std::fs::create_dir(target.join(MARKER)).unwrap();
+        assert!(std::fs::write(target.join(MARKER), "1.0.0").is_err());
+        drop(replacement);
+
+        assert_old_version_was_restored(&target);
+        assert!(earlier_backup.join("keep").is_file());
+        assert_eq!(backup_names(&dir), vec![".backup-earlier".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn cancellation_restores_an_in_place_version() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("agent");
+        let target = old_version(&dir);
+        let (started, wait) = tokio::sync::oneshot::channel();
+        let moving = target.clone();
+        let task = tokio::spawn(async move {
+            let _replacement = VersionReplacement::in_place(moving.clone()).unwrap();
+            std::fs::create_dir_all(&moving).unwrap();
+            std::fs::write(moving.join("run"), "new").unwrap();
+            started.send(()).unwrap();
+            std::future::pending::<()>().await;
+        });
+        wait.await.unwrap();
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+
+        assert_old_version_was_restored(&target);
+        assert_eq!(backup_names(&dir), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn staged_replacement_rolls_back_when_the_record_cant_be_written() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("agent");
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = old_version(&dir);
+        let old = test_record("agent", "1.0.0", target.join("run"));
+        write_record(&dir, &old).unwrap();
+        let staging = dir.join(".tmp-1.0.0-test");
+        let mut replacement = VersionReplacement::staged(target.clone(), staging.clone());
+        std::fs::create_dir_all(&staging).unwrap();
+        std::fs::write(staging.join("run"), "new").unwrap();
+        std::fs::write(staging.join(MARKER), "1.0.0").unwrap();
+        replacement.replace().await.unwrap();
+        assert_eq!(std::fs::read_to_string(target.join("run")).unwrap(), "new");
+        assert!(replacement.moved_aside.is_some(), "the original stays aside until the record commits");
+
+        let blocked_record_tmp = dir.join(format!(".agent.json.{}", std::process::id()));
+        std::fs::create_dir(&blocked_record_tmp).unwrap();
+        let new = test_record("agent", "1.0.0", target.join("run"));
+        assert!(write_record(&dir, &new).is_err());
+        std::fs::remove_dir(&blocked_record_tmp).unwrap();
+        drop(replacement);
+
+        assert_old_version_was_restored(&target);
+        let saved: Record = serde_json::from_slice(&std::fs::read(dir.join("agent.json")).unwrap()).unwrap();
+        assert_eq!(saved, old);
+        assert_eq!(backup_names(&dir), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn a_failed_staged_rename_restores_the_same_version() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("agent");
+        let target = old_version(&dir);
+        let staging = dir.join(".tmp-1.0.0-missing");
+        let mut replacement = VersionReplacement::staged(target.clone(), staging);
+
+        assert!(replacement.replace().await.is_err());
+        drop(replacement);
+
+        assert_old_version_was_restored(&target);
+        assert_eq!(backup_names(&dir), Vec::<String>::new());
+    }
+
+    #[test]
+    fn rollback_leaves_an_unrelated_recreated_target_and_the_backup_in_place() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("agent");
+        let target = dir.join("1.0.0");
+        let staging = dir.join(".tmp-1.0.0-test");
+        let holder = dir.join(".backup-1.0.0-test");
+        let contents = holder.join(BACKUP_CONTENTS);
+        std::fs::create_dir_all(&contents).unwrap();
+        std::fs::write(contents.join("run"), "old").unwrap();
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("run"), "unrelated").unwrap();
+        std::fs::create_dir_all(&staging).unwrap();
+        std::fs::write(staging.join("run"), "new").unwrap();
+        let mut replacement = VersionReplacement {
+            target: target.clone(),
+            staging: staging.clone(),
+            moved_aside: Some(MovedVersion {
+                holder: holder.clone(),
+                contents: contents.clone(),
+            }),
+            in_place: false,
+            staged_in_target: false,
+            committed: false,
+        };
+
+        replacement.rollback();
+
+        assert_eq!(std::fs::read_to_string(target.join("run")).unwrap(), "unrelated");
+        assert_eq!(std::fs::read_to_string(contents.join("run")).unwrap(), "old");
+        assert!(!staging.exists());
+        assert_eq!(backup_names(&dir), vec![holder.file_name().unwrap().to_string_lossy().to_string()]);
+    }
+
+    #[tokio::test]
+    async fn a_committed_replacement_removes_only_its_own_backup() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("agent");
+        let target = old_version(&dir);
+        let earlier_backup = dir.join(".backup-earlier");
+        std::fs::create_dir_all(&earlier_backup).unwrap();
+        std::fs::write(earlier_backup.join("keep"), "keep").unwrap();
+        let staging = dir.join(".tmp-1.0.0-test");
+        let mut replacement = VersionReplacement::staged(target.clone(), staging.clone());
+        std::fs::create_dir_all(&staging).unwrap();
+        std::fs::write(staging.join("run"), "new").unwrap();
+        replacement.replace().await.unwrap();
+        let backup = replacement.moved_aside.as_ref().unwrap().holder.clone();
+        assert!(backup.is_dir());
+
+        replacement.commit();
+
+        assert_eq!(std::fs::read_to_string(target.join("run")).unwrap(), "new");
+        assert!(!backup.exists());
+        assert!(earlier_backup.join("keep").is_file());
+        assert_eq!(backup_names(&dir), vec![".backup-earlier".to_string()]);
+    }
+
     #[test]
     fn a_version_a_chat_runs_from_is_kept() {
         let dir = std::path::Path::new("/data/acp-registry/agent/1.0.0");
@@ -2018,6 +2440,26 @@ mod tests {
         assert_eq!(choose_for(goose, Some("linux-aarch64")), None);
         assert!(matches!(choose_for(&entries[0], Some("linux-aarch64")), Some(Choice::Npx(_))));
         assert!(matches!(choose_for(&entries[2], None), Some(Choice::Uvx(p)) if p.env["FAST_AGENT_MODEL"] == "codexplan"));
+    }
+
+    #[test]
+    fn linux_libc_detection_prefers_the_runtime_host() {
+        assert_eq!(
+            linux_libc_from_ldd_output(b"ldd (GNU libc) 2.35\n", b""),
+            Some(LinuxLibc::Gnu)
+        );
+        assert_eq!(
+            linux_libc_from_ldd_output(b"", b"musl libc (x86_64)\nVersion 1.2.4\n"),
+            Some(LinuxLibc::Musl)
+        );
+        assert_eq!(
+            linux_libc_from_ldd_output(b"ldd (GNU libc) 2.35\nmusl libc is also installed\n", b""),
+            Some(LinuxLibc::Gnu)
+        );
+        assert_eq!(linux_libc_from_ldd_output(b"ldd: unrecognized output", b""), None);
+        assert_eq!(host_linux_libc_from(Some(LinuxLibc::Gnu), LinuxLibc::Musl), LinuxLibc::Gnu);
+        assert_eq!(host_linux_libc_from(Some(LinuxLibc::Musl), LinuxLibc::Gnu), LinuxLibc::Musl);
+        assert_eq!(host_linux_libc_from(None, LinuxLibc::Musl), LinuxLibc::Musl);
     }
 
     #[test]
