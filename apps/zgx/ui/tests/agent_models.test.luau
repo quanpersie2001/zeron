@@ -1,0 +1,517 @@
+local PAGE = "#settings-page"
+local NAV = "#settings-nav"
+
+local function shows(app: any, scope: string, text: string): boolean
+	return app:tree(scope):find(text, 1, true) ~= nil
+end
+
+local function clear(app: any)
+	app:set_state("model_hidden", {})
+end
+
+local function hidden(app: any): { [string]: boolean }
+	return (app:state("model_hidden") or {}) :: any
+end
+
+local function open(with_cloud: boolean?): any
+	local app = mount("shell_fixture.luau")
+	app:resize(1200, 900)
+	app:frames(30)
+	clear(app)
+	app:command("settings_stub.sign_in")
+	if with_cloud then
+		app:command("cloud_stub.offer")
+	end
+	app:command("shell.settings")
+	app:frames(20)
+	app:click(`{NAV} >> role:tab "Providers"`)
+	app:frames(30)
+	return app
+end
+
+local function settings(app: any, name: string)
+	app:click(`{PAGE} >> role:button "{name} settings"`)
+	app:frames(30)
+end
+
+local function models_tab(app: any, name: string)
+	settings(app, name)
+	app:click(`{PAGE} >> role:tab "Models"`)
+	app:frames(30)
+end
+
+local function choose_device(app: any, label: string)
+	app:click(`{PAGE} >> role:button "Device"`)
+	app:frames(10)
+	app:click(`role:menuitem "{label}"`)
+	app:frames(30)
+end
+
+local function cloud(app: any)
+	choose_device(app, "Cloud")
+end
+
+local function box(app: any)
+	choose_device(app, "devbox")
+end
+
+local function mac(app: any)
+	choose_device(app, "MacBook Pro")
+end
+
+local function calls(app: any): { string }
+	return (app:state("settings_stub_calls") :: any) or {}
+end
+
+local function asked(app: any, want: string): boolean
+	return table.find(calls(app), want) ~= nil
+end
+
+local function call_count(app: any, want: string): number
+	local n = 0
+	for _, c in calls(app) do
+		if c == want then
+			n += 1
+		end
+	end
+	return n
+end
+
+local function agent(id: string, name: string, mark: string): any
+	return {
+		id = id,
+		name = name,
+		mark = mark,
+		installed = true,
+		can_install = true,
+		enabled = true,
+		version = "1.0.0",
+		installing = false,
+		login = "idle",
+		accounts = {},
+	}
+end
+
+local function catalog(app: any, models: { any }, device: string?)
+	app:set_state("chat.catalog", {
+		state = "ready",
+		complete = true,
+		device = device,
+		harnesses = {
+			{ id = "claude-code", label = "Claude", mark = "claude" },
+			{ id = "codex", label = "Codex", mark = "openai" },
+			{ id = "muse", label = "Muse", mark = "muse" },
+		},
+		models = models,
+	})
+	app:frames(15)
+end
+
+local function claude_models(): { any }
+	return {
+		{ value = "claude-code/opus", label = "Opus", harness = "claude-code" },
+		{ value = "claude-code/sonnet", label = "Sonnet", harness = "claude-code" },
+		{ value = "claude-code/haiku", label = "Haiku", harness = "claude-code" },
+	}
+end
+
+test("models tab lists only that agent's models", function()
+	local app = open(false)
+	local list = claude_models()
+	table.insert(list, { value = "codex/gpt-5.5", label = "GPT", harness = "codex" })
+	catalog(app, list)
+	models_tab(app, "Claude Code")
+	expect(shows(app, PAGE, "Opus")).to_be(true)
+	expect(shows(app, PAGE, "Sonnet")).to_be(true)
+	expect(shows(app, PAGE, "Haiku")).to_be(true)
+	expect(app:has(`{PAGE} >> role:switch "Show GPT in the model picker"`)).to_be(false)
+	expect(shows(app, PAGE, "Hidden on this computer")).to_be(true)
+	expect(app:error()).to_be(nil)
+	clear(app)
+end)
+
+test("models tab shows for an agent without Runtime as General and Models", function()
+	local app = open(false)
+	app:set_state("agents", { state = "ready", list = { agent("muse", "Muse Code", "muse") } })
+	app:frames(20)
+	catalog(app, { { value = "muse/muse-1", label = "Muse One", harness = "muse" } })
+	settings(app, "Muse Code")
+	expect(app:has(`{PAGE} >> role:tab "General"`)).to_be(true)
+	expect(app:has(`{PAGE} >> role:tab "Models"`)).to_be(true)
+	expect(app:has(`{PAGE} >> role:tab "Runtime"`)).to_be(false)
+	expect(app:error()).to_be(nil)
+	clear(app)
+end)
+
+test("models tab toggling a switch hides and shows the model", function()
+	local app = open(false)
+	catalog(app, claude_models())
+	models_tab(app, "Claude Code")
+	expect(hidden(app)["claude-code/opus"]).to_be(nil)
+	app:click(`{PAGE} >> role:switch "Show Opus in the model picker"`)
+	app:frames(10)
+	expect(hidden(app)["claude-code/opus"]).to_be(true)
+	expect(shows(app, PAGE, "1 hidden")).to_be(true)
+	expect(app:has(`{PAGE} >> role:button "Show all"`)).to_be(true)
+	app:click(`{PAGE} >> role:switch "Show Opus in the model picker"`)
+	app:frames(10)
+	expect(hidden(app)["claude-code/opus"]).to_be(nil)
+	expect(app:error()).to_be(nil)
+	clear(app)
+end)
+
+test("models tab the last visible model cannot be hidden", function()
+	local app = open(false)
+	catalog(app, {
+		{ value = "claude-code/opus", label = "Opus", harness = "claude-code" },
+		{ value = "claude-code/sonnet", label = "Sonnet", harness = "claude-code" },
+	})
+	models_tab(app, "Claude Code")
+	app:click(`{PAGE} >> role:switch "Show Opus in the model picker"`)
+	app:frames(10)
+	expect(hidden(app)["claude-code/opus"]).to_be(true)
+	expect(shows(app, PAGE, "At least one model stays in the picker.")).to_be(true)
+	app:click(`{PAGE} >> role:switch "Show Sonnet in the model picker"`)
+	app:frames(10)
+	expect(hidden(app)["claude-code/sonnet"]).to_be(nil)
+	expect(app:error()).to_be(nil)
+	clear(app)
+end)
+
+test("models tab Hide all hides every model but the default", function()
+	local app = open(false)
+	catalog(app, {
+		{ value = "claude-code/opus", label = "Opus", harness = "claude-code" },
+		{ value = "claude-code/sonnet", label = "Sonnet", harness = "claude-code", default = true },
+		{ value = "claude-code/haiku", label = "Haiku", harness = "claude-code" },
+	})
+	models_tab(app, "Claude Code")
+	app:click(`{PAGE} >> role:button "Hide all"`)
+	app:frames(10)
+	expect(hidden(app)["claude-code/opus"]).to_be(true)
+	expect(hidden(app)["claude-code/haiku"]).to_be(true)
+	expect(hidden(app)["claude-code/sonnet"]).to_be(nil)
+	expect(shows(app, PAGE, "2 hidden")).to_be(true)
+	expect(app:error()).to_be(nil)
+	clear(app)
+end)
+
+test("models tab Hide all without a default keeps the first", function()
+	local app = open(false)
+	catalog(app, claude_models())
+	models_tab(app, "Claude Code")
+	app:click(`{PAGE} >> role:button "Hide all"`)
+	app:frames(10)
+	expect(hidden(app)["claude-code/opus"]).to_be(nil)
+	expect(hidden(app)["claude-code/sonnet"]).to_be(true)
+	expect(hidden(app)["claude-code/haiku"]).to_be(true)
+	expect(app:error()).to_be(nil)
+	clear(app)
+end)
+
+test("models tab Show all unhides them all", function()
+	local app = open(false)
+	catalog(app, claude_models())
+	models_tab(app, "Claude Code")
+	app:click(`{PAGE} >> role:button "Hide all"`)
+	app:frames(10)
+	expect(app:has(`{PAGE} >> role:button "Show all"`)).to_be(true)
+	app:click(`{PAGE} >> role:button "Show all"`)
+	app:frames(10)
+	expect(hidden(app)["claude-code/opus"]).to_be(nil)
+	expect(hidden(app)["claude-code/sonnet"]).to_be(nil)
+	expect(hidden(app)["claude-code/haiku"]).to_be(nil)
+	expect(app:has(`{PAGE} >> role:button "Hide all"`)).to_be(true)
+	expect(app:error()).to_be(nil)
+	clear(app)
+end)
+
+test("models tab search filters by label or id and says when none match", function()
+	local app = open(false)
+	local list = {
+		{ value = "claude-code/opus", label = "Opus", harness = "claude-code" },
+		{ value = "claude-code/x1", label = "Café", harness = "claude-code" },
+	}
+	for i = 1, 9 do
+		table.insert(list, { value = `claude-code/m{i}`, label = `Model {i}`, harness = "claude-code" })
+	end
+	catalog(app, list)
+	models_tab(app, "Claude Code")
+	expect(app:has(`{PAGE} >> role:textbox "Search models"`)).to_be(true)
+	app:fill(`{PAGE} >> role:textbox "Search models"`, "opus")
+	app:frames(10)
+	expect(shows(app, PAGE, "Opus")).to_be(true)
+	expect(shows(app, PAGE, "Model 3")).to_be(false)
+	app:fill(`{PAGE} >> role:textbox "Search models"`, "M4")
+	app:frames(10)
+	expect(shows(app, PAGE, "Model 4")).to_be(true)
+	expect(shows(app, PAGE, "Opus")).to_be(false)
+	app:fill(`{PAGE} >> role:textbox "Search models"`, "cafe")
+	app:frames(10)
+	expect(shows(app, PAGE, "Café")).to_be(true)
+	expect(shows(app, PAGE, "Model 4")).to_be(false)
+	app:fill(`{PAGE} >> role:textbox "Search models"`, "zzzz")
+	app:frames(10)
+	expect(shows(app, PAGE, "No models match.")).to_be(true)
+	expect(app:error()).to_be(nil)
+	clear(app)
+end)
+
+test("models tab no search field with eight models or fewer", function()
+	local app = open(false)
+	catalog(app, claude_models())
+	models_tab(app, "Claude Code")
+	expect(app:has(`{PAGE} >> role:textbox "Search models"`)).to_be(false)
+	expect(app:error()).to_be(nil)
+	clear(app)
+end)
+
+test("models tab a hidden search field no longer filters", function()
+	local app = open(false)
+	local list = claude_models()
+	for i = 1, 7 do
+		table.insert(list, { value = `claude-code/m{i}`, label = `Model {i}`, harness = "claude-code" })
+	end
+	catalog(app, list)
+	models_tab(app, "Claude Code")
+	app:fill(`{PAGE} >> role:textbox "Search models"`, "zzzz")
+	app:frames(10)
+	expect(shows(app, PAGE, "No models match.")).to_be(true)
+	catalog(app, claude_models())
+	app:frames(10)
+	expect(app:has(`{PAGE} >> role:textbox "Search models"`)).to_be(false)
+	expect(shows(app, PAGE, "Opus")).to_be(true)
+	expect(shows(app, PAGE, "No models match.")).to_be(false)
+	expect(app:error()).to_be(nil)
+	clear(app)
+end)
+
+test("models tab is not offered on Cloud", function()
+	local app = open(true)
+	local list = claude_models()
+	table.insert(list, { value = "codex/gpt-5.5", label = "GPT", harness = "codex" })
+	catalog(app, list)
+	cloud(app)
+	settings(app, "Codex")
+	expect(app:has(`{PAGE} >> role:tab "Models"`)).to_be(false)
+	expect(app:has(`{PAGE} >> role:tab "General"`)).to_be(false)
+	expect(app:error()).to_be(nil)
+	clear(app)
+end)
+
+test("models tab stays on a device switch and loads that device's models", function()
+	local app = open(false)
+	app:set_state("agents", { state = "ready", list = { agent("codex", "Codex", "openai") } })
+	app:frames(20)
+	catalog(app, { { value = "codex/gpt-local", label = "Local GPT", harness = "codex" } })
+	app:set_state("settings_stub_models", {
+		["box|codex"] = {
+			{ id = "gpt-box", label = "Box GPT", description = "On devbox" },
+		},
+	})
+	models_tab(app, "Codex")
+	expect(shows(app, PAGE, "Local GPT")).to_be(true)
+	expect(asked(app, "settings.engine:ListModels:codex:box")).to_be(false)
+	box(app)
+	expect(app:state("settings_agent_tab_codex")).to_be("models")
+	expect(app:has(`{PAGE} >> role:tab "Models"`)).to_be(true)
+	expect(asked(app, "settings.engine:ListModels:codex:box")).to_be(true)
+	expect(shows(app, PAGE, "Box GPT")).to_be(true)
+	expect(shows(app, PAGE, "Local GPT")).to_be(false)
+	local composer = app:state("chat.catalog") :: any
+	expect(composer.device).to_be(nil)
+	expect(composer.models[1].value).to_be("codex/gpt-local")
+	expect(app:error()).to_be(nil)
+	clear(app)
+end)
+
+test("models tab asks this computer when the agent is off", function()
+	local app = open(false)
+	app:command("settings_stub.agent_off")
+	app:frames(10)
+	catalog(app, { { value = "codex/gpt-5.5", label = "GPT", harness = "codex" } })
+	app:set_state("settings_stub_models", {
+		["|claude-code"] = {
+			{ id = "opus", label = "Own Opus" },
+		},
+	})
+	models_tab(app, "Claude Code")
+	expect(asked(app, "settings.engine:ListModels:claude-code:here")).to_be(true)
+	expect(shows(app, PAGE, "Own Opus")).to_be(true)
+	expect(shows(app, PAGE, "This agent lists no models.")).to_be(false)
+	expect(app:error()).to_be(nil)
+	clear(app)
+end)
+
+test("models tab loads its own list when the shared catalog is incomplete", function()
+	local app = open(false)
+	catalog(app, { { value = "codex/gpt-5.5", label = "GPT", harness = "codex" } })
+	app:set_state("settings_stub_models", {
+		["|claude-code"] = {
+			{ id = "opus-own", label = "Own Opus" },
+		},
+	})
+	models_tab(app, "Claude Code")
+	expect(call_count(app, "settings.engine:ListModels:claude-code:here")).to_be(1)
+	expect(shows(app, PAGE, "Own Opus")).to_be(true)
+	catalog(app, claude_models())
+	app:frames(20)
+	expect(shows(app, PAGE, "Opus")).to_be(true)
+	expect(shows(app, PAGE, "Own Opus")).to_be(false)
+	expect(call_count(app, "settings.engine:ListModels:claude-code:here")).to_be(1)
+	local composer = app:state("chat.catalog") :: any
+	expect(composer.models[1].value).to_be("claude-code/opus")
+	expect(app:error()).to_be(nil)
+	clear(app)
+end)
+
+test("models tab retries its own list on this computer", function()
+	local app = open(false)
+	catalog(app, { { value = "codex/gpt-5.5", label = "GPT", harness = "codex" } })
+	app:set_state("settings_stub_models_mode", "offline")
+	models_tab(app, "Claude Code")
+	expect(asked(app, "settings.engine:ListModels:claude-code:here")).to_be(true)
+	expect(shows(app, PAGE, "Couldn't load the models.")).to_be(true)
+	app:set_state("settings_stub_models_mode", "ok")
+	app:set_state("settings_stub_models", {
+		["|claude-code"] = {
+			{ id = "opus", label = "Own Opus" },
+		},
+	})
+	app:click(`{PAGE} >> role:button "Try again"`)
+	app:frames(30)
+	expect(call_count(app, "settings.engine:ListModels:claude-code:here")).to_be(2)
+	expect(shows(app, PAGE, "Own Opus")).to_be(true)
+	expect(shows(app, PAGE, "Couldn't load the models.")).to_be(false)
+	expect(app:error()).to_be(nil)
+	clear(app)
+end)
+
+test("models tab says when a device catalog couldn't load and retries", function()
+	local app = open(false)
+	app:set_state("settings_stub_models_mode", "offline")
+	box(app)
+	settings(app, "Codex")
+	app:click(`{PAGE} >> role:tab "Models"`)
+	app:frames(30)
+	expect(shows(app, PAGE, "Couldn't load the models.")).to_be(true)
+	expect(app:has(`{PAGE} >> role:button "Try again"`)).to_be(true)
+	app:set_state("settings_stub_models_mode", "ok")
+	app:set_state("settings_stub_models", {
+		["box|codex"] = {
+			{ id = "gpt-box", label = "Box GPT" },
+		},
+	})
+	app:click(`{PAGE} >> role:button "Try again"`)
+	app:frames(30)
+	expect(shows(app, PAGE, "Box GPT")).to_be(true)
+	expect(shows(app, PAGE, "Couldn't load the models.")).to_be(false)
+	expect(app:error()).to_be(nil)
+	clear(app)
+end)
+
+test("models tab ignores a late answer after leaving the device", function()
+	local app = open(false)
+	app:set_state("settings_stub_models_wait", true)
+	app:set_state("settings_stub_models", {
+		["box|codex"] = {
+			{ id = "gpt-box", label = "Box GPT" },
+		},
+	})
+	box(app)
+	models_tab(app, "Codex")
+	expect(call_count(app, "settings.engine:ListModels:codex:box")).to_be(1)
+	app:click(`{PAGE} >> role:button "Back to Providers"`)
+	app:frames(20)
+	mac(app)
+	app:command("settings_stub.answer_models")
+	app:frames(20)
+	box(app)
+	models_tab(app, "Codex")
+	expect(call_count(app, "settings.engine:ListModels:codex:box")).to_be(2)
+	expect(shows(app, PAGE, "Box GPT")).to_be(true)
+	expect(app:error()).to_be(nil)
+	clear(app)
+end)
+
+test("models tab asks another device again when it's opened again", function()
+	local app = open(false)
+	app:set_state("settings_stub_models", { ["box|codex"] = { { id = "gpt-old", label = "Old GPT" } } })
+	box(app)
+	models_tab(app, "Codex")
+	expect(shows(app, PAGE, "Old GPT")).to_be(true)
+	app:set_state("settings_stub_models", { ["box|codex"] = { { id = "gpt-new", label = "New GPT" } } })
+	app:click(`{PAGE} >> role:tab "General"`)
+	app:frames(20)
+	app:click(`{PAGE} >> role:tab "Models"`)
+	app:frames(30)
+	expect(call_count(app, "settings.engine:ListModels:codex:box")).to_be(2)
+	expect(shows(app, PAGE, "New GPT")).to_be(true)
+	expect(shows(app, PAGE, "Old GPT")).to_be(false)
+	clear(app)
+end)
+
+test("models tab stays when a reload empties the list", function()
+	local app = open(false)
+	catalog(app, claude_models())
+	models_tab(app, "Claude Code")
+	expect(app:state("settings_agent_tab_claude-code")).to_be("models")
+	app:set_state("settings_stub_models", { ["|claude-code"] = {} })
+	catalog(app, {})
+	app:frames(20)
+	expect(app:state("settings_agent_tab_claude-code")).to_be("models")
+	expect(app:has(`{PAGE} >> role:tab "Models"`)).to_be(true)
+	expect(shows(app, PAGE, "This agent lists no models.")).to_be(true)
+	expect(app:error()).to_be(nil)
+	clear(app)
+end)
+
+test("models tab toggling counts the visible models once", function()
+	local app = open(false)
+	local list = {}
+	for i = 1, 30 do
+		table.insert(list, { value = `claude-code/m{i}`, label = `Model {i}`, harness = "claude-code" })
+	end
+	catalog(app, list)
+	models_tab(app, "Claude Code")
+	app:set_state("model_hidden_is_calls", 0)
+	app:click(`{PAGE} >> role:switch "Show Model 1 in the model picker"`)
+	app:frames(10)
+	expect(hidden(app)["claude-code/m1"]).to_be(true)
+	expect((app:state("model_hidden_is_calls") :: number) < 500).to_be(true)
+	expect(app:error()).to_be(nil)
+	clear(app)
+end)
+
+test("models tab a newly listed model appears in the list", function()
+	local app = open(false)
+	catalog(app, {
+		{ value = "claude-code/opus", label = "Opus", harness = "claude-code" },
+		{ value = "claude-code/sonnet", label = "Sonnet", harness = "claude-code" },
+	})
+	models_tab(app, "Claude Code")
+	expect(shows(app, PAGE, "Haiku")).to_be(false)
+	catalog(app, claude_models())
+	expect(shows(app, PAGE, "Haiku")).to_be(true)
+	expect(app:has(`{PAGE} >> role:switch "Show Haiku in the model picker"`)).to_be(true)
+	expect(app:error()).to_be(nil)
+	clear(app)
+end)
+
+test("models tab hidden models the catalog dropped are left alone and not counted", function()
+	local app = open(false)
+	catalog(app, claude_models())
+	app:set_state("model_hidden", { ["claude-code/gone"] = true })
+	models_tab(app, "Claude Code")
+	expect(shows(app, PAGE, "1 hidden")).to_be(false)
+	expect(shows(app, PAGE, "Gone")).to_be(false)
+	expect(app:has(`{PAGE} >> role:button "Hide all"`)).to_be(true)
+	app:click(`{PAGE} >> role:button "Hide all"`)
+	app:frames(10)
+	app:click(`{PAGE} >> role:button "Show all"`)
+	app:frames(10)
+	expect(hidden(app)["claude-code/gone"]).to_be(true)
+	expect(hidden(app)["claude-code/sonnet"]).to_be(nil)
+	expect(app:error()).to_be(nil)
+	clear(app)
+end)

@@ -17,6 +17,7 @@ export type Props = {
 	name: (string | Message)?,
 	autofocus: boolean?,
 	on_submit: ((text: string) -> ())?,
+	on_blur: (() -> ())?,
 	on_key: ((e: any) -> boolean?)?,
 	highlight: any?,
 	mono: boolean?,
@@ -108,6 +109,7 @@ return ui.component(function(props: Props): Node
 		highlight = highlight,
 		font = font,
 		line_height = line,
+		on_blur = props.on_blur,
 		on_mount = if props.autofocus
 			then function(el)
 				el:focus()

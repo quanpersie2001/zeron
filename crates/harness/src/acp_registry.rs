@@ -7,7 +7,9 @@ use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
-use zeron_proto::RegistryAgent;
+use zeron_proto::{HarnessId, RegistryAgent};
+
+use crate::agent_launch::{self, AgentLaunch};
 
 use crate::HarnessError;
 
@@ -404,7 +406,7 @@ pub fn launch(agent: RegistryAgent) -> Result<(PathBuf, Vec<String>, Vec<(String
     };
     args.extend(record.args.iter().cloned());
     let mut env = record.env;
-    env.extend(user_env(agent));
+    env.extend(load_env(agent)?.env);
     Ok((program, args, env.into_iter().collect()))
 }
 
@@ -415,75 +417,165 @@ fn env_file(agent: RegistryAgent) -> Option<PathBuf> {
 }
 
 pub fn parse_env(text: &str) -> Result<BTreeMap<String, String>, String> {
-    let mut out = BTreeMap::new();
+    parse_launch_env(text, None, None).map(|launch| launch.env)
+}
+
+fn valid_env_name(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= 128
+        && !key.as_bytes()[0].is_ascii_digit()
+        && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+fn parse_launch_env(
+    text: &str,
+    saved: Option<&AgentLaunch>,
+    stored: Option<RegistryAgent>,
+) -> Result<AgentLaunch, String> {
+    let mut out = AgentLaunch::default();
     for (n, line) in text.lines().enumerate() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let line = line.strip_prefix("export ").unwrap_or(line).trim_start();
-        let Some((key, value)) = line.split_once('=') else {
-            return Err(format!("line {} isn't KEY=VALUE", n + 1));
+        let secret = line.starts_with("secret ");
+        let line = line.strip_prefix("secret ").or_else(|| line.strip_prefix("export "))
+            .unwrap_or(line).trim_start();
+        let (key, value) = match line.split_once('=') {
+            Some((key, value)) => (key.trim(), Some(value)),
+            None if secret => (line, None),
+            None => return Err(format!("line {} isn't KEY=VALUE", n + 1)),
         };
-        let key = key.trim();
-        let valid = !key.is_empty()
-            && key.len() <= 128
-            && !key.as_bytes()[0].is_ascii_digit()
-            && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
-        if !valid {
-            return Err(format!("line {}: {key:?} isn't a variable name", n + 1));
+        if !valid_env_name(key) {
+            return Err(format!("line {}: invalid variable name", n + 1));
         }
-        let value = value.trim();
-        let value = value
-            .strip_prefix('"')
-            .and_then(|v| v.strip_suffix('"'))
-            .or_else(|| value.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')))
-            .unwrap_or(value);
+        if let Err(error) = agent_launch::check_common_env_name(key) {
+            if let Some(agent) = stored {
+                tracing::warn!(
+                    agent = agent.registry_id(),
+                    code = error.code,
+                    "a stored agent variable was left out"
+                );
+                continue;
+            }
+            return Err(format!("line {}: Zeron sets {key} itself", n + 1));
+        }
+        let value = if let Some(value) = value {
+            let value = value.trim();
+            value.strip_prefix('"').and_then(|v| v.strip_suffix('"'))
+                .or_else(|| value.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')))
+                .unwrap_or(value)
+        } else {
+            saved.filter(|s| s.secrets.contains(key)).and_then(|s| s.env.get(key))
+                .ok_or_else(|| format!("line {}: enter a secret value", n + 1))?
+        };
         if value.contains('\0') || value.len() > 8192 {
             return Err(format!("line {}: the value can't be used", n + 1));
         }
-        out.insert(key.to_owned(), value.to_owned());
+        if out.secrets.contains(key) || ((secret || stored.is_none()) && out.env.contains_key(key)) {
+            return Err(format!("line {}: duplicate variable", n + 1));
+        }
+        if secret {
+            out.secrets.insert(key.to_owned());
+        }
+        out.env.insert(key.to_owned(), value.to_owned());
     }
-    if out.len() > 64 {
+    if out.env.len() > 64 {
         return Err("more variables than an agent takes".into());
     }
     Ok(out)
 }
 
-pub fn user_env(agent: RegistryAgent) -> BTreeMap<String, String> {
-    env_file(agent)
-        .and_then(|f| std::fs::read_to_string(f).ok())
-        .and_then(|text| parse_env(&text).ok())
-        .unwrap_or_default()
+fn env_text(launch: &AgentLaunch, masked: bool) -> String {
+    let mut text = String::new();
+    for (name, value) in &launch.env {
+        if launch.secrets.contains(name) {
+            text.push_str("secret ");
+            if masked {
+                text.push_str(name);
+                text.push('\n');
+                continue;
+            }
+        }
+        if value.trim() != value || value.starts_with(['"', '\'']) {
+            text.push_str(&format!("{name}=\"{value}\"\n"));
+        } else {
+            text.push_str(&format!("{name}={value}\n"));
+        }
+    }
+    text
 }
 
-pub fn env_text(env: &BTreeMap<String, String>) -> String {
-    env.iter().map(|(k, v)| format!("{k}={v}\n")).collect()
+static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn read_env(agent: RegistryAgent) -> Result<AgentLaunch, HarnessError> {
+    let file = env_file(agent).ok_or_else(|| HarnessError::Install("no data directory for agents".into()))?;
+    match std::fs::read_to_string(file) {
+        Ok(text) => parse_launch_env(&text, None, Some(agent)).map_err(HarnessError::Install),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(AgentLaunch::default()),
+        Err(e) => Err(e.into()),
+    }
 }
 
-pub fn set_user_env(agent: RegistryAgent, text: &str) -> Result<BTreeMap<String, String>, HarnessError> {
-    let env = parse_env(text).map_err(HarnessError::Install)?;
+pub(crate) fn load_env(agent: RegistryAgent) -> Result<AgentLaunch, HarnessError> {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let launch = read_env(agent)?;
+    let id = HarnessId::Registry(agent);
+    if *agent_launch::get(id) != launch {
+        agent_launch::set(id, launch.clone());
+    }
+    Ok(launch)
+}
+
+pub fn user_env_text(agent: RegistryAgent) -> Result<String, HarnessError> {
+    Ok(env_text(&load_env(agent)?, true))
+}
+
+pub fn set_user_env(agent: RegistryAgent, text: &str) -> Result<String, HarnessError> {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let launch = parse_launch_env(text, Some(&read_env(agent)?), None).map_err(HarnessError::Install)?;
+    let masked = env_text(&launch, true);
+    save_env(agent, launch)?;
+    Ok(masked)
+}
+
+pub fn set_user_key(agent: RegistryAgent, name: &str, value: &str) -> Result<(), HarnessError> {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !valid_env_name(name) || value.contains(['\n', '\r', '\0']) || value.len() > 8192 {
+        return Err(HarnessError::Install("invalid key".into()));
+    }
+    if agent_launch::check_common_env_name(name).is_err() {
+        return Err(HarnessError::Install(format!("Zeron sets {name} itself")));
+    }
+    let mut launch = read_env(agent)?;
+    if value.is_empty() {
+        launch.env.remove(name);
+        launch.secrets.remove(name);
+    } else {
+        launch.env.insert(name.to_owned(), value.to_owned());
+        launch.secrets.insert(name.to_owned());
+    }
+    if launch.env.len() > 64 {
+        return Err(HarnessError::Install("more variables than an agent takes".into()));
+    }
+    save_env(agent, launch)
+}
+
+fn save_env(agent: RegistryAgent, launch: AgentLaunch) -> Result<(), HarnessError> {
     record(agent).ok_or_else(|| HarnessError::NotInstalled(format!("{} isn't added on this device", agent.registry_id())))?;
     let file = env_file(agent).ok_or_else(|| HarnessError::Install("no data directory for agents".into()))?;
-    if env.is_empty() {
-        let _ = std::fs::remove_file(&file);
-        return Ok(env);
-    }
-    let tmp = file.with_extension(format!("tmp-{}", std::process::id()));
-    {
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
+    if launch.env.is_empty() {
+        if let Err(e) = std::fs::remove_file(&file) && e.kind() != std::io::ErrorKind::NotFound {
+            return Err(e.into());
         }
-        let mut out = options.open(&tmp)?;
-        out.write_all(env_text(&env).as_bytes())?;
-        out.sync_all()?;
+    } else {
+        let mut out = tempfile::NamedTempFile::new_in(file.parent().expect("agent directory"))?;
+        out.write_all(env_text(&launch, false).as_bytes())?;
+        out.as_file().sync_all()?;
+        out.persist(file).map_err(|e| e.error)?;
     }
-    std::fs::rename(&tmp, &file)?;
-    Ok(env)
+    agent_launch::set(HarnessId::Registry(agent), launch);
+    Ok(())
 }
 
 pub fn own_id(name: &str) -> Option<String> {
@@ -501,23 +593,85 @@ pub fn own_id(name: &str) -> Option<String> {
     (slug.len() > 0 && RegistryAgent::new(&id).is_some()).then_some(id)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SplitMode {
+    Unix,
+    Windows,
+}
+
 pub fn split_command(command: &str) -> Result<Vec<String>, String> {
+    split_command_with_mode(command, SplitMode::Unix)
+}
+
+fn windows_backslashes(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    word: &mut String,
+    quote: &mut Option<char>,
+) {
+    let mut slashes: usize = 1;
+    while chars.peek() == Some(&'\\') {
+        chars.next();
+        slashes += 1;
+    }
+    match chars.peek() {
+        Some('"') => {
+            chars.next();
+            for _ in 0..slashes / 2 {
+                word.push('\\');
+            }
+            if slashes % 2 == 1 {
+                word.push('"');
+            } else if *quote == Some('"') {
+                *quote = None;
+            } else if quote.is_none() {
+                *quote = Some('"');
+            }
+        }
+        Some('\'') => {
+            chars.next();
+            for _ in 0..slashes.saturating_sub(1) {
+                word.push('\\');
+            }
+            word.push('\'');
+        }
+        _ => {
+            for _ in 0..slashes {
+                word.push('\\');
+            }
+        }
+    }
+}
+
+pub(crate) fn split_command_with_mode(
+    command: &str,
+    mode: SplitMode,
+) -> Result<Vec<String>, String> {
     let mut words = Vec::new();
     let mut word = String::new();
     let mut started = false;
-    let mut chars = command.chars();
+    let mut chars = command.chars().peekable();
     let mut quote: Option<char> = None;
     while let Some(c) = chars.next() {
         match (quote, c) {
             (Some(q), c) if c == q => quote = None,
-            (Some('"'), '\\') => word.push(chars.next().ok_or("the command ends in \\")?),
+            (Some('"'), '\\') => {
+                if mode == SplitMode::Windows {
+                    windows_backslashes(&mut chars, &mut word, &mut quote);
+                } else {
+                    word.push(chars.next().ok_or("the command ends in \\")?);
+                }
+            }
             (Some(_), c) => word.push(c),
             (None, '\'' | '"') => {
                 quote = Some(c);
                 started = true;
             }
             (None, '\\') => {
-                word.push(chars.next().ok_or("the command ends in \\")?);
+                if mode == SplitMode::Windows {
+                    windows_backslashes(&mut chars, &mut word, &mut quote);
+                } else {
+                    word.push(chars.next().ok_or("the command ends in \\")?);
+                }
                 started = true;
             }
             (None, c) if c.is_whitespace() => {
@@ -598,6 +752,8 @@ pub fn add_own(name: &str, command: &str, env: &str) -> Result<Record, HarnessEr
 }
 
 pub fn remove(agent: RegistryAgent) -> Result<(), HarnessError> {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    agent_launch::set(HarnessId::Registry(agent), AgentLaunch::default());
     let Some(dir) = agent_dir(agent) else {
         return Ok(());
     };
@@ -1155,12 +1311,56 @@ mod tests {
         assert_eq!(env["MODEL"], "gpt 5");
         assert!(parse_env("not a pair").is_err());
         assert!(parse_env("1X=y").is_err());
-        assert_eq!(env_text(&env), "MODEL=gpt 5\nOPENAI_API_KEY=sk-1\n");
+        assert_eq!(env_text(&AgentLaunch { env, ..Default::default() }, true), "MODEL=gpt 5\nOPENAI_API_KEY=sk-1\n");
         assert_eq!(split_command("~/bin/agent --acp 'a b' c\\ d").unwrap(), ["~/bin/agent", "--acp", "a b", "c d"]);
         assert!(split_command("agent | tee").is_err());
         assert!(split_command("agent 'open").is_err());
         assert_eq!(own_id("Halcyon agent").as_deref(), Some("own.halcyon-agent"));
         assert_eq!(own_id("  ").as_deref(), None);
+    }
+
+    #[test]
+    fn windows_double_quotes_follow_the_backslash_rule() {
+        for slashes in 0..=4 {
+            let text = format!("--x \"a{}\" z", "\\".repeat(slashes));
+            for mode in [SplitMode::Unix, SplitMode::Windows] {
+                let split = split_command_with_mode(&text, mode);
+                if slashes % 2 == 0 {
+                    assert_eq!(
+                        split,
+                        Ok(vec![
+                            "--x".to_owned(),
+                            format!("a{}", "\\".repeat(slashes / 2)),
+                            "z".to_owned()
+                        ]),
+                        "{mode:?} {text:?}"
+                    );
+                } else {
+                    assert_eq!(
+                        split,
+                        Err("a quote isn't closed".to_owned()),
+                        "{mode:?} {text:?}"
+                    );
+                }
+            }
+        }
+        for slashes in [1, 3] {
+            let text = format!("--x \"a{}\"b\"", "\\".repeat(slashes));
+            for mode in [SplitMode::Unix, SplitMode::Windows] {
+                assert_eq!(
+                    split_command_with_mode(&text, mode),
+                    Ok(vec![
+                        "--x".to_owned(),
+                        format!("a{}\"b", "\\".repeat(slashes / 2))
+                    ]),
+                    "{mode:?} {text:?}"
+                );
+            }
+        }
+        assert_eq!(
+            split_command_with_mode("--add-dir \"C:\\My Dir\\\\\"", SplitMode::Windows).unwrap(),
+            ["--add-dir", "C:\\My Dir\\"]
+        );
     }
 
     #[test]

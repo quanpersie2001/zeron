@@ -22,6 +22,7 @@ use zeron_proto::{
     UserInputQuestion,
 };
 
+use crate::agent_launch::AgentLaunch;
 use crate::jsonrpc::{Incoming, RpcClient, transport_lost};
 use crate::process::{Child, Command, Stdio};
 use crate::{Harness, HarnessError, RunControls};
@@ -169,9 +170,11 @@ async fn plugin_mcp_servers_off(client: &RpcClient, cwd: &str) -> Option<Value> 
 const ZERON_TOOL_TIMEOUT_SECS: u64 = 3600 + 120;
 
 pub fn login_command(codex_home: &std::path::Path) -> Result<Command, HarnessError> {
-    let exe = CodexHarness::new().resolve_executable()?;
+    let launch = crate::agent_launch::get(HarnessId::Codex);
+    let exe = CodexHarness::new().resolve_executable_with_launch(&launch)?;
     let mut cmd = Command::new(&exe);
     crate::compose_child_path(&mut cmd, &exe);
+    launch.apply_env(&mut cmd);
     cmd.arg("login").env("CODEX_HOME", codex_home);
     Ok(cmd)
 }
@@ -188,6 +191,7 @@ struct WarmServer {
     exe: PathBuf,
     cwd: String,
     env: std::collections::BTreeMap<String, String>,
+    launch: Arc<AgentLaunch>,
     server: AppServer,
 }
 
@@ -208,9 +212,9 @@ impl CodexHarness {
         Self::default()
     }
 
-    async fn launch_executable(&self) -> Result<PathBuf, HarnessError> {
+    async fn launch_executable(&self, launch: &AgentLaunch) -> Result<PathBuf, HarnessError> {
         let exe = plain_executable(
-            self.resolve_executable()?
+            self.resolve_executable_with_launch(launch)?
                 .canonicalize()
                 .map_err(HarnessError::Io)?,
         );
@@ -238,8 +242,19 @@ impl CodexHarness {
     }
 
     fn resolve_executable(&self) -> Result<PathBuf, HarnessError> {
+        let launch = crate::agent_launch::get(HarnessId::Codex);
+        self.resolve_executable_with_launch(&launch)
+    }
+
+    fn resolve_executable_with_launch(
+        &self,
+        launch: &AgentLaunch,
+    ) -> Result<PathBuf, HarnessError> {
         if let Some(p) = &self.executable {
             return crate::executable::validate_native_override(p);
+        }
+        if let Some(path) = &launch.binary {
+            return crate::agent_launch::validate_configured_binary(HarnessId::Codex, path);
         }
         if let Some(p) = std::env::var_os("CODEX_EXECUTABLE")
             && !p.is_empty()
@@ -259,13 +274,16 @@ impl CodexHarness {
     }
 
     async fn discover_skills(&self, cwd: Option<&std::path::Path>) -> Result<Value, HarnessError> {
-        let exe = self.resolve_executable()?;
+        let launch = crate::agent_launch::get(HarnessId::Codex);
+        let exe = self.resolve_executable_with_launch(&launch)?;
         let mut cmd = Command::new(&exe);
         cmd.arg("app-server");
+        append_configured_args(&mut cmd, &launch);
         if let Some(cwd) = cwd {
             cmd.current_dir(cwd);
         }
         crate::compose_child_path(&mut cmd, &exe);
+        launch.apply_env(&mut cmd);
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -303,16 +321,19 @@ impl CodexHarness {
         client.close_stdin_for_teardown();
         shutdown_child(&mut child, self.kill_grace).await;
         match result {
-            Ok(inner) => inner,
+            Ok(inner) => inner.map_err(crate::redacted_error),
             Err(_) => Err(HarnessError::Protocol("command discovery timed out".into())),
         }
     }
 
     async fn discover_models(&self) -> Result<Vec<Model>, HarnessError> {
-        let exe = self.resolve_executable()?;
+        let launch = crate::agent_launch::get(HarnessId::Codex);
+        let exe = self.resolve_executable_with_launch(&launch)?;
         let mut cmd = Command::new(&exe);
         cmd.arg("app-server");
+        append_configured_args(&mut cmd, &launch);
         crate::compose_child_path(&mut cmd, &exe);
+        launch.apply_env(&mut cmd);
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -393,7 +414,7 @@ impl CodexHarness {
         client.close_stdin_for_teardown();
         shutdown_child(&mut child, self.kill_grace).await;
         match result {
-            Ok(inner) => inner,
+            Ok(inner) => inner.map_err(crate::redacted_error),
             Err(_) => Err(HarnessError::Protocol("model discovery timed out".into())),
         }
     }
@@ -747,8 +768,11 @@ impl Harness for CodexHarness {
         self.resolve_executable()?;
         match self.model_catalog(false).await {
             Ok(catalog) => Ok(catalog.models),
-            Err(error) if !crate::CatalogFailure::classify(&error).allows_stale() => Err(error),
+            Err(error) if !crate::CatalogFailure::classify(&error).allows_stale() => {
+                Err(crate::redacted_error(error))
+            }
             Err(error) => {
+                let error = crate::redacted_error(error);
                 tracing::warn!(%error, source = "static", "Model discovery failed");
                 Ok(self.fallback_models())
             }
@@ -793,9 +817,10 @@ impl Harness for CodexHarness {
 
     async fn prewarm(&self, key: &str, mut request: RunRequest) -> Result<(), HarnessError> {
         self.discard_warm(key).await;
-        let exe = self.launch_executable().await?;
+        let launch = crate::agent_launch::get(HarnessId::Codex);
+        let exe = self.launch_executable(&launch).await?;
         request.sandbox = permissions(run_access(&request), false).1;
-        let mut server = spawn_app_server(&exe, &request)?;
+        let mut server = spawn_app_server(&exe, &request, &launch)?;
         let mut opt_out = true;
         loop {
             let handshake = server.client.request("initialize", initialize_params(opt_out));
@@ -819,6 +844,7 @@ impl Harness for CodexHarness {
             exe,
             cwd: request.cwd.clone(),
             env: request.env.clone(),
+            launch,
             server,
         };
         let replaced = lock_warm(&self.warm).insert(key.to_owned(), warm);
@@ -838,15 +864,18 @@ impl Harness for CodexHarness {
         let alive = warm
             .as_mut()
             .is_some_and(|w| matches!(w.server.child.try_wait(), Ok(None)) && !w.server.client.is_closed());
-        let exe = self.launch_executable().await.ok();
+        let launch = crate::agent_launch::get(HarnessId::Codex);
+        let exe = self.launch_executable(&launch).await.ok();
+        let launch_key = launch.fingerprint();
         let server = match warm {
             Some(w)
                 if alive
                     && exe.as_ref() == Some(&w.exe)
                     && w.cwd == request.cwd
-                    && w.env == request.env =>
+                    && w.env == request.env
+                    && w.launch.fingerprint() == launch_key =>
             {
-                Some(w.server)
+                Some(w)
             }
             Some(w) => {
                 tracing::info!(target: "zeron_harness::codex", key, "warm start not used; starting afresh");
@@ -922,7 +951,7 @@ impl CodexHarness {
         controls: RunControls,
         title_only: bool,
         idle: bool,
-        warm: Option<AppServer>,
+        warm: Option<WarmServer>,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
         let native = command_request(&request.prompt, "")?;
         if native
@@ -939,24 +968,38 @@ impl CodexHarness {
                 "Codex commands cannot include attachments; send them in a separate prompt".into(),
             ));
         }
-        let exe = self.launch_executable().await?;
         request.sandbox = permissions(run_access(&request), title_only).1;
         let initialized = warm.is_some();
+        let (exe, launch, server) = match warm {
+            Some(warm) => {
+                let WarmServer {
+                    exe,
+                    launch,
+                    server,
+                    ..
+                } = warm;
+                (exe, launch, server)
+            }
+            None => {
+                let launch = crate::agent_launch::get(HarnessId::Codex);
+                let exe = self.launch_executable(&launch).await?;
+                let server = spawn_app_server(&exe, &request, &launch)?;
+                (exe, launch, server)
+            }
+        };
         let AppServer {
             child,
             client,
             incoming,
             stderr_tail,
-        } = match warm {
-            Some(server) => server,
-            None => spawn_app_server(&exe, &request)?,
-        };
+        } = server;
         let (event_tx, event_rx) = mpsc::channel::<Result<AgentEvent, HarnessError>>(256);
         tokio::spawn(run_session(Session {
             title_only,
             idle,
             initialized,
             executable: exe,
+            launch,
             child,
             client,
             incoming,
@@ -982,10 +1025,22 @@ struct AppServer {
     stderr_tail: crate::StderrTail,
 }
 
-fn spawn_app_server(exe: &Path, request: &RunRequest) -> Result<AppServer, HarnessError> {
+fn append_configured_args(cmd: &mut Command, launch: &AgentLaunch) {
+    for arg in &launch.args {
+        cmd.arg(arg);
+    }
+}
+
+fn spawn_app_server(
+    exe: &Path,
+    request: &RunRequest,
+    launch: &AgentLaunch,
+) -> Result<AppServer, HarnessError> {
     let mut cmd = Command::new(exe);
     cmd.arg("app-server");
+    append_configured_args(&mut cmd, launch);
     crate::compose_child_path(&mut cmd, exe);
+    launch.apply_env(&mut cmd);
     crate::apply_run_env(&mut cmd, &request.env);
     if !request.cwd.is_empty() {
         cmd.current_dir(&request.cwd);
@@ -1012,8 +1067,9 @@ fn spawn_app_server(exe: &Path, request: &RunRequest) -> Result<AppServer, Harne
         tokio::spawn(async move {
             let mut lines = crate::lossy_lines::lossy_lines(stderr);
             while let Ok(Some(line)) = lines.next_line().await {
+                let line = crate::agent_launch::redact(&line);
                 tracing::debug!(target: "zeron_harness::codex", "stderr: {line}");
-                tail.push(&line);
+                tail.push(line.as_ref());
             }
             tail.close();
         });
@@ -1154,6 +1210,7 @@ async fn resume_thread(client: &RpcClient, params: Value) -> Result<Value, Harne
 
 struct Session {
     executable: PathBuf,
+    launch: Arc<AgentLaunch>,
     title_only: bool,
     idle: bool,
     initialized: bool,
@@ -1332,6 +1389,7 @@ struct ThreadMode {
 async fn run_session(session: Session) {
     let Session {
         executable,
+        launch,
         title_only,
         idle,
         initialized,
@@ -1482,7 +1540,8 @@ async fn run_session(session: Session) {
         if !exited && std::mem::take(&mut opt_out) {
             tracing::debug!(
                 target: "zeron_harness::codex",
-                "initialize refused ({failed}); retrying without notification opt-outs"
+                "initialize refused ({}); retrying without notification opt-outs",
+                crate::redacted_log_text(&failed.to_string())
             );
             continue;
         }
@@ -1511,7 +1570,7 @@ async fn run_session(session: Session) {
                 }
             }
             attempt += 1;
-            match spawn_app_server(&executable, &request) {
+            match spawn_app_server(&executable, &request, &launch) {
                 Ok(next) => {
                     child = next.child;
                     client = next.client;
@@ -1616,7 +1675,8 @@ async fn run_session(session: Session) {
                     }
                     tracing::warn!(
                         target: "zeron_harness::codex",
-                        "thread/resume failed (starting fresh): {e}"
+                        "thread/resume failed (starting fresh): {}",
+                        crate::redacted_log_text(&e.to_string())
                     );
                     restore_notice = Some(format!(
                         "Couldn't restore the earlier Codex conversation ({reason}), so this \
@@ -2196,7 +2256,8 @@ async fn run_session(session: Session) {
                         if notice.will_retry {
                             tracing::info!(
                                 target: "zeron_harness::codex",
-                                "codex retrying: {}", notice.message
+                                "codex retrying: {}",
+                                crate::redacted_log_text(&notice.message)
                             );
                         } else if !done_current {
                             held_error = Some(notice.message);
@@ -2257,7 +2318,8 @@ async fn run_session(session: Session) {
                             Err(e) => {
                                 tracing::debug!(
                                     target: "zeron_harness::codex",
-                                    "turn/steer rejected (queued as next turn): {e}"
+                                    "turn/steer rejected (queued as next turn): {}",
+                                    crate::redacted_log_text(&e.to_string())
                                 );
                                 if router.active.as_deref() == Some(expected.as_str())
                                     && !router.is_completed(&expected)
@@ -2324,7 +2386,11 @@ async fn run_session(session: Session) {
                     tokio::spawn(async move {
                         let params = json!({ "threadId": thread, "processId": process });
                         if let Err(e) = client.request("thread/backgroundTerminals/terminate", params).await {
-                            tracing::debug!(target: "zeron_harness::codex", "terminate failed: {e}");
+                            tracing::debug!(
+                                target: "zeron_harness::codex",
+                                "terminate failed: {}",
+                                crate::redacted_log_text(&e.to_string())
+                            );
                         }
                     });
                     if prune_at.is_none() && prune_query.is_none()
@@ -2352,7 +2418,8 @@ async fn run_session(session: Session) {
                         {
                             tracing::debug!(
                                 target: "zeron_harness::codex",
-                                "turn/interrupt failed (escalation will reap): {e}"
+                                "turn/interrupt failed (escalation will reap): {}",
+                                crate::redacted_log_text(&e.to_string())
                             );
                         }
                     });
@@ -2523,7 +2590,11 @@ async fn background_terminals(client: &RpcClient, thread: &str) -> Option<HashSe
         {
             Ok(Ok(page)) => page,
             Ok(Err(e)) => {
-                tracing::debug!(target: "zeron_harness::codex", "background terminals unavailable: {e}");
+                tracing::debug!(
+                    target: "zeron_harness::codex",
+                    "background terminals unavailable: {}",
+                    crate::redacted_log_text(&e.to_string())
+                );
                 return None;
             }
             Err(_) => return None,
@@ -2590,7 +2661,11 @@ fn send_turn_interrupt(client: &RpcClient, thread_id: &str, turn: String) {
             )
             .await
         {
-            tracing::warn!(target: "zeron_harness::codex", "turn/interrupt failed: {e}");
+            tracing::warn!(
+                target: "zeron_harness::codex",
+                "turn/interrupt failed: {}",
+                crate::redacted_log_text(&e.to_string())
+            );
         }
     });
 }

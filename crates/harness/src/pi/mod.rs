@@ -6,6 +6,7 @@ pub(crate) mod rpc;
 pub(crate) mod sessions;
 pub(crate) mod ui;
 
+use crate::agent_launch::AgentLaunch;
 use crate::{
     Harness, HarnessError, RunControls,
     process::{Command, Stdio, owned::Child},
@@ -93,11 +94,21 @@ impl PiHarness {
         self
     }
     pub fn resolve_executable(&self) -> Result<PathBuf, HarnessError> {
-        if let Some(path) = self
-            .executable
-            .clone()
-            .or_else(|| std::env::var_os("PI_EXECUTABLE").map(PathBuf::from))
-        {
+        let launch = crate::agent_launch::get(HarnessId::Pi);
+        self.resolve_executable_with_launch(&launch)
+    }
+
+    fn resolve_executable_with_launch(
+        &self,
+        launch: &AgentLaunch,
+    ) -> Result<PathBuf, HarnessError> {
+        if let Some(path) = &self.executable {
+            return crate::executable::validate_native_override(path);
+        }
+        if let Some(path) = &launch.binary {
+            return crate::agent_launch::validate_configured_binary(HarnessId::Pi, path);
+        }
+        if let Some(path) = std::env::var_os("PI_EXECUTABLE").map(PathBuf::from) {
             return crate::executable::validate_native_override(&path);
         }
         let home = crate::executable::home_or_current_dir();
@@ -117,12 +128,23 @@ impl PiHarness {
         })
     }
     async fn probe(&self, cwd: &Path, models: bool) -> Result<Value, HarnessError> {
+        let launch = crate::agent_launch::get(HarnessId::Pi);
+        self.probe_with_launch(cwd, models, &launch).await
+    }
+
+    async fn probe_with_launch(
+        &self,
+        cwd: &Path,
+        models: bool,
+        launch: &AgentLaunch,
+    ) -> Result<Value, HarnessError> {
         let mut process = self.spawn(
             cwd,
             &["--no-session".into()],
             None,
             &[],
             &crate::catalog_env::get(HarnessId::Pi),
+            launch,
         )?;
         let (mut tx, rx) = tokio::sync::oneshot::channel();
         let grace = self.kill_grace;
@@ -139,6 +161,7 @@ impl PiHarness {
         });
         rx.await
             .map_err(|_| HarnessError::Protocol("Pi discovery task failed".into()))?
+            .map_err(crate::redacted_error)
     }
     fn spawn(
         &self,
@@ -147,8 +170,9 @@ impl PiHarness {
         mcp: Option<&zeron_proto::McpServer>,
         extra_mcp: &[zeron_proto::McpServer],
         run_env: &std::collections::BTreeMap<String, String>,
+        launch: &AgentLaunch,
     ) -> Result<Process, HarnessError> {
-        let exe = self.resolve_executable()?;
+        let exe = self.resolve_executable_with_launch(launch)?;
         if self.executable.is_none() {
             if let Some(version) = crate::executable::binary_version(&exe) {
                 if version < semver::Version::new(0, 85, 1) {
@@ -170,6 +194,7 @@ impl PiHarness {
             mcp,
             extra_mcp,
             run_env,
+            launch: Some(launch),
         })
     }
 }
@@ -183,11 +208,15 @@ pub(crate) struct Launch<'a> {
     pub mcp: Option<&'a zeron_proto::McpServer>,
     pub extra_mcp: &'a [zeron_proto::McpServer],
     pub run_env: &'a std::collections::BTreeMap<String, String>,
+    pub launch: Option<&'a AgentLaunch>,
 }
 pub(crate) fn spawn(launch: Launch<'_>) -> Result<Process, HarnessError> {
     let mut cmd = Command::new(launch.exe);
     crate::process::owned::configure(&mut cmd);
     crate::compose_child_path(&mut cmd, launch.exe);
+    if let Some(settings) = launch.launch {
+        settings.apply_env(&mut cmd);
+    }
     if let Some(dir) = &launch.agent_dir {
         cmd.env("PI_CODING_AGENT_DIR", dir);
         for key in launch.unset {
@@ -202,6 +231,9 @@ pub(crate) fn spawn(launch: Launch<'_>) -> Result<Process, HarnessError> {
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     let scratch = self::mcp::configure_all(&mut cmd, launch.mcp, launch.extra_mcp)?;
+    if let Some(settings) = launch.launch {
+        cmd.args(&settings.args);
+    }
     let child = crate::process::spawn_agent(&mut cmd).map_err(|e| {
         crate::executable::spawn_error(e, Some(launch.cwd), || {
             crate::executable::binary_hint(launch.exe)
@@ -391,9 +423,12 @@ impl Harness for PiHarness {
         &self,
         cwd: &Path,
     ) -> Result<Vec<zeron_proto::SlashCommand>, HarnessError> {
+        let launch = crate::agent_launch::get(HarnessId::Pi);
         self.workspace_commands
-            .get(cwd, async {
-                Ok(catalog::commands(&self.probe(cwd, false).await?))
+            .get_with_fingerprint(cwd, launch.fingerprint(), async {
+                Ok(catalog::commands(
+                    &self.probe_with_launch(cwd, false, &launch).await?,
+                ))
             })
             .await
     }
@@ -441,9 +476,10 @@ impl Harness for PiHarness {
             request.resume = None;
         }
         let mut args = args;
+        let launch = crate::agent_launch::get(HarnessId::Pi);
         if request.zeron_mcp_only {
             let version = self
-                .resolve_executable()
+                .resolve_executable_with_launch(&launch)
                 .ok()
                 .and_then(|exe| crate::executable::binary_version(&exe));
             args.extend(no_mcp_arg(version));
@@ -455,6 +491,7 @@ impl Harness for PiHarness {
             request.mcp.as_ref(),
             &request.extra_mcp,
             &request.env,
+            &launch,
         )?;
         let (tx, rx) = mpsc::channel(256);
         let kill_grace = self.kill_grace;

@@ -9,6 +9,7 @@ local store = require("@app/screens/chat/store")
 local prefs = require("@app/screens/settings/prefs")
 local locale = require("@ds/locale")
 local sessions = require("@account/sessions")
+local Hidden = require("@account/hidden_models")
 local route = require("@app/screens/shell/route")
 local Where = require("@app/screens/chat/where")
 local Dock = require("@app/screens/chat/dock")
@@ -224,15 +225,22 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		return nil, nil, nil, nil
 	end
 	local seeded = ui.state(`chat_lane_seeded_{chat}`, {} :: { [string]: any })
+	local function first_visible(harness: string): string?
+		for _, m in Hidden.visible(store.catalog:get().models) do
+			if m.harness == harness then
+				return m.value
+			end
+		end
+		return nil
+	end
 	ui.effect(function()
 		local harness, want, eff, acc = as_made()
+		local fresh = unsent()
+		if want and harness and fresh and Hidden.is(want) then
+			want = first_visible(harness)
+		end
 		if not want and harness then
-			for _, m in store.catalog:get().models do
-				if m.harness == harness then
-					want = m.value
-					break
-				end
-			end
+			want = first_visible(harness)
 		end
 		acc = acc or "full"
 		local was = seeded:peek()
@@ -527,7 +535,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			return store.catalog:get().complete ~= true
 		end,
 		models = function(): { any }
-			return store.catalog:get().models
+			return Hidden.visible(store.catalog:get().models, model:get())
 		end,
 		accounts = accounts.accounts,
 		account_group = accounts.account_group,
