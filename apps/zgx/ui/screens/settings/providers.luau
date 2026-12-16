@@ -11,8 +11,11 @@ local visits = require("@app/screens/settings/visits")
 local registry = require("@account/registry")
 local add_agent = require("@app/screens/settings/add_agent")
 local agent_settings = require("@app/screens/settings/agent_settings")
+local agent_fields = require("@app/screens/settings/agent_fields")
+local agent_runtime = require("@app/screens/settings/agent_runtime")
 local sign_in_terminal = require("@app/screens/settings/sign_in_terminal")
 local cloud = require("@account/cloud")
+local usage_fallback = require("@app/screens/settings/usage_fallback")
 
 local M = {}
 
@@ -33,8 +36,13 @@ end
 M.ID = "providers"
 M.TITLE = "Providers"
 
-search.index(M.ID, ui.t("settings.providers.title"), ui.t("settings.providers.terms"), {
+local SEARCH_ROWS = {
 	{ key = "agents", title = ui.t("settings.providers.agents.label"), terms = ui.t("settings.providers.agents.terms") },
+	{
+		key = "usage_fallback",
+		title = ui.t("settings.providers.usage_fallback.label"),
+		terms = ui.t("settings.providers.usage_fallback.terms"),
+	},
 	{
 		key = "native_subagents",
 		title = ui.t("settings.providers.native_subagents.label"),
@@ -71,32 +79,25 @@ search.index(M.ID, ui.t("settings.providers.title"), ui.t("settings.providers.te
 		section = ui.t("settings.providers.agent_settings"),
 		terms = ui.t("settings.providers.skills_separate.terms"),
 	},
-	{
-		key = "binary_path",
-		title = ui.t("settings.providers.runtime.binary"),
-		section = ui.t("settings.providers.agent_settings"),
-		terms = ui.t("settings.providers.runtime.binary_terms"),
-	},
-	{
-		key = "launch_args",
-		title = ui.t("settings.providers.runtime.args"),
-		section = ui.t("settings.providers.agent_settings"),
-		terms = ui.t("settings.providers.runtime.args_terms"),
-	},
-	{
-		key = "env_vars",
-		title = ui.t("settings.providers.env_vars.label"),
-		section = ui.t("settings.providers.agent_settings"),
-		terms = ui.t("settings.providers.env_vars.terms"),
-	},
-	{
-		key = "models",
-		title = ui.t("settings.providers.models.tab"),
-		section = ui.t("settings.providers.agent_settings"),
-		terms = ui.t("settings.providers.models.terms"),
-	},
-	{ key = "more", title = ui.t("settings.providers.more.label"), terms = ui.t("settings.providers.more.terms") },
+}
+table.insert(SEARCH_ROWS, {
+	key = "agent_rename",
+	title = ui.t("settings.providers.rename.label"),
+	section = ui.t("settings.providers.agent_settings"),
+	terms = ui.t("settings.providers.rename.terms"),
 })
+for _, row in agent_fields.search_rows(ui.t("settings.providers.agent_settings")) do
+	table.insert(SEARCH_ROWS, row)
+end
+table.insert(SEARCH_ROWS, {
+	key = "models",
+	title = ui.t("settings.providers.models.tab"),
+	section = ui.t("settings.providers.agent_settings"),
+	terms = ui.t("settings.providers.models.terms"),
+})
+table.insert(SEARCH_ROWS, { key = "more", title = ui.t("settings.providers.more.label"), terms = ui.t("settings.providers.more.terms") })
+table.insert(SEARCH_ROWS, { key = "add_agent", title = ui.t("settings.providers.add.title"), terms = ui.t("settings.providers.add.terms") })
+table.insert(SEARCH_ROWS, { key = "add_own", title = ui.t("settings.providers.add.own.title"), terms = ui.t("settings.providers.add.own.terms") })
 
 local function now(): agents.Now
 	return agents.now:get() :: agents.Now
@@ -116,8 +117,39 @@ local function custom_binary(a: agents.Agent): boolean
 	return a.problem == "custom_binary"
 end
 
+local CLOUD = "cloud"
+local function on_cloud(): boolean
+	return now().target == CLOUD
+end
+
+local function registry_problem(a: agents.Agent): boolean
+	return a.problem == "registry_missing" or a.problem == "registry_no_build"
+end
+
+local function binary_set(a: agents.Agent): boolean
+	return a.custom_binary == true or custom_binary(a)
+end
+
+local function registry_entry(a: agents.Agent): registry.Agent?
+	if (a :: any).registry ~= true then
+		return nil
+	end
+	return registry.of_harness(a.id)
+end
+
+local function repairable(a: agents.Agent): boolean
+	if on_cloud() then
+		return false
+	end
+	local entry = registry_entry(a)
+	if a.problem ~= "registry_missing" or entry == nil then
+		return false
+	end
+	return entry.added ~= nil and not entry.delisted and entry.own ~= true and entry.readiness ~= "no-build"
+end
+
 local function listed(a: agents.Agent): boolean
-	return a.installed or custom_binary(a)
+	return a.installed or custom_binary(a) or registry_problem(a)
 end
 
 local function installed(): { agents.Agent }
@@ -151,11 +183,6 @@ local function here(): string?
 	end
 	return nil
 end
-local CLOUD = "cloud"
-local function on_cloud(): boolean
-	return now().target == CLOUD
-end
-
 local SEARCH_AGENTS: { [string]: { string } } = {
 	native_subagents = { "claude-code" },
 	code_mode = { "codex", "muse" },
@@ -164,18 +191,55 @@ local SEARCH_AGENTS: { [string]: { string } } = {
 	skills_separate = {},
 }
 
-local function runtime_ids(list: { agents.Agent }): { string }
+local ZERON_MCP_ONLY = { "claude-code", "codex", "pi" }
+
+local function runtime_ids(list: { agents.Agent }, field: string): { string }
 	local out = {}
 	for _, a in list do
-		if agents.runtime_agent(a.id) then
+		if table.find(agents.runtime_fields(a.id), field) then
 			table.insert(out, a.id)
 		end
 	end
 	return out
 end
 
+local search_skips = ui.computed(function(): string
+	local out = {}
+	if on_cloud() then
+		table.insert(out, "usage_fallback")
+	end
+	if now().state ~= "looking" then
+		local renameable = false
+		for _, a in shown() do
+			if string.sub(a.id, 1, 8) == "acp.own." and a.can_rename == true then
+				renameable = true
+				break
+			end
+		end
+		if on_cloud() or not renameable then
+			table.insert(out, "agent_rename")
+		end
+		for _, f in agent_fields.LIST do
+			if on_cloud() or #runtime_ids(shown(), f.name) == 0 then
+				table.insert(out, f.key)
+			end
+		end
+	end
+	return table.concat(out, ",")
+end)
+ui.effect(function()
+	local skips = string.split(search_skips:get(), ",")
+	local rows = {}
+	for _, row in SEARCH_ROWS do
+		if not table.find(skips, row.key) then
+			table.insert(rows, row)
+		end
+	end
+	search.index(M.ID, ui.t("settings.providers.title"), ui.t("settings.providers.terms"), rows)
+end)
+
 local function runtime_search(key: string?): boolean
-	return key == "binary_path" or key == "launch_args" or key == "env_vars"
+	return agent_fields.keyed(key) ~= nil
 end
 
 local function search_agent(key: string): string?
@@ -187,14 +251,34 @@ local function search_agent(key: string): string?
 		return nil
 	end
 	local list = installed()
+	if key == "agent_rename" then
+		if on_cloud() then
+			return nil
+		end
+		for _, a in shown() do
+			if string.sub(a.id, 1, 8) == "acp.own." and a.can_rename == true then
+				return a.id
+			end
+		end
+		return nil
+	end
 	local preferred = SEARCH_AGENTS[key]
+	local field = agent_fields.keyed(key)
 	if key == "zeron_mcp_only" then
-		preferred = runtime_ids(list)
-	elseif runtime_search(key) then
-		preferred = runtime_ids(list)
+		preferred = {}
+		for _, a in list do
+			if table.find(ZERON_MCP_ONLY, a.id) then
+				table.insert(preferred, a.id)
+			end
+		end
+	elseif field then
+		preferred = runtime_ids(list, field.name)
 		if #preferred == 0 then
 			list = shown()
-			preferred = runtime_ids(list)
+			preferred = runtime_ids(list, field.name)
+		end
+		if #preferred == 0 then
+			return nil
 		end
 	end
 	if not preferred or (key == "update_policy" and on_cloud()) then
@@ -437,7 +521,9 @@ local function card(row: State<agents.Agent>): Node
 			agents.sign_in_with(id, method)
 		end,
 		on_key = function(var: string, value: string)
-			agents.set_key(id, var, value)
+			agents.set_key(id, var, value, function()
+				agent_runtime.reload(id)
+			end)
 		end,
 		on_terminal = function()
 			local command = (row:peek() :: any).login_command
@@ -491,13 +577,46 @@ local function card(row: State<agents.Agent>): Node
 			return (row:get() :: any).cloud_note
 		end,
 		problem = function(): string?
-			return if custom_binary(row:get()) then ui.t("settings.providers.custom_binary.message"):get() else nil
+			local a = row:get()
+			if custom_binary(a) then
+				return ui.t("settings.providers.custom_binary.message"):get()
+			elseif a.problem == "registry_missing" then
+				return ui.t("settings.providers.problem.registry_missing.message"):get()
+			elseif a.problem == "registry_no_build" then
+				return ui.t("settings.providers.problem.registry_no_build.message"):get()
+			end
+			return nil
+		end,
+		problem_locks_switch = function(): boolean
+			local a = row:get()
+			return a.problem ~= "registry_no_build" or not a.installed
 		end,
 		problem_action = function(): string?
-			return ui.t("settings.providers.custom_binary.action"):get()
+			local a = row:get()
+			if custom_binary(a) then
+				return ui.t("settings.providers.custom_binary.action"):get()
+			elseif repairable(a) then
+				return ui.t("settings.providers.problem.registry_missing.action"):get()
+			end
+			return nil
 		end,
 		on_problem_action = function()
-			go("settings:" .. id, "runtime")
+			local a = row:get()
+			if custom_binary(a) then
+				go("settings:" .. id, "runtime")
+			elseif repairable(a) then
+				local entry = registry_entry(a)
+				if entry then
+					registry.add(entry.id):after(function() end, function(err: any)
+						local message = if type(err) == "table" then err.message else tostring(err)
+						toast.show {
+							title = ui.t("settings.providers.problem.registry_missing.failed", { name = a.name }),
+							body = message,
+							tone = "danger",
+						}
+					end)
+				end
+			end
 		end,
 		groups = if first.groups
 			then function()
@@ -626,21 +745,19 @@ local function more(): Node
 								name = a.name,
 								mark = a.mark,
 								icon = a.icon,
-								manual = not a.can_install,
-								action = if agents.runtime_agent(a.id)
-									then ui.show(function()
-										return not on_cloud()
-									end, function(): Node
-										return ds.Button {
-											ui.t("settings.providers.choose_binary"),
-											tone = "ghost",
-											size = "sm",
-											on_click = function()
-												go(`settings:{a.id}`, "runtime")
-											end,
-										}
-									end)
-									else nil,
+								manual = not a.can_install or binary_set(a),
+								action = ui.show(function()
+									return not on_cloud() and table.find(agents.runtime_fields(a.id), "binary") ~= nil
+								end, function(): Node
+									return ds.Button {
+										ui.t("settings.providers.choose_binary"),
+										tone = "ghost",
+										size = "sm",
+										on_click = function()
+											go(`settings:{a.id}`, "runtime")
+										end,
+									}
+								end),
 							}, function()
 								return row:get().installing
 							end, function()
@@ -681,7 +798,18 @@ local function body(k: string): Node
 	if k == "cloud" then
 		return ui.column { w_full = true, gap = "$space.6", cards() }
 	end
-	return ui.column { w_full = true, gap = "$space.6", cards(), more() }
+	return ui.column {
+		w_full = true,
+		gap = "$space.6",
+		cards(),
+		usage_fallback.view {
+			shown_device = shown_device,
+			device_name = device_name,
+			engine_params = engine_params,
+			agents = installed,
+		},
+		more(),
+	}
 end
 
 local function agents_page(): Node
@@ -728,6 +856,13 @@ function M.view(): Node
 	ui.effect(function()
 		local opened = search.opened:get()
 		if opened == nil then
+			return
+		end
+		if opened.page == M.ID and (opened.key == "add_agent" or opened.key == "add_own") then
+			search.opened:set(nil)
+			if not on_cloud() then
+				go(if opened.key == "add_agent" then "add" else "own")
+			end
 			return
 		end
 		local id: string? = nil

@@ -11,6 +11,7 @@ use zeron_sync::DocsStore;
 pub mod acp_registry;
 pub mod agent_accounts;
 mod agent_launch;
+mod agent_models;
 
 pub fn build_id() -> &'static str {
     static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -62,6 +63,7 @@ pub mod managed;
 pub mod mcp_servers;
 mod hosted_models;
 mod model_catalogs;
+mod model_presets;
 pub mod model_publish;
 mod plugin_agents;
 pub mod plugins;
@@ -256,7 +258,7 @@ impl EngineCore {
         let legacy_uploads_root = profile.claim_legacy_uploads_root()?;
         let device_id = load_or_create_device_id(data_dir)?;
         registry.load_prefs(data_dir);
-        let agent_launches = Arc::new(AgentLaunches::open(data_dir));
+        let agent_launches = AgentLaunches::open_in_background(data_dir, &device_id);
         let store = Arc::new(DocsStore::open(profile.store_root())?);
         if store.recovery().is_some() {
             runner::note_store_recovered(chrono::Utc::now().timestamp_millis());
@@ -398,12 +400,15 @@ impl EngineCore {
         }
         doc_host.set_uploads(uploads.clone());
         let agent_accounts_config = AgentAccountsConfig::detect(data_dir);
-        let codex_home = if runner::is_cloud_platform() {
-            credentials::managed_codex_home(data_dir)
+        if runner::is_cloud_platform() {
+            let codex_home = credentials::managed_codex_home(data_dir);
+            sessions.set_generated_images(uploads.clone(), codex_home.join("generated_images"));
         } else {
-            agent_accounts_config.codex_home.clone()
-        };
-        sessions.set_generated_images(uploads.clone(), codex_home.join("generated_images"));
+            let config = agent_accounts_config.clone();
+            sessions.set_generated_images_with(uploads.clone(), move || {
+                config.codex_dir().join("generated_images")
+            });
+        }
         let local_import = (profile.scope() == WorkspaceScope::Synced).then(|| {
             local_import::LocalImporter::new(
                 data_dir,
@@ -421,6 +426,12 @@ impl EngineCore {
         registry.set_account_environment(Arc::new(agent_accounts::PinRunEnvironment(
             agent_accounts.clone(),
         )));
+        {
+            let launches = agent_launches.clone();
+            agent_accounts.set_sign_in_method_hook(Arc::new(move |agent, generation, method| {
+                acp_registry::remember_sign_in_method(&launches, agent, generation, method)
+            }));
+        }
         {
             let agents = plugins.agents().clone();
             agent_accounts.set_pin_hook(Arc::new(move |harness, chat| {
@@ -443,6 +454,7 @@ impl EngineCore {
             workspace.watch_chats(),
         );
         acp_registry::start(data_dir, &registry);
+        acp_registry::adopt_env(&agent_launches);
         let harness_updates =
             harness_updates::HarnessUpdateCoordinator::new(data_dir, registry.clone());
         harness_updates.start();
@@ -968,6 +980,7 @@ impl Engine {
         profile: EngineProfile,
         lock: Option<InstanceLock>,
     ) -> anyhow::Result<EngineRuntime> {
+        agent_launch::use_platform_store();
         let edge_enabled = match profile.scope() {
             WorkspaceScope::Local => false,
             WorkspaceScope::Synced => {

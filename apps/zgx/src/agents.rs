@@ -195,7 +195,7 @@ pub fn install(host: &ScriptHost) {
 
     let a = agents.clone();
     host.async_action("agents.update", move |id| {
-        let params = a.addressed(json!({ "harness": text(&id) }));
+        let params = harness_update_request(&id, a.target.borrow().as_deref());
         async move {
             engine::get()
                 .call("ApplyHarnessUpdate", params)
@@ -471,7 +471,7 @@ fn provider_groups_on(harness: zeron_proto::HarnessId, accounts: &[Json], cloud:
                 (cloud_login(&provider).or(only), keys.first().and_then(|c| c.vault.key_vendor()).map(String::from))
             } else {
                 (
-                    login_option(harness, &provider).or_else(|| (harness == zeron_proto::HarnessId::ClaudeCode).then(|| login_options(harness)[0])).map(|o| o.label.to_owned()),
+                    login_option(harness, &provider).or_else(|| (harness == zeron_proto::HarnessId::ClaudeCode || harness == zeron_proto::HarnessId::Codex).then(|| login_options(harness)[0])).map(|o| o.label.to_owned()),
                     api_key_option(harness, &provider).map(|o| o.label.to_owned()),
                 )
             };
@@ -479,6 +479,11 @@ fn provider_groups_on(harness: zeron_proto::HarnessId, accounts: &[Json], cloud:
         })
         .filter(|g| !g.rows.is_empty() || g.login.is_some() || g.key.is_some())
         .collect()
+}
+
+fn groups_locally(harness: zeron_proto::HarnessId) -> bool {
+    matches!(harness, zeron_proto::HarnessId::ClaudeCode | zeron_proto::HarnessId::Codex)
+        || zeron_proto::providers::groups_by_provider(harness)
 }
 
 fn logins_value() -> Value {
@@ -611,7 +616,7 @@ impl Agents {
                     Some(login) if login.failed => "failed",
                     _ => "idle",
                 };
-                let groups = harness_id(id).filter(|h| cloud || *h == zeron_proto::HarnessId::ClaudeCode || zeron_proto::providers::groups_by_provider(*h)).map(|harness| {
+                let groups = harness_id(id).filter(|h| cloud || groups_locally(*h)).map(|harness| {
                     let list = accounts.get(id).map(Vec::as_slice).unwrap_or_default();
                     let read_only = !cloud && !zeron_proto::providers::switches_accounts(harness);
                     let groups: Vec<Value> = provider_groups_on(harness, list, cloud)
@@ -659,6 +664,9 @@ impl Agents {
                     ("icon", h["icon"].as_str().map_or(Value::Nil, Value::from)),
                     ("installed", Value::Bool(h["installed"].as_bool().unwrap_or(true))),
                     ("problem", Value::from(h["problem"].as_str().unwrap_or(""))),
+                    ("custom_binary", Value::Bool(h["customBinary"].as_bool().unwrap_or(false))),
+                    ("can_rename", Value::Bool(h["canRename"].as_bool().unwrap_or(false))),
+                    ("fields", launch_fields(h)),
                     ("can_install", Value::Bool(h["canInstall"].as_bool().unwrap_or(false))),
                     ("enabled", Value::Bool(h["enabled"].as_bool().unwrap_or(true))),
                     ("version", versions.get(id).map_or(Value::Nil, |v| Value::from(v.as_str()))),
@@ -848,6 +856,7 @@ impl Agents {
             .filter(|h| h["enabled"].as_bool().unwrap_or(true) && h["installed"].as_bool().unwrap_or(true))
             .filter_map(|h| h["id"].as_str().filter(|id| id.starts_with("acp.")).map(str::to_owned))
             .collect();
+        self.sign_ins.borrow_mut().retain(|id, _| registry.contains(id));
         for id in registry {
             let agents = self.clone();
             engine::get().spawn(async move { agents.load_sign_in(id, false).await });
@@ -863,23 +872,11 @@ impl Agents {
         if *self.target.borrow() != asked_of {
             return;
         }
-        match said {
-            Ok(state) => {
-                let signing_out = self.sign_ins.borrow().get(&id).is_some_and(|s| s.signing_out);
-                self.sign_ins.borrow_mut().insert(
-                    id,
-                    SignIn {
-                        signed_in: state["signedIn"].as_bool().unwrap_or(false),
-                        account: state["account"].as_str().map(str::to_owned),
-                        can_sign_out: state["canSignOut"].as_bool().unwrap_or(false),
-                        signing_out,
-                        methods: state["methods"].as_array().cloned().unwrap_or_default(),
-                    },
-                );
-                self.publish();
-            }
-            Err(error) => eprintln!("zeron-zgx: agents: {id} didn't say whether it's signed in: {error}"),
+        if let Err(error) = &said {
+            eprintln!("zeron-zgx: agents: {id} didn't say whether it's signed in: {error}");
         }
+        took_sign_in(&mut self.sign_ins.borrow_mut(), id, said.ok().as_ref());
+        self.publish();
     }
 
     async fn set_key(self: Rc<Self>, id: String, var: String, value: String) -> Result<Value, Outcome> {
@@ -2067,10 +2064,14 @@ fn device_accounts_value(accounts: &[Json], cloud: bool) -> Value {
             .into_iter()
             .flatten()
             .map(|w| {
-                Value::record([
+                let mut fields = vec![
                     ("label", Value::from(w["label"].as_str().unwrap_or_default())),
                     ("used", Value::from(w["usedFraction"].as_f64().unwrap_or(0.).clamp(0., 1.))),
-                ])
+                ];
+                if let Some(at) = w["resetsAt"].as_str().and_then(epoch_secs) {
+                    fields.push(("resets", Value::from(at as f64)));
+                }
+                Value::record(fields)
             })
             .collect();
         let mut fields = vec![
@@ -2081,6 +2082,9 @@ fn device_accounts_value(accounts: &[Json], cloud: bool) -> Value {
             ("can_switch", Value::Bool(can_switch(account, cloud))),
             ("windows", Value::List(windows.into())),
         ];
+        if let Some(at) = account["usageFetchedAt"].as_i64() {
+            fields.push(("fetched", Value::from(at as f64 / 1000.)));
+        }
         if let Some(provider) = account["provider"].as_str().filter(|_| zeron_proto::providers::groups_by_provider(id)) {
             fields.push(("provider", Value::from(provider)));
             fields.push(("group", Value::from(zeron_proto::providers::account_group_label(id, provider).as_str())));
@@ -2133,9 +2137,77 @@ fn epoch_secs(s: &str) -> Option<i64> {
     Some(days * 86_400 + h * 3600 + mi * 60 + sec - offset)
 }
 
+fn launch_fields(h: &Json) -> Value {
+    h["fields"].as_array().map_or(Value::Nil, |fields| {
+        Value::List(fields.iter().filter_map(|f| f.as_str().map(Value::from)).collect::<Vec<_>>().into())
+    })
+}
+
+fn took_sign_in(sign_ins: &mut HashMap<String, SignIn>, id: String, said: Option<&Json>) {
+    let Some(state) = said else {
+        sign_ins.remove(&id);
+        return;
+    };
+    let signing_out = sign_ins.get(&id).is_some_and(|s| s.signing_out);
+    sign_ins.insert(
+        id,
+        SignIn {
+            signed_in: state["signedIn"].as_bool().unwrap_or(false),
+            account: state["account"].as_str().map(str::to_owned),
+            can_sign_out: state["canSignOut"].as_bool().unwrap_or(false),
+            signing_out,
+            methods: state["methods"].as_array().cloned().unwrap_or_default(),
+        },
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sign_in_that_cant_be_read_drops_what_was_shown_before() {
+        let mut sign_ins = HashMap::new();
+        let said = json!({ "signedIn": true, "account": "ada@example.com", "methods": [{ "id": "browser" }] });
+        took_sign_in(&mut sign_ins, "acp.x".into(), Some(&said));
+        assert_eq!(sign_ins["acp.x"].account.as_deref(), Some("ada@example.com"));
+        assert_eq!(sign_ins["acp.x"].methods.len(), 1);
+        took_sign_in(&mut sign_ins, "acp.x".into(), None);
+        assert!(sign_ins.get("acp.x").is_none());
+    }
+
+    #[test]
+    fn launch_fields_come_from_the_descriptor_and_stay_unknown_on_older_engines() {
+        assert_eq!(launch_fields(&json!({ "id": "fx", "fields": ["binary", "env"] })), Value::List(vec![Value::from("binary"), Value::from("env")].into()));
+        assert_eq!(launch_fields(&json!({ "id": "cursor", "fields": [] })), Value::List(Vec::<Value>::new().into()));
+        assert_eq!(launch_fields(&json!({ "id": "cursor" })), Value::Nil);
+    }
+
+    #[test]
+    fn harness_update_requests_keep_string_calls_and_can_target_the_model_catalog_device() {
+        assert_eq!(
+            harness_update_request(&Value::from("codex"), Some("settings-device")),
+            json!({ "harness": "codex", "targetDeviceId": "settings-device" })
+        );
+        let row = Value::record([
+            ("id", Value::from("codex")),
+            ("device", Value::from("catalog-device")),
+        ]);
+        assert_eq!(
+            harness_update_request(&row, Some("settings-device")),
+            json!({ "harness": "codex", "targetDeviceId": "catalog-device" })
+        );
+        let local_row = Value::record([("id", Value::from("codex"))]);
+        assert_eq!(
+            harness_update_request(&local_row, Some("settings-device")),
+            json!({ "harness": "codex" }),
+            "a catalog row without a remote device is local, not whatever settings last showed"
+        );
+        assert_eq!(
+            harness_update_request(&Value::from("codex"), None),
+            json!({ "harness": "codex" })
+        );
+    }
 
     #[test]
     fn cloud_groups_follow_what_cloud_runs() {
@@ -2238,7 +2310,8 @@ mod tests {
     fn a_device_lists_only_agents_that_sign_in_and_report_usage() {
         let value = device_accounts_value(&[
             json!({ "id": "a", "harness": "claude-code", "email": "a@example.test", "active": true, "switchable": true,
-                "planLabel": "Max", "usageWindows": [{ "label": "Week", "usedFraction": 1.4 }] }),
+                "planLabel": "Max", "usageFetchedAt": 1_793_540_000_000_i64,
+                "usageWindows": [{ "label": "Week", "usedFraction": 1.4, "resetsAt": "2026-11-01T15:45:00Z" }] }),
             json!({ "id": "b", "harness": "antigravity", "active": true, "switchable": true }),
             json!({ "id": "c", "harness": "hermes", "active": true, "switchable": true, "usageError": "no" }),
             json!({ "id": "d", "harness": "acp.someone", "active": true }),
@@ -2250,6 +2323,8 @@ mod tests {
         assert!(rows[0].field("can_switch").is_some_and(Value::truthy));
         let windows = rows[0].field("windows").unwrap().list().to_vec();
         assert_eq!(windows[0].field("used").and_then(Value::as_f64), Some(1.0));
+        assert_eq!(windows[0].field("resets").and_then(Value::as_f64), Some(1_793_547_900.0));
+        assert_eq!(rows[0].field("fetched").and_then(Value::as_f64), Some(1_793_540_000.0));
         let antigravity = value.field("antigravity").expect("antigravity").list().to_vec();
         assert!(antigravity[0].field("windows").unwrap().list().is_empty());
         assert!(value.field("acp.someone").is_none());
@@ -2284,6 +2359,22 @@ mod tests {
         assert_eq!((kimi.0, kimi.2.clone(), kimi.3, kimi.4), ("kimi-coding", vec![3], None, None));
         let old = provider_groups(pi, &[json!({ "id": "x", "harness": "pi" })]);
         assert_eq!(old[0].rows, [0]);
+    }
+
+    #[test]
+    fn codex_accounts_sit_in_one_openai_group_that_takes_a_key() {
+        let codex = harness_id("codex").unwrap();
+        assert!(groups_locally(codex));
+        let accounts = [
+            json!({ "id": "c1", "harness": "codex", "active": true }),
+            json!({ "id": "k1", "harness": "codex", "active": false }),
+        ];
+        let groups = provider_groups(codex, &accounts);
+        let shape: Vec<(&str, &str, Vec<usize>, Option<&str>, Option<&str>)> = groups
+            .iter()
+            .map(|g| (g.provider.as_str(), g.name.as_str(), g.rows.clone(), g.login.as_deref(), g.key.as_deref()))
+            .collect();
+        assert_eq!(shape, [("openai", "OpenAI", vec![0, 1], Some("Codex"), Some("OpenAI"))]);
     }
 
     #[test]
@@ -2907,6 +2998,22 @@ pub(crate) fn addressed_to_shown(params: Json) -> Json {
 pub(crate) fn reload() {
     let agents = AGENTS.with(Rc::clone);
     engine::get().spawn(async move { agents.load().await });
+}
+
+fn harness_update_request(arg: &Value, shown: Option<&str>) -> Json {
+    let id = arg.field("id").map(text);
+    let object = id.is_some();
+    let harness = id.filter(|id| !id.is_empty()).unwrap_or_else(|| text(arg));
+    let device = arg
+        .field("device")
+        .map(text)
+        .filter(|device| !device.is_empty());
+    let target = if object {
+        device
+    } else {
+        device.or_else(|| shown.map(str::to_owned))
+    };
+    addressed_to(target.as_deref(), json!({ "harness": harness }))
 }
 
 fn addressed_to(target: Option<&str>, mut params: Json) -> Json {

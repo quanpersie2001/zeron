@@ -1,15 +1,17 @@
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
-use zeron_harness::agent_launch::{self, AgentLaunch, LaunchError};
+use zeron_harness::agent_launch::{self, AgentLaunch, Field, LaunchError, OptionKind, TextRule};
 use zeron_proto::HarnessId;
 
 use super::{
-    LaunchFileState, LaunchPatch, LaunchStore, PatchError, StoredLaunch, StoredVar, UpdateError,
-    lock,
+    Kept, LaunchFileState, LaunchPatch, LaunchStore, PatchError, SecretStore, StoredLaunch,
+    StoredVar, UpdateError, lock,
 };
+
+const LEGACY_ENV_IMPORTED: &str = "legacyEnvImported";
 
 pub struct AgentLaunches {
     store: LaunchStore,
@@ -18,49 +20,186 @@ pub struct AgentLaunches {
 
 impl AgentLaunches {
     pub fn open(device_root: &Path) -> Self {
-        let store = LaunchStore::open(device_root);
-        for id in HarnessId::ALL {
-            let stored = store.get(id);
+        let launches = Self {
+            store: LaunchStore::open(device_root),
+            updates: Mutex::new(()),
+        };
+        launches.publish_all();
+        launches
+    }
+
+    pub fn open_in_background(device_root: &Path, device_id: &str) -> Arc<Self> {
+        Self::read_in_background(LaunchStore::open_with(
+            device_root,
+            super::default_secrets(device_root, Some(device_id)),
+        ))
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn open_with(device_root: &Path, secrets: Arc<dyn SecretStore>) -> Arc<Self> {
+        Self::read_in_background(LaunchStore::open_with(device_root, secrets))
+    }
+
+    fn read_in_background(store: LaunchStore) -> Arc<Self> {
+        for (key, stored) in store.unread() {
+            if let Some(id) = HarnessId::from_slug(&key)
+                && agent_launch::supports(id)
+                && stored != StoredLaunch::default()
+            {
+                let launch = table_launch(id, &stored, false);
+                if launch.unreadable.is_empty() {
+                    agent_launch::set(id, launch);
+                } else {
+                    agent_launch::set_pending(id, launch);
+                }
+            }
+        }
+        let launches = Arc::new(Self {
+            store,
+            updates: Mutex::new(()),
+        });
+        let reading = launches.clone();
+        let spawned = std::thread::Builder::new()
+            .name("agent-launch-secrets".into())
+            .spawn(move || reading.publish_all());
+        if let Err(error) = spawned {
+            tracing::warn!(%error, "agent launch secrets are read before starting");
+            launches.publish_all();
+        }
+        launches
+    }
+
+    fn publish_all(&self) {
+        let _update = lock(&self.updates);
+        for id in self.store.ids() {
+            let stored = self.store.get(id);
             if agent_launch::supports(id) && stored != StoredLaunch::default() {
                 agent_launch::set(id, table_launch(id, &stored, true));
             }
-        }
-        Self {
-            store,
-            updates: Mutex::new(()),
         }
     }
 
     pub fn view(&self, id: HarnessId, found: Option<PathBuf>) -> LaunchView {
         let stored = self.store.get(id);
+        let found = found.filter(|_| agent_launch::fields(id).contains(&Field::Binary));
         let mut resolved = resolve(id, &agent_launch::get(id), found);
         let problem = custom_problem(&stored, resolved.as_ref());
         let args_problem = stored_args_problem(id, &stored);
         let env = view_env(id, stored.env);
+        let options = view_options(id, &stored.options);
         if problem.is_none()
             && let Some(resolved) = &mut resolved
         {
-            resolved.version = zeron_harness::binary_version(&resolved.path);
+            resolved.version = zeron_harness::binary_version_for(id, &resolved.path);
         }
         LaunchView {
             supported: agent_launch::supports(id),
+            fields: agent_launch::fields(id)
+                .iter()
+                .map(|field| field.as_str())
+                .collect(),
             binary: stored.binary,
             args: stored.args.unwrap_or_default(),
             args_problem,
             env,
+            options,
             resolved,
             problem,
             file: self.store.file(id),
         }
     }
 
+    pub fn stored(&self, id: HarnessId) -> StoredLaunch {
+        self.store.get(id)
+    }
+
+    pub fn forget(&self, id: HarnessId) -> std::io::Result<()> {
+        self.forget_then(id, || Ok(()))
+    }
+
+    pub fn forget_then(
+        &self,
+        id: HarnessId,
+        then: impl FnOnce() -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        let _update = lock(&self.updates);
+        let outcome = self.store.remove(id);
+        if let Some(recovered) = &outcome.recovered {
+            publish_recovered(recovered);
+        }
+        match outcome.result {
+            Ok(()) => {
+                agent_launch::set(id, AgentLaunch::default());
+                then()
+            }
+            Err(UpdateError::Io(error)) => Err(error),
+            Err(error) => Err(std::io::Error::other(error.to_string())),
+        }
+    }
+
     pub fn set(&self, id: HarnessId, patch: &LaunchPatch) -> Result<Vec<Warning>, Vec<FieldError>> {
-        if !agent_launch::supports(id) {
+        self.set_checked(id, patch, None, None)
+    }
+
+    pub(crate) fn set_if_same_agent(
+        &self,
+        id: HarnessId,
+        patch: &LaunchPatch,
+        generation: u64,
+    ) -> Result<Vec<Warning>, Vec<FieldError>> {
+        self.set_checked(id, patch, Some(generation), None)
+    }
+
+    pub(crate) fn import_legacy_env(&self, id: HarnessId, patch: &LaunchPatch) -> Result<Vec<Warning>, Vec<FieldError>> {
+        self.set_checked(id, patch, None, Some(LEGACY_ENV_IMPORTED))
+    }
+
+    pub(crate) fn legacy_env_imported(&self, id: HarnessId) -> bool {
+        self.store.get(id).extra.get(LEGACY_ENV_IMPORTED) == Some(&serde_json::Value::Bool(true))
+    }
+
+    fn set_checked(
+        &self,
+        id: HarnessId,
+        patch: &LaunchPatch,
+        generation: Option<u64>,
+        mark: Option<&str>,
+    ) -> Result<Vec<Warning>, Vec<FieldError>> {
+        let fields = agent_launch::fields(id);
+        if fields.is_empty() {
             return Err(vec![FieldError::new("agent", "unsupported")]);
         }
+        let errors = unsupported_fields(fields, patch);
+        if !errors.is_empty() {
+            return Err(errors);
+        }
+        let checked;
+        let patch = match &patch.options {
+            Some(options) => {
+                checked = LaunchPatch {
+                    options: Some(check_options(id, options)?),
+                    ..patch.clone()
+                };
+                &checked
+            }
+            None => patch,
+        };
         let _update = lock(&self.updates);
+        if let Some(agent) = id.registry()
+            && zeron_harness::acp_registry::record(agent).is_none()
+        {
+            return Err(vec![FieldError::new("agent", "not_added")]);
+        }
+        if let (Some(agent), Some(generation)) = (id.registry(), generation)
+            && zeron_harness::acp_registry::generation(agent) != generation
+        {
+            return Err(vec![FieldError::new("agent", "changed")]);
+        }
         let mut publish = None;
         let outcome = self.store.update(id, patch, |next| {
+            if let Some(mark) = mark {
+                next.extra.insert(mark.to_owned(), true.into());
+            }
             let errors = check_launch(id, next, patch);
             if errors.is_empty() {
                 publish = Some(table_launch(id, next, false));
@@ -80,7 +219,7 @@ impl AgentLaunches {
                 let mut warnings = Vec::new();
                 if patch.binary.is_some()
                     && let Some(binary) = &launch.binary
-                    && zeron_harness::binary_version(binary).is_none()
+                    && zeron_harness::binary_version_for(id, binary).is_none()
                 {
                     warnings.push(Warning::new("binary", "version_unknown"));
                 }
@@ -88,6 +227,22 @@ impl AgentLaunches {
             }
             Err(UpdateError::Patch(error)) => Err(vec![patch_error(error)]),
             Err(UpdateError::Check(errors)) => Err(errors),
+            Err(UpdateError::Store(name, error)) => Err(vec![FieldError {
+                field: "env".into(),
+                name: Some(agent_launch::name_for_error(&name)),
+                code: if super::secrets::locked(&error) {
+                    "secret_store_locked".into()
+                } else {
+                    "secret_not_stored".into()
+                },
+                detail: Some(error.to_string()),
+            }]),
+            Err(UpdateError::StoredNotSaved(name, error)) => Err(vec![FieldError {
+                field: "env".into(),
+                name: Some(agent_launch::name_for_error(&name)),
+                code: "stored_not_saved".into(),
+                detail: Some(error.to_string()),
+            }]),
             Err(UpdateError::Io(error)) => Err(vec![FieldError {
                 field: "file".into(),
                 name: None,
@@ -136,15 +291,70 @@ fn stored_args_problem(id: HarnessId, stored: &StoredLaunch) -> Option<ArgsProbl
 }
 
 fn executable_override(id: HarnessId) -> Option<PathBuf> {
-    let name = match id {
+    std::env::var_os(executable_override_name(id)?)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+fn executable_override_name(id: HarnessId) -> Option<&'static str> {
+    Some(match id {
         HarnessId::ClaudeCode => "CLAUDE_CODE_EXECUTABLE",
         HarnessId::Codex => "CODEX_EXECUTABLE",
         HarnessId::Pi => "PI_EXECUTABLE",
+        HarnessId::Fx => "FX_EXECUTABLE",
+        HarnessId::Hermes => "HERMES_EXECUTABLE",
+        HarnessId::Devin => "DEVIN_EXECUTABLE",
+        HarnessId::Grok => "GROK_EXECUTABLE",
+        HarnessId::Muse => "MUSE_EXECUTABLE",
+        HarnessId::Opencode => "OPENCODE_EXECUTABLE",
         _ => return None,
-    };
-    std::env::var_os(name)
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
+    })
+}
+
+fn unsupported_fields(fields: &[Field], patch: &LaunchPatch) -> Vec<FieldError> {
+    [
+        (Field::Binary, patch.binary.is_some()),
+        (Field::Args, patch.args.is_some()),
+        (Field::Env, patch.env.is_some()),
+    ]
+    .into_iter()
+    .filter(|(field, touched)| *touched && !fields.contains(field))
+    .map(|(field, _)| FieldError::new(field.as_str(), "unsupported"))
+    .collect()
+}
+
+fn check_options(
+    id: HarnessId,
+    options: &BTreeMap<String, serde_json::Value>,
+) -> Result<BTreeMap<String, serde_json::Value>, Vec<FieldError>> {
+    let mut checked = BTreeMap::new();
+    let mut errors = Vec::new();
+    for (key, value) in options {
+        let Some(option) = agent_launch::option_field(id, key) else {
+            errors.push(FieldError {
+                field: key.chars().take(64).collect(),
+                name: None,
+                code: "unsupported".into(),
+                detail: None,
+            });
+            continue;
+        };
+        if value.is_null() || value.as_str().is_some_and(|text| text.trim().is_empty()) {
+            checked.insert(key.clone(), serde_json::Value::Null);
+            continue;
+        }
+        match option.check(value) {
+            Ok(value) => {
+                checked.insert(key.clone(), value);
+            }
+            Err(error) => errors.push(launch_error(option.key, None, error)),
+        }
+    }
+    if errors.is_empty() {
+        Ok(checked)
+    } else {
+        Err(errors)
+    }
 }
 
 fn check_launch(id: HarnessId, next: &StoredLaunch, patch: &LaunchPatch) -> Vec<FieldError> {
@@ -212,9 +422,9 @@ fn duplicate_key(name: &str) -> String {
 }
 
 fn publish_recovered(recovered: &BTreeMap<String, StoredLaunch>) {
-    for id in HarnessId::ALL {
-        if agent_launch::supports(id)
-            && let Some(stored) = recovered.get(id.as_str())
+    for (key, stored) in recovered {
+        if let Some(id) = HarnessId::from_slug(key)
+            && agent_launch::supports(id)
         {
             agent_launch::set(id, table_launch(id, stored, true));
         }
@@ -252,6 +462,10 @@ fn view_env(id: HarnessId, env: Vec<StoredVar>) -> Vec<LaunchEnvVar> {
                 accepted += 1;
             }
             if var.secret {
+                let problem = problem.or_else(|| {
+                    matches!(var.kept, Kept::NotRead | Kept::Unreadable)
+                        .then(|| "secret_unreadable".to_string())
+                });
                 LaunchEnvVar::secret(var.name, problem)
             } else {
                 LaunchEnvVar::plain(var.name, var.value, problem)
@@ -260,9 +474,67 @@ fn view_env(id: HarnessId, env: Vec<StoredVar>) -> Vec<LaunchEnvVar> {
         .collect()
 }
 
+fn view_options(id: HarnessId, stored: &BTreeMap<String, serde_json::Value>) -> Vec<LaunchOption> {
+    agent_launch::fields(id)
+        .iter()
+        .filter_map(|field| match field {
+            Field::Option(option) => Some(*option),
+            _ => None,
+        })
+        .map(|option| {
+            let value = stored.get(option.key).cloned();
+            let problem = value
+                .as_ref()
+                .and_then(|value| option.check(value).err())
+                .map(|error| error.code.to_string());
+            let (choices, min, max) = match option.kind {
+                OptionKind::Text(TextRule::WholeNumber { min, max }) => (None, Some(min), Some(max)),
+                OptionKind::Text(TextRule::Directory) => (None, None, None),
+                OptionKind::Select(choices) => (
+                    Some(choices.iter().copied().map(Choice::Fixed).collect()),
+                    None,
+                    None,
+                ),
+                OptionKind::Offered => (
+                    Some(
+                        value
+                            .iter()
+                            .filter_map(serde_json::Value::as_str)
+                            .map(|value| Choice::offered(value, value))
+                            .collect(),
+                    ),
+                    None,
+                    None,
+                ),
+                OptionKind::Switch => (None, None, None),
+            };
+            LaunchOption {
+                key: option.key,
+                kind: option.kind.as_str(),
+                choices,
+                min,
+                max,
+                value,
+                problem,
+            }
+        })
+        .collect()
+}
+
 fn table_launch(id: HarnessId, stored: &StoredLaunch, log: bool) -> AgentLaunch {
+    table_launch_with(id, agent_launch::fields(id), stored, log)
+}
+
+fn table_launch_with(
+    id: HarnessId,
+    fields: &[Field],
+    stored: &StoredLaunch,
+    log: bool,
+) -> AgentLaunch {
     let mut launch = AgentLaunch::default();
-    if let Some(binary) = &stored.binary {
+    if stored.binary.is_some() && !fields.contains(&Field::Binary) {
+        log_left_out(log, id, "binary", "unsupported");
+    } else if let Some(binary) = &stored.binary {
         match agent_launch::check_binary(binary) {
             Ok(binary) => launch.binary = binary,
             Err(error) => {
@@ -273,16 +545,52 @@ fn table_launch(id: HarnessId, stored: &StoredLaunch, log: bool) -> AgentLaunch 
             }
         }
     }
-    if let Some(args) = &stored.args {
+    if stored.args.is_some() && !fields.contains(&Field::Args) {
+        log_left_out(log, id, "args", "unsupported");
+    } else if let Some(args) = &stored.args {
         match agent_launch::check_args(id, args) {
             Ok(args) => launch.args = args,
             Err(error) => log_left_out(log, id, "args", error.code),
         }
     }
+    for (key, value) in &stored.options {
+        let Some(option) = fields.iter().find_map(|field| match field {
+            Field::Option(option) if option.key == key => Some(*option),
+            _ => None,
+        }) else {
+            log_left_out(log, id, "options", "unsupported");
+            continue;
+        };
+        match option.check(value) {
+            Ok(value) => {
+                launch.options.insert(option.key, value);
+            }
+            Err(error) => {
+                log_left_out(log, id, option.key, error.code);
+                if option.kind == OptionKind::Text(TextRule::Directory) {
+                    let dir = match value.as_str() {
+                        Some(text) => agent_launch::binary_path(text)
+                            .map(|dir| dir.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| text.trim().to_owned()),
+                        None => value.to_string(),
+                    };
+                    launch.options.insert(option.key, dir.into());
+                }
+            }
+        }
+    }
+    if !stored.env.is_empty() && !fields.contains(&Field::Env) {
+        log_left_out(log, id, "env", "unsupported");
+        return launch;
+    }
     let mut seen = HashSet::new();
     for var in &stored.env {
         if let Some(code) = stored_env_problem(id, var, launch.env.len(), &mut seen) {
             log_left_out(log, id, "env", code);
+            continue;
+        }
+        if var.secret && matches!(var.kept, Kept::NotRead | Kept::Unreadable) {
+            launch.unreadable.insert(var.name.clone());
             continue;
         }
         launch.env.insert(var.name.clone(), var.value.clone());
@@ -346,11 +654,13 @@ struct ArgsProblem {
 #[serde(rename_all = "camelCase")]
 pub struct LaunchView {
     supported: bool,
+    fields: Vec<&'static str>,
     binary: Option<String>,
     args: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     args_problem: Option<ArgsProblem>,
     env: Vec<LaunchEnvVar>,
+    options: Vec<LaunchOption>,
     resolved: Option<ResolvedLaunch>,
     problem: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -361,10 +671,12 @@ impl std::fmt::Debug for LaunchView {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LaunchView")
             .field("supported", &self.supported)
+            .field("fields", &self.fields)
             .field("binary", &self.binary)
             .field("args", &self.args)
             .field("args_problem", &self.args_problem)
             .field("env", &self.env)
+            .field("options", &self.options)
             .field("resolved", &self.resolved)
             .field("problem", &self.problem)
             .field("file", &self.file)
@@ -431,6 +743,56 @@ impl std::fmt::Debug for LaunchEnvVar {
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
+struct LaunchOption {
+    key: &'static str,
+    kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    choices: Option<Vec<Choice>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    min: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max: Option<u64>,
+    value: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    problem: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+#[serde(untagged)]
+enum Choice {
+    Fixed(&'static str),
+    Offered { value: String, label: String },
+}
+
+impl Choice {
+    fn offered(value: &str, label: &str) -> Self {
+        Choice::Offered {
+            value: value.to_owned(),
+            label: label.to_owned(),
+        }
+    }
+}
+
+impl LaunchView {
+    pub fn offer(&mut self, key: &str, offered: &[(String, String)]) {
+        let Some(option) = self.options.iter_mut().find(|option| option.key == key) else {
+            return;
+        };
+        let mut choices: Vec<Choice> = offered
+            .iter()
+            .map(|(value, label)| Choice::offered(value, label))
+            .collect();
+        if let Some(value) = option.value.as_ref().and_then(serde_json::Value::as_str)
+            && !offered.iter().any(|(id, _)| id == value)
+        {
+            choices.push(Choice::offered(value, value));
+            option.problem.get_or_insert_with(|| "not_offered".to_string());
+        }
+        option.choices = Some(choices);
+    }
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 struct ResolvedLaunch {
     path: PathBuf,
@@ -458,7 +820,15 @@ pub struct FieldError {
 }
 
 impl FieldError {
-    fn new(field: &'static str, code: &'static str) -> Self {
+    pub fn code(&self) -> &str {
+        &self.code
+    }
+
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+
+    pub(crate) fn new(field: &'static str, code: &'static str) -> Self {
         Self {
             field: field.into(),
             name: None,
@@ -583,11 +953,18 @@ mod tests {
         assert_eq!(stored["binary"], json!(binary_text));
         assert_eq!(stored["args"], json!("--append-system-prompt \"be brief\""));
         assert_eq!(stored["env"][0]["value"], json!(plain));
-        assert_eq!(stored["env"][1]["value"], json!(secret));
+        assert_eq!(stored["env"][1], json!({"name": "TOKEN", "secret": true}));
+        assert_eq!(
+            super::super::secrets::memory_for(tmp.path())
+                .value("pi", "TOKEN")
+                .as_deref(),
+            Some(secret)
+        );
 
         let view = service.view(HarnessId::Pi, None);
         let view_json = serde_json::to_value(&view).unwrap();
         assert_eq!(view_json["supported"], json!(true));
+        assert_eq!(view_json["fields"], json!(["binary", "args", "env"]));
         assert_eq!(view_json["binary"], json!(binary_text));
         assert_eq!(
             view_json["args"],
@@ -611,6 +988,90 @@ mod tests {
         let debug = format!("{view:?}");
         assert!(!debug.contains(plain), "{debug}");
         assert!(!debug.contains(secret), "{debug}");
+    }
+
+    #[test]
+    fn a_secret_that_cant_be_read_is_a_row_problem_and_refuses_the_spawn() {
+        let _test = table_guard();
+        let tmp = tempfile::tempdir().unwrap();
+        write_launch_file(
+            tmp.path(),
+            json!({
+                "version": 1,
+                "agents": {"pi": {"env": [
+                    {"name": "PLAIN", "value": "plain-value-for-tests", "secret": false},
+                    {"name": "TOKEN", "secret": true}
+                ]}}
+            }),
+        );
+        let service = AgentLaunches::open(tmp.path());
+        let view_json = serde_json::to_value(service.view(HarnessId::Pi, None)).unwrap();
+        assert_eq!(
+            view_json["env"],
+            json!([
+                {"name": "PLAIN", "secret": false, "value": "plain-value-for-tests"},
+                {"name": "TOKEN", "secret": true, "problem": "secret_unreadable"}
+            ])
+        );
+        let table = agent_launch::get(HarnessId::Pi);
+        assert!(table.unreadable.contains("TOKEN"));
+        assert!(!table.env.contains_key("TOKEN"));
+        let mut cmd = zeron_harness::process::Command::new("pi");
+        let error = table.apply_env(&mut cmd).unwrap_err().to_string();
+        assert!(error.contains("TOKEN"), "{error}");
+
+        service
+            .set(
+                HarnessId::Pi,
+                &patch(json!({"env": {"put": [
+                    {"name": "TOKEN", "value": "entered-again-for-tests", "secret": true}
+                ]}})),
+            )
+            .unwrap();
+        let table = agent_launch::get(HarnessId::Pi);
+        assert!(table.unreadable.is_empty());
+        assert!(table.apply_env(&mut cmd).is_ok());
+        let view_json = serde_json::to_value(service.view(HarnessId::Pi, None)).unwrap();
+        assert_eq!(view_json["env"][1], json!({"name": "TOKEN", "secret": true}));
+    }
+
+    #[test]
+    fn secrets_read_in_the_background_reach_the_table_before_a_spawn_reads_it() {
+        struct SlowStore(super::super::secrets::MemoryStore);
+
+        impl SecretStore for SlowStore {
+            fn get(&self, agent: &str, name: &str) -> std::io::Result<Option<String>> {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                self.0.get(agent, name)
+            }
+
+            fn set(&self, agent: &str, name: &str, value: &str) -> std::io::Result<()> {
+                self.0.set(agent, name, value)
+            }
+
+            fn delete(&self, agent: &str, name: &str) -> std::io::Result<()> {
+                self.0.delete(agent, name)
+            }
+        }
+
+        let _test = table_guard();
+        let tmp = tempfile::tempdir().unwrap();
+        let secret = "background-secret-for-tests";
+        write_launch_file(
+            tmp.path(),
+            json!({
+                "version": 1,
+                "agents": {"pi": {"args": "--from-settings", "env": [{"name": "TOKEN", "secret": true}]}}
+            }),
+        );
+        let store = SlowStore(Default::default());
+        store.0.set("pi", "TOKEN", secret).unwrap();
+        let _service = AgentLaunches::open_with(tmp.path(), Arc::new(store));
+        let table = agent_launch::get(HarnessId::Pi);
+        assert_eq!(table.args, ["--from-settings"]);
+        assert_eq!(table.env.get("TOKEN").map(String::as_str), Some(secret));
+        assert!(table.unreadable.is_empty());
+        assert_eq!(agent_launch::redact(secret).as_ref(), "[redacted]");
     }
 
     #[test]
@@ -733,7 +1194,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         write_launch_file(
             tmp.path(),
-            json!({"version": 2, "agents": {"pi": {"args": "--newer"}}}),
+            json!({"version": 3, "agents": {"pi": {"args": "--newer"}}}),
         );
         let service = AgentLaunches::open(tmp.path());
         let view = serde_json::to_value(service.view(HarnessId::Pi, None)).unwrap();
@@ -973,6 +1434,69 @@ mod tests {
         assert!(!marker.exists());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn the_view_of_an_agent_without_a_binary_field_does_not_run_its_executable() {
+        let _test = table_guard();
+        let tmp = tempfile::tempdir().unwrap();
+        let marker = tmp.path().join("ran-marker");
+        let marker_text = marker.to_string_lossy().replace('\'', "'\\''");
+        let found = executable(tmp.path(), &format!("#!/bin/sh\ntouch '{marker_text}'\necho 1.2.3\n"));
+        let service = AgentLaunches::open(tmp.path());
+        for id in [HarnessId::Cursor, HarnessId::Antigravity, HarnessId::Mock] {
+            let view = serde_json::to_value(service.view(id, Some(found.clone()))).unwrap();
+            assert_eq!(view["resolved"], serde_json::Value::Null, "{id:?}");
+        }
+        assert!(!marker.exists());
+    }
+
+    #[test]
+    fn cursor_and_antigravity_take_env_only_and_refuse_names_zeron_sets() {
+        let _test = table_guard();
+        let tmp = tempfile::tempdir().unwrap();
+        let service = AgentLaunches::open(tmp.path());
+        for id in [HarnessId::Cursor, HarnessId::Antigravity] {
+            service
+                .set(id, &patch(json!({"env": {"put": [
+                    {"name": "HTTPS_PROXY", "value": "http://proxy.test", "secret": false}
+                ]}})))
+                .unwrap();
+            assert_eq!(
+                agent_launch::get(id).env.get("HTTPS_PROXY").map(String::as_str),
+                Some("http://proxy.test"),
+                "{id:?}"
+            );
+            let errors = service
+                .set(id, &patch(json!({"binary": "/bin/sh", "args": "--verbose"})))
+                .unwrap_err();
+            assert_eq!(
+                codes(&errors),
+                vec![
+                    ("binary".to_string(), None, "unsupported".to_string()),
+                    ("args".to_string(), None, "unsupported".to_string()),
+                ],
+                "{id:?}"
+            );
+        }
+        for (id, name, code) in [
+            (HarnessId::Cursor, "CURSOR_API_KEY", "use_sign_in"),
+            (HarnessId::Cursor, "CURSOR_SDK_SHIM_EXECUTABLE", "reserved_name"),
+            (HarnessId::Antigravity, "GEMINI_HOME", "reserved_name"),
+            (HarnessId::Antigravity, "CLOUD_CODE_URL", "reserved_name"),
+        ] {
+            let errors = service
+                .set(id, &patch(json!({"env": {"put": [
+                    {"name": name, "value": "x", "secret": false}
+                ]}})))
+                .unwrap_err();
+            assert_eq!(
+                codes(&errors),
+                vec![("env".to_string(), Some(name.to_string()), code.to_string())],
+                "{id:?} {name}"
+            );
+        }
+    }
+
     #[test]
     fn an_unsupported_agent_is_rejected_and_views_as_unsupported() {
         let _test = table_guard();
@@ -989,17 +1513,373 @@ mod tests {
             view,
             json!({
                 "supported": false,
+                "fields": [],
                 "binary": null,
                 "args": "",
                 "env": [],
-                "resolved": {
-                    "path": found.to_string_lossy(),
-                    "version": null,
-                    "source": "found"
-                },
+                "options": [],
+                "resolved": null,
                 "problem": null
             })
         );
+    }
+
+    #[test]
+    fn the_view_lists_the_fields_each_agent_has() {
+        let _test = table_guard();
+        let tmp = tempfile::tempdir().unwrap();
+        let service = AgentLaunches::open(tmp.path());
+        let claude = serde_json::to_value(service.view(HarnessId::ClaudeCode, None)).unwrap();
+        assert_eq!(
+            claude["fields"],
+            json!(["binary", "args", "env", "config_dir", "auto_compact_window"])
+        );
+        let codex = serde_json::to_value(service.view(HarnessId::Codex, None)).unwrap();
+        assert_eq!(
+            codex["fields"],
+            json!(["binary", "args", "env", "config_dir"])
+        );
+        let pi = serde_json::to_value(service.view(HarnessId::Pi, None)).unwrap();
+        assert_eq!(pi["fields"], json!(["binary", "args", "env"]));
+        for id in HarnessId::ALL {
+            let view = serde_json::to_value(service.view(id, None)).unwrap();
+            let fields: Vec<&str> = agent_launch::fields(id)
+                .iter()
+                .map(|field| field.as_str())
+                .collect();
+            assert_eq!(view["fields"], json!(fields), "{id:?}");
+            assert_eq!(view["supported"], json!(!fields.is_empty()), "{id:?}");
+        }
+    }
+
+    #[test]
+    fn an_option_is_set_by_key_viewed_published_and_cleared_with_null() {
+        let _test = table_guard();
+        let tmp = tempfile::tempdir().unwrap();
+        let service = AgentLaunches::open(tmp.path());
+        let id = HarnessId::ClaudeCode;
+        let view = serde_json::to_value(service.view(id, None)).unwrap();
+        assert_eq!(
+            view["options"],
+            json!([
+                {"key": "config_dir", "kind": "text", "value": null},
+                {
+                    "key": "auto_compact_window",
+                    "kind": "text",
+                    "min": 100000,
+                    "max": 1000000,
+                    "value": null
+                }
+            ])
+        );
+
+        service
+            .set(id, &patch(json!({"options": {"auto_compact_window": " 0300000 "}})))
+            .unwrap();
+        assert_eq!(
+            file_json(tmp.path())["agents"]["claude-code"]["options"],
+            json!({"auto_compact_window": "300000"})
+        );
+        let table = agent_launch::get(id);
+        assert_eq!(
+            table.option(&agent_launch::AUTO_COMPACT_WINDOW),
+            Some(&json!("300000"))
+        );
+        let view = serde_json::to_value(service.view(id, None)).unwrap();
+        assert_eq!(view["options"][1]["value"], json!("300000"));
+        assert!(view["options"][1].get("problem").is_none());
+
+        service
+            .set(id, &patch(json!({"options": {"auto_compact_window": null}})))
+            .unwrap();
+        assert!(agent_launch::get(id).is_empty());
+        assert!(
+            !file_json(tmp.path())["agents"]
+                .as_object()
+                .unwrap()
+                .contains_key("claude-code")
+        );
+    }
+
+    #[test]
+    fn unknown_unsupported_and_bad_options_are_refused_and_nothing_is_saved() {
+        let _test = table_guard();
+        let tmp = tempfile::tempdir().unwrap();
+        let service = AgentLaunches::open(tmp.path());
+        service
+            .set(
+                HarnessId::ClaudeCode,
+                &patch(json!({"options": {"auto_compact_window": "200000"}})),
+            )
+            .unwrap();
+        let before = std::fs::read(tmp.path().join(FILE_NAME)).unwrap();
+        for (id, options, expected) in [
+            (
+                HarnessId::Codex,
+                json!({"auto_compact_window": "300000"}),
+                ("auto_compact_window", "unsupported"),
+            ),
+            (
+                HarnessId::ClaudeCode,
+                json!({"future_option": true}),
+                ("future_option", "unsupported"),
+            ),
+            (
+                HarnessId::ClaudeCode,
+                json!({"auto_compact_window": "99999"}),
+                ("auto_compact_window", "out_of_range"),
+            ),
+            (
+                HarnessId::ClaudeCode,
+                json!({"auto_compact_window": "300k"}),
+                ("auto_compact_window", "not_a_number"),
+            ),
+            (
+                HarnessId::ClaudeCode,
+                json!({"auto_compact_window": 300000}),
+                ("auto_compact_window", "bad_value"),
+            ),
+        ] {
+            let errors = service
+                .set(id, &patch(json!({"options": options})))
+                .unwrap_err();
+            assert_eq!(
+                codes(&errors),
+                vec![(expected.0.to_string(), None, expected.1.to_string())],
+                "{id:?} {options}"
+            );
+        }
+        assert_eq!(std::fs::read(tmp.path().join(FILE_NAME)).unwrap(), before);
+        assert_eq!(
+            agent_launch::get(HarnessId::ClaudeCode).option(&agent_launch::AUTO_COMPACT_WINDOW),
+            Some(&json!("200000"))
+        );
+    }
+
+    #[test]
+    fn a_config_dir_is_saved_expanded_and_refused_unless_it_is_a_directory() {
+        let _test = table_guard();
+        let tmp = tempfile::tempdir().unwrap();
+        let service = AgentLaunches::open(tmp.path());
+        let dir = tmp.path().join("codex-home");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = tmp.path().join("file");
+        std::fs::write(&file, "").unwrap();
+        for (value, code) in [
+            (json!("codex-home"), "not_absolute_dir"),
+            (json!(tmp.path().join("missing")), "dir_not_found"),
+            (json!(file), "not_a_dir"),
+        ] {
+            let errors = service
+                .set(
+                    HarnessId::Codex,
+                    &patch(json!({"options": {"config_dir": value}})),
+                )
+                .unwrap_err();
+            assert_eq!(
+                codes(&errors),
+                vec![("config_dir".to_string(), None, code.to_string())]
+            );
+        }
+        assert!(agent_launch::get(HarnessId::Codex).is_empty());
+
+        let text = dir.to_string_lossy().into_owned();
+        service
+            .set(
+                HarnessId::Codex,
+                &patch(json!({"options": {"config_dir": format!(" {text} ")}})),
+            )
+            .unwrap();
+        assert_eq!(
+            file_json(tmp.path())["agents"]["codex"]["options"],
+            json!({"config_dir": text})
+        );
+        assert_eq!(
+            agent_launch::get(HarnessId::Codex).config_dir(),
+            Some(dir.clone())
+        );
+        assert_eq!(
+            agent_launch::config_dir(HarnessId::Codex),
+            Some(dir.clone())
+        );
+        let view = serde_json::to_value(service.view(HarnessId::Codex, None)).unwrap();
+        assert_eq!(
+            view["options"],
+            json!([{"key": "config_dir", "kind": "text", "value": text}])
+        );
+
+        std::fs::remove_dir(&dir).unwrap();
+        let (reopened, log) = super::super::tests::logged(|| AgentLaunches::open(tmp.path()));
+        assert!(
+            log.contains("config_dir") && log.contains("dir_not_found"),
+            "{log}"
+        );
+        assert_eq!(agent_launch::get(HarnessId::Codex).config_dir(), Some(dir.clone()));
+        let view = serde_json::to_value(reopened.view(HarnessId::Codex, None)).unwrap();
+        assert_eq!(view["options"][0]["problem"], json!("dir_not_found"));
+        assert_eq!(agent_launch::get(HarnessId::Codex).config_dir_problem(), None);
+
+        std::fs::write(&dir, "").unwrap();
+        let reopened = AgentLaunches::open(tmp.path());
+        assert_eq!(agent_launch::get(HarnessId::Codex).config_dir(), Some(dir.clone()));
+        assert_eq!(
+            agent_launch::get(HarnessId::Codex).config_dir_problem(),
+            Some("not_a_dir")
+        );
+        assert_eq!(agent_launch::config_dir(HarnessId::Codex), Some(dir.clone()));
+        let view = serde_json::to_value(reopened.view(HarnessId::Codex, None)).unwrap();
+        assert_eq!(view["options"][0]["problem"], json!("not_a_dir"));
+        std::fs::remove_file(&dir).unwrap();
+
+        reopened
+            .set(
+                HarnessId::Codex,
+                &patch(json!({"options": {"config_dir": null}})),
+            )
+            .unwrap();
+        assert!(agent_launch::get(HarnessId::Codex).is_empty());
+
+        write_launch_file(
+            tmp.path(),
+            json!({"version": 1, "agents": {"codex": {"options": {"config_dir": "codex-home"}}}}),
+        );
+        AgentLaunches::open(tmp.path());
+        assert_eq!(
+            agent_launch::get(HarnessId::Codex).config_dir_problem(),
+            Some("not_absolute_dir")
+        );
+    }
+
+    #[test]
+    fn stored_options_that_dont_apply_are_left_out_logged_and_kept_on_disk() {
+        let _test = table_guard();
+        let tmp = tempfile::tempdir().unwrap();
+        write_launch_file(
+            tmp.path(),
+            json!({
+                "version": 1,
+                "agents": {
+                    "claude-code": {
+                        "options": {"auto_compact_window": "50", "future_option": {"a": 1}}
+                    },
+                    "codex": {"options": {"auto_compact_window": "300000"}}
+                }
+            }),
+        );
+        let (service, log) = super::super::tests::logged(|| AgentLaunches::open(tmp.path()));
+        assert!(agent_launch::get(HarnessId::ClaudeCode).is_empty());
+        assert!(agent_launch::get(HarnessId::Codex).is_empty());
+        assert!(log.contains("auto_compact_window") && log.contains("out_of_range"), "{log}");
+        assert!(log.contains("options") && log.contains("unsupported"), "{log}");
+        let view = serde_json::to_value(service.view(HarnessId::ClaudeCode, None)).unwrap();
+        assert_eq!(view["options"][1]["value"], json!("50"));
+        assert_eq!(view["options"][1]["problem"], json!("out_of_range"));
+
+        service
+            .set(HarnessId::ClaudeCode, &patch(json!({"args": "--chrome"})))
+            .unwrap();
+        let disk = file_json(tmp.path());
+        assert_eq!(
+            disk["agents"]["claude-code"]["options"],
+            json!({"auto_compact_window": "50", "future_option": {"a": 1}})
+        );
+        assert_eq!(
+            disk["agents"]["codex"]["options"],
+            json!({"auto_compact_window": "300000"})
+        );
+    }
+
+    #[test]
+    fn a_patch_for_a_field_the_agent_does_not_have_is_refused() {
+        let binary_and_env = [Field::Binary, Field::Env];
+        let errors = unsupported_fields(
+            &binary_and_env,
+            &patch(json!({"binary": null, "args": "--verbose", "env": {"put": []}})),
+        );
+        assert_eq!(
+            codes(&errors),
+            vec![("args".to_string(), None, "unsupported".to_string())]
+        );
+        for (fields, change, field) in [
+            (&binary_and_env[..], json!({"args": null}), "args"),
+            (&[Field::Env][..], json!({"binary": null}), "binary"),
+            (&[Field::Binary][..], json!({"env": {"put": []}}), "env"),
+        ] {
+            assert_eq!(
+                codes(&unsupported_fields(fields, &patch(change))),
+                vec![(field.to_string(), None, "unsupported".to_string())]
+            );
+        }
+        assert!(
+            unsupported_fields(
+                &[Field::Binary, Field::Args, Field::Env],
+                &patch(json!({"binary": null, "args": "--verbose", "env": {"put": []}})),
+            )
+            .is_empty()
+        );
+
+        let _test = table_guard();
+        let tmp = tempfile::tempdir().unwrap();
+        let service = AgentLaunches::open(tmp.path());
+        let errors = service
+            .set(HarnessId::Cursor, &patch(json!({"args": "--verbose"})))
+            .unwrap_err();
+        let refused = if agent_launch::fields(HarnessId::Cursor).is_empty() {
+            "agent"
+        } else {
+            "args"
+        };
+        assert_eq!(
+            codes(&errors),
+            vec![(refused.to_string(), None, "unsupported".to_string())]
+        );
+        assert!(!tmp.path().join(FILE_NAME).exists());
+        assert!(agent_launch::get(HarnessId::Cursor).args.is_empty());
+    }
+
+    #[test]
+    fn a_stored_field_the_agent_does_not_have_is_not_applied() {
+        let stored = StoredLaunch {
+            binary: Some("/bin/sh".into()),
+            args: Some("--append-system-prompt brief".into()),
+            env: vec![StoredVar {
+                name: "A".into(),
+                value: "1".into(),
+                secret: false,
+                extra: Default::default(),
+                kept: Default::default(),
+            }],
+            ..Default::default()
+        };
+        let all = table_launch_with(
+            HarnessId::Pi,
+            &[Field::Binary, Field::Args, Field::Env],
+            &stored,
+            false,
+        );
+        assert_eq!(all.args, ["--append-system-prompt", "brief"]);
+
+        let launch = table_launch_with(HarnessId::Pi, &[Field::Binary, Field::Env], &stored, false);
+        assert!(launch.args.is_empty());
+        assert_eq!(launch.binary, all.binary);
+        assert_eq!(launch.env.get("A").map(String::as_str), Some("1"));
+
+        let launch = table_launch_with(HarnessId::Pi, &[Field::Args], &stored, false);
+        assert_eq!(launch.binary, None);
+        assert!(launch.env.is_empty());
+        assert_eq!(launch.args, ["--append-system-prompt", "brief"]);
+
+        let _test = table_guard();
+        let tmp = tempfile::tempdir().unwrap();
+        write_launch_file(
+            tmp.path(),
+            json!({
+                "version": 1,
+                "agents": {"cursor": {"args": "--verbose"}}
+            }),
+        );
+        let _service = AgentLaunches::open(tmp.path());
+        assert!(agent_launch::get(HarnessId::Cursor).args.is_empty());
     }
 
     #[test]
@@ -1229,6 +2109,7 @@ mod tests {
             value: "x".to_string(),
             secret: true,
             extra: Default::default(),
+            kept: Default::default(),
         };
         let errors = duplicate_errors(&[var(&pasted), var(&pasted)]);
         assert_eq!(errors.len(), 1);
@@ -1350,6 +2231,88 @@ mod tests {
             )
             .unwrap_err();
         assert!(errors.iter().any(|error| error.code == "duplicate"));
+    }
+
+    #[test]
+    fn a_secret_the_store_refuses_is_a_row_error() {
+        struct Locked;
+
+        impl SecretStore for Locked {
+            fn get(&self, _: &str, _: &str) -> std::io::Result<Option<String>> {
+                Ok(None)
+            }
+
+            fn set(&self, _: &str, _: &str, _: &str) -> std::io::Result<()> {
+                Err(std::io::Error::other("the secret store is locked"))
+            }
+
+            fn delete(&self, _: &str, _: &str) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let _test = table_guard();
+        let tmp = tempfile::tempdir().unwrap();
+        let service = AgentLaunches::open_with(tmp.path(), Arc::new(Locked));
+        let errors = service
+            .set(
+                HarnessId::Pi,
+                &patch(json!({"env": {"put": [
+                    {"name": "TOKEN", "value": "refused-secret-1234", "secret": true}
+                ]}})),
+            )
+            .unwrap_err();
+        assert_eq!(
+            codes(&errors),
+            vec![(
+                "env".to_string(),
+                Some("TOKEN".to_string()),
+                "secret_not_stored".to_string()
+            )]
+        );
+        assert!(!tmp.path().join(FILE_NAME).exists());
+    }
+
+    #[test]
+    fn a_locked_keychain_is_named_in_the_row_error() {
+        struct KeychainLocked;
+
+        impl SecretStore for KeychainLocked {
+            fn get(&self, _: &str, _: &str) -> std::io::Result<Option<String>> {
+                Ok(None)
+            }
+
+            fn set(&self, _: &str, _: &str, _: &str) -> std::io::Result<()> {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    super::super::secrets::Locked("the Keychain is locked".into()),
+                ))
+            }
+
+            fn delete(&self, _: &str, _: &str) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let _test = table_guard();
+        let tmp = tempfile::tempdir().unwrap();
+        let service = AgentLaunches::open_with(tmp.path(), Arc::new(KeychainLocked));
+        let errors = service
+            .set(
+                HarnessId::Pi,
+                &patch(json!({"env": {"put": [
+                    {"name": "TOKEN", "value": "refused-secret-1234", "secret": true}
+                ]}})),
+            )
+            .unwrap_err();
+        assert_eq!(
+            codes(&errors),
+            vec![(
+                "env".to_string(),
+                Some("TOKEN".to_string()),
+                "secret_store_locked".to_string()
+            )]
+        );
     }
 
     #[cfg(unix)]
@@ -1546,5 +2509,29 @@ mod tests {
         unsafe { std::env::remove_var("PI_EXECUTABLE") };
         let view = serde_json::to_value(service.view(HarnessId::Pi, None)).unwrap();
         assert_eq!(view["resolved"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn each_agent_with_a_binary_field_reads_its_own_executable_variable() {
+        for (id, name) in [
+            (HarnessId::ClaudeCode, "CLAUDE_CODE_EXECUTABLE"),
+            (HarnessId::Codex, "CODEX_EXECUTABLE"),
+            (HarnessId::Pi, "PI_EXECUTABLE"),
+            (HarnessId::Fx, "FX_EXECUTABLE"),
+            (HarnessId::Hermes, "HERMES_EXECUTABLE"),
+            (HarnessId::Devin, "DEVIN_EXECUTABLE"),
+            (HarnessId::Grok, "GROK_EXECUTABLE"),
+            (HarnessId::Muse, "MUSE_EXECUTABLE"),
+            (HarnessId::Opencode, "OPENCODE_EXECUTABLE"),
+        ] {
+            assert_eq!(executable_override_name(id), Some(name), "{id:?}");
+        }
+        for id in HarnessId::ALL {
+            assert_eq!(
+                executable_override_name(id).is_some(),
+                agent_launch::fields(id).contains(&Field::Binary),
+                "{id:?}"
+            );
+        }
     }
 }

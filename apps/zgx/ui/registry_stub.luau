@@ -3,8 +3,8 @@ local agents = require("@account/agents")
 
 local calls = ui.state("registry_stub_calls", {} :: { string })
 local fail_next = ui.state("registry_stub_fail_next", false)
-local env_save_wait = ui.state("registry_stub_env_save_wait", false)
-local pending_env_saves: { any } = {}
+local rename_fail_next = ui.state("registry_stub_rename_fail_next", false)
+local old_engine = ui.state("registry_stub_old_engine", false)
 
 local GEMINI = [[<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24"><path fill="currentColor" d="M11.04 19.32Q12 21.51 12 24q0-2.49.93-4.68.96-2.19 2.58-3.81t3.81-2.55Q21.51 12 24 12q-2.49 0-4.68-.93a12.3 12.3 0 0 1-3.81-2.58 12.3 12.3 0 0 1-2.58-3.81Q12 2.49 12 0q0 2.49-.96 4.68-.93 2.19-2.55 3.81a12.3 12.3 0 0 1-3.81 2.58Q2.49 12 0 12q2.49 0 4.68.96 2.19.93 3.81 2.55t2.55 3.81"/></svg>]]
 local KIMI = [[<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24"><path fill="currentColor" d="M19.514 7.342C19.711 7.862 19.814 8.413 19.816 8.969C19.816 12.494 15.998 14.697 12.946 12.934C11.529 12.116 10.657 10.605 10.657 8.969C10.657 5.646 14.085 3.431 17.115 4.793C15.26 3.373 12.99 2.607 10.655 2.612C4.772 2.614 0.005 7.381 0 13.265C0.002 19.148 4.772 23.918 10.655 23.92C16.538 23.916 21.306 19.147 21.31 13.265C21.312 11.155 20.687 9.095 19.514 7.342ZM14.841 4.666C14.841 8.191 18.657 10.395 21.709 8.632C23.127 7.814 24 6.302 24 4.666C24 1.14 20.184-1.061 17.13 0.699C15.714 1.519 14.841 3.03 14.841 4.666"/></svg>]]
@@ -24,7 +24,6 @@ local function agent(fields: any): registry.Agent
 end
 
 local model: { registry.Agent } = {
-	agent { id = "claude-acp", name = "Claude Agent", by = "Anthropic", version = "0.99.1", about = "Anthropic's Claude, through its ACP wrapper.", kind = "npx", host = "npmjs.com", built_in = "claude-code" },
 	agent { id = "fast-agent", name = "fast-agent", by = "fast-agent.ai", version = "0.10.1", about = "Code and build agents with multi-provider support.", kind = "uvx", readiness = "needs-uv", host = "pypi.org", license = "Apache-2.0" },
 	agent {
 		id = "gemini",
@@ -104,12 +103,15 @@ local function list_agent(a: any, on: boolean)
 			version = if a.added ~= "" then a.added else nil,
 			latest = if a.added and a.added ~= "" and a.added ~= a.version then a.version else nil,
 			icon = a.icon,
+			problem = if a.readiness == "no-build" then "registry_no_build" else nil,
 			installed = true,
 			can_install = false,
 			enabled = true,
 			installing = false,
 			login = "idle",
 			accounts = {},
+			can_rename = if old_engine:peek() then nil elseif a.own then true else nil,
+			fields = if old_engine:peek() then nil elseif a.own then { "binary", "args", "env", "sign_in_method" } else { "binary", "env", "sign_in_method" },
 		})
 	end
 	now.list = list
@@ -136,70 +138,7 @@ stub.add = function(id: string): any
 	list_agent(a, true)
 	return settled(nil)
 end
-local env_read = ui.state("registry_stub_env_read", "")
-local answer_read: (() -> ())? = nil
-ui.command {
-	id = "registry_stub.answer_env_read",
-	title = "Answer the waiting environment read",
-	run = function()
-		if answer_read then
-			answer_read()
-			answer_read = nil
-		end
-	end,
-}
-local envs: { [string]: string } = {}
-stub.env_get = function(id: string): any
-	calls:push(`registry.env_get:{id}`)
-	local mode = env_read:peek()
-	if mode ~= "" then
-		envs[id] = "MODE=stored"
-		env_read:set("")
-		if mode == "fail" then
-			return settled("offline")
-		end
-	end
-	local p = {}
-	function p.after(_self: any, ok: ((any) -> ())?)
-		if ok and mode == "wait" then
-			answer_read = function()
-				ok(envs[id])
-			end
-		elseif ok then
-			ok(envs[id] or "")
-		end
-	end
-	return p
-end
-local function env_set_now(id: string, env: string): any
-	local pairs_only = env:gsub("secret ([%w_]+)", "%1=")
-	if string.find(pairs_only, "^%s*[^=%s#][^=]*$") or string.find(pairs_only, "\n[^=#\n]+$") then
-		return settled("line 1 isn't KEY=VALUE")
-	end
-	envs[id] = env
-	local p = {}
-	function p.after(_self: any, ok: ((any) -> ())?, _bad: ((any) -> ())?)
-		if ok then
-			ok(env)
-		end
-	end
-	return p
-end
-stub.env_set = function(id: string, env: string, device: string?): any
-	env = env:gsub("(secret [%w_]+)=[^\n]*", "%1")
-	calls:push(`registry.env_set:{id}:{env}:{device or "current"}`)
-	if env_save_wait:peek() then
-		env_save_wait:set(false)
-		local answer = env_set_now(id, env)
-		local p = {}
-		function p.after(_self: any, ok: ((any) -> ())?, bad: ((any) -> ())?)
-			table.insert(pending_env_saves, { answer = answer, ok = ok, bad = bad })
-		end
-		return p
-	end
-	return env_set_now(id, env)
-end
-stub.add_own = function(name: string, command: string, env: string): any
+stub.add_own = function(name: string, command: string, _env: string): any
 	calls:push(`registry.add_own:{name}:{command}`)
 	if string.find(command, "nowhere", 1, true) then
 		return settled("/nowhere/agent isn't on this device")
@@ -207,11 +146,44 @@ stub.add_own = function(name: string, command: string, env: string): any
 	local id = "own." .. string.gsub(string.lower(name), "[^%w]+", "-")
 	local a = agent { id = id, name = name, version = "", about = "", own = true, added = "" }
 	table.insert(model, a)
-	envs[id] = env
 	publish()
 	list_agent(a, true)
 	return settled(nil)
 end
+local function trimmed(text: string): string
+	return string.match(text, "^%s*(.-)%s*$") or ""
+end
+
+local function own_slug(name: string): string
+	return "own." .. string.gsub(string.lower(name), "[^%w]+", "-")
+end
+
+stub.rename_own = function(id: string, name: string): any
+	local clean = trimmed(name)
+	calls:push(`registry.rename_own:{id}:{clean}`)
+	if rename_fail_next:peek() then
+		rename_fail_next:set(false)
+		return settled(`there's already an agent called {clean}`)
+	end
+	local a = find(id)
+	if not a or not a.own then
+		return settled("only an agent you added can be renamed")
+	end
+	if clean == "" then
+		return settled("a name is needed")
+	end
+	local wanted = own_slug(clean)
+	for _, other in model do
+		if other.own and other.id ~= id and other.id == wanted then
+			return settled(`there's already an agent called {clean}`)
+		end
+	end
+	a.name = clean
+	publish()
+	list_agent(a, true)
+	return settled(nil)
+end
+
 stub.remove = function(id: string): any
 	calls:push(`registry.remove:{id}`)
 	local a = find(id)
@@ -334,6 +306,17 @@ tapi.view = function(props: any): Node
 	return ui.column { id = "sign-in-terminal", label = "Terminal", grow = 1, ui.text { "terminal", literal = true } }
 end
 
+ui.command {
+	id = "registry_stub.added_built_in",
+	title = "A registry copy of Muse was added before it was built in",
+	run = function()
+		local a = agent { id = "muse-code", name = "Muse Code", by = "Meta", version = "1.1.0", about = "Meta's coding agent.", kind = "npx", host = "npmjs.com", built_in = "muse", added = "1.0.0" }
+		table.insert(model, a)
+		list_agent(a, true)
+		publish()
+	end,
+}
+
 local function set_sign_in(id: string, fields: { [string]: any })
 	local now = table.clone(agents.now:peek())
 	local list = {}
@@ -430,21 +413,17 @@ ui.command {
 }
 
 ui.command {
-	id = "registry_stub.answer_env_save",
-	title = "Answer the waiting environment save",
-	run = function()
-		local pending = table.remove(pending_env_saves, 1)
-		if pending then
-			pending.answer:after(pending.ok, pending.bad)
-		end
-	end,
-}
-
-ui.command {
 	id = "registry_stub.fail_next",
 	title = "The next add fails",
 	run = function()
 		fail_next:set(true)
+	end,
+}
+ui.command {
+	id = "registry_stub.fail_rename",
+	title = "The next own-agent rename fails",
+	run = function()
+		rename_fail_next:set(true)
 	end,
 }
 ui.command {
@@ -453,6 +432,21 @@ ui.command {
 	run = function()
 		local g = find("gemini")
 		g.version = "0.67.0"
+		publish()
+		if g.added then
+			list_agent(g, true)
+		end
+	end,
+}
+ui.command {
+	id = "registry_stub.no_build",
+	title = "The registry has no Gemini CLI build for this device",
+	run = function()
+		local g = find("gemini")
+		g.readiness = "no-build"
+		g.kind = nil
+		g.host = nil
+		g.checksum = nil
 		publish()
 		if g.added then
 			list_agent(g, true)

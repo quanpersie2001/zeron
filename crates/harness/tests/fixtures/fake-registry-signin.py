@@ -13,6 +13,19 @@ signed_out_file = os.path.join(state, "signed-out") if state else None
 signed_in = mode == "signed-in-email" or (
     mode == "droid-signed-in" and not (signed_out_file and os.path.exists(signed_out_file)))
 stale = mode == "droid-stale"
+
+
+def noisy_secret(label):
+    for n in range(8):
+        print(f"{label} noise {n}", file=sys.stderr, flush=True)
+    secret = os.environ.get("NOISY_SECRET", "")
+    if secret:
+        middle = len(secret) // 2
+        print(f"{label} failed {secret[:middle]}\x1b[31m{secret[middle:]}", file=sys.stderr, flush=True)
+    else:
+        print(f"{label} failed", file=sys.stderr, flush=True)
+
+
 if len(sys.argv) > 1 and sys.argv[1] == "login":
     print("Please visit the following URL to finish authorization.", flush=True)
     print("Verification URL: https://auth.example.com/device?user_code=ABCD-1234", flush=True)
@@ -38,13 +51,17 @@ for line in sys.stdin:
         caps = {"loadSession": True}
         if mode in ("droid", "droid-stale", "droid-cli", "droid-signed-in"):
             caps["_meta"] = {"terminal-auth": True}
-        if mode in ("droid", "droid-stale", "droid-signed-in"):
+        if mode in ("droid", "droid-stale", "droid-signed-in", "noisy-signout"):
             caps["auth"] = {"logout": {}}
             methods = [{"id": "device-pairing", "name": "Login"}, {"id": "api-key", "name": "API key",
                         "description": "Authenticate using a Factory API key set in the FACTORY_API_KEY environment variable."}]
+        elif mode == "noisy-probe":
+            methods = []
         elif mode == "kimi":
             methods = [{"id": "login", "name": "Login with Kimi account", "_meta": {"terminal-auth": {
                 "command": os.path.abspath(sys.argv[0]), "args": ["login"], "label": "Login", "env": {}, "type": "terminal"}}}]
+        elif mode == "two-ways":
+            methods = [{"id": "first", "name": "First"}, {"id": "second", "name": "Second"}]
         else:
             methods = [{"id": "oauth-personal", "name": "Log in with Google"}]
         send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1, "agentCapabilities": caps, "authMethods": methods}})
@@ -64,6 +81,11 @@ for line in sys.stdin:
                 answer = json.loads(sys.stdin.readline())
                 signed_in = answer.get("id") == "e-1" and (answer.get("result") or {}).get("action") == "accept"
             send({"jsonrpc": "2.0", "id": mid, "result": {}})
+        elif mode == "two-ways":
+            with open(os.path.join(state, "method"), "w") as used:
+                used.write((message.get("params") or {}).get("methodId", ""))
+            signed_in = True
+            send({"jsonrpc": "2.0", "id": mid, "result": {}})
         elif mode == "gemini":
             server = socket.socket()
             server.bind(("127.0.0.1", 0))
@@ -82,14 +104,17 @@ for line in sys.stdin:
         else:
             send({"jsonrpc": "2.0", "id": mid, "result": {}})
     elif method == "session/new":
-        if mode == "droid-stale" and stale:
+        if mode == "noisy-probe":
+            noisy_secret("probe")
+            send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32603, "message": "probe exploded"}})
+        elif mode == "droid-stale" and stale:
             send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32000, "message": "Authentication required: Authentication failed. Please log in using /login or set a valid FACTORY_API_KEY environment variable."}})
         elif mode in ("droid", "droid-stale", "droid-signed-in") and not signed_in:
             code = "WXYZ-9876"
             send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32000, "message": f"Authentication required: \n\nYour code: {code}\n\nClick the \"Login\" button to authenticate."}})
         elif mode == "droid-cli":
             send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32000, "message": "Authentication required: Please log in using /login"}})
-        elif mode in ("gemini", "elicit") and not signed_in:
+        elif mode in ("gemini", "elicit", "two-ways") and not signed_in:
             send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32000, "message": "Authentication required"}})
         elif mode == "signed-in-email":
             send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "s-1", "_meta": {"account": {"email": "ada@example.com"}}}})
@@ -98,6 +123,10 @@ for line in sys.stdin:
     elif method == "logout":
         stale = False
         signed_in = False
+        if mode == "noisy-signout":
+            noisy_secret("sign-out")
+            send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32603, "message": "sign-out exploded"}})
+            continue
         if signed_out_file and mode == "droid-signed-in":
             open(signed_out_file, "w").close()
         send({"jsonrpc": "2.0", "id": mid, "result": {}})

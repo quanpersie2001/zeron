@@ -586,6 +586,9 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 				return chat
 			end,
 		}
+	local catalog_model_device = ui.computed(function(): string?
+		return (store.catalog:get() :: any).device
+	end)
 	local dictation = Dictation.bind(draft, function(): string
 		local edit = editing:get()
 		return `{chat}|{name}|{if edit then edit.item else ""}`
@@ -701,6 +704,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		project = project,
 		projects = where.projects,
 		device = device,
+		model_device = catalog_model_device,
 		devices = devices,
 		checkout = checkout,
 		branch = branch,
@@ -819,6 +823,8 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		approval = asks.approval,
 		can_always = asks.can_always,
 		on_approve = asks.on_approve,
+		on_open_url = asks.on_open_url,
+		on_cancel = asks.on_cancel,
 		on_deny = asks.on_deny,
 		queue = asks.queue,
 		can_steer = function(): boolean

@@ -33,6 +33,12 @@ pub struct HarnessDescriptor {
     pub probe_retry_after_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
+    #[serde(default)]
+    pub custom_binary: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_rename: bool,
+    #[serde(default)]
+    pub fields: Vec<String>,
 }
 
 impl HarnessDescriptor {
@@ -71,6 +77,9 @@ fn describe(harness: &dyn Harness) -> HarnessDescriptor {
         probe_inconclusive: false,
         probe_retry_after_ms: None,
         problem: None,
+        custom_binary: false,
+        can_rename: false,
+        fields: Vec::new(),
     }
 }
 
@@ -84,6 +93,107 @@ struct HarnessPrefsFile {
     zeron_mcp_only_on: Vec<HarnessId>,
     #[serde(skip_serializing)]
     enabled: Option<Vec<HarnessId>>,
+    #[serde(flatten)]
+    extra: serde_json::Map<String, serde_json::Value>,
+    #[serde(skip)]
+    unparsed: Vec<(&'static str, serde_json::Value)>,
+    #[serde(skip)]
+    titles_raw: Option<serde_json::Value>,
+}
+
+const PREFS_ID_LISTS: [&str; 4] = [
+    "disabled",
+    "nativeSubagentsOff",
+    "codeModeOn",
+    "zeronMcpOnlyOn",
+];
+
+impl HarnessPrefsFile {
+    fn parse(bytes: &[u8]) -> Option<HarnessPrefsFile> {
+        let serde_json::Value::Object(mut map) = serde_json::from_slice(bytes).ok()? else {
+            return None;
+        };
+        let mut prefs = HarnessPrefsFile::default();
+        for key in PREFS_ID_LISTS {
+            let ids = prefs.take_ids(&mut map, key, true);
+            match key {
+                "disabled" => prefs.disabled = ids,
+                "nativeSubagentsOff" => prefs.native_subagents_off = ids,
+                "codeModeOn" => prefs.code_mode_on = ids,
+                _ => prefs.zeron_mcp_only_on = ids,
+            }
+        }
+        if let Some(serde_json::Value::Array(_)) = map.get("enabled") {
+            prefs.enabled = Some(prefs.take_ids(&mut map, "enabled", false));
+        } else {
+            map.remove("enabled");
+        }
+        if let Some(titles) = map.remove("titles") {
+            prefs.titles = parse_title_settings(titles.clone());
+            prefs.titles_raw = Some(titles);
+        }
+        prefs.extra = map;
+        Some(prefs)
+    }
+
+    fn take_ids(
+        &mut self,
+        map: &mut serde_json::Map<String, serde_json::Value>,
+        key: &'static str,
+        keep: bool,
+    ) -> Vec<HarnessId> {
+        let entries = match map.remove(key) {
+            None | Some(serde_json::Value::Null) => return Vec::new(),
+            Some(serde_json::Value::Array(entries)) => entries,
+            Some(_) => {
+                tracing::warn!(key, "harness-prefs entry is not a list and was skipped");
+                return Vec::new();
+            }
+        };
+        let mut ids = Vec::new();
+        for entry in entries {
+            match serde_json::from_value::<HarnessId>(entry.clone()) {
+                Ok(id) => ids.push(id),
+                Err(err) => {
+                    tracing::warn!(key, error = %err, "harness-prefs entry skipped");
+                    if keep {
+                        self.unparsed.push((key, entry));
+                    }
+                }
+            }
+        }
+        ids
+    }
+
+    fn to_json(&self) -> serde_json::Result<String> {
+        let mut value = serde_json::to_value(self)?;
+        for (key, entry) in &self.unparsed {
+            if let Some(serde_json::Value::Array(list)) = value.get_mut(*key) {
+                list.push(entry.clone());
+            }
+        }
+        if let (Some(raw), serde_json::Value::Object(map)) = (&self.titles_raw, &mut value) {
+            map.insert("titles".into(), raw.clone());
+        }
+        serde_json::to_string_pretty(&value)
+    }
+}
+
+fn bad_prefs_path(path: &Path) -> PathBuf {
+    (0usize..)
+        .map(|index| match index {
+            0 => path.with_extension("json.bad"),
+            _ => path.with_extension(format!("json.bad.{index}")),
+        })
+        .find(|candidate| !candidate.exists())
+        .unwrap()
+}
+
+fn parse_title_settings(value: serde_json::Value) -> TitleSettings {
+    serde_json::from_value(value).unwrap_or_else(|err| {
+        tracing::warn!(error = %err, "harness-prefs title settings skipped");
+        TitleSettings::default()
+    })
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -488,15 +598,34 @@ impl HarnessRegistry {
 
     pub fn load_prefs(&self, data_dir: &Path) {
         let path = data_dir.join("harness-prefs.json");
-        let loaded = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|text| serde_json::from_str::<HarnessPrefsFile>(&text).ok())
-            .unwrap_or_default();
+        let mut writable = true;
+        let loaded = match std::fs::read(&path) {
+            Ok(bytes) => HarnessPrefsFile::parse(&bytes).unwrap_or_else(|| {
+                match std::fs::rename(&path, bad_prefs_path(&path)) {
+                    Ok(()) => tracing::warn!("harness-prefs did not parse and was moved aside"),
+                    Err(error) => {
+                        writable = false;
+                        tracing::warn!(
+                            %error,
+                            "harness-prefs did not parse and could not be moved aside"
+                        );
+                    }
+                }
+                HarnessPrefsFile::default()
+            }),
+            Err(error) => {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    writable = false;
+                    tracing::warn!(%error, "harness-prefs could not be read");
+                }
+                HarnessPrefsFile::default()
+            }
+        };
         *self.prefs() = loaded;
         *self
             .prefs_path
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(path);
+            .unwrap_or_else(PoisonError::into_inner) = writable.then_some(path);
         self.migrate_legacy_prefs();
     }
 
@@ -567,7 +696,7 @@ impl HarnessRegistry {
         else {
             return;
         };
-        let json = match serde_json::to_string_pretty(&*self.prefs()) {
+        let json = match self.prefs().to_json() {
             Ok(json) => json,
             Err(err) => {
                 tracing::warn!(error = %err, "harness-prefs serialize failed");
@@ -593,7 +722,16 @@ impl HarnessRegistry {
             return Err("Choose a title harness before choosing a model".into());
         }
         settings.model = settings.model.filter(|model| !model.trim().is_empty());
-        self.prefs().titles = settings;
+        let mut prefs = self.prefs();
+        prefs.titles_raw = match (prefs.titles_raw.take(), serde_json::to_value(&settings)) {
+            (Some(serde_json::Value::Object(mut raw)), Ok(serde_json::Value::Object(fields))) => {
+                raw.extend(fields);
+                Some(serde_json::Value::Object(raw))
+            }
+            _ => None,
+        };
+        prefs.titles = settings;
+        drop(prefs);
         self.persist_prefs();
         Ok(())
     }
@@ -776,6 +914,12 @@ impl HarnessRegistry {
         }
         self.slots().remove(&id);
         self.order().retain(|h| *h != id);
+    }
+
+    pub fn forget_preferences(&self, id: HarnessId) {
+        if id.registry().is_none() {
+            return;
+        }
         let changed = {
             let mut prefs = self.prefs();
             let before =
@@ -851,12 +995,27 @@ impl HarnessRegistry {
                         probe_retry_after_ms = retry_after;
                     }
                 }
-                let custom_binary_problem = zeron_harness::agent_launch::supports(*id)
+                let configured_binary = zeron_harness::agent_launch::supports(*id)
+                    && zeron_harness::agent_launch::get(*id).binary.is_some();
+                let custom_binary_problem = configured_binary
                     && zeron_harness::agent_launch::get(*id)
                         .binary
                         .as_deref()
                         .is_some_and(|binary| !zeron_harness::agent_launch::launchable_file(binary));
-                if custom_binary_problem {
+                let registry_record = id.registry().and_then(zeron_harness::acp_registry::record);
+                let mut problem = custom_binary_problem.then(|| "custom_binary".to_string());
+                if problem.is_none()
+                    && !configured_binary
+                    && let Some(agent) = id.registry()
+                    && let Some(record) = registry_record.as_ref()
+                {
+                    if !record.program.is_file() {
+                        problem = Some("registry_missing".to_string());
+                    } else if crate::acp_registry::cached_no_build(agent.registry_id()) {
+                        problem = Some("registry_no_build".to_string());
+                    }
+                }
+                if matches!(problem.as_deref(), Some("custom_binary" | "registry_missing")) {
                     descriptor.installed = false;
                 }
                 descriptor.enabled = Some(allowed && descriptor.installed);
@@ -865,12 +1024,17 @@ impl HarnessRegistry {
                 descriptor.probe_retry_after_ms =
                     descriptor.probe_inconclusive.then_some(probe_retry_after_ms).flatten();
                 descriptor.can_install = zeron_harness::install::can_install(*id);
-                descriptor.problem =
-                    custom_binary_problem.then(|| "custom_binary".to_string());
-                if descriptor.icon.is_none()
-                    && let Some(agent) = id.registry()
-                {
-                    descriptor.icon = zeron_harness::acp_registry::record(agent).and_then(|r| r.icon_svg);
+                descriptor.problem = problem;
+                descriptor.custom_binary = configured_binary;
+                descriptor.can_rename = registry_record
+                    .as_ref()
+                    .is_some_and(|record| record.kind == zeron_harness::acp_registry::Kind::Own);
+                descriptor.fields = zeron_harness::agent_launch::fields(*id)
+                    .iter()
+                    .map(|field| field.as_str().to_string())
+                    .collect();
+                if descriptor.icon.is_none() {
+                    descriptor.icon = registry_record.and_then(|r| r.icon_svg);
                 }
                 Some(descriptor)
             })
@@ -947,8 +1111,11 @@ fn full_registry() -> HarnessRegistry {
         HarnessDescriptor {
             icon: None,
             probe_inconclusive: false,
-        probe_retry_after_ms: None,
-        problem: None,
+            probe_retry_after_ms: None,
+            problem: None,
+            custom_binary: false,
+            can_rename: false,
+            fields: Vec::new(),
             id: HarnessId::ClaudeCode,
             name: "Claude Code".into(),
             supports_steering: true,
@@ -973,8 +1140,11 @@ fn full_registry() -> HarnessRegistry {
         HarnessDescriptor {
             icon: None,
             probe_inconclusive: false,
-        probe_retry_after_ms: None,
-        problem: None,
+            probe_retry_after_ms: None,
+            problem: None,
+            custom_binary: false,
+            can_rename: false,
+            fields: Vec::new(),
             id: HarnessId::Codex,
             name: "Codex".into(),
             supports_steering: true,
@@ -1002,8 +1172,11 @@ fn full_registry() -> HarnessRegistry {
         HarnessDescriptor {
             icon: None,
             probe_inconclusive: false,
-        probe_retry_after_ms: None,
-        problem: None,
+            probe_retry_after_ms: None,
+            problem: None,
+            custom_binary: false,
+            can_rename: false,
+            fields: Vec::new(),
             id: HarnessId::Cursor,
             name: "Cursor".into(),
             supports_steering: true,
@@ -1022,8 +1195,11 @@ fn full_registry() -> HarnessRegistry {
         HarnessDescriptor {
             icon: None,
             probe_inconclusive: false,
-        probe_retry_after_ms: None,
-        problem: None,
+            probe_retry_after_ms: None,
+            problem: None,
+            custom_binary: false,
+            can_rename: false,
+            fields: Vec::new(),
             id: HarnessId::Devin,
             name: "Devin".into(),
             supports_steering: true,
@@ -1042,8 +1218,11 @@ fn full_registry() -> HarnessRegistry {
         HarnessDescriptor {
             icon: None,
             probe_inconclusive: false,
-        probe_retry_after_ms: None,
-        problem: None,
+            probe_retry_after_ms: None,
+            problem: None,
+            custom_binary: false,
+            can_rename: false,
+            fields: Vec::new(),
             id: HarnessId::Grok,
             name: "Grok".into(),
             supports_steering: true,
@@ -1066,8 +1245,11 @@ fn full_registry() -> HarnessRegistry {
         HarnessDescriptor {
             icon: None,
             probe_inconclusive: false,
-        probe_retry_after_ms: None,
-        problem: None,
+            probe_retry_after_ms: None,
+            problem: None,
+            custom_binary: false,
+            can_rename: false,
+            fields: Vec::new(),
             id: HarnessId::Hermes,
             name: "Hermes".into(),
             supports_steering: true,
@@ -1086,8 +1268,11 @@ fn full_registry() -> HarnessRegistry {
         HarnessDescriptor {
             icon: None,
             probe_inconclusive: false,
-        probe_retry_after_ms: None,
-        problem: None,
+            probe_retry_after_ms: None,
+            problem: None,
+            custom_binary: false,
+            can_rename: false,
+            fields: Vec::new(),
             id: HarnessId::Fx,
             name: "fx".into(),
             supports_steering: true,
@@ -1106,8 +1291,11 @@ fn full_registry() -> HarnessRegistry {
         HarnessDescriptor {
             icon: None,
             probe_inconclusive: false,
-        probe_retry_after_ms: None,
-        problem: None,
+            probe_retry_after_ms: None,
+            problem: None,
+            custom_binary: false,
+            can_rename: false,
+            fields: Vec::new(),
             id: HarnessId::Pi,
             name: "Pi".into(),
             supports_steering: true,
@@ -1128,6 +1316,9 @@ fn full_registry() -> HarnessRegistry {
             probe_inconclusive: false,
             probe_retry_after_ms: None,
             problem: None,
+            custom_binary: false,
+            can_rename: false,
+            fields: Vec::new(),
             id: HarnessId::Omp,
             name: "Oh My Pi".into(),
             supports_steering: true,
@@ -1146,8 +1337,11 @@ fn full_registry() -> HarnessRegistry {
         HarnessDescriptor {
             icon: None,
             probe_inconclusive: false,
-        probe_retry_after_ms: None,
-        problem: None,
+            probe_retry_after_ms: None,
+            problem: None,
+            custom_binary: false,
+            can_rename: false,
+            fields: Vec::new(),
             id: HarnessId::Opencode,
             name: "OpenCode".into(),
             supports_steering: true,
@@ -1172,8 +1366,11 @@ fn full_registry() -> HarnessRegistry {
         HarnessDescriptor {
             icon: None,
             probe_inconclusive: false,
-        probe_retry_after_ms: None,
-        problem: None,
+            probe_retry_after_ms: None,
+            problem: None,
+            custom_binary: false,
+            can_rename: false,
+            fields: Vec::new(),
             id: HarnessId::Antigravity,
             name: "Antigravity".into(),
             supports_steering: true,
@@ -1192,8 +1389,11 @@ fn full_registry() -> HarnessRegistry {
         HarnessDescriptor {
             icon: None,
             probe_inconclusive: false,
-        probe_retry_after_ms: None,
-        problem: None,
+            probe_retry_after_ms: None,
+            problem: None,
+            custom_binary: false,
+            can_rename: false,
+            fields: Vec::new(),
             id: HarnessId::Muse,
             name: "Muse Code".into(),
             supports_steering: true,
@@ -1220,8 +1420,11 @@ mod tests {
         let mut descriptor = HarnessDescriptor {
             icon: None,
             probe_inconclusive: false,
-        probe_retry_after_ms: None,
-        problem: None,
+            probe_retry_after_ms: None,
+            problem: None,
+            custom_binary: false,
+            can_rename: false,
+            fields: Vec::new(),
             id: HarnessId::Mock,
             name: "Mock".into(),
             supports_steering: true,
@@ -1253,8 +1456,11 @@ mod tests {
             HarnessDescriptor {
                 icon: None,
                 probe_inconclusive: false,
-        probe_retry_after_ms: None,
-        problem: None,
+                probe_retry_after_ms: None,
+                problem: None,
+                custom_binary: false,
+                can_rename: false,
+                fields: Vec::new(),
                 id: HarnessId::Mock,
                 name: "Lazy Mock".into(),
                 supports_steering: true,
@@ -1404,6 +1610,7 @@ mod tests {
         let claude = parse("claude-code");
         assert!(claude.installed);
         assert!(!claude.can_install);
+        assert!(!claude.can_rename);
         assert_eq!(claude.enabled, None);
         assert_eq!(claude.problem, None);
         assert!(descriptor_enabled(&claude));
@@ -1420,8 +1627,11 @@ mod tests {
             HarnessDescriptor {
                 icon: None,
                 probe_inconclusive: false,
-        probe_retry_after_ms: None,
-        problem: None,
+                probe_retry_after_ms: None,
+                problem: None,
+                custom_binary: false,
+                can_rename: false,
+                fields: Vec::new(),
                 id,
                 name: format!("{id:?}"),
                 supports_steering: true,
@@ -1499,6 +1709,155 @@ mod tests {
         assert_eq!(described.problem, None);
         assert!(described.installed);
         assert_eq!(described.enabled, Some(true));
+        assert!(described.custom_binary);
+        assert_eq!(
+            serde_json::to_value(&described).unwrap()["customBinary"],
+            serde_json::json!(true)
+        );
+    }
+
+    #[test]
+    fn a_missing_registry_program_is_a_problem_unless_a_custom_binary_runs_it() {
+        let _test = crate::agent_launch::test_table();
+        let tmp = tempfile::tempdir().unwrap();
+        let before = std::env::var_os("ZERON_AGENTS_DIR");
+        struct Restore(Option<std::ffi::OsString>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                unsafe {
+                    match self.0.take() {
+                        Some(value) => std::env::set_var("ZERON_AGENTS_DIR", value),
+                        None => std::env::remove_var("ZERON_AGENTS_DIR"),
+                    }
+                }
+            }
+        }
+        let _restore = Restore(before);
+        unsafe { std::env::set_var("ZERON_AGENTS_DIR", tmp.path()) };
+        let missing = binary_file(tmp.path(), "missing-program", true);
+        let record = zeron_harness::acp_registry::Record {
+            id: "missing-program-agent".into(),
+            name: "Missing Program".into(),
+            version: "1.0.0".into(),
+            kind: zeron_harness::acp_registry::Kind::Binary,
+            description: String::new(),
+            authors: Vec::new(),
+            program: missing.clone(),
+            args: Vec::new(),
+            env: Default::default(),
+            icon_svg: None,
+            verified: false,
+        };
+        let dir = tmp.path().join(&record.id);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("agent.json"), serde_json::to_vec(&record).unwrap()).unwrap();
+        std::fs::remove_file(&missing).unwrap();
+        let registry = HarnessRegistry::new();
+        registry.register_registry_agent(&record);
+        let id = HarnessId::Registry(zeron_proto::RegistryAgent::new(&record.id).unwrap());
+        let describe = || {
+            registry
+                .descriptors()
+                .into_iter()
+                .find(|descriptor| descriptor.id == id)
+                .unwrap()
+        };
+        let described = describe();
+        assert_eq!(described.problem.as_deref(), Some("registry_missing"));
+        assert!(!described.installed);
+        assert_eq!(described.enabled, Some(false));
+
+        zeron_harness::agent_launch::set(
+            id,
+            zeron_harness::agent_launch::AgentLaunch {
+                binary: Some(binary_file(tmp.path(), "custom-agent", true)),
+                ..Default::default()
+            },
+        );
+        let described = describe();
+        assert_eq!(described.problem, None);
+        assert!(described.installed);
+        assert!(described.custom_binary);
+
+        zeron_harness::agent_launch::set(id, zeron_harness::agent_launch::AgentLaunch::default());
+        assert_eq!(describe().problem.as_deref(), Some("registry_missing"));
+    }
+
+    #[test]
+    fn a_registry_no_build_warning_keeps_a_runnable_install_and_user_choices() {
+        let _test = crate::agent_launch::test_table();
+        let tmp = tempfile::tempdir().unwrap();
+        let before = std::env::var_os("ZERON_AGENTS_DIR");
+        struct Restore(Option<std::ffi::OsString>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                unsafe {
+                    match self.0.take() {
+                        Some(value) => std::env::set_var("ZERON_AGENTS_DIR", value),
+                        None => std::env::remove_var("ZERON_AGENTS_DIR"),
+                    }
+                }
+            }
+        }
+        let _restore = Restore(before);
+        unsafe { std::env::set_var("ZERON_AGENTS_DIR", tmp.path()) };
+        let program = binary_file(tmp.path(), "runnable-registry-program", true);
+        let record = zeron_harness::acp_registry::Record {
+            id: "no-build-keeps-runnable".into(),
+            name: "No Build Runnable".into(),
+            version: "1.0.0".into(),
+            kind: zeron_harness::acp_registry::Kind::Binary,
+            description: String::new(),
+            authors: Vec::new(),
+            program,
+            args: Vec::new(),
+            env: Default::default(),
+            icon_svg: None,
+            verified: false,
+        };
+        let dir = tmp.path().join(&record.id);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("agent.json"), serde_json::to_vec(&record).unwrap()).unwrap();
+        crate::acp_registry::seed_no_build_for_test(&record.id);
+        let registry = HarnessRegistry::new();
+        test_slot(&registry, HarnessId::Pi, true);
+        registry.register_registry_agent(&record);
+        let id = HarnessId::Registry(zeron_proto::RegistryAgent::new(&record.id).unwrap());
+        let describe = || {
+            registry
+                .descriptors()
+                .into_iter()
+                .find(|descriptor| descriptor.id == id)
+                .unwrap()
+        };
+
+        let described = describe();
+        assert_eq!(described.problem.as_deref(), Some("registry_no_build"));
+        assert!(described.installed);
+        assert_eq!(described.enabled, Some(true));
+
+        registry.set_enabled(id, false).unwrap();
+        let described = describe();
+        assert_eq!(described.problem.as_deref(), Some("registry_no_build"));
+        assert!(described.installed);
+        assert_eq!(described.enabled, Some(false));
+        registry.set_enabled(id, true).unwrap();
+        assert_eq!(describe().enabled, Some(true));
+
+        zeron_harness::agent_launch::set(
+            id,
+            zeron_harness::agent_launch::AgentLaunch {
+                binary: Some(binary_file(tmp.path(), "custom-agent", true)),
+                ..Default::default()
+            },
+        );
+        let described = describe();
+        assert_eq!(described.problem, None);
+        assert!(described.installed);
+        assert!(described.custom_binary);
+
+        zeron_harness::agent_launch::set(id, zeron_harness::agent_launch::AgentLaunch::default());
+        assert_eq!(describe().problem.as_deref(), Some("registry_no_build"));
     }
 
     #[test]
@@ -1536,12 +1895,39 @@ mod tests {
             .find(|descriptor| descriptor.id == HarnessId::Pi)
             .unwrap();
         assert_eq!(described.problem, None);
+        assert!(!described.custom_binary);
         assert!(
             !serde_json::to_value(&described)
                 .unwrap()
                 .as_object()
                 .unwrap()
                 .contains_key("problem")
+        );
+    }
+
+    #[test]
+    fn each_descriptor_lists_its_launch_fields() {
+        let registry = HarnessRegistry::new();
+        test_slot(&registry, HarnessId::ClaudeCode, true);
+        test_slot(&registry, HarnessId::Fx, false);
+        test_slot(&registry, HarnessId::Cursor, true);
+        test_slot(&registry, HarnessId::Mock, true);
+        let fields: Vec<(HarnessId, serde_json::Value)> = registry
+            .descriptors()
+            .into_iter()
+            .map(|d| (d.id, serde_json::to_value(&d).unwrap()["fields"].clone()))
+            .collect();
+        assert_eq!(
+            fields,
+            vec![
+                (
+                    HarnessId::ClaudeCode,
+                    serde_json::json!(["binary", "args", "env", "config_dir", "auto_compact_window"])
+                ),
+                (HarnessId::Fx, serde_json::json!(["binary", "args", "env"])),
+                (HarnessId::Cursor, serde_json::json!(["env"])),
+                (HarnessId::Mock, serde_json::json!([])),
+            ]
         );
     }
 
@@ -1602,8 +1988,11 @@ mod tests {
             HarnessDescriptor {
                 icon: None,
                 probe_inconclusive: false,
-        probe_retry_after_ms: None,
-        problem: None,
+                probe_retry_after_ms: None,
+                problem: None,
+                custom_binary: false,
+                can_rename: false,
+                fields: Vec::new(),
                 id: HarnessId::Grok,
                 name: "Grok".into(),
                 supports_steering: true,
@@ -1732,6 +2121,155 @@ mod tests {
             .expect("mock slot");
         assert!(mock.installed);
         assert_eq!(mock.enabled, Some(false));
+    }
+
+    #[test]
+    fn prefs_keep_entries_that_parse_and_unknown_ones_on_rewrite() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("harness-prefs.json");
+        std::fs::write(
+            &path,
+            r#"{
+                "disabled": ["codex", "future-agent"],
+                "codeModeOn": ["future-agent", "claude-code"],
+                "titles": { "harness": "claude-code", "model": "haiku" },
+                "futureKey": { "on": true }
+            }"#,
+        )
+        .unwrap();
+        let registry = HarnessRegistry::new();
+        test_slot(&registry, HarnessId::ClaudeCode, true);
+        test_slot(&registry, HarnessId::Codex, true);
+        test_slot(&registry, HarnessId::Grok, true);
+        registry.load_prefs(dir.path());
+        assert_eq!(
+            registry.enabled_set(),
+            vec![HarnessId::ClaudeCode, HarnessId::Grok]
+        );
+        assert_eq!(registry.prefs().code_mode_on, vec![HarnessId::ClaudeCode]);
+        assert_eq!(
+            registry.title_settings(),
+            TitleSettings {
+                harness: Some(HarnessId::ClaudeCode),
+                model: Some("haiku".into()),
+            }
+        );
+
+        registry.set_enabled(HarnessId::Grok, false).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            saved["disabled"],
+            serde_json::json!(["codex", "grok", "future-agent"])
+        );
+        assert_eq!(
+            saved["codeModeOn"],
+            serde_json::json!(["claude-code", "future-agent"])
+        );
+        assert_eq!(saved["futureKey"], serde_json::json!({ "on": true }));
+        assert_eq!(saved["titles"]["model"], "haiku");
+    }
+
+    #[test]
+    fn prefs_keep_titles_this_build_cannot_read_until_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("harness-prefs.json");
+        std::fs::write(
+            &path,
+            r#"{ "titles": { "harness": "future-agent", "model": "x", "style": "short" } }"#,
+        )
+        .unwrap();
+        let registry = HarnessRegistry::new();
+        test_slot(&registry, HarnessId::ClaudeCode, true);
+        test_slot(&registry, HarnessId::Codex, true);
+        registry.load_prefs(dir.path());
+        assert_eq!(registry.title_settings(), TitleSettings::default());
+
+        registry.set_enabled(HarnessId::Codex, false).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            saved["titles"],
+            serde_json::json!({ "harness": "future-agent", "model": "x", "style": "short" })
+        );
+
+        registry
+            .set_title_settings(TitleSettings {
+                harness: Some(HarnessId::ClaudeCode),
+                model: None,
+            })
+            .unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            saved["titles"],
+            serde_json::json!({ "harness": "claude-code", "model": null, "style": "short" })
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn prefs_that_cannot_be_read_are_not_overwritten() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("harness-prefs.json");
+        std::fs::write(&path, r#"{ "disabled": ["grok"] }"#).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&path).is_ok() {
+            return;
+        }
+        let registry = HarnessRegistry::new();
+        test_slot(&registry, HarnessId::ClaudeCode, true);
+        test_slot(&registry, HarnessId::Codex, true);
+        registry.load_prefs(dir.path());
+        registry.set_enabled(HarnessId::Codex, false).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            r#"{ "disabled": ["grok"] }"#
+        );
+    }
+
+    #[test]
+    fn null_legacy_allow_list_keeps_modern_prefs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("harness-prefs.json");
+        let text = r#"{ "disabled": ["codex"], "enabled": null }"#;
+        std::fs::write(&path, text).unwrap();
+        let registry = HarnessRegistry::new();
+        test_slot(&registry, HarnessId::ClaudeCode, true);
+        test_slot(&registry, HarnessId::Codex, true);
+        test_slot(&registry, HarnessId::Grok, true);
+        registry.load_prefs(dir.path());
+        assert_eq!(
+            registry.enabled_set(),
+            vec![HarnessId::ClaudeCode, HarnessId::Grok]
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+    }
+
+    #[test]
+    fn prefs_that_are_not_json_are_moved_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("harness-prefs.json");
+        std::fs::write(&path, "{ not json").unwrap();
+        std::fs::write(dir.path().join("harness-prefs.json.bad"), "older").unwrap();
+        let registry = HarnessRegistry::new();
+        test_slot(&registry, HarnessId::ClaudeCode, true);
+        test_slot(&registry, HarnessId::Codex, true);
+        registry.load_prefs(dir.path());
+        assert!(!path.exists());
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("harness-prefs.json.bad.1")).unwrap(),
+            "{ not json"
+        );
+
+        registry.set_enabled(HarnessId::Codex, false).unwrap();
+        assert!(std::fs::read_to_string(&path).unwrap().contains("codex"));
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("harness-prefs.json.bad")).unwrap(),
+            "older"
+        );
     }
 
     #[test]
@@ -2296,8 +2834,11 @@ mod gate_tests {
             HarnessDescriptor {
                 icon: None,
                 probe_inconclusive: false,
-        probe_retry_after_ms: None,
-        problem: None,
+                probe_retry_after_ms: None,
+                problem: None,
+                custom_binary: false,
+                can_rename: false,
+                fields: Vec::new(),
                 id: HarnessId::ClaudeCode,
                 name: "Claude Code".into(),
                 supports_steering: true,

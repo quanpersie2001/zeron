@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -8,6 +9,8 @@ use zeron_harness::{
     CatalogFailure, CatalogFailureCode, Harness, HarnessError, ModelCatalog, ModelContext,
 };
 use zeron_proto::Model;
+
+use crate::hosted_models::{ModelLifecycle, UpdateRequiredModel};
 
 const SCHEMA: u32 = 3;
 
@@ -188,12 +191,19 @@ fn static_fallback(harness: &dyn Harness) -> Result<ModelCatalog, HarnessError> 
     })
 }
 
-pub(crate) async fn list_with_lease(
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ListedModels {
+    pub models: Vec<Model>,
+    pub lifecycle: BTreeMap<String, ModelLifecycle>,
+    pub update_required: Vec<UpdateRequiredModel>,
+}
+
+pub(crate) async fn list_details_with_lease(
     root: &Path,
     harness: Arc<dyn Harness>,
     force: bool,
     lease: Option<Arc<tokio::sync::OwnedRwLockReadGuard<()>>>,
-) -> Result<Vec<Model>, HarnessError> {
+) -> Result<ListedModels, HarnessError> {
     let root = root.to_path_buf();
     tokio::spawn(async move {
         let _lease = lease.clone();
@@ -201,6 +211,17 @@ pub(crate) async fn list_with_lease(
     })
     .await
     .map_err(|error| HarnessError::Protocol(format!("model discovery task failed: {error}")))?
+}
+
+pub(crate) async fn list_with_lease(
+    root: &Path,
+    harness: Arc<dyn Harness>,
+    force: bool,
+    lease: Option<Arc<tokio::sync::OwnedRwLockReadGuard<()>>>,
+) -> Result<Vec<Model>, HarnessError> {
+    list_details_with_lease(root, harness, force, lease)
+        .await
+        .map(|listed| listed.models)
 }
 
 #[cfg(test)]
@@ -217,7 +238,7 @@ async fn list_inner(
     harness: Arc<dyn Harness>,
     force: bool,
     lease: Option<Arc<tokio::sync::OwnedRwLockReadGuard<()>>>,
-) -> Result<Vec<Model>, HarnessError> {
+) -> Result<ListedModels, HarnessError> {
     list_inner_with_claude_config(root, harness, force, lease, None).await
 }
 
@@ -227,7 +248,7 @@ async fn list_inner_with_claude_config(
     force: bool,
     lease: Option<Arc<tokio::sync::OwnedRwLockReadGuard<()>>>,
     claude_config_override: Option<&Path>,
-) -> Result<Vec<Model>, HarnessError> {
+) -> Result<ListedModels, HarnessError> {
     let hosted = crate::hosted_models::HostedModels::shared(root);
     let overlay = |catalog: ModelCatalog, cli: Option<&str>| {
         let source = if catalog.source == "static" {
@@ -235,7 +256,18 @@ async fn list_inner_with_claude_config(
         } else {
             crate::hosted_models::Source::Cli
         };
-        hosted.apply(harness.id(), catalog.models, cli, source)
+        let applied = hosted.apply_detailed(harness.id(), catalog.models, cli, source);
+        let models = crate::agent_models::AgentModels::shared(root).apply(harness.id(), applied.models);
+        let update_required = applied
+            .update_required
+            .into_iter()
+            .filter(|update| !models.iter().any(|model| model.id == update.id))
+            .collect();
+        ListedModels {
+            models,
+            lifecycle: applied.lifecycle,
+            update_required,
+        }
     };
     let initial_budget = if force {
         Duration::from_millis(1500)
@@ -300,7 +332,7 @@ async fn list_inner_with_claude_config(
                 move || {
                     harness
                         .executable_path()
-                        .and_then(|path| zeron_harness::binary_version(&path))
+                        .and_then(|path| zeron_harness::binary_version_for(harness.id(), &path))
                 }
             })
             .await
@@ -696,6 +728,31 @@ mod tests {
             list(dir.path(), probe.clone(), false).await.unwrap(),
             models()
         );
+        let context = probe.model_context().unwrap().unwrap();
+        assert_eq!(
+            read(&location(dir.path(), probe.as_ref(), &context), &context),
+            Some(models())
+        );
+    }
+
+    #[tokio::test]
+    async fn custom_models_and_order_reach_the_list_but_never_the_disk_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let probe = Probe::new();
+        let patch = serde_json::from_value(serde_json::json!({
+            "custom": {"put": [{"id": "gateway/preview", "label": "Preview"}]},
+            "order": ["gateway/preview"]
+        }))
+        .unwrap();
+        crate::agent_models::AgentModels::shared(dir.path())
+            .set(probe.id(), &patch)
+            .unwrap();
+        for force in [true, false] {
+            let listed = list(dir.path(), probe.clone(), force).await.unwrap();
+            let ids: Vec<_> = listed.iter().map(|model| model.id.as_str()).collect();
+            assert_eq!(ids, ["gateway/preview", "live"]);
+            assert_eq!(listed[0].label, "Preview");
+        }
         let context = probe.model_context().unwrap().unwrap();
         assert_eq!(
             read(&location(dir.path(), probe.as_ref(), &context), &context),
@@ -1693,7 +1750,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(
-            listed[0].id, "cached-claude-subscription",
+            listed.models[0].id, "cached-claude-subscription",
             "non-forced startup ListModels before account detection must seed verified slot binding and hit the persisted disk catalog"
         );
 
@@ -1730,7 +1787,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(
-            mismatch_listed[0].id, "static",
+            mismatch_listed.models[0].id, "static",
             "slot whose organization scope differs from active config must not be seeded or hit disk cache"
         );
         assert!(
@@ -1768,7 +1825,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(
-            legacy_listed[0].id, "static",
+            legacy_listed.models[0].id, "static",
             "unverified legacy slot must not be seeded"
         );
         assert!(

@@ -2,14 +2,36 @@ local function settle(app: any)
 	app:frames(30)
 end
 
+local function mark(app: any, hide: (value: string) -> boolean?)
+	local catalog = table.clone((app:state("chat.catalog") or { models = {} }) :: any)
+	local models = {}
+	for _, m in catalog.models or {} do
+		local row = table.clone(m)
+		row.hidden = hide(row.value)
+		table.insert(models, row)
+	end
+	catalog.models = models
+	app:set_state("chat.catalog", catalog)
+end
+
 local function hidden(app: any, value: string, on: boolean)
-	local now = table.clone((app:state("model_hidden") or {}) :: { [string]: boolean })
-	now[value] = if on then true else nil
-	app:set_state("model_hidden", now)
+	local was: { [string]: boolean } = {}
+	for _, m in ((app:state("chat.catalog") or { models = {} }) :: any).models or {} do
+		was[m.value] = m.hidden
+	end
+	mark(app, function(v: string): boolean?
+		if v == value then
+			return if on then true else nil
+		end
+		return was[v]
+	end)
 end
 
 local function clear(app: any)
 	app:set_state("model_hidden", {})
+	mark(app, function(): boolean?
+		return nil
+	end)
 end
 
 local function chip_text(app: any, name: string): string
@@ -107,21 +129,32 @@ end
 
 test("hidden model filtering leaves one it doesn't mention visible", function()
 	local app = probe_app()
+	app:set_state("hidden_model_probe_hidden", {})
 	app:command("hidden_models_probe")
 	expect(app:state("hidden_model_probe")).to_be("true|claude-code/opus,claude-code/sonnet,codex/gpt-5.5")
-	app:set_state("model_hidden", { ["pi/moonshot/kimi-k3"] = true })
+	app:set_state("hidden_model_probe_hidden", { ["claude-code/opus"] = true })
 	app:command("hidden_models_probe")
-	expect(app:state("hidden_model_probe")).to_be("true|claude-code/opus,claude-code/sonnet,codex/gpt-5.5")
-	app:command("hidden_models_set_probe")
-	expect(app:state("hidden_model_set_probe")).to_be("true|true|true|true")
+	expect(app:state("hidden_model_probe")).to_be("false|claude-code/sonnet,codex/gpt-5.5")
+	app:set_state("model_hidden", { ["claude-code/sonnet"] = true })
+	app:command("hidden_models_probe")
+	expect(app:state("hidden_model_probe")).to_be("false|claude-code/sonnet,codex/gpt-5.5")
+	app:set_state("hidden_model_probe_hidden", {})
 	clear(app)
 end)
 
 test("hidden model filtering offers every model when a harness hides them all", function()
 	local app = probe_app()
-	app:set_state("model_hidden", { ["claude-code/opus"] = true, ["claude-code/sonnet"] = true })
+	app:set_state("hidden_model_probe_hidden", { ["claude-code/opus"] = true, ["claude-code/sonnet"] = true })
 	app:command("hidden_models_probe")
 	expect(app:state("hidden_model_probe")).to_be("false|claude-code/opus,claude-code/sonnet,codex/gpt-5.5")
+	app:set_state("hidden_model_probe_hidden", {})
+	clear(app)
+end)
+
+test("hidden models kept on this computer move to the engine, never hiding a whole agent", function()
+	local app = probe_app()
+	app:command("hidden_models_move_probe")
+	expect(app:state("hidden_model_move_probe")).to_be("claude-code:3:gone,opus,sonnet|pi:3:moonshot/kimi,zai/air|codex:0:|grok:1:")
 	clear(app)
 end)
 
@@ -137,8 +170,8 @@ test("hidden model choices leave thread naming except the saved one", function()
 		complete = true,
 		harnesses = { { id = "claude-code", label = "Claude", mark = "claude" } },
 		models = {
-			{ value = "claude-code/opus", label = "Opus", harness = "claude-code" },
-			{ value = "claude-code/sonnet", label = "Sonnet", harness = "claude-code" },
+			{ value = "claude-code/opus", label = "Opus", harness = "claude-code", hidden = true },
+			{ value = "claude-code/sonnet", label = "Sonnet", harness = "claude-code", hidden = true },
 			{ value = "claude-code/haiku", label = "Haiku", harness = "claude-code" },
 		},
 	})
@@ -146,7 +179,6 @@ test("hidden model choices leave thread naming except the saved one", function()
 	app:command("shell.settings")
 	app:frames(30)
 	app:set_state("settings_titles", { harness = "claude-code", model = "opus" })
-	app:set_state("model_hidden", { ["claude-code/opus"] = true, ["claude-code/sonnet"] = true })
 	app:frames(10)
 	app:scroll(PAGE, 500)
 	app:frames(5)

@@ -184,6 +184,8 @@ function M.bind(b: Bind): { [string]: any }
 				store.approve(id, a.request, scope)
 			end
 		end,
+		on_open_url = on_ask(store.open_url),
+		on_cancel = on_ask(store.cancel),
 		on_deny = on_ask(store.deny),
 		queue = queue,
 		on_queue_send = function(item: string)

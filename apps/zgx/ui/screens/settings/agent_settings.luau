@@ -75,10 +75,6 @@ local function tab(id: string): State<string>
 	return ui.state(`settings_agent_tab_{id}`, "general")
 end
 
-local function env_loaded(id: string): State<string>
-	return ui.state(`settings_agent_env_loaded_{id}`, "")
-end
-
 local function current(id: string, device: string): boolean
 	local c = cx()
 	return c.current(id) and device_key(c.shown_device()) == device
@@ -167,7 +163,6 @@ end
 
 function M.visit(id: string, which: string?)
 	entered_device(id):set("")
-	env_loaded(id):set("")
 	tab(id):set(which or "general")
 	agent_runtime.reload(id)
 end
@@ -198,6 +193,129 @@ end
 
 local function own(id: string): boolean
 	return string.sub(id, 1, 8) == "acp.own."
+end
+
+local function trimmed(text: string): string
+	return string.match(text, "^%s*(.-)%s*$") or ""
+end
+
+local function rename_open(id: string): State<boolean>
+	return ui.state(`settings_agent_rename_open_{id}`, false)
+end
+
+local function rename_text(id: string): State<string>
+	return ui.state(`settings_agent_rename_text_{id}`, "")
+end
+
+local function rename_error(id: string): State<string>
+	return ui.state(`settings_agent_rename_error_{id}`, "")
+end
+
+local function rename_busy(id: string): State<boolean>
+	return ui.state(`settings_agent_rename_busy_{id}`, false)
+end
+
+local function can_rename(id: string): boolean
+	local a = find_agent(id)
+	return own(id) and a ~= nil and a.can_rename == true and not cx().on_cloud()
+end
+
+local function rename_problem(err: any): string
+	local m = if type(err) == "table" then err.message else tostring(err)
+	if m == "outdated" then
+		return ui.t("settings.providers.runtime.outdated", { device = cx().device_name() }):get()
+	end
+	if m == "offline" then
+		return ui.t("settings.providers.add.failed_offline", { device = cx().device_name() }):get()
+	end
+	return m or ""
+end
+
+local function save_rename(id: string)
+	local a = find_agent(id)
+	local entry = if a then string.match(a.id, "^acp%.(.+)$") else nil
+	local name = trimmed(rename_text(id):peek())
+	if not a or not entry or name == "" or name == a.name or rename_busy(id):peek() then
+		return
+	end
+	rename_busy(id):set(true)
+	rename_error(id):set("")
+	registry.rename_own(entry, name):after(function()
+		rename_busy(id):set(false)
+		rename_open(id):set(false)
+	end, function(err: any)
+		rename_busy(id):set(false)
+		rename_error(id):set(rename_problem(err))
+	end)
+end
+
+local function rename_row(id: string): Node
+	return ds.Settings.Row {
+		label = ui.t("settings.providers.rename.label"),
+		description = ui.t("settings.providers.rename.description"),
+		control = ds.Button {
+			ui.t("settings.providers.rename.action"),
+			tone = "secondary",
+			size = "sm",
+			on_click = function()
+				local a = find_agent(id)
+				if not a then
+					return
+				end
+				rename_text(id):set(a.name)
+				rename_error(id):set("")
+				rename_open(id):set(true)
+			end,
+		},
+	}
+end
+
+local function rename_dialog(id: string): Node
+	return ds.Dialog {
+		open = rename_open(id),
+		size = "sm",
+		hold = function(): boolean
+			return rename_busy(id):get()
+		end,
+		title = function(): string
+			local a = find_agent(id)
+			return ui.t("settings.providers.rename.title", { name = if a then a.name else id }):get()
+		end,
+		body = ui.t("settings.providers.rename.body"),
+		confirm = {
+			label = ui.t("common.save"),
+			keep_open = true,
+			busy = function(): boolean
+				return rename_busy(id):get()
+			end,
+			disabled = function(): boolean
+				local a = find_agent(id)
+				local name = trimmed(rename_text(id):get())
+				return rename_busy(id):get() or name == "" or (a ~= nil and name == a.name)
+			end,
+			on_click = function()
+				save_rename(id)
+			end,
+		},
+		ds.TextField {
+			value = rename_text(id),
+			name = ui.t("settings.providers.rename.field"),
+			placeholder = ui.t("settings.providers.rename.placeholder"),
+			w_full = true,
+			autofocus = true,
+			select_on_focus = true,
+			disabled = function(): boolean
+				return rename_busy(id):get()
+			end,
+			error = function(): string?
+				local e = rename_error(id):get()
+				return if e == "" then nil else e
+			end,
+			on_commit = function()
+				save_rename(id)
+			end,
+		},
+	}
 end
 
 local function agent_installed(id: string): boolean
@@ -377,45 +495,12 @@ local function updates_row(id: string, policy: State<string>): Node
 	}
 end
 
-local function env_ready(id: string): State<boolean>
-	return ui.state(`settings_agent_env_ready_{id}`, false)
-end
-
-local function env_row(id: string, env: State<string>, env_error: State<string>, flush: () -> ()): Node
+local function update_row(): Node
 	return ds.Settings.Row {
-		label = ui.t("settings.providers.add.env.label"),
+		label = ui.t("settings.providers.env_vars.label"),
 		description = function(): string
-			return ui.t("settings.providers.add.env.description", { device = cx().device_name() }):get()
+			return ui.t("settings.providers.runtime.outdated", { device = cx().device_name() }):get()
 		end,
-		stacked = true,
-		control = ui.column {
-			w_full = true,
-			ui.show(function()
-				return env_ready(id):get()
-			end, ds.TextArea {
-				value = env,
-				name = ui.t("settings.providers.add.env.label"),
-				placeholder = "OPENAI_API_KEY=sk-…",
-				mono = true,
-				rows = 2,
-				max_rows = 6,
-				w_full = true,
-				on_blur = flush,
-				error = function(): string?
-					local e = env_error:get()
-					return if e == "" then nil else e
-				end,
-			}),
-			ui.show(function()
-				return not env_ready(id):get() and env_error:get() ~= ""
-			end, ui.row {
-				gap = "$space.2",
-				ui.text { env_error, color = "$danger" },
-				ds.Button { ui.t("common.retry"), tone = "secondary", on_click = function()
-					env_loaded(id):set("")
-				end },
-			}),
-		},
 	}
 end
 
@@ -484,137 +569,7 @@ local function controls(id: string): Controls
 	return c
 end
 
-type EnvWriter = {
-	rid: string,
-	device: string,
-	target: string?,
-	wanted: string,
-	sent: string?,
-	pending: boolean,
-	in_flight: boolean,
-	edits: number,
-}
-
-local env_writers: { [string]: EnvWriter } = {}
-
-local function mask_saved_secrets(text: string, draft: string): string
-	local replacements = {}
-	for _, line in string.split(text, "\n") do
-		local name = line:match("^%s*secret %s*([%w_]+)%s*=")
-		if name then
-			replacements[line] = `secret {name}`
-		end
-	end
-	return (draft:gsub("[^\n]+", replacements))
-end
-
-local function env_states(id: string): (State<string>, State<string>, () -> ())
-	local env = ui.state(`settings_agent_env_{id}`, "")
-	local env_error = ui.state(`settings_agent_env_error_{id}`, "")
-	local active: EnvWriter? = nil
-	local function registry_id(): string?
-		local a = find_agent(id)
-		local l = if a and (a :: any).registry then registry.of_harness(a.id) else nil
-		return if l then l.id else nil
-	end
-	local function flush(p: EnvWriter)
-		if p.in_flight or not p.pending then
-			return
-		end
-		local text = p.wanted
-		p.sent = text
-		p.pending = false
-		p.in_flight = true
-		local function settled(err: any)
-			p.in_flight = false
-			local draft = p.wanted
-			if err then
-				p.sent = nil
-			elseif text:find("secret ", 1, true) then
-				p.sent = mask_saved_secrets(text, text)
-				p.wanted = mask_saved_secrets(text, draft)
-				if env:peek() == draft and env_loaded(id):peek() == `{p.device}|{p.rid}` then
-					env:set(p.wanted)
-				end
-			end
-			if draft == text and registry_id() == p.rid and current(id, p.device) then
-				env_error:set(if not err then "" elseif type(err) == "table" and err.message ~= "offline" then err.message else ui.t("settings.engine.couldnt_save"):get())
-			end
-			flush(p)
-		end
-		registry.env_set(p.rid, text, p.target or ""):after(function()
-			settled(nil)
-		end, settled)
-	end
-	local function flush_pending()
-		if active then
-			flush(active)
-		end
-	end
-	ui.on_cleanup(flush_pending)
-	ui.effect(function()
-		local target = cx().shown_device()
-		local device = device_key(target)
-		local rid = registry_id()
-		if active and (active.device ~= device or active.rid ~= rid) then
-			flush_pending()
-			active = nil
-		end
-		if not rid then
-			return
-		end
-		local key = `{device}|{rid}`
-		local p = env_writers[key]
-		active = p
-		if env_loaded(id):get() == key then
-			return
-		end
-		env_loaded(id):set(key)
-		env_error:set("")
-		if p and (p.in_flight or p.pending) then
-			env_ready(id):set(true)
-			env:set(p.wanted)
-			return
-		end
-		local fresh: EnvWriter = { rid = rid, target = target, device = device, wanted = "", sent = "", pending = false, in_flight = false, edits = 0 }
-		env_writers[key] = fresh
-		active = fresh
-		env_ready(id):set(false)
-		env:set("")
-		registry.env_get(rid):after(function(text: string)
-			if not current(id, device) or registry_id() ~= rid or env_writers[key] ~= fresh or fresh.edits ~= 0 then
-				return
-			end
-			fresh.sent = text
-			fresh.wanted = text
-			env:set(text)
-			env_ready(id):set(true)
-		end, function(err: any)
-			if current(id, device) and registry_id() == rid and env_writers[key] == fresh then
-				env_error:set(if type(err) == "table" and err.message ~= "offline" then err.message else ui.t("settings.providers.add.env.failed"):get())
-			end
-		end)
-	end)
-	ui.effect(function()
-		local text = env:get()
-		local p = active
-		if not p or not env_ready(id):peek() or text == p.wanted or env_writers[`{p.device}|{p.rid}`] ~= p or not current(id, p.device) then
-			return
-		end
-		p.wanted = text
-		p.pending = text ~= p.sent
-		p.edits += 1
-		local mine = p.edits
-		ui.after(700, function()
-			if p.edits == mine then
-				flush(p)
-			end
-		end)
-	end)
-	return env, env_error, flush_pending
-end
-
-local function rows(id: string, nav: add_agent.Nav, c: Controls, env: State<string>, env_error: State<string>, flush_env: () -> ()): Node
+local function rows(id: string, nav: add_agent.Nav, c: Controls): Node
 	local function dollar_row(): Node
 		return search.anchor("skills_dollar", ds.Settings.Row {
 			label = ui.t("settings.providers.skills_dollar.label"),
@@ -634,8 +589,8 @@ local function rows(id: string, nav: add_agent.Nav, c: Controls, env: State<stri
 				return installed and not own(id) and not cx().on_cloud()
 			end, search.anchor("update_policy", updates_row(id, c.policy))),
 			later(function()
-				return from_registry(id)
-			end, env_row(id, env, env_error, flush_env)),
+				return from_registry(id) and not agents.runtime_agent(id)
+			end, update_row()),
 			later(function()
 				return from_registry(id)
 			end, remove_row(id, nav)),
@@ -664,6 +619,11 @@ local function rows(id: string, nav: add_agent.Nav, c: Controls, env: State<stri
 	return ui.column {
 		w_full = true,
 		ui.show(function()
+			return can_rename(id)
+		end, ds.Settings.Group {
+			search.anchor("agent_rename", rename_row(id)),
+		}),
+		ui.show(function()
 			return agent_installed(id)
 		end, group(true)),
 		ui.show(function()
@@ -676,7 +636,6 @@ local function settings_page(id: string, nav: add_agent.Nav): Node
 	local first = find_agent(id)
 	local fallback = if first then first.name else id
 	local c = controls(id)
-	local env, env_error, flush_env = env_states(id)
 	local function runtime_available(): boolean
 		return agents.runtime_agent(id) and not cx().on_cloud()
 	end
@@ -714,9 +673,6 @@ local function settings_page(id: string, nav: add_agent.Nav): Node
 			value = tab(id),
 			label = ui.t("settings.providers.runtime.tabs"),
 			options = options,
-			on_change = function(_: any)
-				flush_env()
-			end,
 		}
 	end
 	local function body(kind: string): Node
@@ -725,7 +681,7 @@ local function settings_page(id: string, nav: add_agent.Nav): Node
 		elseif kind == "models" then
 			return search.anchor("models", agent_models.view(id, cx()))
 		end
-		return rows(id, nav, c, env, env_error, flush_env)
+		return rows(id, nav, c)
 	end
 	return ds.Settings.Page {
 		title = function(): string
@@ -792,12 +748,16 @@ function M.page(id: string, nav: add_agent.Nav): Node
 		end
 		return missing()
 	end
-	return add_agent.sub_page(
-		add_agent.back(ui.t("settings.providers.title"), "agents", nav),
-		ui.presence(function(): string
-			return availability(id)
-		end, body, { w_full = true, enter = { opacity = { 0, 1 }, duration = 120 }, exit = { opacity = 0, duration = 60 }, mode = "wait" })
-	)
+	return ui.column {
+		w_full = true,
+		add_agent.sub_page(
+			add_agent.back(ui.t("settings.providers.title"), "agents", nav),
+			ui.presence(function(): string
+				return availability(id)
+			end, body, { w_full = true, enter = { opacity = { 0, 1 }, duration = 120 }, exit = { opacity = 0, duration = 60 }, mode = "wait" })
+		),
+		rename_dialog(id),
+	}
 end
 
 return M

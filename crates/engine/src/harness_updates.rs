@@ -488,15 +488,17 @@ fn update_plan(
     executable: &Path,
     context: PlanContext<'_>,
 ) -> Result<UpdatePlan, String> {
-    if let Some(agent) = harness.registry() {
-        return if crate::acp_registry::from_registry(agent) {
-            Ok(UpdatePlan::Registry(agent))
-        } else {
-            Err("an agent of your own updates itself".into())
-        };
-    }
     if context.custom_binary {
         return Err("This copy is set in Settings › Providers. Update it yourself, or clear the path.".into());
+    }
+    if let Some(agent) = harness.registry() {
+        return if !crate::acp_registry::from_registry(agent) {
+            Err("an agent of your own updates itself".into())
+        } else if crate::acp_registry::cached_no_build(agent.registry_id()) {
+            Err("the registry has no build for this device".into())
+        } else {
+            Ok(UpdatePlan::Registry(agent))
+        };
     }
     if ownership::mise_managed(executable) {
         return Err(ownership::Manual::Mise.instruction().into());
@@ -1269,7 +1271,8 @@ impl HarnessUpdateCoordinator {
                 } else {
                     let lease = self.inner.registry.execution_lease(harness).await;
                     let diagnostic =
-                        run_command_output(&executable, &["doctor"], COMMAND_TIMEOUT).await;
+                        run_agent_command_output(harness, &executable, &["doctor"], COMMAND_TIMEOUT)
+                            .await;
                     drop(lease);
                     diagnostic
                         .ok()
@@ -1304,7 +1307,7 @@ impl HarnessUpdateCoordinator {
                 .map(UpdateCheck::Version),
             LatestSource::Command(args) => {
                 let lease = self.inner.registry.execution_lease(harness).await;
-                let result = run_command_output(&executable, args, COMMAND_TIMEOUT)
+                let result = run_agent_command_output(harness, &executable, args, COMMAND_TIMEOUT)
                     .await
                     .and_then(|output| {
                         extract_latest_version(&output)
@@ -1316,9 +1319,14 @@ impl HarnessUpdateCoordinator {
             LatestSource::Hermes => {
                 let lease = self.inner.registry.execution_lease(harness).await;
                 let result =
-                    run_command_output(&executable, &["update", "--check"], COMMAND_TIMEOUT)
-                        .await
-                        .and_then(|output| parse_hermes_update_check(&output));
+                    run_agent_command_output(
+                        harness,
+                        &executable,
+                        &["update", "--check"],
+                        COMMAND_TIMEOUT,
+                    )
+                    .await
+                    .and_then(|output| parse_hermes_update_check(&output));
                 drop(lease);
                 result
             }
@@ -1770,11 +1778,11 @@ impl HarnessUpdateCoordinator {
         let applied = match plan {
             UpdatePlan::Command { executable, args } => {
                 match self.begin_install(harness, &cancel) {
-                    Ok(()) => run_command_output_watched(
+                    Ok(()) => run_agent_command_output_watched(
+                        harness,
                         &executable,
                         args,
                         UPDATE_TIMEOUT,
-                        &[],
                         updater_refusals(harness),
                     )
                     .await
@@ -1873,9 +1881,16 @@ impl HarnessUpdateCoordinator {
             }
             UpdatePlan::MuseLauncher(launcher) => match self.begin_install(harness, &cancel) {
                 Ok(()) => {
-                    run_command_output_env(&launcher, &["--version"], UPDATE_TIMEOUT, MUSE_UPDATE_ENV)
-                        .await
-                        .map(drop)
+                    run_agent_command_output_watched_env(
+                        harness,
+                        &launcher,
+                        &["--version"],
+                        UPDATE_TIMEOUT,
+                        MUSE_UPDATE_ENV,
+                        &[],
+                    )
+                    .await
+                    .map(drop)
                 }
                 Err(error) => Err(error),
             },
@@ -2056,7 +2071,9 @@ impl HarnessUpdateCoordinator {
         if !matches!(provider(harness).latest, LatestSource::Hermes) {
             return Ok(false);
         }
-        let output = run_command_output(executable, &["update", "--check"], COMMAND_TIMEOUT).await?;
+        let output =
+            run_agent_command_output(harness, executable, &["update", "--check"], COMMAND_TIMEOUT)
+                .await?;
         Ok(matches!(parse_hermes_update_check(&output)?, UpdateCheck::Current))
     }
 
@@ -3140,7 +3157,7 @@ fn parse_hermes_update_check(output: &str) -> Result<UpdateCheck, String> {
     Err(match reason {
         Some(reason) => format!(
             "Hermes's update check didn't say whether there's an update: {}",
-            first_chars(reason, 200)
+            first_chars(&crate::sessions::redact_error_text(reason), 200)
         ),
         None => "Hermes's update check didn't say whether there's an update".into(),
     })
@@ -3148,6 +3165,9 @@ fn parse_hermes_update_check(output: &str) -> Result<UpdateCheck, String> {
 
 async fn installed_version_of(harness: HarnessId, executable: &Path, args: &[&str]) -> Result<String, String> {
     if let Some(agent) = harness.registry() {
+        if zeron_harness::agent_launch::get(harness).binary.is_some() {
+            return run_version_command(harness, executable, &["--version"]).await;
+        }
         return zeron_harness::acp_registry::record(agent)
             .map(|record| record.version)
             .filter(|version| !version.is_empty())
@@ -3161,7 +3181,7 @@ async fn run_version_command(
     executable: &Path,
     args: &[&str],
 ) -> Result<String, String> {
-    let output = run_command_output(executable, args, COMMAND_TIMEOUT).await?;
+    let output = run_agent_command_output(harness, executable, args, COMMAND_TIMEOUT).await?;
     installed_version(harness, &output)
         .ok_or_else(|| "command returned no recognizable version".into())
 }
@@ -3195,6 +3215,56 @@ impl Drop for UpdateProcessGroup {
     fn drop(&mut self) {
         unsafe { libc::kill(-self.0, libc::SIGKILL) };
     }
+}
+
+fn configured_agent_env(
+    harness: HarnessId,
+) -> Result<std::collections::BTreeMap<String, String>, String> {
+    if !zeron_harness::agent_launch::supports(harness) {
+        return Ok(Default::default());
+    }
+    let launch = zeron_harness::agent_launch::get(harness);
+    launch.check_secrets().map_err(|error| error.to_string())?;
+    Ok(launch.env.clone())
+}
+
+async fn run_agent_command_output(
+    harness: HarnessId,
+    executable: &Path,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<String, String> {
+    run_agent_command_output_watched(harness, executable, args, timeout, &[]).await
+}
+
+async fn run_agent_command_output_watched(
+    harness: HarnessId,
+    executable: &Path,
+    args: &[&str],
+    timeout: Duration,
+    refusals: &[Refusal],
+) -> Result<String, String> {
+    run_agent_command_output_watched_env(harness, executable, args, timeout, &[], refusals).await
+}
+
+async fn run_agent_command_output_watched_env(
+    harness: HarnessId,
+    executable: &Path,
+    args: &[&str],
+    timeout: Duration,
+    env: &[(&str, &str)],
+    refusals: &[Refusal],
+) -> Result<String, String> {
+    let agent_env = configured_agent_env(harness)?;
+    run_command_output_watched_impl(
+        executable,
+        args,
+        timeout,
+        env,
+        refusals,
+        Some(&agent_env),
+    )
+    .await
 }
 
 async fn run_command_output(
@@ -3264,8 +3334,12 @@ fn pending_question(tail: &[u8]) -> Option<String> {
     ]
     .iter()
     .any(|marker| lower.contains(marker));
-    (asks || (unfinished && line.ends_with('?')))
-        .then(|| first_chars(line.trim_start_matches(|c: char| !c.is_alphanumeric()), 160).into_owned())
+    (asks || (unfinished && line.ends_with('?'))).then(|| {
+        let line = crate::sessions::redact_error_text(
+            line.trim_start_matches(|c: char| !c.is_alphanumeric()),
+        );
+        first_chars(&line, 160).into_owned()
+    })
 }
 
 impl std::error::Error for Refused {}
@@ -3277,13 +3351,36 @@ async fn run_command_output_watched(
     env: &[(&str, &str)],
     refusals: &[Refusal],
 ) -> Result<String, String> {
+    run_command_output_watched_impl(executable, args, timeout, env, refusals, None).await
+}
+
+async fn run_command_output_watched_impl(
+    executable: &Path,
+    args: &[&str],
+    timeout: Duration,
+    env: &[(&str, &str)],
+    refusals: &[Refusal],
+    agent_env: Option<&std::collections::BTreeMap<String, String>>,
+) -> Result<String, String> {
     let mut command = Command::new(executable);
     command
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .kill_on_drop(true)
+        .kill_on_drop(true);
+    let ahead: Vec<PathBuf> = env
+        .iter()
+        .filter(|(key, _)| *key == "PATH")
+        .flat_map(|(_, value)| std::env::split_paths(value).collect::<Vec<_>>())
+        .collect();
+    zeron_harness::compose_child_path_ahead(&mut command, executable, &ahead);
+    if let Some(agent_env) = agent_env {
+        for (key, value) in agent_env {
+            command.env(key, value);
+        }
+    }
+    command
         .env("NO_COLOR", "1")
         .env("CLAUDE_CODE_ENTRYPOINT", "zeron");
     for (key, value) in NONINTERACTIVE_ENV.iter().chain(env) {
@@ -3291,12 +3388,6 @@ async fn run_command_output_watched(
             command.env(*key, *value);
         }
     }
-    let ahead: Vec<PathBuf> = env
-        .iter()
-        .filter(|(key, _)| *key == "PATH")
-        .flat_map(|(_, value)| std::env::split_paths(value).collect::<Vec<_>>())
-        .collect();
-    zeron_harness::compose_child_path_ahead(&mut command, executable, &ahead);
     #[cfg(unix)]
     command.process_group(0);
     let mut child = command
@@ -3445,6 +3536,8 @@ async fn read_tail_watched(
 }
 
 fn failure_summary(output: &str) -> Option<String> {
+    let output = crate::sessions::redact_error_text(output);
+    let output = output.as_str();
     const BOILERPLATE: &[&str] = &[
         "for help, run",
         "a complete log of this run can be found in",
@@ -4307,6 +4400,7 @@ esac
         use std::os::unix::fs::PermissionsExt;
         use zeron_proto::HarnessUpdatePolicy;
 
+        let _launch = crate::agent_launch::test_table();
         let temp = tempfile::tempdir().unwrap();
         let executable = temp.path().join("hermes");
         std::fs::write(
@@ -5580,6 +5674,27 @@ esac
     }
 
     #[cfg(unix)]
+    #[tokio::test]
+    async fn a_registry_agent_with_a_custom_binary_reports_that_binarys_version() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let binary = temp.path().join("custom-agent");
+        std::fs::write(&binary, "#!/bin/sh\n[ \"$1\" = --version ] && echo 'custom-agent 2.3.4'\n").unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let harness = HarnessId::Registry(zeron_proto::RegistryAgent::new("custom-version").unwrap());
+        zeron_harness::agent_launch::set(
+            harness,
+            zeron_harness::agent_launch::AgentLaunch {
+                binary: Some(binary.clone()),
+                ..Default::default()
+            },
+        );
+        let version = super::installed_version_of(harness, &binary, provider(harness).version_args).await;
+        zeron_harness::agent_launch::set(harness, Default::default());
+        assert_eq!(version.as_deref(), Ok("2.3.4"));
+    }
+
+    #[cfg(unix)]
     #[test]
     fn a_custom_binary_is_not_updated_by_a_path_guess() {
         const CUSTOM: &str = "This copy is set in Settings › Providers. Update it yourself, or clear the path.";
@@ -5598,6 +5713,11 @@ esac
             Some(CUSTOM)
         );
         assert!(super::update_plan(HarnessId::Pi, &loose, plain).is_ok());
+        let listed = HarnessId::Registry(zeron_proto::RegistryAgent::new("custom-plan").unwrap());
+        assert_eq!(
+            super::update_plan(listed, &loose, custom).err().as_deref(),
+            Some(CUSTOM)
+        );
 
         let package = prefix.join("lib/node_modules/@openai/codex");
         std::fs::create_dir_all(package.join("bin")).unwrap();
@@ -6102,6 +6222,78 @@ esac
         assert!(matches!(parse("⚕ Update available: 3 commits behind origin/main."), Ok(UpdateCheck::Available)));
         let Err(error) = parse("✗ Not a git repository — cannot check for updates.") else { panic!() };
         assert!(error.contains("Not a git repository"), "{error}");
+    }
+
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn agent_commands_use_their_configured_env_but_package_commands_do_not() {
+        let _launch = crate::agent_launch::test_table();
+        let script = std::path::Path::new("/bin/sh");
+        let args = &["-c", r#"printf '%s|%s|%s' "${ZERON_UPDATE_ENV_TEST_9F37-}" "$NO_COLOR" "${MUSE_NO_AUTO_UPDATE-}""#];
+        zeron_harness::agent_launch::set(
+            HarnessId::Pi,
+            zeron_harness::agent_launch::AgentLaunch {
+                env: std::collections::BTreeMap::from([
+                    ("ZERON_UPDATE_ENV_TEST_9F37".into(), "configured".into()),
+                    ("NO_COLOR".into(), "agent".into()),
+                    ("MUSE_NO_AUTO_UPDATE".into(), "agent".into()),
+                ]),
+                ..Default::default()
+            },
+        );
+
+        let agent = super::run_agent_command_output(
+            HarnessId::Pi,
+            script,
+            args,
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        assert_eq!(agent, "configured|1|agent");
+        let package = super::run_command_output(script, args, Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(package, format!("|1|{}", std::env::var("MUSE_NO_AUTO_UPDATE").unwrap_or_default()));
+        let launcher = super::run_agent_command_output_watched_env(
+            HarnessId::Pi,
+            script,
+            args,
+            Duration::from_secs(5),
+            super::MUSE_UPDATE_ENV,
+            &[],
+        )
+        .await
+        .unwrap();
+        assert_eq!(launcher, "configured|1|0");
+    }
+
+    #[test]
+    fn update_failure_summaries_redact_configured_secrets() {
+        let _launch = crate::agent_launch::test_table();
+        let secret = "update-failure-secret-9f37f21c";
+        zeron_harness::agent_launch::set(
+            HarnessId::Pi,
+            zeron_harness::agent_launch::AgentLaunch {
+                env: std::collections::BTreeMap::from([(
+                    "UPDATE_FAILURE_TEST_SECRET".into(),
+                    secret.into(),
+                )]),
+                secrets: std::collections::BTreeSet::from(["UPDATE_FAILURE_TEST_SECRET".into()]),
+                ..Default::default()
+            },
+        );
+        let summary = super::failure_summary(&format!("update failed with {secret}")).unwrap();
+        assert!(summary.contains("[redacted]"), "{summary}");
+        assert!(!summary.contains(secret), "{summary}");
+        let Err(error) =
+            super::parse_hermes_update_check(&format!("something odd happened with {secret}"))
+        else {
+            panic!("an unrecognized update check is an error")
+        };
+        assert!(error.contains("[redacted]"), "{error}");
+        assert!(!error.contains(secret), "{error}");
     }
 
     #[cfg(unix)]

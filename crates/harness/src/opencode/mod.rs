@@ -1,6 +1,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -15,6 +15,7 @@ use zeron_proto::{
     UserInputAnswer, UserInputQuestion,
 };
 
+use crate::agent_launch::AgentLaunch;
 use crate::process::{Child, Command, Stdio};
 use crate::{Harness, HarnessError, RunControls};
 
@@ -227,7 +228,7 @@ pub struct OpencodeHarness {
     bus_timeouts: BusTimeouts,
     startup_timeout: Duration,
     models_cache: crate::catalog::Catalog,
-    commands_cache: tokio::sync::OnceCell<Vec<SlashCommand>>,
+    commands_cache: std::sync::Mutex<Option<([u8; 32], Vec<SlashCommand>)>>,
     probe_lock: tokio::sync::Mutex<()>,
 }
 
@@ -241,7 +242,7 @@ impl Default for OpencodeHarness {
             bus_timeouts: BusTimeouts::default(),
             startup_timeout: startup_timeout(),
             models_cache: crate::catalog::Catalog::default(),
-            commands_cache: tokio::sync::OnceCell::new(),
+            commands_cache: std::sync::Mutex::new(None),
             probe_lock: tokio::sync::Mutex::new(()),
         }
     }
@@ -283,10 +284,20 @@ impl OpencodeHarness {
     }
 
     fn resolve_executable(&self) -> Result<PathBuf, HarnessError> {
-        if let Some(exe) = &self.executable {
-            return Ok(exe.clone());
-        }
-        resolve_opencode_executable().ok_or_else(|| HarnessError::NotInstalled(INSTALL_HINT.into()))
+        self.resolve_launch().map(|(exe, _)| exe)
+    }
+
+    fn resolve_launch(&self) -> Result<(PathBuf, Arc<AgentLaunch>), HarnessError> {
+        let launch = crate::agent_launch::get(HarnessId::Opencode);
+        let exe = if let Some(exe) = &self.executable {
+            exe.clone()
+        } else if let Some(path) = &launch.binary {
+            crate::agent_launch::validate_configured_binary(HarnessId::Opencode, path)?
+        } else {
+            resolve_opencode_executable()
+                .ok_or_else(|| HarnessError::NotInstalled(INSTALL_HINT.into()))?
+        };
+        Ok((exe, launch))
     }
 
     async fn server(
@@ -294,6 +305,14 @@ impl OpencodeHarness {
         cwd: Option<&str>,
         mcp: Option<&zeron_proto::McpServer>,
     ) -> Result<Server, HarnessError> {
+        self.keyed_server(cwd, mcp).await.map(|(server, _)| server)
+    }
+
+    async fn keyed_server(
+        &self,
+        cwd: Option<&str>,
+        mcp: Option<&zeron_proto::McpServer>,
+    ) -> Result<(Server, [u8; 32]), HarnessError> {
         let env = crate::catalog_env::get(self.id());
         self.server_with_env(cwd, mcp, &[], &env, AccessMode::FullAccess)
             .await
@@ -306,13 +325,13 @@ impl OpencodeHarness {
         extra_mcp: &[zeron_proto::McpServer],
         run_env: &std::collections::BTreeMap<String, String>,
         access: AccessMode,
-    ) -> Result<Server, HarnessError> {
+    ) -> Result<(Server, [u8; 32]), HarnessError> {
         let mut run_env = run_env.clone();
         let logins = run_env
             .remove(credentials::CREDENTIALS_ENV)
             .map(|raw| credentials::parse(&raw))
             .transpose()?;
-        let mut server = if let Some(base) = &self.base_url {
+        let (mut server, key) = if let Some(base) = &self.base_url {
             if !extra_mcp.is_empty() {
                 tracing::warn!(
                     target: "zeron_harness::opencode",
@@ -320,11 +339,15 @@ impl OpencodeHarness {
                     "attached to an existing opencode server; plugin MCP servers are skipped"
                 );
             }
-            Server::attached(base.clone())
+            (
+                Server::attached(base.clone()),
+                crate::agent_launch::fingerprint(HarnessId::Opencode),
+            )
         } else {
-            let exe = self.resolve_executable()?;
-            Server::spawn_with_extras(
+            let (exe, launch) = self.resolve_launch()?;
+            let server = Server::spawn_with_extras(
                 &exe,
+                &launch,
                 cwd,
                 self.startup_timeout,
                 mcp,
@@ -332,7 +355,8 @@ impl OpencodeHarness {
                 &run_env,
                 access,
             )
-            .await?
+            .await?;
+            (server, launch.fingerprint())
         };
         if let Some(logins) = logins
             && let Err(error) = credentials::install(&server, &logins).await
@@ -340,12 +364,12 @@ impl OpencodeHarness {
             server.shutdown(self.kill_grace).await;
             return Err(error);
         }
-        Ok(server)
+        Ok((server, key))
     }
 
     async fn probe_models(&self) -> Result<Vec<Model>, HarnessError> {
         let _guard = self.probe_lock.lock().await;
-        let mut server = self.server(None, None).await?;
+        let (mut server, launch) = self.keyed_server(None, None).await?;
         let result = async {
             let providers = server.provider_catalog(None).await?;
             let mut models = models_from_providers(&providers);
@@ -363,7 +387,8 @@ impl OpencodeHarness {
                 ));
             }
             if let Ok(commands) = server.commands_wire(None).await {
-                let _ = self.commands_cache.set(commands_from_wire(&commands));
+                *self.commands_cache.lock().unwrap_or_else(PoisonError::into_inner) =
+                    Some((launch, commands_from_wire(&commands)));
             }
             Ok(models)
         }
@@ -374,15 +399,26 @@ impl OpencodeHarness {
 
     async fn probe_commands(&self) -> Result<Vec<SlashCommand>, HarnessError> {
         let _guard = self.probe_lock.lock().await;
-        if let Some(commands) = self.commands_cache.get() {
-            return Ok(commands.clone());
+        let launch = crate::agent_launch::fingerprint(HarnessId::Opencode);
+        let cached = self
+            .commands_cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .filter(|(key, _)| *key == launch);
+        if let Some((_, commands)) = cached {
+            return Ok(commands);
         }
-        let mut server = self.server(None, None).await?;
+        let (mut server, launch) = self.keyed_server(None, None).await?;
         let result = server
             .commands_wire(None)
             .await
             .map(|v| commands_from_wire(&v));
         server.shutdown(self.kill_grace).await;
+        if let Ok(commands) = &result {
+            *self.commands_cache.lock().unwrap_or_else(PoisonError::into_inner) =
+                Some((launch, commands.clone()));
+        }
         result
     }
 }
@@ -405,9 +441,7 @@ impl Harness for OpencodeHarness {
         REASONING_LEVELS
     }
     fn installed(&self) -> bool {
-        self.executable.is_some()
-            || self.base_url.is_some()
-            || resolve_opencode_executable().is_some()
+        self.executable.is_some() || self.base_url.is_some() || self.resolve_executable().is_ok()
     }
     fn executable_path(&self) -> Option<PathBuf> {
         self.resolve_executable().ok()
@@ -472,10 +506,7 @@ impl Harness for OpencodeHarness {
     }
 
     async fn commands(&self) -> Result<Vec<SlashCommand>, HarnessError> {
-        self.commands_cache
-            .get_or_try_init(|| self.probe_commands())
-            .await
-            .cloned()
+        self.probe_commands().await
     }
 
     async fn commands_for(&self, cwd: &std::path::Path) -> Result<Vec<SlashCommand>, HarnessError> {
@@ -500,7 +531,7 @@ impl Harness for OpencodeHarness {
         let initial_native_command_selected = selected_native_command(&request.prompt, self.id());
         request.prompt = zeron_proto::invocation::harness_prompt(&request.prompt, self.id());
         let cwd = (!request.cwd.is_empty()).then(|| request.cwd.clone());
-        let server = self
+        let (server, _) = self
             .server_with_env(
                 cwd.as_deref(),
                 request.mcp.as_ref(),
@@ -675,11 +706,14 @@ impl Server {
         run_env: &std::collections::BTreeMap<String, String>,
         access: AccessMode,
     ) -> Result<Self, HarnessError> {
-        Self::spawn_with_extras(exe, cwd, startup, mcp, &[], run_env, access).await
+        let launch = AgentLaunch::default();
+        Self::spawn_with_extras(exe, &launch, cwd, startup, mcp, &[], run_env, access).await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn spawn_with_extras(
         exe: &std::path::Path,
+        launch: &AgentLaunch,
         cwd: Option<&str>,
         startup: Duration,
         mcp: Option<&zeron_proto::McpServer>,
@@ -692,6 +726,7 @@ impl Server {
         loop {
             match Self::spawn_once(
                 exe,
+                launch,
                 cwd,
                 startup,
                 mcp,
@@ -723,6 +758,7 @@ impl Server {
     #[allow(clippy::too_many_arguments)]
     async fn spawn_once(
         exe: &std::path::Path,
+        launch: &AgentLaunch,
         cwd: Option<&str>,
         startup: Duration,
         mcp: Option<&zeron_proto::McpServer>,
@@ -750,8 +786,10 @@ impl Server {
             .arg("--port")
             .arg(port.to_string())
             .arg("--hostname")
-            .arg("127.0.0.1");
+            .arg("127.0.0.1")
+            .args(&launch.args);
         crate::compose_child_path(&mut cmd, exe);
+        launch.apply_env(&mut cmd).map_err(fatal)?;
         crate::apply_run_env(&mut cmd, run_env);
         let restricted = !access.is_full_access();
         if mcp.is_some() || !extra_mcp.is_empty() || restricted {
@@ -817,7 +855,7 @@ impl Server {
                 let mut lines = crate::lossy_lines::lossy_lines(stderr);
                 let mut migration = MigrationRace::default();
                 while let Ok(Some(line)) = lines.next_line().await {
-                    tracing::debug!(target: "zeron_harness::opencode", "stderr: {line}");
+                    tracing::debug!(target: "zeron_harness::opencode", "stderr: {}", crate::redacted_log_text(&line));
                     if migration.feed(&line)
                         || is_database_locked(&line)
                         || is_address_in_use(&line)
@@ -963,7 +1001,7 @@ impl Server {
             let body = resp.text().await.unwrap_or_default();
             return Err(HarnessError::Protocol(format!(
                 "opencode GET {path}: {status} {}",
-                truncate_body(&body)
+                truncate_body(&crate::redacted_log_text(&body))
             )));
         }
         Ok(resp)
@@ -1262,7 +1300,10 @@ fn truncate_body(body: &str) -> String {
 }
 
 fn post_error_message(path: &str, status: reqwest::StatusCode, body: &str) -> String {
-    let base = format!("opencode POST {path}: {status} {}", truncate_body(body));
+    let base = format!(
+        "opencode POST {path}: {status} {}",
+        truncate_body(&crate::redacted_log_text(body))
+    );
     if status.is_server_error() {
         format!(
             "{base} (server-side fault; the body's ref keys the cause in \
@@ -4969,11 +5010,12 @@ const COLD_VERSION_TIMEOUT: Duration = Duration::from_secs(30);
 
 async fn opencode_version(exe: &std::path::Path) -> Option<semver::Version> {
     let cached_exe = exe.to_path_buf();
-    let cached =
-        tokio::task::spawn_blocking(move || crate::executable::binary_version(&cached_exe))
-            .await
-            .ok()
-            .flatten();
+    let cached = tokio::task::spawn_blocking(move || {
+        crate::executable::binary_version_for(HarnessId::Opencode, &cached_exe)
+    })
+    .await
+    .ok()
+    .flatten();
     if cached.is_some() {
         return cached;
     }
@@ -4983,6 +5025,9 @@ async fn opencode_version(exe: &std::path::Path) -> Option<semver::Version> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    crate::agent_launch::get(HarnessId::Opencode)
+        .apply_env(&mut cmd)
+        .ok()?;
     let output = tokio::time::timeout(COLD_VERSION_TIMEOUT, cmd.output())
         .await
         .ok()?
@@ -5364,6 +5409,57 @@ http.createServer((req, res) => {
             .unwrap();
         server.shutdown(Duration::from_millis(100)).await;
         assert!(fixture.path().join("raced").exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_secret_on_stderr_is_redacted_in_the_debug_log() {
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+
+        #[derive(Clone, Default)]
+        struct Sink(Arc<std::sync::Mutex<Vec<u8>>>);
+        impl Write for Sink {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let secret = "opencode-debug-secret-0123456789";
+        crate::agent_launch::set(
+            HarnessId::Opencode,
+            crate::agent_launch::AgentLaunch {
+                env: std::collections::BTreeMap::from([(
+                    "OPENCODE_DEBUG_TEST_SECRET".into(),
+                    secret.into(),
+                )]),
+                secrets: std::collections::BTreeSet::from(["OPENCODE_DEBUG_TEST_SECRET".into()]),
+                ..Default::default()
+            },
+        );
+        let fixture = tempfile::tempdir().unwrap();
+        let exe = fixture.path().join("opencode");
+        std::fs::write(&exe, format!("#!/bin/sh\necho 'token {secret} refused' >&2\nexit 1\n")).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let sink = Sink::default();
+        let writer = sink.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        let guard = tracing::subscriber::set_default(subscriber);
+        let result = Server::spawn(&exe, fixture.path().to_str(), Duration::from_secs(5), None).await;
+        drop(guard);
+        crate::agent_launch::set(HarnessId::Opencode, Default::default());
+        assert!(result.is_err());
+        let logs = String::from_utf8_lossy(&sink.0.lock().unwrap()).into_owned();
+        assert!(logs.contains("stderr: token [redacted] refused"), "{logs}");
+        assert!(!logs.contains(secret), "{logs}");
     }
 
     #[cfg(unix)]

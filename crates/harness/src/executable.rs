@@ -40,15 +40,21 @@ fn expand_home_with(text: &str, home: &Path, platform: Platform) -> PathBuf {
     if text == "~" {
         return home.to_path_buf();
     }
-    if let Some(rest) = text.strip_prefix("~/") {
-        return home.join(rest);
+    let windows = platform == Platform::Windows;
+    let Some(rest) = text
+        .strip_prefix("~/")
+        .or_else(|| text.strip_prefix("~\\").filter(|_| windows))
+    else {
+        return PathBuf::from(text);
+    };
+    let rest = rest.trim_start_matches(|c| c == '/' || (windows && c == '\\'));
+    if matches!(
+        Path::new(rest).components().next(),
+        Some(std::path::Component::Prefix(_))
+    ) {
+        return PathBuf::from(text);
     }
-    if platform == Platform::Windows
-        && let Some(rest) = text.strip_prefix("~\\")
-    {
-        return home.join(rest);
-    }
-    PathBuf::from(text)
+    home.join(rest)
 }
 
 fn home_or_current_dir_with(
@@ -194,7 +200,7 @@ fn newest_candidate(candidates: Vec<PathBuf>) -> Option<PathBuf> {
     Some(best)
 }
 
-type VersionKey = (PathBuf, Option<std::time::SystemTime>, u64);
+type VersionKey = (PathBuf, Option<std::time::SystemTime>, u64, u64);
 
 struct VersionEntry {
     version: Option<semver::Version>,
@@ -255,13 +261,47 @@ pub(crate) fn invalidate_versions(names: &[&str]) {
 }
 
 pub fn binary_version(path: &Path) -> Option<semver::Version> {
-    binary_version_with(path, VERSION_PROBE_TIMEOUT)
+    binary_version_with(path, VERSION_PROBE_TIMEOUT, None)
 }
 
-fn binary_version_with(path: &Path, timeout: std::time::Duration) -> Option<semver::Version> {
+pub(crate) fn binary_version_for(
+    harness: zeron_proto::HarnessId,
+    path: &Path,
+) -> Option<semver::Version> {
+    let env = crate::agent_launch::supports(harness)
+        .then(|| crate::agent_launch::get(harness).env.clone());
+    binary_version_with(path, VERSION_PROBE_TIMEOUT, env.as_ref())
+}
+
+fn version_env_key(env: Option<&std::collections::BTreeMap<String, String>>) -> u64 {
+    let Some(env) = env.filter(|env| !env.is_empty()) else {
+        return 0;
+    };
+    use sha2::Digest as _;
+    let mut hash = sha2::Sha256::new();
+    for (key, value) in env {
+        hash.update((key.len() as u64).to_le_bytes());
+        hash.update(key.as_bytes());
+        hash.update((value.len() as u64).to_le_bytes());
+        hash.update(value.as_bytes());
+    }
+    let digest = hash.finalize();
+    u64::from_le_bytes(digest[..8].try_into().expect("sha256 digest has eight bytes"))
+}
+
+fn binary_version_with(
+    path: &Path,
+    timeout: std::time::Duration,
+    env: Option<&std::collections::BTreeMap<String, String>>,
+) -> Option<semver::Version> {
     let canonical = path.canonicalize().ok()?;
     let metadata = canonical.metadata().ok()?;
-    let key = (canonical, metadata.modified().ok(), metadata.len());
+    let key = (
+        canonical,
+        metadata.modified().ok(),
+        metadata.len(),
+        version_env_key(env),
+    );
     let alias = path
         .file_stem()
         .unwrap_or_default()
@@ -298,7 +338,7 @@ fn binary_version_with(path: &Path, timeout: std::time::Duration) -> Option<semv
         let stamp = cache.invalidation_stamp(&names);
         (names, stamp)
     };
-    let (version, expires) = match probe_version(path, timeout) {
+    let (version, expires) = match probe_version(path, timeout, env) {
         Probe::Answered(Some(version)) => (Some(version), None),
         Probe::Answered(None) => (None, Some(std::time::Instant::now() + VERSION_FAILURE_TTL)),
         Probe::Inconclusive => (
@@ -321,7 +361,9 @@ fn binary_version_with(path: &Path, timeout: std::time::Duration) -> Option<semv
     if let Some(previous) = cache.entries.get(&key) {
         aliases.extend(previous.aliases.iter().cloned());
     }
-    cache.entries.retain(|(p, _, _), _| p != &key.0);
+    cache
+        .entries
+        .retain(|(p, .., env), _| p != &key.0 || env != &key.3);
     cache.entries.insert(
         key.clone(),
         VersionEntry {
@@ -340,7 +382,12 @@ fn binary_version_with(path: &Path, timeout: std::time::Duration) -> Option<semv
     version
 }
 
-fn probe_version(path: &Path, timeout: std::time::Duration) -> Probe {
+fn probe_version(
+    path: &Path,
+    timeout: std::time::Duration,
+    env: Option<&std::collections::BTreeMap<String, String>>,
+) -> Probe {
+    let env = env.cloned();
     #[cfg(not(windows))]
     let probe = || -> Probe {
         use std::io::Read;
@@ -351,6 +398,11 @@ fn probe_version(path: &Path, timeout: std::time::Duration) -> Probe {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if let Some(env) = &env {
+            for (key, value) in env {
+                command.env(key, value);
+            }
+        }
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
@@ -427,6 +479,11 @@ fn probe_version(path: &Path, timeout: std::time::Duration) -> Probe {
                     .stdout(crate::process::Stdio::piped())
                     .stderr(crate::process::Stdio::piped())
                     .kill_on_drop(true);
+                if let Some(env) = &env {
+                    for (key, value) in env {
+                        command.env(key, value);
+                    }
+                }
                 let output = match tokio::time::timeout(timeout, command.output()).await {
                     Ok(Ok(output)) => output,
                     Ok(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -787,7 +844,15 @@ mod tests {
             assert_eq!(expand_home_with("~/x", &home, platform), home.join("x"));
             assert_eq!(expand_home_with("~x", &home, platform), PathBuf::from("~x"));
             assert_eq!(expand_home_with("/x", &home, platform), PathBuf::from("/x"));
+            assert_eq!(
+                expand_home_with("~//tmp/x", &home, platform),
+                home.join("tmp/x")
+            );
         }
+        assert_eq!(
+            expand_home_with("~/\\tmp\\x", &home, Platform::Windows),
+            home.join("tmp\\x")
+        );
         assert_eq!(
             expand_home_with("~\\bin\\x.exe", &home, Platform::Windows),
             home.join("bin\\x.exe")
@@ -904,6 +969,48 @@ mod tests {
         assert_eq!(newest_candidate(vec![first, second.clone()]), Some(second));
     }
 
+
+    #[cfg(unix)]
+    #[test]
+    fn version_probes_are_cached_per_environment() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("env-versioned");
+        std::fs::write(
+            &path,
+            "#!/bin/sh
+case \"$VERSION_PROBE_FLAVOR\" in
+ one) echo 'cli 1.0.0' ;;
+ two) echo 'cli 2.0.0' ;;
+esac
+",
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let env = |value: &str| {
+            std::collections::BTreeMap::from([(
+                "VERSION_PROBE_FLAVOR".to_string(),
+                value.to_string(),
+            )])
+        };
+        let one = env("one");
+        let two = env("two");
+        assert_eq!(
+            binary_version_with(&path, std::time::Duration::from_secs(5), Some(&one)),
+            Some(semver::Version::new(1, 0, 0))
+        );
+        assert_eq!(
+            binary_version_with(&path, std::time::Duration::from_secs(5), Some(&two)),
+            Some(semver::Version::new(2, 0, 0)),
+            "a different environment must not reuse the first probe"
+        );
+        assert_eq!(
+            binary_version_with(&path, std::time::Duration::from_secs(5), Some(&one)),
+            Some(semver::Version::new(1, 0, 0)),
+            "the first environment keeps its own cached answer"
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn explicit_install_invalidates_symlinked_wrapper_versions() {
@@ -995,7 +1102,7 @@ mod tests {
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
             let started = std::time::Instant::now();
             assert_eq!(
-                binary_version_with(&path, std::time::Duration::from_secs(1)),
+                binary_version_with(&path, std::time::Duration::from_secs(1), None),
                 None
             );
             assert!(started.elapsed() < std::time::Duration::from_secs(3));
@@ -1020,28 +1127,28 @@ mod tests {
         .unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         let short = std::time::Duration::from_millis(500);
-        assert_eq!(binary_version_with(&path, short), None);
+        assert_eq!(binary_version_with(&path, short, None), None);
         std::fs::write(&warm, "").unwrap();
-        assert_eq!(binary_version_with(&path, short), None);
+        assert_eq!(binary_version_with(&path, short, None), None);
         let canonical = path.canonicalize().unwrap();
         for entry in version_cache()
             .entries
             .iter_mut()
-            .filter(|((p, _, _), _)| p == &canonical)
+            .filter(|((p, ..), _)| p == &canonical)
             .map(|(_, entry)| entry)
         {
             assert!(entry.expires.is_some(), "a timeout is cached only briefly");
             entry.expires = Some(std::time::Instant::now());
         }
         assert_eq!(
-            binary_version_with(&path, std::time::Duration::from_secs(10)),
+            binary_version_with(&path, std::time::Duration::from_secs(10), None),
             Some(semver::Version::new(3, 1, 0))
         );
         let entries = version_cache();
         let entry = entries
             .entries
             .iter()
-            .find(|((p, _, _), _)| p == &canonical)
+            .find(|((p, ..), _)| p == &canonical)
             .unwrap()
             .1;
         assert!(entry.expires.is_none(), "an answer is kept");
@@ -1067,7 +1174,7 @@ mod tests {
         for entry in version_cache()
             .entries
             .iter_mut()
-            .filter(|((p, _, _), _)| p == &canonical)
+            .filter(|((p, ..), _)| p == &canonical)
             .map(|(_, entry)| entry)
         {
             assert!(entry.expires.is_some(), "a failure is cached only briefly");
@@ -1096,7 +1203,7 @@ mod tests {
         let budget = std::time::Duration::from_secs(30);
         let probe = {
             let path = path.clone();
-            std::thread::spawn(move || binary_version_with(&path, budget))
+            std::thread::spawn(move || binary_version_with(&path, budget, None))
         };
         while !calls.exists() {
             std::thread::sleep(std::time::Duration::from_millis(10));
@@ -1109,11 +1216,11 @@ mod tests {
             !version_cache()
                 .entries
                 .keys()
-                .any(|(p, _, _)| p == &canonical),
+                .any(|(p, ..)| p == &canonical),
             "the stale answer was cached"
         );
         assert_eq!(
-            binary_version_with(&path, budget),
+            binary_version_with(&path, budget, None),
             Some(semver::Version::new(1, 0, 0))
         );
         assert_eq!(std::fs::read_to_string(&calls).unwrap(), "x\nx\n");
@@ -1142,12 +1249,12 @@ mod tests {
         let slow_callers: Vec<_> = (0..4)
             .map(|_| {
                 let slow = slow.clone();
-                std::thread::spawn(move || binary_version_with(&slow, budget))
+                std::thread::spawn(move || binary_version_with(&slow, budget, None))
             })
             .collect();
         std::thread::sleep(std::time::Duration::from_millis(200));
         assert_eq!(
-            binary_version_with(&fast, budget),
+            binary_version_with(&fast, budget, None),
             Some(semver::Version::new(2, 0, 0))
         );
         assert!(

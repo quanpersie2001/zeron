@@ -174,7 +174,8 @@ pub fn login_command(codex_home: &std::path::Path) -> Result<Command, HarnessErr
     let exe = CodexHarness::new().resolve_executable_with_launch(&launch)?;
     let mut cmd = Command::new(&exe);
     crate::compose_child_path(&mut cmd, &exe);
-    launch.apply_env(&mut cmd);
+    crate::process::owned::configure(&mut cmd);
+    launch.apply_env(&mut cmd)?;
     cmd.arg("login").env("CODEX_HOME", codex_home);
     Ok(cmd)
 }
@@ -220,11 +221,12 @@ impl CodexHarness {
         );
         if self.executable.is_none() {
             let probe = exe.clone();
-            let version =
-                tokio::task::spawn_blocking(move || crate::executable::binary_version(&probe))
-                    .await
-                    .ok()
-                    .flatten();
+            let version = tokio::task::spawn_blocking(move || {
+                crate::executable::binary_version_for(HarnessId::Codex, &probe)
+            })
+            .await
+            .ok()
+            .flatten();
             check_codex_version(version.as_ref())?;
         }
         Ok(exe)
@@ -283,7 +285,8 @@ impl CodexHarness {
             cmd.current_dir(cwd);
         }
         crate::compose_child_path(&mut cmd, &exe);
-        launch.apply_env(&mut cmd);
+        launch.apply_env(&mut cmd)?;
+        launch.apply_config_dir(HarnessId::Codex, &mut cmd)?;
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -333,7 +336,8 @@ impl CodexHarness {
         cmd.arg("app-server");
         append_configured_args(&mut cmd, &launch);
         crate::compose_child_path(&mut cmd, &exe);
-        launch.apply_env(&mut cmd);
+        launch.apply_env(&mut cmd)?;
+        launch.apply_config_dir(HarnessId::Codex, &mut cmd)?;
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -374,7 +378,13 @@ impl CodexHarness {
                 }
                 let page = client.request("model/list", params).await?;
                 if legacy_model_page(&page) {
-                    tracing::warn!(binary_path = %exe.display(), binary_version = ?crate::executable::binary_version(&exe), "Model discovery response lacks hidden flags; CLI may be outdated");
+                    let binary_version =
+                        crate::executable::binary_version_for(HarnessId::Codex, &exe);
+                    tracing::warn!(
+                        binary_path = %exe.display(),
+                        binary_version = ?binary_version,
+                        "Model discovery response lacks hidden flags; CLI may be outdated"
+                    );
                 }
                 let (page_models, next_cursor) = parse_model_list_page(&page);
                 for (model, is_default) in page_models {
@@ -1040,7 +1050,8 @@ fn spawn_app_server(
     cmd.arg("app-server");
     append_configured_args(&mut cmd, launch);
     crate::compose_child_path(&mut cmd, exe);
-    launch.apply_env(&mut cmd);
+    launch.apply_env(&mut cmd)?;
+    launch.apply_config_dir(HarnessId::Codex, &mut cmd)?;
     crate::apply_run_env(&mut cmd, &request.env);
     if !request.cwd.is_empty() {
         cmd.current_dir(&request.cwd);
@@ -3021,6 +3032,20 @@ mod tests {
             system_instructions: None,
             disable_native_subagents: false,
         }
+    }
+
+    #[test]
+    fn the_service_tier_option_is_read_for_an_unknown_custom_model() {
+        let mut request = run_request(AccessMode::FullAccess, false);
+        request.model = Some("gateway/custom".into());
+        request
+            .model_options
+            .insert("serviceTier".into(), Value::String("fast".into()));
+        assert_eq!(service_tier(&request).as_deref(), Some("fast"));
+        request
+            .model_options
+            .insert("serviceTier".into(), Value::String("default".into()));
+        assert_eq!(service_tier(&request), None);
     }
 
     #[test]

@@ -111,10 +111,12 @@ impl CursorHarness {
     }
 
     async fn discover_models(&self) -> Result<Vec<Model>, HarnessError> {
+        let launch = crate::agent_launch::get(HarnessId::Cursor);
         let (exe, args) = self.resolve_shim().await?;
         let mut cmd = Command::new(&exe);
         cmd.args(&args);
         crate::compose_child_path(&mut cmd, &exe);
+        launch.apply_env(&mut cmd)?;
         crate::apply_run_env(&mut cmd, &crate::catalog_env::get(HarnessId::Cursor));
         cmd.arg("models")
             .stdin(Stdio::null())
@@ -201,10 +203,13 @@ impl CursorHarness {
 }
 
 pub async fn login_command(store_path: &std::path::Path) -> Result<Command, HarnessError> {
+    let launch = crate::agent_launch::get(HarnessId::Cursor);
     let (exe, args) = CursorHarness::default().resolve_shim().await?;
     let mut cmd = Command::new(&exe);
     cmd.args(&args);
     crate::compose_child_path(&mut cmd, &exe);
+    crate::process::owned::configure(&mut cmd);
+    launch.apply_env(&mut cmd)?;
     cmd.arg("login").arg(store_path);
     Ok(cmd)
 }
@@ -258,6 +263,7 @@ impl Harness for CursorHarness {
         let mut hash = Sha256::new();
         hash.update(catalog::credential_context()?);
         crate::catalog_env::hash_into(&mut hash, HarnessId::Cursor);
+        crate::agent_launch::hash_into(&mut hash, HarnessId::Cursor);
         hash.update(binary.as_os_str().as_encoded_bytes());
         hash.update(Self::sdk_version().as_bytes());
         if let Ok(metadata) = binary.metadata() {
@@ -313,6 +319,7 @@ impl Harness for CursorHarness {
         } else {
             None
         };
+        let launch = crate::agent_launch::get(HarnessId::Cursor);
         let (exe, args) = self.resolve_shim().await?;
         let mut cmd = Command::new(&exe);
         cmd.args(&args);
@@ -320,6 +327,7 @@ impl Harness for CursorHarness {
             cmd.env("ZERON_CURSOR_STATE_DIR", state::state_root());
         }
         crate::compose_child_path(&mut cmd, &exe);
+        launch.apply_env(&mut cmd)?;
         crate::apply_run_env(&mut cmd, &request.env);
         if !request.cwd.is_empty() {
             cmd.current_dir(&request.cwd);
@@ -347,7 +355,7 @@ impl Harness for CursorHarness {
             tokio::spawn(async move {
                 let mut lines = crate::lossy_lines::lossy_lines(stderr);
                 while let Ok(Some(line)) = lines.next_line().await {
-                    tracing::debug!(target: "zeron_harness::cursor", "stderr: {line}");
+                    tracing::debug!(target: "zeron_harness::cursor", "stderr: {}", crate::redacted_log_text(&line));
                     tail.push(&line);
                 }
             });

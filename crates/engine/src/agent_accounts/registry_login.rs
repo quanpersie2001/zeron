@@ -5,9 +5,15 @@ use zeron_proto::{AgentLoginMode, AgentLoginStart, HarnessId, RegistryAgent};
 
 use super::{AgentAccounts, EngineError, LoginFlow, TaskLoginState, lock, new_id};
 
+pub type SignInMethodHook = Arc<dyn Fn(RegistryAgent, u64, &str) + Send + Sync>;
+
 pub(crate) const TERMINAL_PREFIX: &str = "This sign-in asks for something only a terminal can answer. Run it there: ";
 
 impl AgentAccounts {
+    pub fn set_sign_in_method_hook(&self, hook: SignInMethodHook) {
+        *lock(&self.inner.sign_in_method_hook) = Some(hook);
+    }
+
     pub(super) fn start_registry_login(
         &self,
         agent: RegistryAgent,
@@ -16,6 +22,7 @@ impl AgentAccounts {
     ) -> Result<AgentLoginStart, EngineError> {
         let harness = HarnessId::Registry(agent);
         self.reap_spawned_flows(harness);
+        let generation = zeron_harness::acp_registry::generation(agent);
         let record = zeron_harness::acp_registry::record(agent)
             .ok_or_else(|| EngineError::Other(format!("{} isn't added on this device", agent.registry_id())))?;
         let acp = match lock(&self.inner.cli_overrides).get(&harness) {
@@ -49,6 +56,7 @@ impl AgentAccounts {
         let task_home = home.clone();
         tracing::info!(agent = agent.registry_id(), login_id = %login_id, "registry agent sign-in started");
         let log_id = login_id.clone();
+        let remember = lock(&self.inner.sign_in_method_hook).clone().filter(|_| crate::rpc::keeps_sign_in_method());
         let handle = tokio::spawn(async move {
             let watch_state = task_state.clone();
             let watch_file = url_file.clone();
@@ -108,7 +116,7 @@ impl AgentAccounts {
             {
                 let state = lock(&task_state);
                 match &outcome {
-                    Ok(()) => tracing::info!(
+                    Ok(_) => tracing::info!(
                         agent = agent.registry_id(),
                         login_id = %log_id,
                         browser = state.url.is_some(),
@@ -126,7 +134,10 @@ impl AgentAccounts {
             }
             crate::acp_registry::forget_sign_in(agent);
             let _ = std::fs::remove_dir_all(&task_home);
-            lock(&task_state).outcome = Some(outcome);
+            if let (Ok(Some(method)), Some(remember)) = (&outcome, &remember) {
+                remember(agent, generation, method);
+            }
+            lock(&task_state).outcome = Some(outcome.map(drop));
         });
         lock(&self.inner.flows).insert(
             login_id.clone(),

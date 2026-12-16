@@ -2,7 +2,8 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock, PoisonError, RwLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError, RwLock};
+use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 use zeron_proto::HarnessId;
@@ -10,10 +11,14 @@ use zeron_proto::HarnessId;
 mod args;
 mod binary;
 mod env;
+mod options;
 
 pub use args::check_args;
 pub use binary::{binary_path, check_binary, launchable_file};
 pub use env::{check_common_env_name, check_env_name, check_env_value, name_for_error};
+pub use options::{
+    AUTO_COMPACT_WINDOW, AgentOption, CONFIG_DIR, OptionKind, SIGN_IN_METHOD, TextRule,
+};
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct AgentLaunch {
@@ -21,17 +26,68 @@ pub struct AgentLaunch {
     pub args: Vec<String>,
     pub env: BTreeMap<String, String>,
     pub secrets: BTreeSet<String>,
+    pub options: BTreeMap<&'static str, serde_json::Value>,
+    pub unreadable: BTreeSet<String>,
 }
 
 impl AgentLaunch {
     pub fn is_empty(&self) -> bool {
-        self.binary.is_none() && self.args.is_empty() && self.env.is_empty()
+        self.binary.is_none()
+            && self.args.is_empty()
+            && self.env.is_empty()
+            && self.options.is_empty()
+            && self.unreadable.is_empty()
     }
 
-    pub fn apply_env(&self, cmd: &mut crate::process::Command) {
+    pub fn option(&self, option: &AgentOption) -> Option<&serde_json::Value> {
+        self.options.get(option.key)
+    }
+
+    pub fn check_secrets(&self) -> Result<(), crate::HarnessError> {
+        match self.unreadable.first() {
+            Some(name) => Err(crate::HarnessError::Protocol(format!(
+                "the secret variable {} couldn't be read, so the agent didn't start. Enter its value again in the agent's settings.",
+                name_for_error(name)
+            ))),
+            None => Ok(()),
+        }
+    }
+
+    pub fn apply_env(&self, cmd: &mut crate::process::Command) -> Result<(), crate::HarnessError> {
+        self.check_secrets()?;
         for (key, value) in &self.env {
             cmd.env(key, value);
         }
+        Ok(())
+    }
+
+    pub fn config_dir(&self) -> Option<PathBuf> {
+        self.option(&CONFIG_DIR)
+            .and_then(serde_json::Value::as_str)
+            .map(PathBuf::from)
+    }
+
+    pub fn config_dir_problem(&self) -> Option<&'static str> {
+        match CONFIG_DIR.check(self.option(&CONFIG_DIR)?) {
+            Err(error) if error.code != "dir_not_found" => Some(error.code),
+            _ => None,
+        }
+    }
+
+    pub fn apply_config_dir(
+        &self,
+        id: HarnessId,
+        cmd: &mut crate::process::Command,
+    ) -> Result<(), crate::HarnessError> {
+        if let (Some(name), Some(dir)) = (config_dir_variable(id), self.config_dir()) {
+            if self.config_dir_problem().is_some() {
+                return Err(crate::HarnessError::Protocol(
+                    "the config directory in the agent's settings isn't a folder Zeron can use, so the agent didn't start. Fix it in the agent's settings.".into(),
+                ));
+            }
+            cmd.env(name, dir);
+        }
+        Ok(())
     }
 
     pub fn fingerprint(&self) -> [u8; 32] {
@@ -63,6 +119,15 @@ impl AgentLaunch {
             field(key.as_bytes());
             field(value.as_bytes());
         }
+        for (key, value) in &self.options {
+            field(b"option");
+            field(key.as_bytes());
+            field(value.to_string().as_bytes());
+        }
+        for name in &self.unreadable {
+            field(b"unreadable");
+            field(name.as_bytes());
+        }
     }
 }
 
@@ -72,6 +137,8 @@ impl std::fmt::Debug for AgentLaunch {
             .field("binary", &self.binary)
             .field("args", &self.args.len())
             .field("env", &self.env.keys().collect::<Vec<_>>())
+            .field("options", &self.options)
+            .field("unreadable", &self.unreadable)
             .finish()
     }
 }
@@ -95,8 +162,106 @@ impl LaunchError {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Field {
+    Binary,
+    Args,
+    Env,
+    Option(&'static AgentOption),
+}
+
+impl Field {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Field::Binary => "binary",
+            Field::Args => "args",
+            Field::Env => "env",
+            Field::Option(option) => option.key,
+        }
+    }
+}
+
+const ALL_FIELDS: &[Field] = &[Field::Binary, Field::Args, Field::Env];
+const CLAUDE_FIELDS: &[Field] = &[
+    Field::Binary,
+    Field::Args,
+    Field::Env,
+    Field::Option(&CONFIG_DIR),
+    Field::Option(&AUTO_COMPACT_WINDOW),
+];
+const CODEX_FIELDS: &[Field] = &[
+    Field::Binary,
+    Field::Args,
+    Field::Env,
+    Field::Option(&CONFIG_DIR),
+];
+const OWN_FIELDS: &[Field] = &[
+    Field::Binary,
+    Field::Args,
+    Field::Env,
+    Field::Option(&SIGN_IN_METHOD),
+];
+const REGISTRY_FIELDS: &[Field] = &[Field::Binary, Field::Env, Field::Option(&SIGN_IN_METHOD)];
+const ENV_ONLY: &[Field] = &[Field::Env];
+
+pub fn fields(id: HarnessId) -> &'static [Field] {
+    match id {
+        HarnessId::ClaudeCode => CLAUDE_FIELDS,
+        HarnessId::Codex => CODEX_FIELDS,
+        HarnessId::Pi
+        | HarnessId::Opencode
+        | HarnessId::Fx
+        | HarnessId::Hermes
+        | HarnessId::Devin
+        | HarnessId::Grok
+        | HarnessId::Muse => ALL_FIELDS,
+        HarnessId::Cursor | HarnessId::Antigravity => ENV_ONLY,
+        HarnessId::Registry(agent)
+            if agent
+                .registry_id()
+                .starts_with(crate::acp_registry::OWN_PREFIX) =>
+        {
+            OWN_FIELDS
+        }
+        HarnessId::Registry(_) => REGISTRY_FIELDS,
+        _ => &[],
+    }
+}
+
 pub fn supports(id: HarnessId) -> bool {
-    matches!(id, HarnessId::ClaudeCode | HarnessId::Codex | HarnessId::Pi)
+    !fields(id).is_empty()
+}
+
+pub fn option_field(id: HarnessId, key: &str) -> Option<&'static AgentOption> {
+    fields(id).iter().find_map(|field| match field {
+        Field::Option(option) if option.key == key => Some(*option),
+        _ => None,
+    })
+}
+
+pub fn config_dir_variable(id: HarnessId) -> Option<&'static str> {
+    match id {
+        HarnessId::ClaudeCode => Some("CLAUDE_CONFIG_DIR"),
+        HarnessId::Codex => Some("CODEX_HOME"),
+        _ => None,
+    }
+}
+
+pub fn config_dir(id: HarnessId) -> Option<PathBuf> {
+    let name = config_dir_variable(id)?;
+    get(id).config_dir().or_else(|| {
+        std::env::var_os(name)
+            .filter(|dir| !dir.is_empty())
+            .map(PathBuf::from)
+    })
+}
+
+pub fn config_dir_in(id: HarnessId, env: &BTreeMap<String, String>) -> Option<PathBuf> {
+    let name = config_dir_variable(id)?;
+    env.get(name)
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| config_dir(id))
 }
 
 pub(super) fn has_bad_control(value: &str) -> bool {
@@ -116,6 +281,12 @@ pub fn validate_configured_binary(
         HarnessId::ClaudeCode => "Claude Code",
         HarnessId::Codex => "Codex",
         HarnessId::Pi => "Pi",
+        HarnessId::Fx => "fx",
+        HarnessId::Hermes => "Hermes",
+        HarnessId::Devin => "Devin",
+        HarnessId::Grok => "Grok",
+        HarnessId::Muse => "Muse Code",
+        HarnessId::Opencode => "OpenCode",
         _ => id.as_str(),
     };
     Err(crate::HarnessError::NotInstalled(format!(
@@ -306,7 +477,42 @@ fn remembered_values() -> &'static RwLock<RememberedValues> {
     })
 }
 
+const PENDING_WAIT: Duration = Duration::from_secs(10);
+
+fn pending() -> &'static (Mutex<HashSet<HarnessId>>, Condvar) {
+    static PENDING: OnceLock<(Mutex<HashSet<HarnessId>>, Condvar)> = OnceLock::new();
+    PENDING.get_or_init(Default::default)
+}
+
+pub fn set_pending(id: HarnessId, launch: AgentLaunch) {
+    let (ids, _) = pending();
+    let mut ids = ids.lock().unwrap_or_else(PoisonError::into_inner);
+    publish(id, launch);
+    ids.insert(id);
+}
+
 pub fn set(id: HarnessId, launch: AgentLaunch) {
+    let (ids, ready) = pending();
+    let mut ids = ids.lock().unwrap_or_else(PoisonError::into_inner);
+    publish(id, launch);
+    if ids.remove(&id) {
+        ready.notify_all();
+    }
+}
+
+fn wait_until_read(id: HarnessId) {
+    let (ids, ready) = pending();
+    let ids = ids.lock().unwrap_or_else(PoisonError::into_inner);
+    if ids.contains(&id) {
+        drop(
+            ready
+                .wait_timeout_while(ids, PENDING_WAIT, |ids| ids.contains(&id))
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+    }
+}
+
+fn publish(id: HarnessId, launch: AgentLaunch) {
     let mut table = table().write().unwrap_or_else(PoisonError::into_inner);
     let mut remembered = remembered_values()
         .write()
@@ -366,18 +572,38 @@ pub fn redact(text: &str) -> Cow<'_, str> {
         .unwrap_or_else(PoisonError::into_inner);
     let mut redacted = Cow::Borrowed(text);
     for redaction in &remembered.ready {
-        if redaction.whole_word {
-            if let Some(replaced) = replace_whole_word(redacted.as_ref(), &redaction.value) {
-                redacted = Cow::Owned(replaced);
-            }
-        } else if redacted.contains(&redaction.value) {
-            redacted = Cow::Owned(redacted.as_ref().replace(&redaction.value, REDACTED));
+        if !redacted.contains(&redaction.value) {
+            continue;
+        }
+        let mut changed = false;
+        let parts: Vec<Cow<'_, str>> = redacted
+            .split(REDACTED)
+            .map(|part| {
+                let replaced = if redaction.whole_word {
+                    replace_whole_word(part, &redaction.value)
+                } else if part.contains(&redaction.value) {
+                    Some(part.replace(&redaction.value, REDACTED))
+                } else {
+                    None
+                };
+                match replaced {
+                    Some(replaced) => {
+                        changed = true;
+                        Cow::Owned(replaced)
+                    }
+                    None => Cow::Borrowed(part),
+                }
+            })
+            .collect();
+        if changed {
+            redacted = Cow::Owned(parts.join(REDACTED));
         }
     }
     redacted
 }
 
 pub fn get(id: HarnessId) -> Arc<AgentLaunch> {
+    wait_until_read(id);
     table()
         .read()
         .unwrap_or_else(PoisonError::into_inner)
@@ -544,6 +770,17 @@ mod tests {
     }
 
     #[test]
+    fn redacting_again_leaves_an_earlier_mark_alone() {
+        let id = HarnessId::Registry(zeron_proto::RegistryAgent::new("mark-redaction").unwrap());
+        let launch = env_only(&[("FIRST", "redacted"), ("SECOND", "first-long-secret")]);
+        set(id, launch);
+        let once = redact("token redacted and first-long-secret failed").into_owned();
+        assert_eq!(once, "token [redacted] and [redacted] failed");
+        assert_eq!(redact(&once), once);
+        set(id, AgentLaunch::default());
+    }
+
+    #[test]
     fn redaction_depends_on_length_and_content() {
         let id = HarnessId::ClaudeCode;
         set(
@@ -653,10 +890,120 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert!(![none, two, binary].contains(&fingerprint(id)));
+        let env = fingerprint(id);
+        assert!(![none, two, binary].contains(&env));
+        set(
+            id,
+            AgentLaunch {
+                options: BTreeMap::from([(AUTO_COMPACT_WINDOW.key, "300000".into())]),
+                ..Default::default()
+            },
+        );
+        let option = fingerprint(id);
+        assert!(![none, two, binary, env].contains(&option));
+        set(
+            id,
+            AgentLaunch {
+                options: BTreeMap::from([(AUTO_COMPACT_WINDOW.key, "400000".into())]),
+                ..Default::default()
+            },
+        );
+        assert!(![none, two, binary, env, option].contains(&fingerprint(id)));
         set(id, AgentLaunch::default());
         assert_eq!(fingerprint(id), none);
         assert!(get(id).is_empty());
+    }
+
+    #[test]
+    fn the_config_dir_changes_the_fingerprint() {
+        let id =
+            HarnessId::Registry(zeron_proto::RegistryAgent::new("config-dir-fingerprint").unwrap());
+        let with_dir = |dir: &str| AgentLaunch {
+            options: BTreeMap::from([(CONFIG_DIR.key, dir.into())]),
+            ..Default::default()
+        };
+        let none = fingerprint(id);
+        set(id, with_dir("/tmp/one"));
+        let one = fingerprint(id);
+        set(id, with_dir("/tmp/two"));
+        assert!(![none, one].contains(&fingerprint(id)));
+        assert_ne!(one, none);
+        set(id, AgentLaunch::default());
+    }
+
+    #[test]
+    fn the_config_dir_comes_from_the_run_env_then_the_settings() {
+        let id = HarnessId::Codex;
+        let configured = AgentLaunch {
+            options: BTreeMap::from([(CONFIG_DIR.key, "/tmp/zeron-codex-home".into())]),
+            ..Default::default()
+        };
+        set(id, configured.clone());
+        assert_eq!(config_dir(id), Some(PathBuf::from("/tmp/zeron-codex-home")));
+        let mut env = BTreeMap::new();
+        assert_eq!(
+            config_dir_in(id, &env),
+            Some(PathBuf::from("/tmp/zeron-codex-home"))
+        );
+        env.insert("CODEX_HOME".to_owned(), "/managed".to_owned());
+        assert_eq!(config_dir_in(id, &env), Some(PathBuf::from("/managed")));
+        let temp = tempfile::tempdir().unwrap();
+        let binary = temp.path().join("codex");
+        std::fs::write(&binary, "").unwrap();
+        let hash = || {
+            crate::model_context::context(id, &binary, &[])
+                .unwrap()
+                .hash
+        };
+        let home = temp.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let mut moved = configured.clone();
+        moved
+            .options
+            .insert(CONFIG_DIR.key, home.to_string_lossy().into_owned().into());
+        set(id, moved);
+        std::fs::write(home.join("auth.json"), "first").unwrap();
+        let first = hash();
+        std::fs::write(home.join("auth.json"), "second").unwrap();
+        assert_ne!(hash(), first);
+        set(id, AgentLaunch::default());
+        assert_eq!(config_dir_variable(HarnessId::Pi), None);
+        assert_eq!(config_dir(HarnessId::Pi), None);
+
+        let mut cmd = crate::process::Command::new("codex");
+        configured.apply_config_dir(id, &mut cmd).unwrap();
+        configured.apply_config_dir(HarnessId::Pi, &mut cmd).unwrap();
+        let envs: Vec<_> = cmd.as_std().get_envs().collect();
+        assert_eq!(
+            envs,
+            [(
+                std::ffi::OsStr::new("CODEX_HOME"),
+                Some(std::ffi::OsStr::new("/tmp/zeron-codex-home"))
+            )]
+        );
+    }
+
+    #[test]
+    fn a_config_dir_that_isnt_a_folder_refuses_the_spawn() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("codex-home");
+        std::fs::write(&file, "").unwrap();
+        for (value, problem) in [
+            (file.to_string_lossy().into_owned(), Some("not_a_dir")),
+            ("codex-home".to_owned(), Some("not_absolute_dir")),
+            (temp.path().join("missing").to_string_lossy().into_owned(), None),
+        ] {
+            let launch = AgentLaunch {
+                options: BTreeMap::from([(CONFIG_DIR.key, value.clone().into())]),
+                ..Default::default()
+            };
+            assert_eq!(launch.config_dir_problem(), problem, "{value}");
+            let mut cmd = crate::process::Command::new("codex");
+            let applied = launch.apply_config_dir(HarnessId::Codex, &mut cmd);
+            assert_eq!(applied.is_err(), problem.is_some(), "{value}");
+            let envs = cmd.as_std().get_envs().count();
+            assert_eq!(envs, usize::from(problem.is_none()), "{value}");
+        }
     }
 
     #[test]
@@ -695,6 +1042,141 @@ mod tests {
                 .iter()
                 .any(|redaction| redaction.value == current)
         );
+    }
+
+    #[test]
+    fn fields_follow_each_agent() {
+        assert_eq!(
+            fields(HarnessId::ClaudeCode),
+            [
+                Field::Binary,
+                Field::Args,
+                Field::Env,
+                Field::Option(&CONFIG_DIR),
+                Field::Option(&AUTO_COMPACT_WINDOW)
+            ]
+        );
+        assert_eq!(
+            fields(HarnessId::Codex),
+            [
+                Field::Binary,
+                Field::Args,
+                Field::Env,
+                Field::Option(&CONFIG_DIR)
+            ]
+        );
+        assert_eq!(
+            option_field(HarnessId::ClaudeCode, "auto_compact_window"),
+            Some(&AUTO_COMPACT_WINDOW)
+        );
+        assert_eq!(option_field(HarnessId::Codex, "auto_compact_window"), None);
+        assert_eq!(
+            option_field(HarnessId::Codex, "config_dir"),
+            Some(&CONFIG_DIR)
+        );
+        assert_eq!(option_field(HarnessId::Pi, "config_dir"), None);
+        for id in [
+            HarnessId::Pi,
+            HarnessId::Opencode,
+            HarnessId::Fx,
+            HarnessId::Hermes,
+            HarnessId::Devin,
+            HarnessId::Grok,
+            HarnessId::Muse,
+        ] {
+            assert_eq!(
+                fields(id),
+                [Field::Binary, Field::Args, Field::Env],
+                "{id:?}"
+            );
+        }
+        for id in [HarnessId::Cursor, HarnessId::Antigravity] {
+            assert_eq!(fields(id), [Field::Env], "{id:?}");
+        }
+        assert!(fields(HarnessId::Mock).is_empty());
+        let registry = |id| HarnessId::Registry(zeron_proto::RegistryAgent::new(id).unwrap());
+        assert_eq!(
+            fields(registry("fields-test")),
+            [Field::Binary, Field::Env, Field::Option(&SIGN_IN_METHOD)]
+        );
+        assert_eq!(
+            fields(registry("own.fields-test")),
+            [
+                Field::Binary,
+                Field::Args,
+                Field::Env,
+                Field::Option(&SIGN_IN_METHOD)
+            ]
+        );
+        for id in HarnessId::ALL {
+            assert_eq!(supports(id), !fields(id).is_empty(), "{id:?}");
+        }
+    }
+
+    #[test]
+    fn a_configured_binary_that_cant_run_names_the_agent_settings_page() {
+        let missing = Path::new("/nonexistent/zeron-agent");
+        for (id, name) in [
+            (HarnessId::Fx, "fx"),
+            (HarnessId::Hermes, "Hermes"),
+            (HarnessId::Devin, "Devin"),
+            (HarnessId::Grok, "Grok"),
+            (HarnessId::Muse, "Muse Code"),
+            (HarnessId::Opencode, "OpenCode"),
+        ] {
+            let error = validate_configured_binary(id, missing).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                crate::HarnessError::NotInstalled(format!(
+                    "{} can't be run. Change it in Settings › Providers › {name}.",
+                    missing.display()
+                ))
+                .to_string()
+            );
+        }
+    }
+
+    #[test]
+    fn an_unreadable_secret_refuses_the_spawn_and_names_only_the_variable() {
+        let launch = AgentLaunch {
+            env: BTreeMap::from([("PLAIN".into(), "plain-value-1234".into())]),
+            unreadable: BTreeSet::from(["TOKEN".into()]),
+            ..Default::default()
+        };
+        assert!(!launch.is_empty());
+        assert_ne!(launch.fingerprint(), AgentLaunch::default().fingerprint());
+        let mut cmd = crate::process::Command::new("agent");
+        let error = launch.apply_env(&mut cmd).unwrap_err().to_string();
+        assert!(error.contains("TOKEN"), "{error}");
+        assert!(!error.contains("plain-value-1234"), "{error}");
+        let readable = AgentLaunch {
+            unreadable: BTreeSet::new(),
+            ..launch
+        };
+        assert!(readable.apply_env(&mut cmd).is_ok());
+    }
+
+    #[test]
+    fn get_waits_while_an_agents_secrets_are_being_read() {
+        let id = HarnessId::Registry(zeron_proto::RegistryAgent::new("pending-secrets").unwrap());
+        let value = "pending-secret-value-12345";
+        set_pending(
+            id,
+            AgentLaunch {
+                unreadable: BTreeSet::from(["TOKEN".into()]),
+                ..Default::default()
+            },
+        );
+        let reader = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            set(id, env_only(&[("TOKEN", value)]));
+        });
+        let launch = get(id);
+        reader.join().unwrap();
+        assert_eq!(launch.env.get("TOKEN").map(String::as_str), Some(value));
+        assert!(launch.unreadable.is_empty());
+        assert_eq!(redact(value).as_ref(), "[redacted]");
+        set(id, AgentLaunch::default());
     }
 
     #[test]

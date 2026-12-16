@@ -143,6 +143,8 @@ fn launch(binary: &Path, args: &[&str], env: &[(&str, &str)]) -> AgentLaunch {
             .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
             .collect(),
         secrets: Default::default(),
+        options: Default::default(),
+        unreadable: Default::default(),
     }
 }
 
@@ -389,10 +391,61 @@ async fn model_discovery_gets_the_args_and_env() {
     );
 }
 
+fn with_config_dir(mut launch: AgentLaunch, dir: &Path) -> AgentLaunch {
+    launch.options.insert(
+        agent_launch::CONFIG_DIR.key,
+        dir.to_string_lossy().into_owned().into(),
+    );
+    launch
+}
+
+#[tokio::test]
+async fn runs_and_discovery_get_the_configured_codex_home_and_the_run_env_still_wins() {
+    let _lock = lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let configured = temp.path().join("configured-home");
+    std::fs::create_dir_all(&configured).unwrap();
+    let configured_text = configured.to_string_lossy().into_owned();
+    let _codex_home = EnvRestore::set("CODEX_HOME", temp.path().join("process-home"));
+    let record = temp.path().join("launch.log");
+    let exe = recording_codex_with_env(
+        temp.path(),
+        "codex",
+        &record,
+        "0.146.0",
+        &[("CODEX_HOME", &configured_text)],
+    );
+    agent_launch::set(
+        HarnessId::Codex,
+        with_config_dir(launch(&exe, &[], &[]), &configured),
+    );
+    let (run, _steer, _token) = controls("Yes");
+    run_to_end(&harness(), request("scenario:happy"), run).await;
+    harness().models().await.expect("models");
+    let _ = harness().skills(temp.path()).await;
+    assert_eq!(launch_count(&record), 3);
+    assert_eq!(recorded(&record).matches("env_codex_home=ok").count(), 3);
+
+    let mut managed = request("scenario:happy");
+    managed
+        .env
+        .insert("CODEX_HOME".into(), "/managed/codex-home".into());
+    let (run, _steer, _token) = controls("Yes");
+    run_to_end(&harness(), managed, run).await;
+    assert_eq!(launch_count(&record), 4);
+    assert_eq!(recorded(&record).matches("env_codex_home=bad").count(), 1);
+}
+
 fn env_is(cmd: &zeron_harness::process::Command, key: &str, expected: &OsStr) -> bool {
     cmd.as_std()
         .get_envs()
         .any(|(name, value)| name == OsStr::new(key) && value == Some(expected))
+}
+
+fn env_removed(cmd: &zeron_harness::process::Command, key: &str) -> bool {
+    cmd.as_std()
+        .get_envs()
+        .any(|(name, value)| name == OsStr::new(key) && value.is_none())
 }
 
 #[tokio::test]
@@ -420,6 +473,14 @@ async fn login_command_has_the_env_not_the_args_and_the_passed_codex_home() {
     assert!(
         env_is(&cmd, "CODEX_HOME", home.as_os_str()),
         "login did not use the passed CODEX_HOME"
+    );
+    assert!(
+        env_is(&cmd, "CLAUDE_CODE_ENTRYPOINT", OsStr::new("zeron")),
+        "login was not marked as a Zeron-owned child"
+    );
+    assert!(
+        env_removed(&cmd, "CLAUDECODE"),
+        "login does not remove a parent's nested-agent marker"
     );
 }
 

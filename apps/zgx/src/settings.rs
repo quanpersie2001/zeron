@@ -12,6 +12,13 @@ fn agent_launch_method(method: &str) -> bool {
     matches!(method, "GetAgentLaunch" | "SetAgentLaunch")
 }
 
+fn agent_models_method(method: &str) -> bool {
+    matches!(
+        method,
+        "GetAgentModels" | "SetAgentModels" | "GetUsageFallback" | "SetUsageFallback"
+    )
+}
+
 const ENGINE_METHODS: &[&str] = &[
     "GetCommitCredit",
     "SetCommitCredit",
@@ -25,6 +32,10 @@ const ENGINE_METHODS: &[&str] = &[
     "SetCodeMode",
     "GetAgentLaunch",
     "SetAgentLaunch",
+    "GetAgentModels",
+    "SetAgentModels",
+    "GetUsageFallback",
+    "SetUsageFallback",
     "GetZeronMcpOnly",
     "SetZeronMcpOnly",
     "GetBackgroundSettings",
@@ -251,11 +262,22 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
         }
     });
     crate::quit_prompt::install(host);
+    engine_action(host);
+}
+
+#[cfg(test)]
+pub(crate) fn engine_action_for_tests(host: &ScriptHost) {
+    engine_action(host);
+}
+
+fn engine_action(host: &ScriptHost) {
     host.async_action("settings.engine", |args| {
         let method = args.field("method").map(text).unwrap_or_default();
         let params = args.field("params").map(value_json).unwrap_or(json!({}));
         let allowed = if agent_launch_method(&method) {
             crate::plugins::preview::refuse("settings.agent_launch")
+        } else if agent_models_method(&method) {
+            crate::plugins::preview::refuse("settings.agent_models")
         } else {
             Ok(())
         };
@@ -266,10 +288,22 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
             }
             let params = if params.is_object() { params } else { json!({}) };
             let target = params["targetDeviceId"].as_str().map(str::to_owned);
-            let answer = engine::get().call(&method, params).await;
+            let answer = engine::get().call(&method, params.clone()).await;
             if method == "SetAgentLaunch" && answer.as_ref().ok().is_some_and(|answer| answer["ok"].as_bool() == Some(true)) {
                 crate::chat::harnesses_changed(target.as_deref());
                 crate::agents::reload();
+            }
+            if method == "SetUsageFallback"
+                && let Ok(saved) = &answer
+                && saved["ok"] == true
+            {
+                let fallback = saved["view"].get("usageFallback").filter(|v| v.is_object());
+                crate::chat::usage_fallback_changed(target.as_deref(), fallback);
+            }
+            if let Ok(reply) = &answer
+                && let Some(harness) = models_refresh(&method, &params, reply)
+            {
+                crate::chat::models_changed(target.as_deref(), harness);
             }
             answer
                 .map(|answer| json_value(&answer))
@@ -282,6 +316,15 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
                 })
         }
     });
+}
+
+fn models_refresh<'a>(method: &str, params: &'a Json, reply: &Json) -> Option<&'a str> {
+    let changed = match method {
+        "SetAgentModels" => reply["ok"].as_bool() == Some(true),
+        "ListModels" => params["force"].as_bool() == Some(true),
+        _ => false,
+    };
+    changed.then(|| params["harness"].as_str()).flatten()
 }
 
 const WALLPAPER_MAX_BYTES: u64 = 64 * 1024 * 1024;
@@ -907,6 +950,21 @@ mod tests {
     #[test]
     fn model_lists_are_settings_reads() {
         assert!(ENGINE_METHODS.contains(&"ListModels"));
+        assert!(ENGINE_METHODS.contains(&"GetAgentModels"));
+        assert!(ENGINE_METHODS.contains(&"SetAgentModels"));
+        assert!(ENGINE_METHODS.contains(&"GetUsageFallback"));
+        assert!(ENGINE_METHODS.contains(&"SetUsageFallback"));
+    }
+
+    #[test]
+    fn a_saved_model_choice_or_a_forced_model_list_refreshes_the_composer() {
+        let set = json!({ "harness": "codex", "patch": {} });
+        assert_eq!(models_refresh("SetAgentModels", &set, &json!({ "ok": true })), Some("codex"));
+        assert_eq!(models_refresh("SetAgentModels", &set, &json!({ "ok": false, "errors": [] })), None);
+        let forced = json!({ "harness": "claude-code", "force": true });
+        assert_eq!(models_refresh("ListModels", &forced, &json!([])), Some("claude-code"));
+        assert_eq!(models_refresh("ListModels", &json!({ "harness": "codex" }), &json!([])), None);
+        assert_eq!(models_refresh("SetAgentLaunch", &set, &json!({ "ok": true })), None);
     }
 
     #[test]

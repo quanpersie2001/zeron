@@ -56,6 +56,7 @@ impl Drop for Host {
 impl Host {
     pub fn spawn(
         exe: &Path,
+        launch: &crate::agent_launch::AgentLaunch,
         cwd: &Path,
         mode: Mode,
         run_env: &std::collections::BTreeMap<String, String>,
@@ -63,11 +64,15 @@ impl Host {
         let mut cmd = Command::new(exe);
         crate::process::owned::configure(&mut cmd);
         crate::compose_child_path(&mut cmd, exe);
+        launch.apply_env(&mut cmd)?;
         cmd.env_remove("META_API_KEY")
             .env("MUSE_NO_AUTO_UPDATE", "1");
         crate::apply_run_env(&mut cmd, run_env);
-        cmd.args(mode.args())
-            .current_dir(cwd)
+        cmd.args(mode.args());
+        if let Mode::Session { .. } = mode {
+            cmd.args(&launch.args);
+        }
+        cmd.current_dir(cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

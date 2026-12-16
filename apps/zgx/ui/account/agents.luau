@@ -2,6 +2,20 @@ local M = {}
 
 export type Reset = { id: string, title: string, scope: string?, expires: number? }
 export type ResetWord = { state: string, why: string? }
+export type UsageWindow = { label: string, used: number, resets: number? }
+export type DeviceAccount = {
+	id: string,
+	email: string,
+	plan: string,
+	active: boolean,
+	can_switch: boolean?,
+	windows: { UsageWindow }?,
+	fetched: number?,
+	error: string?,
+	provider: string?,
+	group: string?,
+}
+
 export type Account = {
 	id: string,
 	email: string,
@@ -33,6 +47,9 @@ export type Agent = {
 	icon: string?,
 	installed: boolean,
 	problem: string?,
+	custom_binary: boolean?,
+	can_rename: boolean?,
+	fields: { string }?,
 	can_install: boolean,
 	enabled: boolean,
 	version: string?,
@@ -94,8 +111,12 @@ function M.sign_in_with(id: string, method: string)
 	ui.call("agents.sign_in", { id = id, method = method }):after(function() end, quietly())
 end
 
-function M.set_key(id: string, var: string, value: string)
-	ui.call("agents.set_key", { id = id, var = var, value = value }):after(function() end, quietly())
+function M.set_key(id: string, var: string, value: string, done: (() -> ())?)
+	ui.call("agents.set_key", { id = id, var = var, value = value }):after(function()
+		if done then
+			done()
+		end
+	end, quietly())
 end
 
 function M.sign_out(id: string)
@@ -148,8 +169,23 @@ function M.install(id: string)
 	ui.call("agents.install", id):after(function() end, quietly())
 end
 
+local LEGACY_RUNTIME: { [string]: { string } } = {
+	["claude-code"] = { "binary", "args", "env" },
+	codex = { "binary", "args", "env" },
+	pi = { "binary", "args", "env" },
+}
+
+function M.runtime_fields(id: string): { string }
+	for _, a in (M.now:get() :: Now).list do
+		if a.id == id and type(a.fields) == "table" then
+			return a.fields
+		end
+	end
+	return LEGACY_RUNTIME[id] or {}
+end
+
 function M.runtime_agent(id: string): boolean
-	return id == "claude-code" or id == "codex" or id == "pi"
+	return #M.runtime_fields(id) > 0
 end
 
 function M.use_reset(account: string, credit: string)

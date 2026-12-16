@@ -38,16 +38,12 @@ function M.remove(id: string): any
 	return ui.call("acp_registry.remove", id)
 end
 
-function M.env_get(id: string): any
-	return ui.call("acp_registry.env_get", id)
-end
-
-function M.env_set(id: string, env: string, device: string?): any
-	return ui.call("acp_registry.env_set", { id = id, env = env, targetDeviceId = device })
-end
-
 function M.add_own(name: string, command: string, env: string): any
 	return ui.call("acp_registry.add_own", { name = name, command = command, env = env })
+end
+
+function M.rename_own(id: string, name: string): any
+	return ui.call("acp_registry.rename_own", { id = id, name = name })
 end
 
 function M.find(id: string): Agent?

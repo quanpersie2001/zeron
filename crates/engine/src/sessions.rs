@@ -12,7 +12,7 @@ use zeron_doc::{
 use zeron_harness::{CancellationToken, Harness, RunControls, SteerMessage, TurnControl};
 use zeron_proto::{
     AgentEvent, DoneStatus, HarnessId, RunRequest, Session, SessionStatus, UserInputAnswer,
-    UserInputQuestion,
+    UserInputQuestion, is_acp_url_elicitation, valid_acp_url_elicitation,
 };
 
 use crate::doc_host::{ChatDocHandle, DocHost};
@@ -39,6 +39,14 @@ pub enum SteerOutcome {
 struct PendingInput {
     turn_gen: u64,
     tx: oneshot::Sender<Vec<UserInputAnswer>>,
+    url: Option<String>,
+}
+
+fn strip_sensitive_input_prefills(mut questions: Vec<UserInputQuestion>) -> Vec<UserInputQuestion> {
+    if is_acp_url_elicitation(&questions) {
+        questions[0].prefill = None;
+    }
+    questions
 }
 
 type PendingInputs = Arc<Mutex<HashMap<String, PendingInput>>>;
@@ -382,7 +390,7 @@ struct Inner {
     fresh_start_notices: Mutex<std::collections::HashSet<String>>,
     legacy_mcp_notice_sent: Mutex<std::collections::HashSet<String>>,
     titles: OnceLock<crate::titles::TitleGenerator>,
-    generated_images: OnceLock<(crate::uploads::Uploads, std::path::PathBuf)>,
+    generated_images: OnceLock<(crate::uploads::Uploads, GeneratedRoot)>,
     scratch_root: OnceLock<std::path::PathBuf>,
     turn_listener: OnceLock<TurnListener>,
     plugins: OnceLock<crate::plugins::Plugins>,
@@ -527,6 +535,8 @@ static IPC_EXPECTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 pub fn expect_ipc_port(expected: bool) {
     IPC_EXPECTED.store(expected, std::sync::atomic::Ordering::Release);
 }
+
+type GeneratedRoot = Arc<dyn Fn() -> std::path::PathBuf + Send + Sync>;
 
 #[derive(Clone)]
 pub struct SessionsEngine {
@@ -802,7 +812,18 @@ impl SessionsEngine {
         uploads: crate::uploads::Uploads,
         allowed_root: std::path::PathBuf,
     ) {
-        let _ = self.inner.generated_images.set((uploads, allowed_root));
+        self.set_generated_images_with(uploads, move || allowed_root.clone());
+    }
+
+    pub fn set_generated_images_with(
+        &self,
+        uploads: crate::uploads::Uploads,
+        allowed_root: impl Fn() -> std::path::PathBuf + Send + Sync + 'static,
+    ) {
+        let _ = self
+            .inner
+            .generated_images
+            .set((uploads, Arc::new(allowed_root)));
     }
 
     pub fn set_titles(&self, titles: crate::titles::TitleGenerator) {
@@ -1614,6 +1635,16 @@ impl SessionsEngine {
             let turn_state = turn_state.clone();
             let turn_for_input = turn.clone();
             Box::new(move |questions: Vec<UserInputQuestion>| {
+                let input_url = if is_acp_url_elicitation(&questions) {
+                    questions[0]
+                        .prefill
+                        .as_deref()
+                        .filter(|url| valid_acp_url_elicitation(*url))
+                        .map(str::to_owned)
+                } else {
+                    None
+                };
+                let questions = strip_sensitive_input_prefills(questions);
                 let (mut tx, rx) = oneshot::channel();
                 let (answer_tx, answer_rx) = oneshot::channel();
                 let request_id = new_id();
@@ -1633,6 +1664,7 @@ impl SessionsEngine {
                         PendingInput {
                             turn_gen,
                             tx: answer_tx,
+                            url: input_url,
                         },
                     );
                 }
@@ -1646,11 +1678,12 @@ impl SessionsEngine {
                     tokio::select! {
                         answer = answer_rx => if let Ok(answer) = answer { let _ = tx.send(answer); },
                         _ = tx.closed() => {
-                            lock(&pending).remove(&request_id);
-                            let _ = engine_tx.send(AgentEvent::InputResolved {
-                                request_id,
-                                answers: Some(Vec::new()),
-                            });
+                            if lock(&pending).remove(&request_id).is_some() {
+                                let _ = engine_tx.send(AgentEvent::InputResolved {
+                                    request_id,
+                                    answers: Some(Vec::new()),
+                                });
+                            }
                         }
                     }
                 });
@@ -2449,6 +2482,15 @@ impl SessionsEngine {
         Ok(true)
     }
 
+    pub fn input_url(&self, chat_id: &str, request_id: &str) -> Option<String> {
+        let pending = lock(&self.inner.runs)
+            .get(chat_id)
+            .map(|h| h.pending_inputs.clone())?;
+        lock(&pending)
+            .get(request_id)
+            .and_then(|entry| entry.url.clone())
+    }
+
     pub(crate) fn reviving(&self, chat_id: &str) -> bool {
         lock(&self.inner.revivals).contains_key(chat_id)
     }
@@ -2867,7 +2909,7 @@ impl Inner {
                 }
                 let result = if let Some((uploads, allowed_root)) = self.generated_images.get() {
                     let uploads = uploads.clone();
-                    let root = allowed_root.clone();
+                    let root = allowed_root();
                     let stable_key = key.clone();
                     tokio::task::spawn_blocking(move || {
                         uploads.import_generated_image(
@@ -8820,6 +8862,40 @@ mod tests {
         assert!(!journal.contains("secret"));
     }
 
+    #[tokio::test]
+    async fn generated_images_are_taken_from_the_root_as_it_is_now() {
+        use super::*;
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = SessionsEngine::new(
+            "host".into(),
+            Arc::new(RunJournal::open(dir.path().join("journals")).unwrap()),
+            Arc::new(HarnessRegistry::new()),
+        );
+        let uploads = crate::uploads::Uploads::from_root(&dir.path().join("uploads"));
+        let root = Arc::new(Mutex::new(dir.path().join("first")));
+        let current = root.clone();
+        sessions.set_generated_images_with(uploads, move || lock(&current).clone());
+        let moved = dir.path().join("moved");
+        std::fs::create_dir_all(&moved).unwrap();
+        let image = moved.join("image.png");
+        std::fs::write(&image, b"\x89PNG\r\n\x1a\n0000").unwrap();
+        *lock(&root) = moved;
+        let event = AgentEvent::GeneratedImage {
+            id: "i:image".into(),
+            path: image.to_string_lossy().into_owned(),
+            name: "image".into(),
+            mime_type: "image/png".into(),
+        };
+        let events = sessions
+            .inner
+            .prepare_generated_image("chat", event, &mut std::collections::HashSet::new())
+            .await;
+        assert!(
+            matches!(events.as_slice(), [AgentEvent::GeneratedImage { .. }]),
+            "{events:?}"
+        );
+    }
+
     #[test]
     fn a_chats_tool_pictures_are_one_file_each_under_its_prefix() {
         let png = b"\x89PNG one";
@@ -11200,6 +11276,7 @@ mod tests {
                 PendingInput {
                     turn_gen: 1,
                     tx: tx1,
+                    url: None,
                 },
             );
             map.insert(
@@ -11207,6 +11284,7 @@ mod tests {
                 PendingInput {
                     turn_gen: 2,
                     tx: tx2,
+                    url: None,
                 },
             );
         }
@@ -11864,5 +11942,29 @@ mod tests {
             &[normalized_entry],
             Some((&journal, "chat-norm-cli")),
         ));
+    }
+
+    #[test]
+    fn acp_url_elicitation_prefill_is_stripped_before_events_and_transcripts() {
+        let secret = "https://auth.example.com/approve?device=fake&secret=query";
+        let questions = vec![UserInputQuestion {
+            id: zeron_proto::ACP_URL_ELICITATION_QUESTION_ID.into(),
+            header: "Sign in".into(),
+            question: "Fake wants to open a sign-in page on auth.example.com.".into(),
+            options: vec![
+                zeron_proto::ACP_URL_ELICITATION_OPEN_LABEL.into(),
+                zeron_proto::ACP_URL_ELICITATION_DECLINE_LABEL.into(),
+            ],
+            multi_select: false,
+            prefill: Some(secret.into()),
+            multiline: false,
+            note: Some("auth.example.com".into()),
+        }];
+        let stripped = strip_sensitive_input_prefills(questions);
+        assert_eq!(stripped[0].prefill, None);
+        assert_eq!(stripped[0].note.as_deref(), Some("auth.example.com"));
+        assert!(!stripped[0].question.contains("secret=query"));
+        let serialized = serde_json::to_string(&stripped).expect("questions serialize");
+        assert!(!serialized.contains("secret=query"), "{serialized}");
     }
 }

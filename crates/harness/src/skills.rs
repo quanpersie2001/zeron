@@ -20,6 +20,7 @@ pub(crate) struct CommandDiscovery {
 }
 
 impl CommandDiscovery {
+    #[cfg(test)]
     pub(crate) async fn get(
         &self,
         cwd: &Path,
@@ -38,16 +39,30 @@ impl CommandDiscovery {
             Output = Result<Vec<zeron_proto::SlashCommand>, HarnessError>,
         >,
     ) -> Result<Vec<zeron_proto::SlashCommand>, HarnessError> {
+        self.get_as_started(cwd, || fingerprint, async {
+            discover.await.map(|commands| (fingerprint, commands))
+        })
+        .await
+    }
+
+    pub(crate) async fn get_as_started(
+        &self,
+        cwd: &Path,
+        current: impl FnOnce() -> [u8; 32],
+        discover: impl std::future::Future<
+            Output = Result<([u8; 32], Vec<zeron_proto::SlashCommand>), HarnessError>,
+        >,
+    ) -> Result<Vec<zeron_proto::SlashCommand>, HarnessError> {
         let requested = std::time::Instant::now();
         let mut latest = self.latest.lock().await;
         if let Some((root, completed, cached, commands)) = latest.as_ref()
             && root == cwd
-            && *cached == fingerprint
             && *completed >= requested
+            && *cached == current()
         {
             return Ok(commands.clone());
         }
-        let commands = discover.await?;
+        let (fingerprint, commands) = discover.await?;
         *latest = Some((
             cwd.to_owned(),
             std::time::Instant::now(),
@@ -152,9 +167,30 @@ fn project_dirs(harness: HarnessId) -> &'static [&'static str] {
     }
 }
 
+fn config_dirs(harness: HarnessId) -> &'static [&'static str] {
+    match harness {
+        HarnessId::ClaudeCode => &[".claude/commands", ".claude/skills"],
+        HarnessId::Codex => &[".codex/skills"],
+        _ => &[],
+    }
+}
+
 fn discover_at(harness: HarnessId, cwd: &Path, home: &Path) -> Result<Vec<Skill>, HarnessError> {
+    discover_with(harness, cwd, home, crate::agent_launch::config_dir(harness))
+}
+
+fn discover_with(
+    harness: HarnessId,
+    cwd: &Path,
+    home: &Path,
+    configured: Option<PathBuf>,
+) -> Result<Vec<Skill>, HarnessError> {
+    let replaced = |dir: &Path, suffix: &str| {
+        configured.is_some() && dir == home && config_dirs(harness).contains(&suffix)
+    };
     let mut roots: Vec<(PathBuf, String)> = project_dirs(harness)
         .iter()
+        .filter(|dir| !replaced(home, dir))
         .map(|dir| (home.join(dir), String::new()))
         .collect();
     match harness {
@@ -198,10 +234,13 @@ fn discover_at(harness: HarnessId, cwd: &Path, home: &Path) -> Result<Vec<Skill>
                 .join("opencode/skills"),
             String::new(),
         )),
+        HarnessId::Codex => {
+            if let Some(config) = &configured {
+                roots.push((config.join("skills"), String::new()));
+            }
+        }
         HarnessId::ClaudeCode => {
-            let config = std::env::var_os("CLAUDE_CONFIG_DIR")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| home.join(".claude"));
+            let config = configured.clone().unwrap_or_else(|| home.join(".claude"));
             roots.push((config.join("commands"), String::new()));
             roots.push((config.join("skills"), String::new()));
             if let Ok(bytes) = std::fs::read(config.join("plugins/installed_plugins.json")) {
@@ -246,7 +285,9 @@ fn discover_at(harness: HarnessId, cwd: &Path, home: &Path) -> Result<Vec<Skill>
     }
     for dir in ancestors.into_iter().rev() {
         for suffix in project_dirs(harness) {
-            roots.push((dir.join(suffix), String::new()));
+            if !replaced(dir, suffix) {
+                roots.push((dir.join(suffix), String::new()));
+            }
         }
     }
     let mut found = BTreeMap::new();
@@ -878,6 +919,40 @@ mod tests {
         assert!(skills.iter().any(|skill| skill.name == "root"));
         assert!(skills.iter().any(|skill| skill.name == "team:review"));
         assert!(!skills.iter().any(|skill| skill.name == "outside"));
+    }
+
+    #[test]
+    fn a_configured_folder_replaces_the_home_folder_for_user_skills() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("home");
+        let work = home.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let claude = temp.path().join("claude-work");
+        let codex = temp.path().join("codex-work");
+        write(&home, ".claude/skills/review/SKILL.md", "---\ndescription: Home\n---\nBody");
+        write(&home, ".claude/commands/personal.md", "Body");
+        write(&claude, "skills/review/SKILL.md", "---\ndescription: Configured\n---\nBody");
+        write(&home, ".codex/skills/home-only/SKILL.md", "Body");
+        write(&codex, "skills/configured/SKILL.md", "Body");
+        write(&home, ".agents/skills/shared/SKILL.md", "Body");
+
+        let skills = discover_with(HarnessId::ClaudeCode, &work, &home, Some(claude)).unwrap();
+        let review = skills.iter().find(|skill| skill.name == "review").unwrap();
+        assert_eq!(review.description, "Configured");
+        assert!(!skills.iter().any(|skill| skill.name == "personal"));
+        assert!(skills.iter().any(|skill| skill.name == "shared"));
+
+        let skills = discover_with(HarnessId::Codex, &work, &home, Some(codex)).unwrap();
+        assert!(skills.iter().any(|skill| skill.name == "configured"));
+        assert!(!skills.iter().any(|skill| skill.name == "home-only"));
+        assert!(skills.iter().any(|skill| skill.name == "shared"));
+
+        let skills = discover_with(HarnessId::ClaudeCode, &work, &home, None).unwrap();
+        let review = skills.iter().find(|skill| skill.name == "review").unwrap();
+        assert_eq!(review.description, "Home");
+        assert!(skills.iter().any(|skill| skill.name == "personal"));
+        let skills = discover_with(HarnessId::Codex, &work, &home, None).unwrap();
+        assert!(skills.iter().any(|skill| skill.name == "home-only"));
     }
 
     #[cfg(unix)]

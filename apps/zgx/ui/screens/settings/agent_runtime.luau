@@ -4,6 +4,7 @@ local host = require("@app/screens/settings/host")
 local ds = require("@ds")
 local toast = require("@ds/toast")
 local agent_env = require("@app/screens/settings/agent_env")
+local agent_fields = require("@app/screens/settings/agent_fields")
 local search = require("@app/screens/settings/search")
 
 local M = {}
@@ -14,6 +15,7 @@ type Context = {
 	engine_params: (params: { [string]: any }) -> { [string]: any },
 	current: (id: string) -> boolean,
 	remote: (() -> boolean)?,
+	on_cloud: (() -> boolean)?,
 }
 
 local function device_key(device: string?): string
@@ -76,6 +78,50 @@ local function args_error(id: string): State<string>
 	return ui.state(`settings_agent_runtime_args_error_{id}`, "")
 end
 
+local function option_text(id: string, key: string): State<string>
+	return ui.state(`settings_agent_runtime_option_{key}_{id}`, "")
+end
+
+local function option_saved(id: string, key: string): State<string>
+	return ui.state(`settings_agent_runtime_option_saved_{key}_{id}`, "")
+end
+
+local function option_error(id: string, key: string): State<string>
+	return ui.state(`settings_agent_runtime_option_error_{key}_{id}`, "")
+end
+
+local FIELD_STATES = {
+	binary = { binary, binary_saved, binary_error },
+	args = { args, args_saved, args_error },
+}
+
+local function option_value_text(value: any): string
+	if type(value) == "boolean" then
+		return tostring(value)
+	end
+	return if type(value) == "string" then value else ""
+end
+
+local function option_of(v: any, key: string): any
+	if type(v) ~= "table" or type(v.options) ~= "table" then
+		return nil
+	end
+	for _, o in v.options do
+		if type(o) == "table" and o.key == key then
+			return o
+		end
+	end
+	return nil
+end
+
+local function field_text(v: any, name: string): string
+	if FIELD_STATES[name] then
+		return if type(v) == "table" and type(v[name]) == "string" then v[name] else ""
+	end
+	local o = option_of(v, name)
+	return if o then option_value_text(o.value) else ""
+end
+
 local field_states: { [string]: any } = {}
 local load_generations: { [string]: number } = {}
 local env_save_queues: { [string]: any } = {}
@@ -112,6 +158,11 @@ local function reset(id: string)
 	args(id):set("")
 	args_saved(id):set("")
 	args_error(id):set("")
+	for _, key in agent_fields.OPTIONS do
+		option_text(id, key):set("")
+		option_saved(id, key):set("")
+		option_error(id, key):set("")
+	end
 end
 
 local function on_device(id: string, c: Context, device: string): boolean
@@ -133,7 +184,7 @@ local function save_failed()
 	toast.show { title = ui.t("settings.engine.couldnt_save"):get(), tone = "danger" }
 end
 
-local function error_text(e: any): string
+local function error_text(e: any, extra: { [string]: any }?): string
 	local code = if type(e) == "table" then e.code or "" else ""
 	local detail = if type(e) == "table" then (e.detail or e.name or "") else ""
 	local known = {
@@ -148,11 +199,22 @@ local function error_text(e: any): string
 		too_long = true,
 		couldnt_save = true,
 		newer_file = true,
+		not_a_number = true,
+		out_of_range = true,
+		not_a_choice = true,
+		unsupported = true,
+		not_added = true,
+		not_absolute_dir = true,
+		dir_not_found = true,
+		not_a_dir = true,
+		not_offered = true,
 	}
 	if not known[code] then
 		code = "couldnt_save"
 	end
-	return ui.t(`settings.providers.runtime.errors.{code}`, { detail = detail }):get()
+	local params: { [string]: any } = if extra then { min = extra.min, max = extra.max } else {}
+	params.detail = detail
+	return ui.t(`settings.providers.runtime.errors.{code}`, params):get()
 end
 
 local function error_for(list: any, name: string): any
@@ -180,10 +242,11 @@ local function has_warning(list: any, name: string): boolean
 end
 
 local function states_for(id: string, name: string): (State<string>, State<string>, State<string>)
-	if name == "binary" then
-		return binary(id), binary_saved(id), binary_error(id)
+	local states = FIELD_STATES[name]
+	if not states then
+		return option_text(id, name), option_saved(id, name), option_error(id, name)
 	end
-	return args(id), args_saved(id), args_error(id)
+	return states[1](id), states[2](id), states[3](id)
 end
 
 local function restore_wanted(id: string, device: string, name: string)
@@ -225,12 +288,15 @@ local function merge_launch(id: string, name: string, next: any)
 	merged.file = next.file
 	if name == "binary" then
 		merged.supported = next.supported
+		merged.fields = next.fields
 		merged.binary = next.binary
 		merged.resolved = next.resolved
 		merged.problem = next.problem
-	else
+	elseif name == "args" then
 		merged.args = next.args
 		merged.argsProblem = next.argsProblem
+	else
+		merged.options = next.options
 	end
 	launch(id):set(merged)
 end
@@ -247,7 +313,7 @@ local function apply_view(id: string, name: string, v: any, sent: string)
 	local value, saved, problem = states_for(id, name)
 	local next = if type(v) == "table" and type(v.view) == "table" then v.view else v
 	merge_launch(id, name, next)
-	local text = if type(next) == "table" and type(next[name]) == "string" then next[name] else ""
+	local text = field_text(next, name)
 	if value:peek() == sent then
 		value:set(text)
 	end
@@ -260,7 +326,8 @@ local function apply_view(id: string, name: string, v: any, sent: string)
 end
 
 local function field_label(name: string): string
-	return ui.t(if name == "binary" then "settings.providers.runtime.binary" else "settings.providers.runtime.args"):get()
+	local field = agent_fields.named(name)
+	return if field then ui.t(field.label):get() else name
 end
 
 local function send_field(id: string, c: Context, name: string, device: string, text: string, params: { [string]: any })
@@ -285,7 +352,7 @@ local function send_field(id: string, c: Context, name: string, device: string, 
 			state.saved += 1
 		end
 		if type(v) == "table" and v.ok == false then
-			local message = error_text(error_for(v.errors, name))
+			local message = error_text(error_for(v.errors, name), option_of(launch(id):peek(), name))
 			if same_device and state.wanted == text then
 				problem:set(message)
 			end
@@ -321,7 +388,16 @@ local function save(id: string, c: Context, name: string, text: string)
 		return
 	end
 	local patch: { [string]: any } = {}
-	patch[name] = text
+	if FIELD_STATES[name] then
+		patch[name] = text
+	else
+		local o = option_of(launch(id):peek(), name)
+		local value: any = text
+		if o and o.kind == "switch" and text ~= "" then
+			value = text == "true"
+		end
+		patch.options = { [name] = value }
+	end
 	local params = c.engine_params({ harness = id, patch = patch })
 	state.wanted = text
 	state.params = params
@@ -361,13 +437,18 @@ local function env_error_text(e: any): string
 		bad_name = true,
 		reserved_name = true,
 		use_accounts = true,
+		use_sign_in = true,
+		use_config_dir = true,
 		duplicate = true,
 		changed = true,
 		bad_value = true,
 		value_needed = true,
 		too_many = true,
+		secret_not_stored = true,
+		secret_store_locked = true,
+		stored_not_saved = true,
 	}
-	if code == "newer_file" then
+	if code == "newer_file" or code == "not_added" then
 		return error_text(e)
 	end
 	if not known[code] then
@@ -463,10 +544,11 @@ local function env_section(id: string, c: Context): Node
 	}
 end
 
-local function merge_quiet_launch(id: string, next: any, binary_backed: boolean, args_backed: boolean)
+local function merge_quiet_launch(id: string, next: any, binary_backed: boolean, args_backed: boolean, options_backed: boolean)
 	local current = launch(id):peek()
 	local merged = if type(current) == "table" then table.clone(current) else {}
 	merged.supported = next.supported
+	merged.fields = next.fields
 	merged.env = next.env
 	merged.file = next.file
 	if binary_backed then
@@ -477,6 +559,9 @@ local function merge_quiet_launch(id: string, next: any, binary_backed: boolean,
 	if args_backed then
 		merged.args = next.args
 		merged.argsProblem = next.argsProblem
+	end
+	if options_backed then
+		merged.options = next.options
 	end
 	launch(id):set(merged)
 end
@@ -517,6 +602,10 @@ local function load(id: string, c: Context, device: string, quiet: boolean?)
 		return { ticket = state.ticket, saved = state.saved, flying = state.in_flight > 0 }
 	end
 	local binary_sent, args_sent = sent_of("binary"), sent_of("args")
+	local options_sent = {}
+	for _, key in agent_fields.OPTIONS do
+		options_sent[key] = sent_of(key)
+	end
 	local env_saved = env_save_queue(id, device).saved
 	host.call("settings.engine", { method = "GetAgentLaunch", params = c.engine_params({ harness = id }) }):after(function(v: any)
 		if load_generations[id] ~= generation or not fresh(id, c, device) then
@@ -527,8 +616,13 @@ local function load(id: string, c: Context, device: string, quiet: boolean?)
 			return
 		end
 		local env_changed = env_save_queue(id, device).saved ~= env_saved
+		local options_saved = true
+		for key, sent in options_sent do
+			options_saved = options_saved and field_state(id, device, key).saved == sent.saved
+		end
 		local file_backed = field_state(id, device, "binary").saved == binary_sent.saved
 			and field_state(id, device, "args").saved == args_sent.saved
+			and options_saved
 			and not env_changed
 		if env_changed or not file_backed then
 			v = table.clone(v)
@@ -543,8 +637,12 @@ local function load(id: string, c: Context, device: string, quiet: boolean?)
 		local args_text = if type(v.args) == "string" then v.args else ""
 		local binary_backed = quiet_field(id, device, "binary", binary_text, binary_sent)
 		local args_backed = quiet_field(id, device, "args", args_text, args_sent)
+		local options_backed = true
+		for key, sent in options_sent do
+			options_backed = quiet_field(id, device, key, field_text(v, key), sent) and options_backed
+		end
 		if quiet then
-			merge_quiet_launch(id, v, binary_backed, args_backed)
+			merge_quiet_launch(id, v, binary_backed, args_backed, options_backed)
 		else
 			launch(id):set(v)
 		end
@@ -590,7 +688,24 @@ local function quiet(text: any): Node
 	}
 end
 
-local function binary_row(id: string, c: Context): Node
+local function registry_agent(id: string): boolean
+	return string.sub(id, 1, 4) == "acp."
+end
+
+local function own_agent(id: string): boolean
+	return string.sub(id, 1, 8) == "acp.own."
+end
+
+local function binary_description(id: string): any
+	if own_agent(id) then
+		return ui.t("settings.providers.runtime.binary_own")
+	elseif registry_agent(id) then
+		return ui.t("settings.providers.runtime.binary_registry")
+	end
+	return nil
+end
+
+local function binary_row(id: string, c: Context, f: agent_fields.Field): Node
 	clear_saved_error(id, "binary")
 	ui.effect(function()
 		local text = binary(id):get()
@@ -600,15 +715,16 @@ local function binary_row(id: string, c: Context): Node
 		end
 	end)
 	return ds.Settings.Row {
-		label = ui.t("settings.providers.runtime.binary"),
+		label = ui.t(f.label),
+		description = binary_description(id),
 		stacked = true,
 		control = ui.column {
 			w_full = true,
 			gap = "$zeron.space.tight",
 			ds.TextField {
 				value = binary(id),
-				name = ui.t("settings.providers.runtime.binary"),
-				placeholder = ui.t("settings.providers.runtime.binary_placeholder"),
+				name = ui.t(f.label),
+				placeholder = if f.placeholder then ui.t(f.placeholder) else nil,
 				mono = true,
 				clearable = true,
 				w_full = true,
@@ -651,21 +767,37 @@ local function args_placeholder(id: string): any
 		return ui.t("settings.providers.runtime.args_placeholder_codex")
 	elseif id == "pi" then
 		return ui.t("settings.providers.runtime.args_placeholder_pi")
+	elseif id == "devin" then
+		return ui.t("settings.providers.runtime.args_placeholder_devin")
+	elseif id == "opencode" then
+		return ui.t("settings.providers.runtime.args_placeholder_opencode")
+	elseif id ~= "claude-code" then
+		return ui.t("settings.providers.runtime.args_placeholder_other")
 	end
 	return ui.t("settings.providers.runtime.args_placeholder_claude")
 end
 
-local function args_row(id: string, c: Context): Node
+local ARGS_AFTER_ZERON = { fx = true, hermes = true, devin = true, grok = true, muse = true, opencode = true }
+
+local function args_description(id: string): any
+	if own_agent(id) then
+		return ui.t("settings.providers.runtime.args_own")
+	end
+	return if ARGS_AFTER_ZERON[id] then ui.t("settings.providers.runtime.args_after") else nil
+end
+
+local function args_row(id: string, c: Context, f: agent_fields.Field): Node
 	clear_saved_error(id, "args")
 	return ds.Settings.Row {
-		label = ui.t("settings.providers.runtime.args"),
+		label = ui.t(f.label),
+		description = args_description(id),
 		stacked = true,
 		control = ui.column {
 			w_full = true,
 			gap = "$zeron.space.tight",
 			ds.TextArea {
 				value = args(id),
-				name = ui.t("settings.providers.runtime.args"),
+				name = ui.t(f.label),
 				placeholder = args_placeholder(id),
 				mono = true,
 				rows = 1,
@@ -687,12 +819,104 @@ local function args_row(id: string, c: Context): Node
 	}
 end
 
-local function notes(id: string, c: Context): Node
+local function option_problem_text(id: string, key: string): string
+	local o = option_of(launch(id):get(), key)
+	if o and type(o.problem) == "string" and (o.problem ~= "not_offered" or type(o.choices) == "table") then
+		return error_text({ code = o.problem }, o)
+	end
+	return ""
+end
+
+local function option_control(id: string, c: Context, f: agent_fields.Field, o: any): Node
+	local value, _saved, problem = states_for(id, f.name)
+	local function error(): string?
+		local e = problem:get()
+		if e ~= "" then
+			return e
+		end
+		local stored = option_problem_text(id, f.name)
+		return if stored == "" then nil else stored
+	end
+	if o.kind == "select" then
+		return ds.Select {
+			value = value,
+			name = ui.t(f.label),
+			options = function(): { any }
+				local now = option_of(launch(id):get(), f.name) or o
+				local choices = { { value = "", label = ui.t(f.placeholder or f.label) } }
+				for _, choice in (if type(now.choices) == "table" then now.choices else {}) do
+					if type(choice) == "table" then
+						table.insert(choices, { value = choice.value, label = choice.label })
+					else
+						table.insert(choices, { value = choice, label = choice })
+					end
+				end
+				local current = option_value_text(now.value)
+				if type(now.choices) ~= "table" and current ~= "" then
+					table.insert(choices, { value = current, label = current })
+				end
+				return choices
+			end,
+			error = error,
+			on_change = function(choice: any)
+				save(id, c, f.name, if type(choice) == "string" then choice else "")
+			end,
+		}
+	elseif o.kind == "switch" then
+		local on = ui.state(`settings_agent_runtime_option_on_{f.name}_{id}`, false)
+		ui.effect(function()
+			on:set(value:get() == "true")
+		end)
+		return ds.Switch {
+			value = on,
+			label = ui.t(f.label),
+			on_change = function(next: boolean)
+				value:set(tostring(next))
+				save(id, c, f.name, tostring(next))
+			end,
+		}
+	end
+	return ds.TextField {
+		value = value,
+		name = ui.t(f.label),
+		placeholder = if f.placeholder then ui.t(f.placeholder) else nil,
+		clearable = true,
+		w_full = true,
+		error = error,
+		on_commit = function(text: string)
+			save(id, c, f.name, text)
+		end,
+		on_clear = function()
+			save(id, c, f.name, "")
+		end,
+		on_blur = function()
+			save_changed(id, c, f.name)
+		end,
+	}
+end
+
+local function option_row(id: string, c: Context, f: agent_fields.Field): Node
+	clear_saved_error(id, f.name)
+	local o = option_of(launch(id):peek(), f.name) or { kind = "text" }
+	return ds.Settings.Row {
+		label = ui.t(f.label),
+		description = if f.description then ui.t(f.description) else nil,
+		stacked = o.kind == "text",
+		control = option_control(id, c, f, o),
+	}
+end
+
+local function notes(id: string, c: Context, has_env: boolean): Node
 	return ui.column {
 		w_full = true,
 		px = ds.Settings.inset(),
 		gap = "$space.1",
 		quiet(ui.t("settings.providers.runtime.applies")),
+		ui.show(function(): boolean
+			return has_env
+		end, function(): Node
+			return quiet(ui.t("settings.providers.runtime.precedence"))
+		end),
 		ui.show(function(): boolean
 			return id == "claude-code"
 		end, function(): Node
@@ -717,8 +941,29 @@ local function file_notice(id: string): string
 	return ""
 end
 
+local function fields_of(id: string): { string }
+	return agent_fields.of_view(launch(id):peek()) or {}
+end
+
 local function ready(id: string, c: Context): Node
-	return ui.column {
+	local shown = fields_of(id)
+	local rows = {}
+	local env: Node? = nil
+	for _, f in agent_fields.LIST do
+		if not table.find(shown, f.name) then
+			continue
+		end
+		if f.kind == "path" then
+			table.insert(rows, search.anchor(f.key, binary_row(id, c, f)))
+		elseif f.kind == "args" then
+			table.insert(rows, search.anchor(f.key, args_row(id, c, f)))
+		elseif f.kind == "env" then
+			env = search.anchor(f.key, env_section(id, c))
+		elseif f.kind == "option" then
+			table.insert(rows, search.anchor(f.key, option_row(id, c, f)))
+		end
+	end
+	local body: { any } = {
 		w_full = true,
 		gap = "$space.3",
 		ui.show(function(): boolean
@@ -733,21 +978,26 @@ local function ready(id: string, c: Context): Node
 				},
 			}
 		end),
-		ds.Settings.Group {
-			search.anchor("binary_path", binary_row(id, c)),
-			search.anchor("launch_args", args_row(id, c)),
-		},
-		search.anchor("env_vars", env_section(id, c)),
-		notes(id, c),
 	}
+	if #rows > 0 then
+		table.insert(body, ds.Settings.Group(rows))
+	end
+	if env then
+		table.insert(body, env)
+	end
+	table.insert(body, notes(id, c, env ~= nil))
+	return ui.column(body)
 end
 
 function M.reload(id: string)
 	reload_ticket(id):set(reload_ticket(id):peek() + 1)
 end
 
-function M.view(id: string, c: Context): Node
+local function watch(id: string, c: Context)
 	ui.effect(function()
+		if c.on_cloud and c.on_cloud() then
+			return
+		end
 		local device = device_key(c.shown_device())
 		local ticket = reload_ticket(id):get()
 		if loaded_device(id):peek() ~= device then
@@ -755,6 +1005,9 @@ function M.view(id: string, c: Context): Node
 			reset(id)
 			restore_wanted(id, device, "binary")
 			restore_wanted(id, device, "args")
+			for _, key in agent_fields.OPTIONS do
+				restore_wanted(id, device, key)
+			end
 			loaded_device(id):set(device)
 			reload_seen(id):set(ticket)
 			load(id, c, device)
@@ -763,6 +1016,10 @@ function M.view(id: string, c: Context): Node
 			load(id, c, device, true)
 		end
 	end)
+end
+
+function M.view(id: string, c: Context): Node
+	watch(id, c)
 	local function body(kind: string): Node
 		if kind == "ready" then
 			return ready(id, c)

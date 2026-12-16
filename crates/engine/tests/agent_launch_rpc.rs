@@ -176,6 +176,9 @@ impl RpcService for RecordingService {
                 | methods::SET_ACP_AGENT_ENV
                 | methods::SET_ACP_AGENT_KEY
                 | methods::ADD_OWN_AGENT
+                | methods::RENAME_OWN_AGENT
+                | methods::START_AGENT_LOGIN
+                | methods::REMOVE_ACP_AGENT
         ) {
             self.calls
                 .lock()
@@ -262,7 +265,6 @@ async fn local_get_and_set_are_forwarded_with_their_params() {
     let own = zeron_harness::acp_registry::add_own(
         "Remote env",
         &format!("\"{}\"", custom.display()),
-        "",
     )
     .unwrap();
     let env_params = json!({"targetDeviceId": "device-b", "id": own.id, "env": "MODE=remote"});
@@ -278,11 +280,29 @@ async fn local_get_and_set_are_forwarded_with_their_params() {
         "env": "MODE=added"
     });
     let added = client.call(methods::ADD_OWN_AGENT, add_own_params.clone()).await;
+    let rename_params = json!({"targetDeviceId": "device-b", "id": own.id, "name": "Remote renamed"});
+    let renamed = client.call(methods::RENAME_OWN_AGENT, rename_params.clone()).await;
+    let login_params = json!({"targetDeviceId": "device-b", "harness": format!("acp.{}", own.id)});
+    let viewer_service = viewer.rpc_service();
+    let _ = zeron_rpc::with_caller(
+        zeron_rpc::Caller::Peer { device: Some("device-c".into()) },
+        viewer_service.handle(methods::START_AGENT_LOGIN, login_params.clone()),
+    )
+    .await;
+    let _ = client.call(methods::START_AGENT_LOGIN, login_params.clone()).await;
+    let remove_params = json!({"targetDeviceId": "device-b", "id": own.id});
+    let removed = client.call(methods::REMOVE_ACP_AGENT, remove_params.clone()).await;
     unsafe { std::env::remove_var("ZERON_AGENTS_DIR") };
     assert_eq!(set_env.unwrap()["env"], json!("MODE=remote\n"));
     assert_eq!(set_key.unwrap()["ok"], json!(true));
     assert_eq!(got_env.unwrap()["env"], json!("MODE=remote\nsecret REMOTE_KEY\n"));
     assert_eq!(added.unwrap()["agent"]["name"], json!("Remote added"));
+    assert_eq!(renamed.unwrap()["agent"]["name"], json!("Remote renamed"));
+    assert!(removed.is_ok(), "{removed:?}");
+    let mut relayed_login = login_params.clone();
+    relayed_login["requesterDeviceId"] = json!("device-a");
+    let mut peer_login = relayed_login.clone();
+    peer_login["keepSignInMethod"] = json!(false);
     assert_eq!(
         calls.lock().unwrap_or_else(|error| error.into_inner()).as_slice(),
         &[
@@ -292,6 +312,10 @@ async fn local_get_and_set_are_forwarded_with_their_params() {
             (methods::SET_ACP_AGENT_KEY.to_owned(), key_params),
             (methods::GET_ACP_AGENT_ENV.to_owned(), get_env_params),
             (methods::ADD_OWN_AGENT.to_owned(), add_own_params),
+            (methods::RENAME_OWN_AGENT.to_owned(), rename_params),
+            (methods::START_AGENT_LOGIN.to_owned(), peer_login),
+            (methods::START_AGENT_LOGIN.to_owned(), relayed_login),
+            (methods::REMOVE_ACP_AGENT.to_owned(), remove_params),
         ]
     );
 
@@ -459,6 +483,7 @@ async fn agents_peers_and_cloud_targets_may_not_change_launch_settings() {
     for (method, params) in [
         (methods::GET_AGENT_LAUNCH, json!({"harness": "pi"})),
         (methods::SET_AGENT_LAUNCH, patch.clone()),
+        (methods::RENAME_OWN_AGENT, json!({"id": "own.remote", "name": "Renamed"})),
     ] {
         let error = agent.call(method, params).await.unwrap_err();
         assert!(error.to_string().contains("isn't open to agents"), "{method}: {error}");
@@ -484,6 +509,12 @@ async fn agents_peers_and_cloud_targets_may_not_change_launch_settings() {
             methods::ADD_OWN_AGENT,
             json!({"targetDeviceId": "device-b", "name": "Peer agent", "command": "/tmp/x", "env": "PATH=/tmp/x"}),
         ),
+        (
+            methods::RENAME_OWN_AGENT,
+            json!({"targetDeviceId": "device-b", "id": "own.remote", "name": "Peer renamed"}),
+        ),
+        (methods::ADD_ACP_AGENT, json!({"targetDeviceId": "device-b", "id": "remote-agent"})),
+        (methods::REMOVE_ACP_AGENT, json!({"targetDeviceId": "device-b", "id": "own.remote"})),
     ] {
         for caller in [
             zeron_rpc::Caller::Peer { device: Some("device-b".into()) },
@@ -496,9 +527,25 @@ async fn agents_peers_and_cloud_targets_may_not_change_launch_settings() {
                 Ok(_) => panic!("{caller:?} forwarded launch settings with {method}"),
             };
             let refusal = match (&caller, method) {
+                (zeron_rpc::Caller::Peer { device: Some(device) }, methods::REMOVE_ACP_AGENT)
+                    if device.starts_with("cloud") =>
+                {
+                    "A Cloud machine can't remove agents."
+                }
+                (zeron_rpc::Caller::Peer { device: Some(device) }, methods::ADD_ACP_AGENT)
+                    if device.starts_with("cloud") =>
+                {
+                    "A Cloud machine can't add agents."
+                }
                 (zeron_rpc::Caller::Peer { device: Some(device) }, _) if device.starts_with("cloud") =>
                 {
                     "Agents on Cloud have no launch settings."
+                }
+                (_, methods::REMOVE_ACP_AGENT) => {
+                    "An agent is removed from another device only from this computer's own Zeron."
+                }
+                (_, methods::ADD_ACP_AGENT) => {
+                    "An agent is added to another device only from this computer's own Zeron."
                 }
                 _ => "An agent's launch settings are read or changed on another device only from this computer's own Zeron.",
             };
@@ -514,9 +561,33 @@ async fn agents_peers_and_cloud_targets_may_not_change_launch_settings() {
                 methods::SET_AGENT_LAUNCH,
                 json!({"targetDeviceId": target, "harness": "pi", "patch": {"args": "--extension test"}}),
             ),
+            (methods::GET_ACP_AGENT_ENV, json!({"targetDeviceId": target, "id": "own.remote"})),
+            (
+                methods::SET_ACP_AGENT_ENV,
+                json!({"targetDeviceId": target, "id": "own.remote", "env": "TOKEN=cloud-env-value"}),
+            ),
+            (
+                methods::SET_ACP_AGENT_KEY,
+                json!({"targetDeviceId": target, "id": "own.remote", "var": "TOKEN", "value": "cloud-key-value"}),
+            ),
+            (
+                methods::ADD_OWN_AGENT,
+                json!({"targetDeviceId": target, "name": "Cloud agent", "command": "/tmp/x", "env": "TOKEN=x"}),
+            ),
+            (
+                methods::RENAME_OWN_AGENT,
+                json!({"targetDeviceId": target, "id": "own.remote", "name": "Cloud renamed"}),
+            ),
+            (methods::ADD_ACP_AGENT, json!({"targetDeviceId": target, "id": "remote-agent"})),
+            (methods::REMOVE_ACP_AGENT, json!({"targetDeviceId": target, "id": "own.remote"})),
         ] {
             let error = client.call(method, params).await.unwrap_err();
-            assert_eq!(error.to_string(), "Agents on Cloud have no launch settings.", "{target} {method}");
+            let refusal = match method {
+                methods::ADD_ACP_AGENT => "A Cloud machine can't add agents.",
+                methods::REMOVE_ACP_AGENT => "A Cloud machine can't remove agents.",
+                _ => "Agents on Cloud have no launch settings.",
+            };
+            assert_eq!(error.to_string(), refusal, "{target} {method}");
         }
     }
     shutdown(core).await;
@@ -545,12 +616,20 @@ async fn cloud_peers_may_not_use_launch_settings_but_other_peers_may() {
             methods::ADD_OWN_AGENT,
             json!({"name": "Peer agent", "command": "/tmp/x", "env": "PATH=/tmp/x"}),
         ),
+        (methods::RENAME_OWN_AGENT, json!({"id": "own.remote", "name": "Peer renamed"})),
+        (methods::ADD_ACP_AGENT, json!({"id": "remote-agent"})),
+        (methods::REMOVE_ACP_AGENT, json!({"id": "own.remote"})),
     ] {
         let error = match peer_call(&core, Some("cloud-runner-1"), method, params).await {
             Err(error) => error,
             Ok(_) => panic!("a Cloud peer used {method}"),
         };
-        assert_eq!(error.to_string(), "Agents on Cloud have no launch settings.", "{method}");
+        let refusal = match method {
+            methods::ADD_ACP_AGENT => "A Cloud machine can't add agents.",
+            methods::REMOVE_ACP_AGENT => "A Cloud machine can't remove agents.",
+            _ => "Agents on Cloud have no launch settings.",
+        };
+        assert_eq!(error.to_string(), refusal, "{method}");
     }
 
     for device in [Some("device-b"), None] {

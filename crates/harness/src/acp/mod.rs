@@ -23,8 +23,10 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use zeron_proto::{
-    AccessMode, AgentEvent, DoneStatus, HarnessId, Model, ModelOption, ModelOptionChoice,
-    ReasoningLevel, RunRequest, SlashCommand, SteeringMode, UserInputAnswer, UserInputQuestion,
+    ACP_URL_ELICITATION_DECLINE_LABEL, ACP_URL_ELICITATION_OPEN_LABEL,
+    ACP_URL_ELICITATION_QUESTION_ID, AccessMode, AgentEvent, DoneStatus, HarnessId, Model,
+    ModelOption, ModelOptionChoice, ReasoningLevel, RunRequest, SlashCommand, SteeringMode,
+    UserInputAnswer, UserInputQuestion, acp_url_elicitation_host, valid_acp_url_elicitation,
 };
 
 use crate::jsonrpc::{Incoming, RpcClient};
@@ -1727,6 +1729,7 @@ pub const NEEDS_TERMINAL: &str = "needs a terminal: ";
 enum AuthMethod {
     Agent(String),
     Terminal {
+        id: String,
         command: Option<String>,
         args: Vec<String>,
         env: Vec<(String, String)>,
@@ -1740,7 +1743,8 @@ pub struct RegistrySignIn {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
     pub can_sign_out: bool,
-    pub methods: Vec<AuthMethodInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub methods: Option<Vec<AuthMethodInfo>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -1757,12 +1761,10 @@ pub struct AuthMethodInfo {
     pub link: Option<String>,
 }
 
-fn auth_methods(initialized: &Value) -> Vec<AuthMethodInfo> {
-    initialized
-        .get("authMethods")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
+fn auth_methods(initialized: &Value) -> Option<Vec<AuthMethodInfo>> {
+    let methods = initialized.get("authMethods").and_then(Value::as_array)?;
+    let methods = methods
+        .iter()
         .filter_map(|m| {
             let id = m.get("id").and_then(Value::as_str).filter(|id| !id.is_empty() && id.len() <= 128)?;
             let kind = m
@@ -1803,7 +1805,8 @@ fn auth_methods(initialized: &Value) -> Vec<AuthMethodInfo> {
                     .map(str::to_owned),
             })
         })
-        .collect()
+        .collect();
+    Some(methods)
 }
 
 fn env_var_named(description: &str) -> Option<String> {
@@ -1842,6 +1845,14 @@ fn account_in(meta: Option<&Value>) -> Option<String> {
         object.values().find_map(|v| find(v, depth - 1))
     }
     find(meta?, 1)
+}
+
+impl AuthMethod {
+    fn id(&self) -> &str {
+        match self {
+            AuthMethod::Agent(id) | AuthMethod::Terminal { id, .. } => id,
+        }
+    }
 }
 
 fn choose_auth_method(initialized: &Value, wanted: Option<&str>) -> Option<AuthMethod> {
@@ -1883,7 +1894,7 @@ fn choose_auth_method(initialized: &Value, wanted: Option<&str>) -> Option<AuthM
                             .collect()
                     })
                     .unwrap_or_default();
-                Some(AuthMethod::Terminal { command, args, env })
+                Some(AuthMethod::Terminal { id: id.to_owned(), command, args, env })
             }
             _ => None,
         }
@@ -1949,12 +1960,32 @@ fn still_signed_out(error: &HarnessError) -> bool {
         || text.contains("please log in")
 }
 
+fn with_stderr_tail(error: HarnessError, tail: &crate::StderrTail) -> HarnessError {
+    let error = crate::redacted_error(error);
+    let Some(stderr) = tail.snapshot() else {
+        return error;
+    };
+    let add = |message: String| format!("{message}\nstderr tail:\n{stderr}");
+    match error {
+        HarnessError::NotInstalled(message) => HarnessError::NotInstalled(add(message)),
+        HarnessError::Protocol(message) => HarnessError::Protocol(add(message)),
+        HarnessError::Install(message) => HarnessError::Install(add(message)),
+        HarnessError::NotSignedIn(message) => HarnessError::NotSignedIn(add(message)),
+        HarnessError::Discovery(mut failure) => {
+            failure.message = add(failure.message);
+            failure.into()
+        }
+        HarnessError::Io(error) => std::io::Error::new(error.kind(), add(error.to_string())).into(),
+    }
+}
+
 async fn report_lines(
     stream: impl tokio::io::AsyncRead + Unpin,
     on_progress: std::sync::Arc<dyn Fn(SignInProgress) + Send + Sync>,
 ) {
     let mut lines = crate::lossy_lines::lossy_lines(stream);
     while let Ok(Some(line)) = lines.next_line().await {
+        let line = crate::redact::strip_ansi(&line);
         tracing::debug!(
             target: "zeron_harness::acp",
             "sign-in output: {}",
@@ -2000,7 +2031,8 @@ pub fn prewarm_managed_adapters() {
             continue;
         };
         let pin = crate::adapter_install::NpmPin::parse(pkg);
-        if find_on_paths(spec.executable, (spec.extra_paths)()).is_some()
+        if crate::agent_launch::get(spec.id).binary.is_some()
+            || find_on_paths(spec.executable, (spec.extra_paths)()).is_some()
             || crate::adapter_install::installed_entry(&pin, spec.executable).is_some()
             || find_on_paths(spec.cli_executable, (spec.cli_extra_paths)()).is_none()
             || crate::adapter_install::find_npm().is_none()
@@ -2047,7 +2079,7 @@ pub struct AcpHarness {
     stop_timeout: Duration,
     session_load_timeout: Duration,
     model_discovery_timeout: Duration,
-    commands: tokio::sync::OnceCell<Vec<SlashCommand>>,
+    commands: tokio::sync::Mutex<Option<([u8; 32], Vec<SlashCommand>)>>,
     models_cache: crate::catalog::Catalog,
     workspace_commands: crate::skills::CommandDiscovery,
     devin_models: std::sync::Arc<devin_models::Catalog>,
@@ -2059,6 +2091,7 @@ struct WarmAgent {
     mcp: Option<zeron_proto::McpServer>,
     env: std::collections::BTreeMap<String, String>,
     access: Option<AccessMode>,
+    launch: [u8; 32],
     spawned: Spawned,
 }
 
@@ -2127,11 +2160,42 @@ impl AntigravityPasteLogin {
 
 struct ChildGuards {
     _scratch: Option<ScratchDir>,
+    exe: PathBuf,
+    launch: std::sync::Arc<crate::agent_launch::AgentLaunch>,
+    identity: [u8; 32],
     thoughts_proxy: Option<ccpa_thoughts::ThoughtsProxy>,
     unified_antigravity_cli: bool,
 }
 
 type Spawned = (ChildGuards, Child, crate::StderrTail, CancellationToken);
+
+type RegistryLaunch = (PathBuf, Vec<String>, Vec<(String, String)>);
+
+#[derive(Clone, Copy)]
+enum SpawnKind {
+    Run,
+    Discovery,
+    Other,
+}
+
+fn registry_identity((program, args, env): &RegistryLaunch) -> [u8; 32] {
+    use sha2::Digest;
+    let mut hash = sha2::Sha256::new();
+    let mut field = |bytes: &[u8]| {
+        hash.update((bytes.len() as u64).to_le_bytes());
+        hash.update(bytes);
+    };
+    field(program.as_os_str().as_encoded_bytes());
+    field(&(args.len() as u64).to_le_bytes());
+    for arg in args {
+        field(arg.as_bytes());
+    }
+    for (key, value) in env {
+        field(key.as_bytes());
+        field(value.as_bytes());
+    }
+    hash.finalize().into()
+}
 
 fn lock_warm<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -2165,7 +2229,7 @@ impl AcpHarness {
             stop_timeout: DEFAULT_STOP_TIMEOUT,
             session_load_timeout: SESSION_LOAD_TIMEOUT,
             model_discovery_timeout: DEFAULT_MODEL_DISCOVERY_TIMEOUT,
-            commands: tokio::sync::OnceCell::new(),
+            commands: Default::default(),
             models_cache: crate::catalog::Catalog::default(),
             workspace_commands: crate::skills::CommandDiscovery::default(),
             devin_models: Default::default(),
@@ -2198,7 +2262,6 @@ impl AcpHarness {
     }
 
     pub fn registry(agent: zeron_proto::RegistryAgent, name: &str) -> Self {
-        let _ = crate::acp_registry::load_env(agent);
         Self::with_spec(registry_spec(agent, name))
     }
 
@@ -2218,13 +2281,15 @@ impl AcpHarness {
         &self,
         gemini_home: &Path,
     ) -> Result<AntigravityPasteLogin, HarnessError> {
-        let (exe, _) = self.resolve_program(false).await?;
+        let launch = self.launch_settings();
+        let (exe, _) = self.resolve_program_with(false, &launch).await?;
         let effective_home =
             antigravity_paths::resolve_override(Some(gemini_home.as_os_str()))
                 .unwrap_or_else(|_| gemini_home.to_path_buf());
         let mut cmd = Command::new(&exe);
         cmd.args(["acp", "--login", "--disable-telemetry"]);
         crate::compose_child_path(&mut cmd, &exe);
+        launch.apply_env(&mut cmd)?;
         self.configure_adapter_environment(&mut cmd, &exe);
         if let Some(home) = crate::executable::home_dir() {
             cmd.current_dir(home);
@@ -2353,7 +2418,7 @@ impl AcpHarness {
         env.insert("ZERON_ANTIGRAVITY_THOUGHTS_PROXY".into(), "0".into());
 
         let (_guards, mut child, stderr_tail, sign_in_prompted) = self
-            .spawn_agent(None, false, &[], None, &env, false, None)
+            .spawn_agent(None, false, SpawnKind::Other, None, &env, false, None)
             .await?;
         let (client, incoming) = match (child.stdin.take(), child.stdout.take()) {
             (Some(stdin), Some(stdout)) => {
@@ -2413,7 +2478,7 @@ impl AcpHarness {
             .spawn_agent(
                 home.as_deref(),
                 false,
-                &[],
+                SpawnKind::Other,
                 None,
                 &Default::default(),
                 false,
@@ -2489,7 +2554,17 @@ impl AcpHarness {
             )));
         };
         let accept_url = move |url: &str| url_filter.is_none_or(|accept| accept(url));
-        let (exe, args) = self.resolve_program(false).await?;
+        let launch = self.launch_settings();
+        let registry = self
+            .registry_launch(&launch, false)
+            .transpose()
+            .map_err(crate::redacted_error)?;
+        let resolved = match &registry {
+            Some((program, args, _)) => Launch::Program(program.clone(), args.clone()),
+            None => self.resolve_launch_with(&launch)?,
+        };
+        let scratch = self.adapter_scratch(&resolved)?;
+        let (exe, args) = self.program_for(false, resolved).await?;
         let gemini_home = (self.spec.id == HarnessId::Antigravity)
             .then(antigravity_paths::home)
             .transpose()?;
@@ -2506,6 +2581,8 @@ impl AcpHarness {
         let mut cmd = Command::new(&exe);
         cmd.args(args);
         crate::compose_child_path(&mut cmd, &exe);
+        crate::process::owned::configure(&mut cmd);
+        launch.apply_env(&mut cmd)?;
         self.configure_adapter_environment(&mut cmd, &exe);
         let user_home = crate::executable::home_dir();
         if let Some(home) = &user_home {
@@ -2515,7 +2592,9 @@ impl AcpHarness {
             self.configure_antigravity_cli(&mut cmd, &exe, home, None, false)
                 .await?;
         }
-        self.registry_environment(&mut cmd);
+        for (key, value) in registry.map(|(_, _, env)| env).unwrap_or_default() {
+            cmd.env(key, value);
+        }
         if let Some(browser) = browser {
             cmd.env("BROWSER", browser);
         }
@@ -2528,7 +2607,6 @@ impl AcpHarness {
                 cmd.env(key, value);
             }
         }
-        let scratch = self.adapter_scratch()?;
         if let Some(dir) = &scratch {
             dir.apply(&mut cmd);
         }
@@ -2613,14 +2691,19 @@ impl AcpHarness {
         &self,
         options: SignInOptions,
         on_progress: impl Fn(SignInProgress) + Send + Sync + 'static,
-    ) -> Result<(), HarnessError> {
+    ) -> Result<Option<String>, HarnessError> {
         let SignInOptions {
             browser, method, env, ..
         } = options;
+        let launch = self.launch_settings();
+        let remembered = launch
+            .option(&crate::agent_launch::SIGN_IN_METHOD)
+            .and_then(Value::as_str)
+            .map(str::to_owned);
         let display_name = self.spec.display_name;
         let on_progress: std::sync::Arc<dyn Fn(SignInProgress) + Send + Sync> =
             std::sync::Arc::new(on_progress);
-        let (exe, args) = self.resolve_program(false).await?;
+        let (exe, args, registry_env) = self.registry_program(&launch).await?;
         let openers = env
             .iter()
             .find(|(k, _)| k == "ZERON_LOGIN_URL_FILE")
@@ -2632,7 +2715,10 @@ impl AcpHarness {
             if let Some(home) = std::env::var_os("HOME") {
                 cmd.current_dir(home);
             }
-            self.registry_environment(&mut cmd);
+            crate::process::owned::configure(&mut cmd);
+            for (key, value) in &registry_env {
+                cmd.env(key, value);
+            }
             if let Some(browser) = &browser {
                 cmd.env("BROWSER", browser);
             }
@@ -2693,7 +2779,13 @@ impl AcpHarness {
                 return Err(HarnessError::Protocol(format!("{display_name} didn't start its sign-in")));
             }
         };
-        let chosen = choose_auth_method(&initialized, method.as_deref());
+        let chosen = match method.as_deref() {
+            Some(method) => choose_auth_method(&initialized, Some(method)),
+            None => remembered
+                .as_deref()
+                .and_then(|remembered| choose_auth_method(&initialized, Some(remembered)))
+                .or_else(|| choose_auth_method(&initialized, None)),
+        };
         let Some(chosen) = chosen else {
             client.close_stdin_for_teardown();
             shutdown_child(&mut child, self.kill_grace).await;
@@ -2749,7 +2841,7 @@ impl AcpHarness {
                         Ok(Ok(_)) => {
                             client.close_stdin_for_teardown();
                             shutdown_child(&mut child, self.kill_grace).await;
-                            return Ok(());
+                            return Ok(None);
                         }
                         Ok(Err(error)) if still_signed_out(&error) => {
                             for line in error.to_string().lines().filter(|l| !l.trim().is_empty()) {
@@ -2809,10 +2901,12 @@ impl AcpHarness {
                 client.close_stdin_for_teardown();
                 shutdown_child(&mut child, self.kill_grace).await;
                 match verified {
-                    Ok(()) => Ok(()),
+                    Ok(()) => Ok(Some(id)),
                     Err(error) if still_signed_out(&error) => match terminal_method {
                         Some(method) => {
-                            self.terminal_sign_in(method, &exe, &args, &command, &on_progress).await
+                            let id = method.id().to_owned();
+                            self.terminal_sign_in(method, &exe, &args, &command, &on_progress).await?;
+                            Ok(Some(id))
                         }
                         None if signs_in_in_terminal => {
                             let line = own_cli().iter().map(|a| shell_quote(a)).collect::<Vec<_>>().join(" ");
@@ -2828,13 +2922,15 @@ impl AcpHarness {
             terminal @ AuthMethod::Terminal { .. } => {
                 client.close_stdin_for_teardown();
                 shutdown_child(&mut child, self.kill_grace).await;
-                self.terminal_sign_in(terminal, &exe, &args, &command, &on_progress).await
+                let id = terminal.id().to_owned();
+                self.terminal_sign_in(terminal, &exe, &args, &command, &on_progress).await?;
+                Ok(Some(id))
             }
         }
     }
 
     pub async fn registry_sign_in_state(&self) -> Result<RegistrySignIn, HarnessError> {
-        let (mut child, client, mut incoming, initialized) = self.start_registry().await?;
+        let (mut child, client, mut incoming, initialized, stderr_tail) = self.start_registry().await?;
         let home = std::env::var("HOME").unwrap_or_else(|_| "/".into());
         let session = tokio::time::timeout(
             self.model_discovery_timeout * 3,
@@ -2849,13 +2945,17 @@ impl AcpHarness {
         .await;
         client.close_stdin_for_teardown();
         shutdown_child(&mut child, self.kill_grace).await;
+        stderr_tail.wait_closed().await;
         let display_name = self.spec.display_name;
         let signed_in = match session {
             Ok(Ok(started)) => Some(started),
             Ok(Err(error)) if still_signed_out(&error) => None,
-            Ok(Err(error)) => return Err(error),
+            Ok(Err(error)) => return Err(with_stderr_tail(error, &stderr_tail)),
             Err(_) => {
-                return Err(HarnessError::Protocol(format!("{display_name} didn't say whether it's signed in")));
+                return Err(with_stderr_tail(
+                    HarnessError::Protocol(format!("{display_name} didn't say whether it's signed in")),
+                    &stderr_tail,
+                ));
             }
         };
         let account = signed_in
@@ -2872,7 +2972,7 @@ impl AcpHarness {
     }
 
     pub async fn sign_out_registry(&self) -> Result<(), HarnessError> {
-        let (mut child, client, mut incoming, initialized) = self.start_registry().await?;
+        let (mut child, client, mut incoming, initialized, stderr_tail) = self.start_registry().await?;
         let display_name = self.spec.display_name;
         let outcome = if initialized.pointer("/agentCapabilities/auth/logout").is_none() {
             Err(HarnessError::Protocol(format!("{display_name} doesn't offer signing out")))
@@ -2885,47 +2985,75 @@ impl AcpHarness {
         };
         client.close_stdin_for_teardown();
         shutdown_child(&mut child, self.kill_grace).await;
-        outcome
+        stderr_tail.wait_closed().await;
+        outcome.map_err(|error| with_stderr_tail(error, &stderr_tail))
     }
 
-    async fn start_registry(&self) -> Result<(crate::process::Child, RpcClient, mpsc::Receiver<Incoming>, Value), HarnessError> {
+    async fn start_registry(
+        &self,
+    ) -> Result<(crate::process::Child, RpcClient, mpsc::Receiver<Incoming>, Value, crate::StderrTail), HarnessError> {
         let display_name = self.spec.display_name;
-        let (exe, args) = self.resolve_program(false).await?;
+        let launch = self.launch_settings();
+        let (exe, args, registry_env) = self.registry_program(&launch).await?;
         let mut cmd = Command::new(&exe);
         cmd.args(&args);
         crate::compose_child_path(&mut cmd, &exe);
         if let Some(home) = std::env::var_os("HOME") {
             cmd.current_dir(home);
         }
-        self.registry_environment(&mut cmd);
+        for (key, value) in registry_env {
+            cmd.env(key, value);
+        }
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .kill_on_drop(true);
         let mut child = crate::process::spawn_agent(&mut cmd).map_err(|e| {
             crate::executable::spawn_error(e, None, || crate::executable::binary_hint(&exe))
         }).map_err(crate::redacted_error)?;
+        let stderr_tail = crate::StderrTail::default();
+        if let Some(stderr) = child.stderr.take() {
+            let tail = stderr_tail.clone();
+            tokio::spawn(async move {
+                let mut lines = crate::lossy_lines::lossy_lines(stderr);
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let line = crate::redact::strip_ansi(&line);
+                    tracing::debug!(target: "zeron_harness::acp", "registry stderr: {}", crate::redacted_log_text(&line));
+                    tail.push(&line);
+                }
+                tail.close();
+            });
+        }
         let (client, incoming) = match (child.stdin.take(), child.stdout.take()) {
             (Some(stdin), Some(stdout)) => RpcClient::new(stdin, stdout),
             _ => {
                 shutdown_child(&mut child, self.kill_grace).await;
-                return Err(HarnessError::Protocol("agent child has no stdio".into()));
+                stderr_tail.wait_closed().await;
+                return Err(with_stderr_tail(
+                    HarnessError::Protocol("agent child has no stdio".into()),
+                    &stderr_tail,
+                ));
             }
         };
         let mut params = initialize_params(self.spec.id);
         params["clientCapabilities"]["auth"] = json!({ "terminal": true });
         params["clientCapabilities"]["_meta"]["terminal-auth"] = json!(true);
         match tokio::time::timeout(self.handshake_timeout, client.request("initialize", params)).await {
-            Ok(Ok(initialized)) => Ok((child, client, incoming, initialized)),
+            Ok(Ok(initialized)) => Ok((child, client, incoming, initialized, stderr_tail)),
             Ok(Err(error)) => {
                 client.close_stdin_for_teardown();
                 shutdown_child(&mut child, self.kill_grace).await;
-                Err(error)
+                stderr_tail.wait_closed().await;
+                Err(with_stderr_tail(error, &stderr_tail))
             }
             Err(_) => {
                 client.close_stdin_for_teardown();
                 shutdown_child(&mut child, self.kill_grace).await;
-                Err(HarnessError::Protocol(format!("{display_name} didn't start")))
+                stderr_tail.wait_closed().await;
+                Err(with_stderr_tail(
+                    HarnessError::Protocol(format!("{display_name} didn't start")),
+                    &stderr_tail,
+                ))
             }
         }
     }
@@ -2939,7 +3067,7 @@ impl AcpHarness {
         on_progress: &std::sync::Arc<dyn Fn(SignInProgress) + Send + Sync>,
     ) -> Result<(), HarnessError> {
         let display_name = self.spec.display_name;
-        let AuthMethod::Terminal { command: own, args: extra, env: extra_env } = method else {
+        let AuthMethod::Terminal { command: own, args: extra, env: extra_env, .. } = method else {
             return Err(HarnessError::Protocol("not a terminal sign-in".into()));
         };
         let (mut cmd, line): (Command, Vec<String>) = match own {
@@ -2959,7 +3087,6 @@ impl AcpHarness {
                 if let Some(home) = std::env::var_os("HOME") {
                     replaced.current_dir(home);
                 }
-                self.registry_environment(&mut replaced);
                 for (key, value) in cmd.as_std().get_envs() {
                     if let Some(value) = value {
                         replaced.env(key, value);
@@ -3095,10 +3222,34 @@ impl AcpHarness {
         }
     }
 
+    fn launch_settings(&self) -> std::sync::Arc<crate::agent_launch::AgentLaunch> {
+        if crate::agent_launch::supports(self.spec.id) {
+            crate::agent_launch::get(self.spec.id)
+        } else {
+            Default::default()
+        }
+    }
+
+    fn gets_user_args(&self, kind: SpawnKind) -> bool {
+        match kind {
+            SpawnKind::Run => true,
+            SpawnKind::Discovery => self.id() != HarnessId::Devin,
+            SpawnKind::Other => false,
+        }
+    }
+
     fn resolve_launch(&self) -> Result<Launch, HarnessError> {
+        self.resolve_launch_with(&self.launch_settings())
+    }
+
+    fn resolve_launch_with(
+        &self,
+        launch: &crate::agent_launch::AgentLaunch,
+    ) -> Result<Launch, HarnessError> {
         let spec_args: Vec<String> = self.spec.args.iter().map(|a| a.to_string()).collect();
         if let (HarnessId::Registry(agent), None) = (self.spec.id, &self.executable) {
-            let (program, args, _env) = crate::acp_registry::launch(agent).map_err(crate::redacted_error)?;
+            let (program, args, _env) =
+                crate::acp_registry::launch_with(agent, launch, false).map_err(crate::redacted_error)?;
             return Ok(Launch::Program(program, args));
         }
         if let Some(p) = &self.executable {
@@ -3106,6 +3257,10 @@ impl AcpHarness {
                 let args = self.antigravity_launch_args(&program, &spec_args);
                 Launch::Program(program, args)
             });
+        }
+        if let Some(path) = &launch.binary {
+            return crate::agent_launch::validate_configured_binary(self.spec.id, path)
+                .map(|program| Launch::Program(program, spec_args));
         }
         if let Some(p) = std::env::var_os(self.spec.env_override)
             && !p.is_empty()
@@ -3158,7 +3313,25 @@ impl AcpHarness {
         &self,
         block_on_install: bool,
     ) -> Result<(PathBuf, Vec<String>), HarnessError> {
-        match self.resolve_launch()? {
+        self.resolve_program_with(block_on_install, &self.launch_settings())
+            .await
+    }
+
+    async fn resolve_program_with(
+        &self,
+        block_on_install: bool,
+        launch: &crate::agent_launch::AgentLaunch,
+    ) -> Result<(PathBuf, Vec<String>), HarnessError> {
+        self.program_for(block_on_install, self.resolve_launch_with(launch)?)
+            .await
+    }
+
+    async fn program_for(
+        &self,
+        block_on_install: bool,
+        launch: Launch,
+    ) -> Result<(PathBuf, Vec<String>), HarnessError> {
+        match launch {
             Launch::Program(program, args) => Ok((program, args)),
             Launch::Managed {
                 pin,
@@ -3206,7 +3379,8 @@ impl AcpHarness {
     }
 
     pub async fn cli_command(&self, args: &[&str]) -> Result<Command, HarnessError> {
-        let (exe, mut launch_args) = self.resolve_program(false).await?;
+        let launch = self.launch_settings();
+        let (exe, mut launch_args) = self.resolve_program_with(false, &launch).await?;
         let spec_args: Vec<String> = self.spec.args.iter().map(|a| a.to_string()).collect();
         let server_args = self.antigravity_launch_args(&exe, &spec_args);
         if launch_args.ends_with(&server_args) {
@@ -3218,6 +3392,8 @@ impl AcpHarness {
         let mut cmd = Command::new(&exe);
         cmd.args(launch_args).args(args);
         crate::compose_child_path(&mut cmd, &exe);
+        crate::process::owned::configure(&mut cmd);
+        launch.apply_env(&mut cmd)?;
         Ok(cmd)
     }
 
@@ -3276,18 +3452,41 @@ impl AcpHarness {
         }
     }
 
-    fn registry_environment(&self, cmd: &mut Command) {
-        if let (HarnessId::Registry(agent), None) = (self.spec.id, &self.executable)
-            && let Ok((_, _, env)) = crate::acp_registry::launch(agent)
-        {
-            for (key, value) in env {
-                cmd.env(key, value);
+    async fn registry_program(
+        &self,
+        settings: &crate::agent_launch::AgentLaunch,
+    ) -> Result<RegistryLaunch, HarnessError> {
+        match self.registry_launch(settings, false) {
+            Some(launch) => launch.map_err(crate::redacted_error),
+            None => {
+                let (exe, args) = self.resolve_program_with(false, settings).await?;
+                Ok((exe, args, Vec::new()))
             }
         }
     }
 
-    fn adapter_scratch(&self) -> Result<Option<ScratchDir>, HarnessError> {
-        Ok(matches!(self.resolve_launch()?, Launch::Archive { .. })
+    fn registry_launch(
+        &self,
+        settings: &crate::agent_launch::AgentLaunch,
+        user_args: bool,
+    ) -> Option<Result<RegistryLaunch, HarnessError>> {
+        let (HarnessId::Registry(agent), None) = (self.spec.id, &self.executable) else {
+            return None;
+        };
+        Some(crate::acp_registry::launch_with(agent, settings, user_args))
+    }
+
+    #[doc(hidden)]
+    pub fn launch_identity(&self) -> [u8; 32] {
+        let launch = self.launch_settings();
+        match self.registry_launch(&launch, true) {
+            Some(registry) => registry.map(|l| registry_identity(&l)).unwrap_or_default(),
+            None => launch.fingerprint(),
+        }
+    }
+
+    fn adapter_scratch(&self, launch: &Launch) -> Result<Option<ScratchDir>, HarnessError> {
+        Ok(matches!(launch, Launch::Archive { .. })
             .then(|| ScratchDir::new(self.spec.executable))
             .transpose()?)
     }
@@ -3296,23 +3495,45 @@ impl AcpHarness {
         &self,
         cwd: Option<&str>,
         block_on_install: bool,
-        extra_args: &[String],
+        kind: SpawnKind,
         _mcp: Option<&zeron_proto::McpServer>,
         run_env: &std::collections::BTreeMap<String, String>,
         enable_thoughts_proxy: bool,
         access: Option<AccessMode>,
     ) -> Result<Spawned, HarnessError> {
-        let (exe, args) = self.resolve_program(block_on_install).await?;
+        let launch = self.launch_settings();
+        let user_args = self.gets_user_args(kind);
+        let registry = self
+            .registry_launch(&launch, user_args)
+            .transpose()
+            .map_err(crate::redacted_error)?;
+        let resolved = match &registry {
+            Some((program, args, _)) => Launch::Program(program.clone(), args.clone()),
+            None => self.resolve_launch_with(&launch)?,
+        };
+        let scratch = self.adapter_scratch(&resolved)?;
+        let (exe, args) = self.program_for(block_on_install, resolved).await?;
         let mut cmd = Command::new(&exe);
         cmd.args(args);
-        cmd.args(extra_args);
+        if user_args && registry.is_none() {
+            cmd.args(&launch.args);
+        }
         child::configure(&mut cmd);
         crate::compose_child_path(&mut cmd, &exe);
+        launch.apply_env(&mut cmd)?;
         self.configure_adapter_environment(&mut cmd, &exe);
         if let Some(cwd) = cwd.filter(|c| !c.is_empty()) {
             cmd.current_dir(cwd);
         }
-        self.registry_environment(&mut cmd);
+        let identity = match &registry {
+            Some(registry) => {
+                for (key, value) in &registry.2 {
+                    cmd.env(key, value);
+                }
+                registry_identity(registry)
+            }
+            None => launch.fingerprint(),
+        };
         let mut effective_antigravity_home = None;
         if self.spec.id == HarnessId::Antigravity {
             let effective_home = resolve_antigravity_home(run_env)?;
@@ -3328,7 +3549,6 @@ impl AcpHarness {
                 }
             }
         }
-        let scratch = self.adapter_scratch()?;
         if let Some(dir) = &scratch {
             dir.apply(&mut cmd);
         }
@@ -3384,25 +3604,29 @@ impl AcpHarness {
                 tail.close();
             });
         }
+        let unified_antigravity_cli =
+            self.spec.id == HarnessId::Antigravity && is_unified_antigravity_cli(&exe);
         let guards = ChildGuards {
             _scratch: scratch,
+            exe,
+            launch,
+            identity,
             thoughts_proxy,
-            unified_antigravity_cli: self.spec.id == HarnessId::Antigravity
-                && is_unified_antigravity_cli(&exe),
+            unified_antigravity_cli,
         };
         Ok((guards, child, stderr_tail, sign_in_prompted))
     }
 
-    async fn discover_commands(
+    async fn discover_commands_as_started(
         &self,
         cwd: Option<&std::path::Path>,
-    ) -> Result<Vec<SlashCommand>, HarnessError> {
+    ) -> Result<([u8; 32], Vec<SlashCommand>), HarnessError> {
         let env = crate::catalog_env::get(self.id());
-        let (_guards, mut child, _stderr, sign_in_prompted) = self
+        let (guards, mut child, _stderr, sign_in_prompted) = self
             .spawn_agent(
                 cwd.and_then(|p| p.to_str()),
                 false,
-                &[],
+                SpawnKind::Discovery,
                 None,
                 &env,
                 false,
@@ -3466,7 +3690,7 @@ impl AcpHarness {
         client.close_stdin_for_teardown();
         child.shutdown(self.kill_grace).await;
         match result {
-            Ok(inner) => inner,
+            Ok(inner) => inner.map(|commands| (guards.identity, commands)),
             Err(_) => Err(HarnessError::Protocol("command discovery timed out".into())),
         }
     }
@@ -3474,7 +3698,7 @@ impl AcpHarness {
     async fn discover_models(&self) -> Result<Vec<Model>, HarnessError> {
         let env = crate::catalog_env::get(self.id());
         let (_guards, mut child, stderr_tail, sign_in_prompted) = self
-            .spawn_agent(None, false, &[], None, &env, false, None)
+            .spawn_agent(None, false, SpawnKind::Discovery, None, &env, false, None)
             .await?;
         let (client, incoming) = match (child.stdin.take(), child.stdout.take()) {
             (Some(stdin), Some(stdout)) => {
@@ -3906,6 +4130,9 @@ impl Harness for AcpHarness {
         if let HarnessId::Registry(agent) = self.spec.id {
             return crate::acp_registry::installed(agent);
         }
+        if let Some(path) = &self.launch_settings().binary {
+            return crate::agent_launch::validate_configured_binary(self.spec.id, path).is_ok();
+        }
         if let Some(p) = std::env::var_os(self.spec.env_override)
             && !p.is_empty()
         {
@@ -3922,6 +4149,11 @@ impl Harness for AcpHarness {
     }
 
     fn executable_path(&self) -> Option<PathBuf> {
+        if self.executable.is_none()
+            && let Some(path) = &self.launch_settings().binary
+        {
+            return crate::agent_launch::validate_configured_binary(self.spec.id, path).ok();
+        }
         if let (HarnessId::Registry(agent), None) = (self.spec.id, &self.executable) {
             return crate::acp_registry::record(agent).map(|r| r.program);
         }
@@ -3978,9 +4210,10 @@ impl Harness for AcpHarness {
                 || self.model_context().map(|c| c.unwrap().key()),
                 || async {
                     if self.id() == HarnessId::Devin {
-                        let (exe, _) = self.resolve_program(false).await?;
+                        let launch = self.launch_settings();
+                        let (exe, _) = self.resolve_program_with(false, &launch).await?;
                         self.devin_models
-                            .refresh(&exe, self.model_discovery_timeout)
+                            .refresh(&exe, &launch, self.model_discovery_timeout)
                             .await
                     } else {
                         self.discover_models().await.map_err(|error| {
@@ -4021,8 +4254,11 @@ impl Harness for AcpHarness {
         }
         let (skills, commands) = tokio::join!(
             crate::skills::discover(self.id(), cwd),
-            self.workspace_commands
-                .get(cwd, self.discover_commands(Some(cwd))),
+            self.workspace_commands.get_as_started(
+                cwd,
+                || self.launch_identity(),
+                self.discover_commands_as_started(Some(cwd)),
+            ),
         );
         let mut skills = skills?;
         match commands {
@@ -4042,11 +4278,18 @@ impl Harness for AcpHarness {
     }
 
     async fn commands(&self) -> Result<Vec<SlashCommand>, HarnessError> {
-        let discovered = self
-            .commands
-            .get_or_try_init(|| self.discover_commands(None))
-            .await
-            .cloned();
+        let mut cached = self.commands.lock().await;
+        let discovered = match cached.as_ref() {
+            Some((done_for, commands)) if *done_for == self.launch_identity() => Ok(commands.clone()),
+            _ => self
+                .discover_commands_as_started(None)
+                .await
+                .map(|(started, commands)| {
+                    *cached = Some((started, commands.clone()));
+                    commands
+                }),
+        };
+        drop(cached);
         let skills = skill_commands(&(self.spec.skill_dirs)());
         let mut commands = match discovered {
             Ok(commands) => commands,
@@ -4065,7 +4308,11 @@ impl Harness for AcpHarness {
     async fn commands_for(&self, cwd: &std::path::Path) -> Result<Vec<SlashCommand>, HarnessError> {
         let discovered = self
             .workspace_commands
-            .get(cwd, self.discover_commands(Some(cwd)))
+            .get_as_started(
+                cwd,
+                || self.launch_identity(),
+                self.discover_commands_as_started(Some(cwd)),
+            )
             .await;
         let skills = skill_commands(&(self.spec.skill_dirs)());
         let mut commands = match discovered {
@@ -4101,7 +4348,7 @@ impl Harness for AcpHarness {
             .spawn_agent(
                 Some(&request.cwd),
                 false,
-                &[],
+                SpawnKind::Run,
                 request.mcp.as_ref(),
                 &request.env,
                 true,
@@ -4113,6 +4360,7 @@ impl Harness for AcpHarness {
             mcp: request.mcp.clone(),
             env: request.env.clone(),
             access,
+            launch: spawned.0.identity,
             spawned,
         };
         if let Some(old) = lock_warm(&self.warm).insert(key.to_owned(), warm) {
@@ -4138,7 +4386,8 @@ impl Harness for AcpHarness {
                     && w.cwd == request.cwd
                     && w.mcp == request.mcp
                     && w.env == request.env
-                    && w.access == access =>
+                    && w.access == access
+                    && w.launch == self.launch_identity() =>
             {
                 Some(w.spawned)
             }
@@ -4179,7 +4428,7 @@ impl AcpHarness {
                 self.spawn_agent(
                     Some(&request.cwd),
                     true,
-                    &[],
+                    SpawnKind::Run,
                     request.mcp.as_ref(),
                     &request.env,
                     true,
@@ -4200,10 +4449,10 @@ impl AcpHarness {
             client_with_sign_in_prompt(stdin, stdout, self.spec.id, &sign_in_prompted);
         let (event_tx, event_rx) = mpsc::channel::<Result<AgentEvent, HarnessError>>(256);
         let devin_catalog = if self.spec.id == HarnessId::Devin {
-            let (exe, _) = self.resolve_program(false).await?;
             Some(DevinCatalog {
                 catalog: self.devin_models.clone(),
-                exe,
+                exe: guards.exe.clone(),
+                launch: guards.launch.clone(),
                 timeout: self.model_discovery_timeout,
             })
         } else {
@@ -4321,6 +4570,7 @@ struct Session {
 struct DevinCatalog {
     catalog: std::sync::Arc<devin_models::Catalog>,
     exe: PathBuf,
+    launch: std::sync::Arc<crate::agent_launch::AgentLaunch>,
     timeout: Duration,
 }
 
@@ -4331,7 +4581,7 @@ impl DevinCatalog {
         options: &serde_json::Map<String, Value>,
     ) -> Option<devin_models::Selection> {
         self.catalog
-            .selection(&self.exe, self.timeout, model, options)
+            .selection(&self.exe, &self.launch, self.timeout, model, options)
             .await
     }
 }
@@ -4351,6 +4601,9 @@ fn initialize_params(harness: HarnessId) -> Value {
     });
     if harness == HarnessId::Devin {
         capabilities["_meta"] = json!({ "cognition.ai/subagentSupport": true });
+    }
+    if matches!(harness, HarnessId::Registry(_)) {
+        capabilities["elicitation"] = json!({ "url": {} });
     }
     json!({
         "protocolVersion": 1,
@@ -5019,6 +5272,14 @@ fn handle_server_request(
             }
             Vec::new()
         }
+        "elicitation/create" => {
+            if params.get("mode").and_then(Value::as_str) == Some("url") {
+                client.respond(&id, json!({ "action": "cancel" }));
+            } else {
+                client.respond_error(&id, -32602, "elicitation mode is not advertised");
+            }
+            Vec::new()
+        }
         _ => {
             tracing::debug!(target: "zeron_harness::acp", "unhandled server request: {}", crate::redacted_log_text(method));
             client.respond_error(&id, -32601, &format!("unsupported method: {method}"));
@@ -5044,7 +5305,9 @@ fn is_user_question(options: &[Value]) -> bool {
 
 #[derive(Default)]
 struct PendingQuestions {
-    unanswered: std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
+    unanswered: std::sync::Arc<
+        std::sync::Mutex<Vec<(Value, Value, tokio::sync::oneshot::Sender<()>)>>,
+    >,
     tasks: tokio::task::JoinSet<()>,
 }
 
@@ -5053,27 +5316,47 @@ impl PendingQuestions {
         &mut self,
         client: RpcClient,
         id: Value,
+        cancelled: Value,
         answer: impl std::future::Future<Output = Value> + Send + 'static,
     ) {
         while self.tasks.try_join_next().is_some() {}
-        self.lock().push(id.clone());
+        let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
+        self.lock().push((id.clone(), cancelled, cancel_tx));
         let unanswered = std::sync::Arc::clone(&self.unanswered);
         self.tasks.spawn(async move {
-            let result = answer.await;
-            let mut unanswered = unanswered
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(index) = unanswered.iter().position(|pending| *pending == id) {
-                unanswered.remove(index);
-                client.respond(&id, result);
+            tokio::select! {
+                result = answer => {
+                    let mut unanswered = unanswered
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if let Some(index) = unanswered.iter().position(|(pending, _, _)| *pending == id) {
+                        unanswered.remove(index);
+                        client.respond(&id, result);
+                    }
+                }
+                _ = cancel_rx => {}
             }
         });
     }
 
+    fn cancel(&mut self, client: &RpcClient, request_id: &Value) {
+        let pending = {
+            let mut unanswered = self.lock();
+            let index = unanswered
+                .iter()
+                .position(|(pending, _, _)| pending == request_id);
+            index.map(|index| unanswered.remove(index))
+        };
+        if let Some((id, cancelled, cancel)) = pending {
+            let _ = cancel.send(());
+            client.respond(&id, cancelled);
+        }
+    }
+
     fn cancel_all(&mut self, client: &RpcClient) {
         self.tasks.abort_all();
-        for id in std::mem::take(&mut *self.lock()) {
-            client.respond(&id, json!({ "outcome": { "outcome": "cancelled" } }));
+        for (id, cancelled, _) in std::mem::take(&mut *self.lock()) {
+            client.respond(&id, cancelled);
         }
     }
 
@@ -5081,7 +5364,9 @@ impl PendingQuestions {
         self.lock().is_empty()
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<Value>> {
+    fn lock(
+        &self,
+    ) -> std::sync::MutexGuard<'_, Vec<(Value, Value, tokio::sync::oneshot::Sender<()>)>> {
         self.unanswered
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -5112,12 +5397,72 @@ fn permission_options(params: &Value) -> Vec<Value> {
         .unwrap_or_default()
 }
 
+fn cancelled_request_response(method: &str) -> Value {
+    if method == "elicitation/create" {
+        json!({ "action": "cancel" })
+    } else {
+        json!({"outcome": {"outcome": "cancelled"}})
+    }
+}
+
+fn valid_live_url_elicitation(params: &Value) -> Option<&str> {
+    let url = params.get("url").and_then(Value::as_str)?;
+    let known_request = params
+        .get("elicitationId")
+        .and_then(Value::as_str)
+        .is_some_and(|id| !id.trim().is_empty() && id.len() <= 128);
+    let session_scoped = params.get("sessionId").is_some()
+        && !params
+            .as_object()
+            .is_some_and(|params| params.contains_key("requestId"))
+        && params
+            .get("toolCallId")
+            .is_none_or(|id| id.is_null() || id.is_string());
+    (known_request
+        && session_scoped
+        && params.get("message").is_some_and(Value::is_string)
+        && params.get("mode").and_then(Value::as_str) == Some("url")
+        && valid_acp_url_elicitation(url))
+    .then_some(url)
+}
+
+fn url_elicitation_question(agent_name: &str, url: &str) -> Option<UserInputQuestion> {
+    let host = acp_url_elicitation_host(url)?;
+    Some(UserInputQuestion {
+        id: ACP_URL_ELICITATION_QUESTION_ID.to_owned(),
+        header: "Sign in".into(),
+        question: format!("{agent_name} wants to open a sign-in page on {host}."),
+        options: vec![
+            ACP_URL_ELICITATION_OPEN_LABEL.to_owned(),
+            ACP_URL_ELICITATION_DECLINE_LABEL.to_owned(),
+        ],
+        multi_select: false,
+        prefill: Some(url.to_owned()),
+        multiline: false,
+        note: Some(host.to_owned()),
+    })
+}
+
+fn url_elicitation_answer(question: &UserInputQuestion, answers: &[UserInputAnswer]) -> Value {
+    match answers
+        .iter()
+        .find(|answer| answer.question_id == question.id)
+        .and_then(|answer| answer.labels.first())
+        .map(String::as_str)
+    {
+        Some(label) if label == ACP_URL_ELICITATION_OPEN_LABEL => json!({ "action": "accept" }),
+        Some(label) if label == ACP_URL_ELICITATION_DECLINE_LABEL => json!({ "action": "decline" }),
+        _ => json!({ "action": "cancel" }),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn handle_server_request_live(
     client: &RpcClient,
     id: Value,
     method: &str,
     params: &Value,
+    harness: HarnessId,
     request_input: &std::sync::Arc<RequestInputFn>,
     session_id: &str,
     questions: &mut PendingQuestions,
@@ -5129,7 +5474,42 @@ fn handle_server_request_live(
         .and_then(Value::as_str)
         .is_some_and(|id| id != session_id)
     {
-        client.respond(&id, json!({"outcome": {"outcome": "cancelled"}}));
+        client.respond(&id, cancelled_request_response(method));
+        return Vec::new();
+    }
+    if method == "elicitation/create" && !matches!(harness, HarnessId::Registry(_)) {
+        client.respond_error(&id, -32602, "url elicitation is not advertised for this agent");
+        return Vec::new();
+    }
+    if method == "elicitation/create" {
+        if params.get("mode").and_then(Value::as_str) != Some("url") {
+            client.respond_error(&id, -32602, "elicitation mode is not advertised");
+            return Vec::new();
+        }
+        let Some(url) = valid_live_url_elicitation(params) else {
+            client.respond(&id, json!({ "action": "decline" }));
+            return Vec::new();
+        };
+        if params.get("sessionId").and_then(Value::as_str) != Some(session_id) {
+            client.respond(&id, json!({ "action": "decline" }));
+            return Vec::new();
+        }
+        let Some(question) = url_elicitation_question(agent_name, url) else {
+            client.respond(&id, json!({ "action": "decline" }));
+            return Vec::new();
+        };
+        let request_input = std::sync::Arc::clone(request_input);
+        questions.spawn(
+            client.clone(),
+            id,
+            json!({ "action": "cancel" }),
+            async move {
+                let answers = (request_input)(vec![question.clone()])
+                    .await
+                    .unwrap_or_default();
+                url_elicitation_answer(&question, &answers)
+            },
+        );
         return Vec::new();
     }
     if method != "session/request_permission" {
@@ -5146,12 +5526,17 @@ fn handle_server_request_live(
         }
         let question = permission::question(agent_name, params);
         let request_input = std::sync::Arc::clone(request_input);
-        questions.spawn(client.clone(), id, async move {
-            let answers = (request_input)(vec![question.clone()])
-                .await
-                .unwrap_or_default();
-            permission::outcome(&options, crate::approval::approved(&question, &answers))
-        });
+        questions.spawn(
+            client.clone(),
+            id,
+            json!({"outcome": {"outcome": "cancelled"}}),
+            async move {
+                let answers = (request_input)(vec![question.clone()])
+                    .await
+                    .unwrap_or_default();
+                permission::outcome(&options, crate::approval::approved(&question, &answers))
+            },
+        );
         return Vec::new();
     }
     let names: Vec<String> = options
@@ -5179,27 +5564,32 @@ fn handle_server_request_live(
         multi_select: false,
     };
     let request_input = std::sync::Arc::clone(request_input);
-    questions.spawn(client.clone(), id, async move {
-        let answers = (request_input)(vec![question.clone()])
-            .await
-            .unwrap_or_default();
-        let picked = answers
-            .iter()
-            .find(|a| a.question_id == question.id)
-            .and_then(|a| a.labels.first())
-            .and_then(|label| {
-                options
-                    .iter()
-                    .find(|o| o.get("name").and_then(Value::as_str) == Some(label.as_str()))
-            })
-            .and_then(|o| o.get("optionId").and_then(Value::as_str));
-        match picked {
-            Some(option_id) => {
-                json!({ "outcome": { "outcome": "selected", "optionId": option_id } })
+    questions.spawn(
+        client.clone(),
+        id,
+        json!({"outcome": {"outcome": "cancelled"}}),
+        async move {
+            let answers = (request_input)(vec![question.clone()])
+                .await
+                .unwrap_or_default();
+            let picked = answers
+                .iter()
+                .find(|a| a.question_id == question.id)
+                .and_then(|a| a.labels.first())
+                .and_then(|label| {
+                    options
+                        .iter()
+                        .find(|o| o.get("name").and_then(Value::as_str) == Some(label.as_str()))
+                })
+                .and_then(|o| o.get("optionId").and_then(Value::as_str));
+            match picked {
+                Some(option_id) => {
+                    json!({ "outcome": { "outcome": "selected", "optionId": option_id } })
+                }
+                None => json!({ "outcome": { "outcome": "cancelled" } }),
             }
-            None => json!({ "outcome": { "outcome": "cancelled" } }),
-        }
-    });
+        },
+    );
     Vec::new()
 }
 
@@ -5457,19 +5847,31 @@ async fn open_session(
     Ok((session_id, new, recovered_prompt))
 }
 
-fn run_auth_method(init: &Value) -> Result<Option<String>, String> {
+fn run_auth_method(init: &Value, remembered: Option<&str>) -> Result<Option<String>, String> {
+    let advertised = |id: &str| {
+        init["authMethods"]
+            .as_array()
+            .and_then(|methods| methods.iter().find(|m| m["id"].as_str() == Some(id)))
+    };
+    let kind = |m: &Value| match m["type"].as_str() {
+        _ if m.pointer("/_meta/terminal-auth").is_some() => "terminal".to_owned(),
+        None | Some("agent") => "agent".to_owned(),
+        Some(kind) => kind.replace('_', " "),
+    };
+    if let Some(remembered) = remembered
+        && advertised(remembered).is_some_and(|m| kind(m) == "agent")
+    {
+        return Ok(Some(remembered.to_owned()));
+    }
     let Some(default) = init["_meta"]["defaultAuthMethodId"].as_str() else {
         return Ok(None);
     };
-    let Some(method) = init["authMethods"]
-        .as_array()
-        .and_then(|methods| methods.iter().find(|m| m["id"].as_str() == Some(default)))
-    else {
+    let Some(method) = advertised(default) else {
         return Ok(None);
     };
-    match method["type"].as_str() {
-        None | Some("agent") => Ok(Some(default.to_owned())),
-        Some(kind) => Err(kind.replace('_', " ")),
+    match kind(method) {
+        kind if kind == "agent" => Ok(Some(default.to_owned())),
+        kind => Err(kind),
     }
 }
 
@@ -5479,9 +5881,14 @@ async fn authenticate_for_run(
     access: AccessMode,
     init: &Value,
     agent_name: &str,
+    harness: HarnessId,
     required: &HarnessError,
 ) -> Result<(), HarnessError> {
-    let method = match run_auth_method(init) {
+    let launch = crate::agent_launch::get(harness);
+    let remembered = launch
+        .option(&crate::agent_launch::SIGN_IN_METHOD)
+        .and_then(Value::as_str);
+    let method = match run_auth_method(init, remembered) {
         Ok(Some(method)) => method,
         Ok(None) => return Err(HarnessError::Protocol(signed_out(agent_name, required))),
         Err(kind) => {
@@ -6293,7 +6700,7 @@ async fn run_session(session: Session) {
                 }
                 Err(e) if is_auth_required(&e) && !authenticated => {
                     authenticated = true;
-                    authenticate_for_run(&client, &mut incoming, access, &init, agent_name, &e)
+                    authenticate_for_run(&client, &mut incoming, access, &init, agent_name, harness, &e)
                         .await?;
                 }
                 Err(e) if is_auth_required(&e) => {
@@ -6837,6 +7244,12 @@ async fn run_session(session: Session) {
                             {
                                 continue;
                             }
+                            if method == "$/cancel_request" {
+                                if let Some(request_id) = params.get("requestId") {
+                                    questions.cancel(&client, request_id);
+                                }
+                                continue;
+                            }
                             let opens_tool = update_opens_tool(&method, &params);
                             let predecessor_still_active =
                                 pending_steer_cutover.is_some_and(|c| !c.predecessor_settled);
@@ -6910,13 +7323,16 @@ async fn run_session(session: Session) {
                         }
                         Incoming::Request { id, method, params } => {
                             if (preempt_sent || stopping || interrupted)
-                                && method == "session/request_permission"
+                                && matches!(
+                                    method.as_str(),
+                                    "session/request_permission" | "elicitation/create"
+                                )
                                 && params
                                     .get("sessionId")
                                     .and_then(Value::as_str)
                                     .is_none_or(|sid| sid == session_id)
                             {
-                                client.respond(&id, json!({ "outcome": { "outcome": "cancelled" } }));
+                                client.respond(&id, cancelled_request_response(&method));
                             } else {
                                 let req_tool_id = params
                                     .get("toolCall")
@@ -6959,6 +7375,7 @@ async fn run_session(session: Session) {
                                     id,
                                     &method,
                                     &params,
+                                    harness,
                                     &request_input,
                                     &session_id,
                                     &mut questions,
@@ -7174,6 +7591,12 @@ async fn run_session(session: Session) {
             inc = incoming.recv() => match inc {
                 Some(Incoming::Notification { method, params }) => {
                     if params.get("sessionId").and_then(Value::as_str).is_some_and(|id| id != session_id) {
+                        continue;
+                    }
+                    if method == "$/cancel_request" {
+                        if let Some(request_id) = params.get("requestId") {
+                            questions.cancel(&client, request_id);
+                        }
                         continue;
                     }
                     let boilerplate = method == "session/update"
@@ -7405,13 +7828,16 @@ async fn run_session(session: Session) {
                 Some(Incoming::Request { id, method, params }) => {
                     prompt_stall_deadline = None;
                     if (preempt_sent || stopping || interrupted)
-                        && method == "session/request_permission"
+                        && matches!(
+                            method.as_str(),
+                            "session/request_permission" | "elicitation/create"
+                        )
                         && params
                             .get("sessionId")
                             .and_then(Value::as_str)
                             .is_none_or(|sid| sid == session_id)
                     {
-                        client.respond(&id, json!({ "outcome": { "outcome": "cancelled" } }));
+                        client.respond(&id, cancelled_request_response(&method));
                     } else {
                         let req_tool_id = params
                             .get("toolCall")
@@ -7453,6 +7879,7 @@ async fn run_session(session: Session) {
                             id,
                             &method,
                             &params,
+                            harness,
                             &request_input,
                             &session_id,
                             &mut questions,
@@ -7586,6 +8013,12 @@ async fn run_session(session: Session) {
                                     {
                                         continue;
                                     }
+                                    if method == "$/cancel_request" {
+                                        if let Some(request_id) = params.get("requestId") {
+                                            questions.cancel(&client, request_id);
+                                        }
+                                        continue;
+                                    }
                                     let opens_tool = update_opens_tool(&method, &params);
                                     let events =
                                         session_update_events(&method, &params, &session_id, &mut subagents);
@@ -7609,14 +8042,30 @@ async fn run_session(session: Session) {
                                     }
                                 }
                                 Incoming::Request { id, method, params } => {
+                                    if preempt_sent
+                                        && matches!(
+                                            method.as_str(),
+                                            "session/request_permission" | "elicitation/create"
+                                        )
+                                        && params
+                                            .get("sessionId")
+                                            .and_then(Value::as_str)
+                                            .is_none_or(|sid| sid == session_id)
+                                    {
+                                        client.respond(&id, cancelled_request_response(&method));
+                                        continue;
+                                    }
                                     for ev in handle_server_request_live(
                                         &client,
                                         id,
                                         &method,
                                         &params,
+                                        harness,
                                         &request_input,
-                                &session_id, &mut questions,
-                                access, agent_name,
+                                        &session_id,
+                                        &mut questions,
+                                        access,
+                                        agent_name,
                                     ) {
                                         if !send(&event_tx, ev).await {
                                             consumer_gone = true;
@@ -8539,6 +8988,66 @@ async fn run_session(session: Session) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_agent_that_names_no_sign_in_methods_offers_none_at_all() {
+        assert_eq!(auth_methods(&json!({})), None);
+        assert_eq!(auth_methods(&json!({ "authMethods": [] })), Some(Vec::new()));
+        let offered = auth_methods(&json!({ "authMethods": [{ "id": "browser" }] })).unwrap();
+        assert_eq!(offered[0].id, "browser");
+    }
+
+    #[tokio::test]
+    async fn sign_in_output_hides_a_secret_split_by_colour_codes() {
+        let secret = "split-sign-in-secret-4821";
+        crate::agent_launch::set(
+            HarnessId::Registry(zeron_proto::RegistryAgent::new("split-secret-output").unwrap()),
+            crate::agent_launch::AgentLaunch {
+                env: [("TOKEN".to_owned(), secret.to_owned())].into(),
+                secrets: ["TOKEN".to_owned()].into(),
+                ..Default::default()
+            },
+        );
+        let logs = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+        let writer = logs.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(move || Sink(writer.clone()))
+            .finish();
+        let _logging = tracing::subscriber::set_default(subscriber);
+        let shown = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = shown.clone();
+        let line = "token split-sign-in\u{1b}[0m-secret-4821\n";
+        report_lines(
+            line.as_bytes(),
+            std::sync::Arc::new(move |progress| {
+                if let SignInProgress::Output(text) = progress {
+                    seen.lock().unwrap().push(text);
+                }
+            }),
+        )
+        .await;
+        let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+        assert!(logs.contains("sign-in output"), "{logs}");
+        assert!(!crate::redact::strip_ansi(&logs).contains(secret), "{logs}");
+        let shown = shown.lock().unwrap().join("\n");
+        assert!(shown.contains("token"), "{shown}");
+        assert!(!crate::redact::strip_ansi(&shown).contains(secret), "{shown}");
+    }
+
+    struct Sink(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Sink {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
 
     #[test]
     fn unix_browser_suppression_falls_back_to_zerons_noop_mode() {
@@ -9518,20 +10027,59 @@ mod tests {
             ],
             "_meta": { "defaultAuthMethodId": "cached_token" },
         });
-        assert_eq!(run_auth_method(&grok), Ok(Some("cached_token".into())));
+        assert_eq!(run_auth_method(&grok, None), Ok(Some("cached_token".into())));
         let devin = json!({
             "authMethods": [{ "id": "devin-browser", "name": "Log in with browser" }],
         });
-        assert_eq!(run_auth_method(&devin), Ok(None));
+        assert_eq!(run_auth_method(&devin, None), Ok(None));
         let stale = json!({ "authMethods": [], "_meta": { "defaultAuthMethodId": "gone" } });
-        assert_eq!(run_auth_method(&stale), Ok(None));
+        assert_eq!(run_auth_method(&stale, None), Ok(None));
         for (kind, named) in [("terminal", "terminal"), ("env_var", "env var")] {
             let init = json!({
                 "authMethods": [{ "id": "m", "name": "M", "type": kind }],
                 "_meta": { "defaultAuthMethodId": "m" },
             });
-            assert_eq!(run_auth_method(&init), Err(named.to_owned()));
+            assert_eq!(run_auth_method(&init, None), Err(named.to_owned()));
         }
+        let legacy = json!({
+            "authMethods": [{ "id": "login", "name": "Login", "_meta": { "terminal-auth": { "command": "devin" } } }],
+            "_meta": { "defaultAuthMethodId": "login" },
+        });
+        assert_eq!(run_auth_method(&legacy, None), Err("terminal".to_owned()));
+        assert_eq!(run_auth_method(&legacy, Some("login")), Err("terminal".to_owned()));
+    }
+
+    #[test]
+    fn a_run_signs_in_with_the_remembered_method_when_it_is_an_offered_agent_method() {
+        let devin = json!({
+            "authMethods": [
+                { "id": "devin-browser", "name": "Log in with browser" },
+                { "id": "devin-cli", "name": "Terminal", "type": "terminal" },
+                { "id": "login", "name": "Login", "_meta": { "terminal-auth": { "command": "devin" } } },
+            ],
+        });
+        assert_eq!(
+            run_auth_method(&devin, Some("devin-browser")),
+            Ok(Some("devin-browser".into()))
+        );
+        assert_eq!(run_auth_method(&devin, Some("devin-cli")), Ok(None));
+        assert_eq!(run_auth_method(&devin, Some("login")), Ok(None));
+        assert_eq!(run_auth_method(&devin, Some("gone")), Ok(None));
+        let grok = json!({
+            "authMethods": [
+                { "id": "cached_token", "name": "cached_token" },
+                { "id": "grok.com", "name": "Grok" },
+            ],
+            "_meta": { "defaultAuthMethodId": "cached_token" },
+        });
+        assert_eq!(
+            run_auth_method(&grok, Some("grok.com")),
+            Ok(Some("grok.com".into()))
+        );
+        assert_eq!(
+            run_auth_method(&grok, Some("gone")),
+            Ok(Some("cached_token".into()))
+        );
     }
 
     #[test]
@@ -10688,7 +11236,12 @@ fn explicit_program_launches_do_not_get_archive_scratch_roots() {
     let harness = AcpHarness::antigravity().with_executable(
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-antigravity-acp.sh"),
     );
-    assert!(harness.adapter_scratch().unwrap().is_none());
+    assert!(
+        harness
+            .adapter_scratch(&harness.resolve_launch().unwrap())
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[cfg(test)]

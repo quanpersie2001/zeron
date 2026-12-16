@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use super::host::{Host, Mode};
 use super::rpc::Inbound;
-use crate::HarnessError;
+use crate::{HarnessError, agent_launch::AgentLaunch};
 
 const LOGIN_WAIT: Duration = Duration::from_secs(15 * 60);
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
@@ -95,9 +95,13 @@ impl MuseUsage {
     }
 }
 
-async fn open(exe: &std::path::Path, env: &BTreeMap<String, String>) -> Result<Host, HarnessError> {
+async fn open(
+    exe: &std::path::Path,
+    launch: &AgentLaunch,
+    env: &BTreeMap<String, String>,
+) -> Result<Host, HarnessError> {
     let cwd: PathBuf = std::env::temp_dir();
-    let mut host = Host::spawn(exe, &cwd, Mode::ReadOnly, env)?;
+    let mut host = Host::spawn(exe, launch, &cwd, Mode::ReadOnly, env)?;
     host.initialize_with(true, true).await?;
     Ok(host)
 }
@@ -110,9 +114,10 @@ async fn ask(host: &mut Host, method: &str, params: Value) -> Result<Value, Harn
 
 pub async fn read(
     exe: &std::path::Path,
+    launch: &AgentLaunch,
     env: &BTreeMap<String, String>,
 ) -> Result<MuseAccount, HarnessError> {
-    let mut host = open(exe, env).await?;
+    let mut host = open(exe, launch, env).await?;
     let state = ask(&mut host, "account/read", json!({})).await;
     host.shutdown(SHUTDOWN_GRACE).await;
     Ok(MuseAccount::parse(&state?))
@@ -127,10 +132,11 @@ pub(super) fn says_signed_out(message: &str) -> bool {
 
 pub(super) async fn explain_no_models(
     exe: &std::path::Path,
+    launch: &AgentLaunch,
     env: &BTreeMap<String, String>,
     said: &str,
 ) -> String {
-    match tokio::time::timeout(Duration::from_secs(10), read(exe, env)).await {
+    match tokio::time::timeout(Duration::from_secs(10), read(exe, launch, env)).await {
         Ok(Ok(account)) => no_models_message(&account, said),
         _ => said.to_owned(),
     }
@@ -153,9 +159,10 @@ fn no_models_message(account: &MuseAccount, said: &str) -> String {
 
 pub async fn usage(
     exe: &std::path::Path,
+    launch: &AgentLaunch,
     env: &BTreeMap<String, String>,
 ) -> Result<Option<MuseUsage>, HarnessError> {
-    let mut host = open(exe, env).await?;
+    let mut host = open(exe, launch, env).await?;
     let usage = ask(&mut host, "usage/read", json!({})).await;
     host.shutdown(SHUTDOWN_GRACE).await;
     Ok(usage?.get("usage").and_then(MuseUsage::parse))
@@ -163,9 +170,10 @@ pub async fn usage(
 
 pub async fn logout(
     exe: &std::path::Path,
+    launch: &AgentLaunch,
     env: &BTreeMap<String, String>,
 ) -> Result<MuseAccount, HarnessError> {
-    let mut host = open(exe, env).await?;
+    let mut host = open(exe, launch, env).await?;
     let state = ask(&mut host, "account/logout", json!({})).await;
     host.shutdown(SHUTDOWN_GRACE).await;
     Ok(MuseAccount::parse(&state?))
@@ -179,9 +187,10 @@ pub struct DeviceLogin {
 
 pub async fn start_device_login(
     exe: &std::path::Path,
+    launch: &AgentLaunch,
     env: &BTreeMap<String, String>,
 ) -> Result<DeviceLogin, HarnessError> {
-    let mut host = open(exe, env).await?;
+    let mut host = open(exe, launch, env).await?;
     let started = ask(
         &mut host,
         "account/loginStart",
@@ -225,7 +234,8 @@ impl DeviceLogin {
                     Ok(Inbound::Notification { method, params })
                         if method == "account/loginCompleted" =>
                     {
-                        tracing::info!(target: "zeron_harness::muse", outcome = ?params.get("outcome"), message = ?params.get("message"), "Muse sign-in completed");
+                        let message = params.get("message").and_then(Value::as_str).map(crate::redacted_log_text);
+                        tracing::info!(target: "zeron_harness::muse", outcome = ?params.get("outcome"), ?message, "Muse sign-in completed");
                         return Ok(params);
                     }
                     Ok(Inbound::Notification { method, .. }) => {
@@ -256,7 +266,7 @@ impl DeviceLogin {
                     Err(params
                         .get("message")
                         .and_then(Value::as_str)
-                        .map(str::to_owned)
+                        .map(crate::redacted_log_text)
                         .unwrap_or_else(|| match outcome {
                             "denied" => "The sign-in was denied.".into(),
                             "expired" => "The sign-in code expired before it was approved.".into(),

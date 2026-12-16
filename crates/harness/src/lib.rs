@@ -494,6 +494,13 @@ pub(crate) mod executable;
 pub fn binary_version(path: &std::path::Path) -> Option<String> {
     executable::binary_version(path).map(|v| v.to_string())
 }
+
+pub fn binary_version_for(
+    harness: HarnessId,
+    path: &std::path::Path,
+) -> Option<String> {
+    executable::binary_version_for(harness, path).map(|v| v.to_string())
+}
 pub mod install;
 pub(crate) mod jsonl_tail;
 pub(crate) mod jsonrpc;
@@ -705,7 +712,8 @@ impl StderrTail {
     const KEEP_BYTES: usize = 700;
 
     pub(crate) fn push(&self, line: &str) {
-        let line = crate::agent_launch::redact(line);
+        let line = crate::redact::strip_ansi(line);
+        let line = crate::agent_launch::redact(&line);
         let line = line.trim();
         if line.is_empty() {
             return;

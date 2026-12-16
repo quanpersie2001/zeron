@@ -38,7 +38,9 @@ pub(crate) fn to_effort(
         ReasoningLevel::XHigh | ReasoningLevel::Ultracode => "xhigh",
         ReasoningLevel::Max | ReasoningLevel::Ultra | ReasoningLevel::Persistent => "max",
     };
-    if base == "xhigh" && !model.is_some_and(supports_xhigh) {
+    if base == "xhigh"
+        && model.is_none_or(|model| model.contains("claude-") && !supports_xhigh(model))
+    {
         return Some("max");
     }
     Some(base)
@@ -125,9 +127,7 @@ fn model(
 }
 
 pub(crate) fn configured_models() -> Vec<Model> {
-    let root = std::env::var_os("CLAUDE_CONFIG_DIR")
-        .filter(|v| !v.is_empty())
-        .map(std::path::PathBuf::from)
+    let root = crate::agent_launch::config_dir(zeron_proto::HarnessId::ClaudeCode)
         .unwrap_or_else(|| crate::executable::home_or_current_dir().join(".claude"));
     models_with_settings(&root.join("settings.json"))
 }
@@ -834,6 +834,17 @@ mod tests {
             Some("max")
         );
         assert_eq!(to_effort(Some(ReasoningLevel::XHigh), None), Some("max"));
+        assert_eq!(
+            to_effort(Some(ReasoningLevel::XHigh), Some("gateway/custom")),
+            Some("xhigh")
+        );
+        assert_eq!(
+            to_effort(
+                Some(ReasoningLevel::XHigh),
+                Some("us.anthropic.claude-opus-4-5-20251101-v1:0")
+            ),
+            Some("max")
+        );
     }
 
     #[test]
