@@ -1340,6 +1340,7 @@ fn full_registry() -> HarnessRegistry {
             probe_retry_after_ms: None,
             problem: None,
             custom_binary: false,
+            can_rename: false,
             fields: Vec::new(),
             id: HarnessId::Opencode,
             name: "OpenCode".into(),
