@@ -2919,6 +2919,33 @@ pub struct Updater {
 }
 
 impl Updater {
+    pub fn disabled() -> Self {
+        let version: Arc<str> = current_version().into();
+        let initial = UpdateStatus {
+            can_apply_remotely: Some(false),
+            cannot_apply_reason: Some("Self-update is disabled in this personal build.".into()),
+            app_version: installed_app_version(),
+            ..UpdateStatus::initial(&version)
+        };
+        let (status_tx, _) = watch::channel(initial);
+        let (wake_tx, _) = watch::channel(0);
+        let (shutdown_tx, _) = watch::channel(false);
+        Self {
+            edge_url: String::new(),
+            role: Arc::new(Role::Engine { quiescent: None }),
+            version,
+            status_tx: Arc::new(status_tx),
+            wake_tx: Arc::new(wake_tx),
+            forced: Arc::new(AtomicBool::new(false)),
+            service: Arc::new(AtomicBool::new(false)),
+            follows_wakes: Arc::new(AtomicBool::new(false)),
+            follows_installs: Arc::new(AtomicBool::new(false)),
+            boot_update: Arc::new(AtomicBool::new(false)),
+            shutdown_tx: Arc::new(shutdown_tx),
+            check_task: Arc::new(std::sync::Mutex::new(None)),
+        }
+    }
+
     pub fn spawn(edge_url: String, quiescent: Option<QuiescentCheck>) -> Self {
         Self::spawn_role(edge_url, Role::Engine { quiescent })
     }
@@ -3002,6 +3029,9 @@ impl Updater {
     }
 
     pub fn follow_wakes(&self, mut wakes: tokio::sync::broadcast::Receiver<()>) {
+        if self.edge_url.is_empty() {
+            return;
+        }
         self.follows_wakes.store(true, Ordering::SeqCst);
         let updater = self.clone();
         let mut shutdown = self.shutdown_tx.subscribe();
@@ -3035,6 +3065,9 @@ impl Updater {
     }
 
     pub async fn check(&self) -> anyhow::Result<UpdateStatus> {
+        if self.edge_url.is_empty() {
+            return Ok(self.status_tx.borrow().clone());
+        }
         match fetch_latest(&self.edge_url).await {
             Ok(manifest) => {
                 self.publish(manifest);
@@ -3343,6 +3376,9 @@ impl Updater {
     }
 
     pub async fn apply(&self) -> anyhow::Result<AppliedUpdate> {
+        if self.edge_url.is_empty() {
+            bail!("self-update is disabled in this personal build");
+        }
         self.apply_inner(false)
             .await?
             .ok_or_else(|| anyhow::anyhow!("update became busy before apply"))

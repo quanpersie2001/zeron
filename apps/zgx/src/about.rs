@@ -13,6 +13,7 @@ use zgx_script::{ScriptHost, Shared, Value};
 use crate::engine::{self, rpc::Watch};
 
 pub const APP_VERSION: &str = env!("ZERON_APP_VERSION");
+const UPSTREAM_UPDATES_ENABLED: bool = false;
 
 #[derive(Default)]
 struct About {
@@ -74,6 +75,9 @@ struct Desktop {
 
 impl Desktop {
     fn start() -> Option<Rc<Self>> {
+        if !UPSTREAM_UPDATES_ENABLED {
+            return None;
+        }
         let install = zeron_update::detect_install();
         if !install.supports_desktop_update() {
             return None;
@@ -274,6 +278,9 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     host.async_action("about.check", move |_| {
         let a = a.clone();
         async move {
+            if !UPSTREAM_UPDATES_ENABLED {
+                return Ok(Value::record([("latest", Value::from(APP_VERSION)), ("available", Value::Bool(false))]));
+            }
             let desktop = a.desktop.borrow().clone();
             if let Some(desktop) = desktop {
                 let checker = desktop.checker.clone();
@@ -299,6 +306,9 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     host.async_action("about.apply", move |_| {
         let a = a.clone();
         async move {
+            if !UPSTREAM_UPDATES_ENABLED {
+                return Err("current".to_string());
+            }
             let desktop = a.desktop.borrow().clone();
             if let Some(desktop) = desktop {
                 if let Some(why) = desktop.status.borrow().as_ref().and_then(|s| s.held.clone()) {
