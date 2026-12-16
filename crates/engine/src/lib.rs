@@ -1124,13 +1124,12 @@ impl Engine {
         });
         tokio::task::yield_now().await;
         core.previews.start(projects, preview_signaling).await?;
-        let quiescent = core.update_quiescence(runner::is_cloud_platform());
         core.harness_updates.set_compatibility_feed(format!(
             "{}/releases/harness-compatibility.json",
             config.edge_url.trim_end_matches('/')
         ));
         zeron_update::channel::set_data_dir(&config.data_dir);
-        let updater = zeron_update::Updater::spawn(config.edge_url.clone(), Some(quiescent));
+        let updater = zeron_update::Updater::disabled();
         updater.follow_wakes(zeron_sync::wake::subscribe());
         let version_change_docs = core.doc_host.downgrade();
         let version_change_registry = core.workspace.downgrade();
