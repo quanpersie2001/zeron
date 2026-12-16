@@ -1127,6 +1127,7 @@ fn full_registry() -> HarnessRegistry {
             icon: None,
             probe_inconclusive: false,
             probe_retry_after_ms: None,
+            problem: None,
             id: HarnessId::Omp,
             name: "Oh My Pi".into(),
             supports_steering: true,
