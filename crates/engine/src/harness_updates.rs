@@ -4262,7 +4262,7 @@ esac
         let project = std::path::Path::new("/work/app/node_modules/.bin/omp");
         assert!(!super::can_apply_update(HarnessId::Omp, project));
         assert_eq!(
-            super::manual_update_command(HarnessId::Omp, project, false).as_deref(),
+            super::manual_update_command(HarnessId::Omp, project, false, false).as_deref(),
             Some(super::ownership::Manual::Project.instruction())
         );
     }
