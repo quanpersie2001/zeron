@@ -4,12 +4,13 @@ A template is a whole interface for Zeron, like a WordPress theme. It's a folder
 
 ## Zeron's templates
 
-Two come with Zeron, listed first on the Templates page, by Zeron:
+Three come with Zeron, listed first on the Templates page, by Zeron:
 
 - **Zeron v3** (id `zeron`), the default. The chat and its panel are rounded cards set into the window under the title bar, and chats can sit side by side: drag one from the sidebar (or a pane's head) to a chat's edge, up to 6 (`screens/shell/split.luau`).
 - **Zeron v2** (id `zeron-v2`), the single-page layout from before Zeron v3: one chat at a time, no cards. It's a template like yours, laying 8 files over the default (`ui/templates/zeron-v2/` in Zeron's source). Zeron installs it and updates it with each version, and it can't be deleted.
+- **Workspace Rail** (id `workspace-rail`), a workspace rail with a focused chat and file panel (`ui/templates/workspace-rail/` in Zeron's source). Like Zeron v2, Zeron installs it, keeps it current with each version, and won't delete it.
 
-To make one from either, `create_template` with `from` set to its id.
+To make one from any of these, `create_template` with `from` set to its id.
 
 ## How it runs
 
@@ -91,7 +92,7 @@ Zeron's built-in themes used to be templates (`theme-<key>`, colour-only). They 
    - how many files it has, and how many it inherits.
 5. **Fix and save again.** A fallen-back file is retried as you save it.
 
-`list_templates` shows them all with their status: ok, errors, out_of_date or broken. `delete_template` sets one aside. Zeron's own (`zeron`) can't be deleted.
+`list_templates` shows them all with their status: ok, errors, out_of_date or broken. `delete_template` sets one aside. Zeron's own (`zeron`, `zeron-v2`, `workspace-rail`) can't be deleted.
 
 ## Two examples
 
