@@ -1432,7 +1432,17 @@ impl EngineRpc {
         self.file_search_root(p).await
     }
 
-    fn chat_image_root(&self, chat_id: &str) -> Result<std::path::PathBuf, RpcError> {
+    fn chat_image_access(
+        &self,
+        chat_id: &str,
+    ) -> Result<
+        (
+            crate::host_paths::HostPathPolicy,
+            Vec<std::path::PathBuf>,
+            Vec<std::path::PathBuf>,
+        ),
+        RpcError,
+    > {
         let refused = |why: &str| RpcError::BadParams(why.into());
         let chat = self
             .workspace
@@ -1442,19 +1452,29 @@ impl EngineRpc {
         if chat.device_id != self.doc_host.device_id() {
             return Err(refused("chat belongs to another device"));
         }
-        let home = session_home_dir().map_err(refused)?;
-        let data = [
-            self.repos.data_dir().to_path_buf(),
-            self.uploads.dir().to_path_buf(),
-            self.repos.scratch_root(),
-        ];
-        chat_image_folder(
-            chat.cwd.as_deref(),
-            &self.repos.scratch_root(),
-            &home,
-            &data,
-        )
-        .map_err(refused)
+        let policy = crate::host_paths::HostPathPolicy::from_repos(&self.repos);
+        let mut trusted_prefixes = Vec::new();
+        if let Ok(home) = session_home_dir() {
+            let data = [
+                self.repos.data_dir().to_path_buf(),
+                self.uploads.dir().to_path_buf(),
+                self.repos.scratch_root(),
+            ];
+            if let Ok(folder) = chat_image_folder(
+                chat.cwd.as_deref(),
+                &self.repos.scratch_root(),
+                &home,
+                &data,
+            ) {
+                trusted_prefixes.push(folder);
+            }
+            trusted_prefixes.push(home);
+        }
+        trusted_prefixes.push(std::env::temp_dir());
+        #[cfg(unix)]
+        trusted_prefixes.push(std::path::PathBuf::from("/tmp"));
+        let blocked_roots = vec![self.uploads.dir().to_path_buf()];
+        Ok((policy, trusted_prefixes, blocked_roots))
     }
 
     async fn change_request_root(&self, cwd: &str) -> Result<std::path::PathBuf, RpcError> {
@@ -5989,9 +6009,20 @@ impl RpcService for EngineRpc {
             }
             methods::READ_CHAT_IMAGE_CHUNK => {
                 let p: ReadChatImageChunkParams = parse_params(params)?;
-                let root = self.chat_image_root(&p.chat_id)?;
+                let (policy, trusted_prefixes, blocked_roots) =
+                    self.chat_image_access(&p.chat_id)?;
                 let chunk = tokio::task::spawn_blocking(move || {
-                    crate::uploads::read_chat_image_chunk(&p.path, p.offset, &root)
+                    let trusted: Vec<&std::path::Path> = trusted_prefixes
+                        .iter()
+                        .map(std::path::PathBuf::as_path)
+                        .collect();
+                    let blocked: Vec<&std::path::Path> = blocked_roots
+                        .iter()
+                        .map(std::path::PathBuf::as_path)
+                        .collect();
+                    crate::uploads::read_host_chat_image_chunk(
+                        &p.path, p.offset, &policy, &trusted, &blocked,
+                    )
                 })
                 .await
                 .map_err(|e| RpcError::Failed(e.to_string()))?

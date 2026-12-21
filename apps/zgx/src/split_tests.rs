@@ -448,12 +448,16 @@ fn zeron_v2_is_installed_as_zeron_s_and_runs_one_page() {
     live::sync_zeron(&ui(), &t).unwrap();
     let listed = live::installed(&t);
     let ids: Vec<&str> = listed.iter().map(|i| i.id.as_str()).collect();
-    assert_eq!(&ids[..2], [live::BUILTIN, "zeron-v2"]);
+    let expected: Vec<&str> = std::iter::once(live::BUILTIN).chain(official::OFFICIAL.iter().map(|o| o.id)).collect();
+    assert_eq!(ids, expected);
     assert_eq!((listed[0].name.as_str(), listed[1].name.as_str()), ("Zeron v3", "Zeron v2"));
     assert_eq!(listed[1].description, "The single-page layout from before Zeron v3.");
-    assert!(listed[1].official.is_some() && !listed[1].out_of_date);
-    assert!(preview::trusted_at(&t, "zeron-v2", &root.join("approvals.json")), "no consent asked of Zeron's own");
-    assert!(official::verified(&t.join("zeron-v2")).is_some());
+    for (item, o) in listed[1..].iter().zip(official::OFFICIAL) {
+        assert_eq!(item.official, Some(*o));
+        assert!(!item.out_of_date, "{}", o.id);
+        assert!(preview::trusted_at(&t, o.id, &root.join("approvals.json")), "no consent asked of {}", o.name);
+        assert_eq!(official::verified(&t.join(o.id)), Some(*o));
+    }
 
     let live_dir = compose(&t, live::BUILTIN);
     let storage = root.join("state");
