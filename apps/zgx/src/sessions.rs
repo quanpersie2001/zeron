@@ -2233,7 +2233,7 @@ mod tests {
         ]));
         s.heard.set(true);
         let same = |a: &zgx_script::Value, b: &zgx_script::Value| match (a, b) {
-            (zgx_script::Value::Map(a), zgx_script::Value::Map(b)) => std::rc::Rc::ptr_eq(a, b),
+            (zgx_script::Value::Map(a), zgx_script::Value::Map(b)) => zgx_script::Map::ptr_eq(a, b),
             _ => false,
         };
         let kid = |v: &zgx_script::Value| v.field("children").unwrap().field("p").unwrap().list()[0].clone();
