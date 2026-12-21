@@ -604,18 +604,137 @@ pub fn read_chat_image_chunk(
     offset: u64,
     root: &Path,
 ) -> Result<AttachmentChunk, EngineError> {
+    let resolved = jail_without_links(path, root)
+        .ok_or_else(|| EngineError::Other("Image is outside the chat's folder, or behind a link".into()))?;
+    read_verified_raster_chunk(&resolved, offset)
+}
+
+pub fn read_host_chat_image_chunk(
+    path: &str,
+    offset: u64,
+    policy: &crate::host_paths::HostPathPolicy,
+    trusted_prefixes: &[&Path],
+    blocked_roots: &[&Path],
+) -> Result<AttachmentChunk, EngineError> {
+    let resolved =
+        resolve_host_image_without_links(path, policy, trusted_prefixes, blocked_roots)
+            .map_err(|why| EngineError::Other(why.into()))?;
+    read_verified_raster_chunk(&resolved, offset)
+}
+
+fn resolve_host_image_without_links(
+    path: &str,
+    policy: &crate::host_paths::HostPathPolicy,
+    trusted_prefixes: &[&Path],
+    blocked_roots: &[&Path],
+) -> Result<PathBuf, &'static str> {
+    if path.contains('\0') {
+        return Err("Image path is not allowed");
+    }
+    if path.starts_with("//")
+        || path.starts_with("\\\\")
+        || path.starts_with("\\/")
+        || path.starts_with("/\\")
+    {
+        return Err("Network image paths are not allowed");
+    }
+    let expanded = crate::repos::expand_home(path).map_err(|_| "Image path is not absolute")?;
+    if expanded.starts_with("//")
+        || expanded.starts_with("\\\\")
+        || expanded.starts_with("\\/")
+        || expanded.starts_with("/\\")
+    {
+        return Err("Network image paths are not allowed");
+    }
+    let (requested, anchor) = lexical_components_with_anchor(Path::new(&expanded))
+        .ok_or("Image path is not absolute")?;
+    if requested.len() <= anchor {
+        return Err("Image is not a file");
+    }
+    let mut best: Option<(usize, PathBuf)> = None;
+    for prefix in trusted_prefixes {
+        let Ok(canonical_prefix) = std::fs::canonicalize(prefix) else {
+            continue;
+        };
+        for candidate in [*prefix, canonical_prefix.as_path()] {
+            let Some((parts, _)) = lexical_components_with_anchor(candidate) else {
+                continue;
+            };
+            if requested.len() > parts.len()
+                && requested.starts_with(&parts)
+                && best.as_ref().is_none_or(|(depth, _)| parts.len() > *depth)
+            {
+                best = Some((parts.len(), canonical_prefix.clone()));
+            }
+        }
+    }
+    let (depth, mut walked) = match best {
+        Some(found) => found,
+        None => {
+            let mut root = std::ffi::OsString::new();
+            for part in &requested[..anchor] {
+                root.push(part);
+            }
+            (anchor, PathBuf::from(root))
+        }
+    };
+    for name in &requested[depth..] {
+        #[cfg(windows)]
+        if is_windows_device_name(name) {
+            return Err("Image path is not allowed");
+        }
+        walked.push(name);
+        let meta = match std::fs::symlink_metadata(&walked) {
+            Ok(meta) => meta,
+            Err(err)
+                if err.kind() == std::io::ErrorKind::NotFound
+                    || err.kind() == std::io::ErrorKind::NotADirectory =>
+            {
+                return Err("Image doesn't exist");
+            }
+            Err(_) => return Err("Image is not accessible"),
+        };
+        if meta.file_type().is_symlink() {
+            return Err("Image is behind a link");
+        }
+    }
+    let resolved = std::fs::canonicalize(&walked).map_err(|_| "Image doesn't exist")?;
+    let canonical = policy
+        .resolve(&resolved.to_string_lossy())
+        .map_err(|rejection| match rejection {
+            crate::host_paths::HostPathRejection::Network => "Network image paths are not allowed",
+            crate::host_paths::HostPathRejection::Internal => {
+                "Image is inside Zeron's internal data or a protected path"
+            }
+            crate::host_paths::HostPathRejection::NotAbsolute => "Image path is not absolute",
+        })?;
+    if blocked_roots.iter().any(|root| {
+        std::fs::canonicalize(root)
+            .ok()
+            .is_some_and(|blocked| canonical.starts_with(&blocked))
+    }) {
+        return Err("Image is inside Zeron's internal data or a protected path");
+    }
+    Ok(canonical)
+}
+
+fn read_verified_raster_chunk(
+    resolved: &Path,
+    offset: u64,
+) -> Result<AttachmentChunk, EngineError> {
     use std::io::{Read, Seek};
     let refused = |why: &str| EngineError::Other(why.into());
-    let resolved = jail_without_links(path, root)
-        .ok_or_else(|| refused("Image is outside the chat's folder, or behind a link"))?;
-    let meta = std::fs::metadata(&resolved)?;
-    if !meta.is_file() {
+    let before = std::fs::symlink_metadata(resolved)?;
+    if before.file_type().is_symlink() {
+        return Err(refused("Image is behind a link"));
+    }
+    if !before.is_file() {
         return Err(refused("Image is not a file"));
     }
-    if meta.len() > zeron_proto::IMAGE_MAX_BYTES as u64 {
+    if before.len() > zeron_proto::IMAGE_MAX_BYTES as u64 {
         return Err(refused("Image is too large"));
     }
-    let mime_type = mime_by_ext(&resolved)
+    let mime_type = mime_by_ext(resolved)
         .filter(|mime| {
             matches!(
                 *mime,
@@ -623,18 +742,37 @@ pub fn read_chat_image_chunk(
             )
         })
         .ok_or_else(|| refused("Not a PNG, JPEG, WebP, or GIF image"))?;
-    let mut file = std::fs::File::open(&resolved)?;
+    let (mut file, _) = zeron_harness::bounded_file::open(
+        resolved,
+        zeron_proto::IMAGE_MAX_BYTES as u64,
+    )
+    .map_err(|err| match err.kind() {
+        std::io::ErrorKind::InvalidInput => refused("Image is not a file"),
+        std::io::ErrorKind::FileTooLarge => refused("Image is too large"),
+        _ => EngineError::Io(err),
+    })?;
+    let opened = file.metadata()?;
+    if !crate::workspace_files::same_file_revision(&before, &opened) {
+        return Err(refused("Image changed while it was being read"));
+    }
     let mut head = Vec::with_capacity(12);
     (&mut file).take(12).read_to_end(&mut head)?;
     if raster_signature(&head).map(|(_, mime)| mime) != Some(mime_type) {
         return Err(refused("Image content doesn't match its name"));
     }
-    let size = meta.len();
+    let size = opened.len();
     let start = offset.min(size);
     let next_offset = (start + READ_CHUNK_BYTES).min(size);
     file.seek(std::io::SeekFrom::Start(start))?;
     let mut buf = Vec::with_capacity((next_offset - start) as usize);
-    file.take(next_offset - start).read_to_end(&mut buf)?;
+    (&mut file).take(next_offset - start).read_to_end(&mut buf)?;
+    let handle_after = file.metadata()?;
+    let after = std::fs::symlink_metadata(resolved)?;
+    if !crate::workspace_files::same_file_revision(&opened, &handle_after)
+        || !crate::workspace_files::same_file_revision(&opened, &after)
+    {
+        return Err(refused("Image changed while it was being read"));
+    }
     Ok(AttachmentChunk {
         name: resolved
             .file_name()
@@ -648,6 +786,10 @@ pub fn read_chat_image_chunk(
 }
 
 fn lexical_components(path: &Path) -> Option<Vec<std::ffi::OsString>> {
+    lexical_components_with_anchor(path).map(|(parts, _)| parts)
+}
+
+fn lexical_components_with_anchor(path: &Path) -> Option<(Vec<std::ffi::OsString>, usize)> {
     use std::path::{Component, Prefix};
     if !path.is_absolute() {
         return None;
@@ -681,7 +823,7 @@ fn lexical_components(path: &Path) -> Option<Vec<std::ffi::OsString>> {
             }
         }
     }
-    Some(out)
+    Some((out, anchor))
 }
 
 fn chunk_files(dir: &Path) -> Result<Vec<(u64, PathBuf)>, EngineError> {
@@ -1267,6 +1409,137 @@ mod tests {
                 assert_eq!(BASE64.decode(&chunk.data).unwrap(), png);
             }
         }
+    }
+
+    #[test]
+    fn host_chat_images_allow_outside_chat_folder_while_blocking_unsafe_paths() {
+        let data = tempfile::tempdir().unwrap();
+        let scratch = data.path().join("scratch").join("s1");
+        let uploads = data.path().join("uploads");
+        let folder = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let png = encoded(3, 2, image::ImageFormat::Png);
+
+        std::fs::create_dir_all(&scratch).unwrap();
+        std::fs::create_dir_all(&uploads).unwrap();
+        std::fs::create_dir_all(elsewhere.path().join("compact")).unwrap();
+
+        let inside = folder.path().join("inside.png");
+        let outside = elsewhere.path().join("compact").join("before.png");
+        let scratch_img = scratch.join("shot.png");
+        let internal = data.path().join("internal.png");
+        let upload_img = uploads.join("uploaded.png");
+        for path in [&inside, &outside, &scratch_img, &internal, &upload_img] {
+            std::fs::write(path, &png).unwrap();
+        }
+
+        let policy =
+            crate::host_paths::HostPathPolicy::new(data.path(), [data.path().join("scratch")]);
+        let temp = std::env::temp_dir();
+        let trusted = [folder.path(), temp.as_path()];
+        let blocked = [uploads.as_path()];
+
+        for allowed in [&inside, &outside, &scratch_img] {
+            let chunk = read_host_chat_image_chunk(
+                allowed.to_str().unwrap(),
+                0,
+                &policy,
+                &trusted,
+                &blocked,
+            )
+            .unwrap_or_else(|e| panic!("expected allowed {allowed:?}: {e}"));
+            assert_eq!(BASE64.decode(&chunk.data).unwrap(), png);
+            assert!(chunk.done && chunk.mime_type == "image/png");
+        }
+
+        let mut long = png.clone();
+        long.resize(100_000, 9);
+        let long_path = elsewhere.path().join("long.png");
+        std::fs::write(&long_path, &long).unwrap();
+        let (mut offset, mut read) = (0, Vec::new());
+        loop {
+            let chunk = read_host_chat_image_chunk(
+                long_path.to_str().unwrap(),
+                offset,
+                &policy,
+                &trusted,
+                &blocked,
+            )
+            .unwrap();
+            read.extend(BASE64.decode(&chunk.data).unwrap());
+            if chunk.done {
+                break;
+            }
+            offset = chunk.next_offset;
+        }
+        assert_eq!(read, long);
+
+        std::fs::write(elsewhere.path().join("notes.txt"), b"secret").unwrap();
+        std::fs::write(elsewhere.path().join("fake.png"), b"not really a png").unwrap();
+        std::fs::write(
+            elsewhere.path().join("photo.png"),
+            encoded(3, 2, image::ImageFormat::Jpeg),
+        )
+        .unwrap();
+        std::fs::write(elsewhere.path().join("logo.svg"), b"<svg/>").unwrap();
+        let big = elsewhere.path().join("big.png");
+        std::fs::File::create(&big)
+            .unwrap()
+            .set_len(zeron_proto::IMAGE_MAX_BYTES as u64 + 1)
+            .unwrap();
+
+        let mut refused = vec![
+            (internal, "internal data"),
+            (upload_img, "internal data"),
+            (elsewhere.path().join("missing.png"), "doesn't exist"),
+            (elsewhere.path().join("compact"), "not a file"),
+            (PathBuf::from("before.png"), "not absolute"),
+            (PathBuf::from(r"\\host\share\x.png"), "Network"),
+            (PathBuf::from("//host/share/x.png"), "Network"),
+            (elsewhere.path().join("notes.txt"), "Not a PNG"),
+            (elsewhere.path().join("logo.svg"), "Not a PNG"),
+            (elsewhere.path().join("fake.png"), "doesn't match its name"),
+            (elsewhere.path().join("photo.png"), "doesn't match its name"),
+            (big, "too large"),
+        ];
+        #[cfg(unix)]
+        {
+            let link_in = folder.path().join("out.png");
+            std::os::unix::fs::symlink(&outside, &link_in).unwrap();
+            let link_out = elsewhere.path().join("alias.png");
+            std::os::unix::fs::symlink(&outside, &link_out).unwrap();
+            let link_dir = elsewhere.path().join("linked");
+            std::os::unix::fs::symlink(elsewhere.path().join("compact"), &link_dir).unwrap();
+            refused.extend([
+                (link_in, "behind a link"),
+                (link_out, "behind a link"),
+                (link_dir.join("before.png"), "behind a link"),
+            ]);
+            let fifo = elsewhere.path().join("pipe.png");
+            if std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .is_ok_and(|status| status.success())
+            {
+                refused.push((fifo, "not a file"));
+            }
+        }
+        for (path, why) in refused {
+            let error = read_host_chat_image_chunk(
+                &path.to_string_lossy(),
+                0,
+                &policy,
+                &trusted,
+                &blocked,
+            )
+            .expect_err(&format!("read {path:?}"))
+            .to_string();
+            assert!(error.contains(why), "{path:?}: {error}");
+        }
+        let nul_err = read_host_chat_image_chunk("/tmp/a\0b.png", 0, &policy, &trusted, &blocked)
+            .unwrap_err()
+            .to_string();
+        assert!(nul_err.contains("not allowed"), "{nul_err}");
     }
 
     #[test]

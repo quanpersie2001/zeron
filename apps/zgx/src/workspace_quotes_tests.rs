@@ -1,0 +1,508 @@
+use crate::plugins::live;
+use std::path::{Path, PathBuf};
+use zgx_script::{ScriptHost, Value, testing::TestApp};
+
+// Exercise the shipped overlay, not the similarly named base design-system files.
+fn composed(root: &Path) -> PathBuf {
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui");
+    let templates = root.join("templates");
+    live::sync_zeron(&source, &templates).unwrap();
+    live::compose(&templates, "workspace-rail", &Default::default(), false).unwrap();
+    let target = templates.join(live::LIVE);
+    // Composition intentionally excludes development fixtures and their helpers.
+    for entry in std::fs::read_dir(&source).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name();
+        if entry.path().extension().is_some_and(|ext| ext == "luau") && !target.join(&name).exists()
+        {
+            std::fs::copy(entry.path(), target.join(name)).unwrap();
+        }
+    }
+    // Overlay-only tests must not be discovered by the base ui test runner.
+    let tests = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("template-tests/workspace-rail");
+    std::fs::create_dir_all(target.join("tests")).unwrap();
+    for entry in std::fs::read_dir(tests).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name();
+        let directory = if name.to_string_lossy().ends_with(".test.luau") {
+            target.join("tests")
+        } else {
+            target.clone()
+        };
+        std::fs::copy(entry.path(), directory.join(name)).unwrap();
+    }
+    target
+}
+
+#[test]
+fn workspace_quotes_official_overlay_headless_integration() {
+    let root = tempfile::tempdir().unwrap();
+    let ui = composed(root.path());
+    let report = zgx_script::test_runner::run(&ui, Some("workspace quotes:"), |outcome| {
+        if let Some(failure) = &outcome.failure {
+            eprintln!("{}: {failure}", outcome.name);
+        }
+    })
+    .unwrap();
+    // Sixteen capture/render tests plus eight Transcript/side-chat regressions.
+    assert_eq!(report.outcomes.len(), 24, "{report:?}");
+    assert_eq!(report.failed(), 0, "{report:?}");
+}
+
+#[test]
+fn workspace_quotes_native_read_selection_reports_utf8_segments_and_clear() {
+    let mut app = TestApp::new(|runtime| {
+        ScriptHost::inline(
+            runtime,
+            "workspace-native-selection",
+            r#"
+            local selection = ui.shared("selection", nil)
+            local result = ui.state("native_selection_result", nil)
+            ui.command { id = "native.read", title = "read", run = function()
+                ui.invoke("read_selection", nil)
+                result:set(selection:peek())
+            end }
+            ui.command { id = "native.clear", title = "clear", run = function()
+                ui.invoke("clear_selection", nil)
+            end }
+            return ui.column {
+                w_full = true, h_full = true, p = 20, selectable = true,
+                ui.text { id = "native-word", w = 40, "café" },
+            }
+        "#,
+        )
+    });
+    // TestApp owns a Ui only after mounting; install the desktop endpoint then,
+    // exactly as main's window setup does, retaining only a weak Ui.
+    let selection = app.host.shared("selection", Value::Nil);
+    let weak = app.ui.downgrade();
+    app.host.action("read_selection", move |_| {
+        if let Some(ui) = weak.upgrade() {
+            selection.set(crate::selected(&ui));
+        }
+    });
+    let weak = app.ui.downgrade();
+    app.host.action("clear_selection", move |_| {
+        if let Some(ui) = weak.upgrade() {
+            ui.clear_text_selection();
+        }
+    });
+    app.ui.scene.borrow_mut().resize(400., 300.);
+    app.frames(5);
+    assert_eq!(app.error(), None);
+    app.double_click("#native-word");
+    assert!(app.host.run_command("native.read"));
+    app.frames(2);
+    assert_eq!(app.error(), None);
+    let result = app
+        .host
+        .states()
+        .into_iter()
+        .find(|(name, _)| name == "native_selection_result")
+        .unwrap()
+        .1;
+    assert_eq!(result.field("text"), Some(&Value::from("café")));
+    assert_eq!(result.field("same_node"), Some(&Value::Bool(true)));
+    assert_eq!(result.field("start_byte"), Some(&Value::Num(0.)));
+    assert_eq!(result.field("end_byte"), Some(&Value::Num(5.)));
+    let segments = result.field("segments").unwrap().list();
+    assert_eq!(segments.len(), 1, "{result:?}");
+    assert_eq!(segments[0].field("node_text"), Some(&Value::from("café")));
+    assert_eq!(segments[0].field("start_byte"), Some(&Value::Num(0.)));
+    assert_eq!(segments[0].field("end_byte"), Some(&Value::Num(5.)));
+    assert!(result.field("top").is_some());
+    assert!(result.field("bottom").is_some());
+    assert!(app.host.run_command("native.clear"));
+    assert!(app.host.run_command("native.read"));
+    app.frames(2);
+    assert!(!app.ui.has_text_selection());
+    let result = app
+        .host
+        .states()
+        .into_iter()
+        .find(|(name, _)| name == "native_selection_result")
+        .unwrap()
+        .1;
+    assert_eq!(result, Value::Nil);
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn workspace_quotes_main_composer_failed_send_retry_restores_raw_draft_and_cargo() {
+    let root = tempfile::tempdir().unwrap();
+    let ui = composed(root.path());
+    let mut app = TestApp::new(|runtime| ScriptHost::new(runtime, ui.join("chat_fixture.luau")));
+    app.ui.scene.borrow_mut().resize(1200., 800.);
+    app.frames(25);
+    assert!(app.host.run_command("go_s2"));
+    app.frames(25);
+    assert_eq!(app.error(), None);
+
+    let draft = app.host.shared("chat.composer.text", Value::Nil);
+    let atoms = app.host.shared("chat.composer.atoms", Value::Nil);
+    let cargo = app.host.shared("chat.composer.cargo", Value::Nil);
+    let quote = Value::record([
+        ("id", Value::from("retry-quote")),
+        ("kind", Value::from("annotation")),
+        ("name", Value::from("[1] Agent")),
+        ("who", Value::from("Agent")),
+        ("quote", Value::from("quoted passage")),
+        ("msg_id", Value::from("retry-message")),
+        ("index", Value::Num(1.)),
+        ("note", Value::from("saved note")),
+    ]);
+    atoms.set(Value::List(Vec::new().into()));
+    cargo.set(Value::List(vec![quote.clone()].into()));
+    draft.set(Value::from("retry raw draft"));
+    app.frames(10);
+    assert!(app.host.run_command("send_fails"));
+    app.click("role:button \"Send message\"");
+    app.frames(30);
+    assert_eq!(app.error(), None);
+    assert_eq!(
+        draft.with_untracked(Clone::clone),
+        Value::from("retry raw draft")
+    );
+    assert!(atoms.with_untracked(|value| value.list().is_empty()));
+    let recovered = cargo.with_untracked(Clone::clone);
+    assert_eq!(
+        recovered.list(),
+        &[quote],
+        "failed send restores quote cargo"
+    );
+
+    app.click("role:button \"Send message\"");
+    app.frames(30);
+    assert_eq!(app.error(), None);
+    let calls = app
+        .host
+        .states()
+        .into_iter()
+        .find(|(name, _)| name == "calls")
+        .unwrap()
+        .1;
+    let Value::Str(calls) = calls else {
+        panic!("expected captured calls")
+    };
+    let sends: Vec<_> = calls
+        .split(',')
+        .filter_map(|call| call.strip_prefix("send:s2:"))
+        .collect();
+    assert_eq!(sends.len(), 2, "{calls}");
+    let expected = "retry raw draft\n\nSelected from this conversation:\n- [1] Agent: quoted passage\n  Comment: saved note";
+    for sent in sends {
+        assert_eq!(
+            sent.matches("Selected from this conversation:").count(),
+            1,
+            "{sent}"
+        );
+        assert_eq!(sent, expected);
+    }
+    assert_eq!(draft.with_untracked(Clone::clone), Value::from(""));
+    assert!(cargo.with_untracked(|value| value.list().is_empty()));
+}
+
+#[test]
+fn workspace_quotes_file_cards_batch_flush_survives_caller_unmount() {
+    let root = tempfile::tempdir().unwrap();
+    let ui = composed(root.path());
+    std::fs::write(
+        ui.join("file_cards_unmount_fixture.luau"),
+        r#"
+        local FileCards = require("@app/screens/chat/file_cards")
+        local show_first = ui.state("fc_show_first", true)
+        local show_second = ui.state("fc_show_second", false)
+        local meta_calls = ui.state("fc_meta_calls", 0)
+        local cards = FileCards(function()
+            return { id = "fc-chat", cwd = "/tmp/repo", device = "" }
+        end)
+        ui.command { id = "fc.unmount_first", title = "unmount", run = function()
+            show_first:set(false)
+        end }
+        ui.command { id = "fc.mount_second", title = "mount second", run = function()
+            show_second:set(true)
+        end }
+        local First = ui.component(function(): Node
+            local found = cards.find("/tmp/repo/a.txt")
+            return ui.text { if found then found.name else "pending-a" }
+        end)
+        local Second = ui.component(function(): Node
+            local found = cards.find("/tmp/repo/b.txt")
+            return ui.text { if found then found.name else "pending-b" }
+        end)
+        return ui.column {
+            ui.show(function() return show_first:get() end, function() return First {} end),
+            ui.show(function() return show_second:get() end, function() return Second {} end),
+        }
+        "#,
+    )
+    .unwrap();
+    let seen_paths = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let seen_for_call = seen_paths.clone();
+    let app = TestApp::new(|runtime| {
+        let host = ScriptHost::new(runtime, ui.join("file_cards_unmount_fixture.luau"));
+        host.async_action("files.metadata", move |arg| {
+            let seen_for_call = seen_for_call.clone();
+            async move {
+                let paths: Vec<String> = arg
+                    .field("paths")
+                    .map(|v| {
+                        v.list()
+                            .iter()
+                            .filter_map(|p| match p {
+                                Value::Str(s) => Some(s.to_string()),
+                                _ => None,
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                seen_for_call.lock().unwrap().extend(paths.iter().cloned());
+                let entries: Vec<Value> = paths
+                    .into_iter()
+                    .map(|_| {
+                        Value::record([
+                            ("kind", Value::from("file")),
+                            ("size", Value::Num(12.)),
+                        ])
+                    })
+                    .collect();
+                Ok(Value::List(entries.into()))
+            }
+        });
+        host
+    });
+    app.ui.scene.borrow_mut().resize(600., 400.);
+    // Unmount the first caller immediately before its zero-delay flush fires.
+    assert!(app.host.run_command("fc.unmount_first"));
+    app.frames(5);
+    assert_eq!(app.error(), None);
+    assert!(app.host.run_command("fc.mount_second"));
+    app.frames(10);
+    assert_eq!(app.error(), None);
+    let paths = seen_paths.lock().unwrap();
+    assert!(
+        paths.iter().any(|p| p == "b.txt"),
+        "subsequent probe must flush after first caller unmounted: {paths:?}"
+    );
+}
+
+#[test]
+fn workspace_rail_double_click_terminal_tab_toggles_full_view() {
+    let root = tempfile::tempdir().unwrap();
+    let ui = composed(root.path());
+    // Wrapper fixture that makes the stub terminal's `term:focus()` actually move ZGX focus to the
+    // terminal view (matching real `ui.terminal`), which blurs the clicked tab chip between click 1
+    // and click 2.
+    let entry = ui.join("terminal_dblclick_fixture.luau");
+    std::fs::write(
+        &entry,
+        r#"
+local root = require("./shell_fixture")
+local tapi = require("@app/screens/panel/terminal_api") :: any
+local base_term = tapi.term
+local refs: { [string]: any } = {}
+tapi.term = function(key: string, options: any?): any
+	local s = base_term(key, options)
+	if s and not s.__wired_focus then
+		s.__wired_focus = true
+		s.focus = function()
+			local r = refs[key]
+			local el = if r then r:peek() else nil
+			if el then
+				el:focus()
+			end
+		end
+	end
+	return s
+end
+tapi.view = function(props: any): Node
+	local r = ui.ref()
+	local term = props.term
+	local key = nil
+	if term then
+		for i = 1, 20 do
+			local cand = `tab{i}`
+			if base_term(cand) == term then
+				key = cand
+				break
+			end
+		end
+	end
+	if key then
+		refs[key] = r
+	end
+	return ui.column {
+		ref = r,
+		focusable = true,
+		grow = 1,
+		label = "Terminal",
+		ui.text { `terminal {props.label}`, literal = true },
+	}
+end
+return root
+"#,
+    )
+    .unwrap();
+    let mut app = TestApp::new(|runtime| ScriptHost::new(runtime, entry.clone()));
+    app.ui.scene.borrow_mut().resize(1200., 800.);
+    app.frames(30);
+    assert_eq!(app.error(), None);
+
+    app.click("#shell-sidebar >> role:button \"Write the docs\"");
+    app.frames(20);
+    app.click("#titlebar >> role:button \"Panel\"");
+    app.wait_until(|a| a.target("#panel-open-terminal").is_ok());
+    app.frames(20);
+    app.click("#panel-open-terminal");
+    app.wait_until(|a| a.target("#panel-strip >> role:tab").is_ok());
+    app.frames(20);
+
+    let expanded = |a: &TestApp| {
+        a.host
+            .states()
+            .into_iter()
+            .find(|(k, _)| k.ends_with("shell_panel_expanded"))
+            .and_then(|(_, v)| v.field("a2").cloned())
+            .is_some_and(|v| matches!(v, Value::Bool(true)))
+    };
+    assert!(!expanded(&app), "starts in split view");
+
+    // Simulate a real human double-click where frames (and ui.after(0) focusers like terminal's term:focus()) run between click 1 and click 2.
+    let real_double_click = |a: &mut TestApp, target: &str| {
+        let b = a.bounds(target);
+        let (x, y) = (b.x + b.width / 2., b.y + b.height / 2.);
+        let button = zgx::input::PointerButton::Primary;
+        a.ui.dispatch_with_modifiers(zgx::input::InputEvent::PointerDown { x, y, button }, zgx::input::Modifiers::default());
+        a.ui.dispatch_with_modifiers(zgx::input::InputEvent::PointerUp { x, y, button }, zgx::input::Modifiers::default());
+        a.frames(3);
+        a.ui.dispatch_with_modifiers(zgx::input::InputEvent::PointerDown { x, y, button }, zgx::input::Modifiers::default());
+        a.ui.dispatch_with_modifiers(zgx::input::InputEvent::PointerUp { x, y, button }, zgx::input::Modifiers::default());
+        a.ui.input.forget_clicks();
+        a.frames(20);
+    };
+
+    real_double_click(&mut app, "#panel-strip >> role:tab");
+    assert!(expanded(&app), "double-clicking terminal tab must expand to full view");
+    assert!(
+        app.target("#panel-top-strip >> role:tab").is_ok(),
+        "top strip must show terminal tab in full view"
+    );
+
+    real_double_click(&mut app, "#panel-top-strip >> role:tab");
+    assert!(!expanded(&app), "double-clicking top-strip terminal tab must restore split view");
+    assert!(
+        app.target("#panel-strip >> role:tab").is_ok(),
+        "side strip must return after restoring split view"
+    );
+
+    // Clicking the tab's close button twice quickly must never promote to full view.
+    app.hover("#panel-strip >> role:tab");
+    app.frames(10);
+    assert!(app.target("#panel-strip >> role:tab >> role:button").is_ok());
+    app.double_click("#panel-strip >> role:tab >> role:button");
+    app.frames(20);
+    assert!(!expanded(&app), "double-clicking close button must not expand to full view");
+}
+
+#[test]
+fn workspace_rail_side_chat_hides_message_rail_when_narrow() {
+    let root = tempfile::tempdir().unwrap();
+    let ui = composed(root.path());
+    let entry = ui.join("side_chat_rail_fixture.luau");
+    std::fs::write(
+        &entry,
+        r#"
+local root = require("./shell_fixture")
+local lanes = require("@app/screens/chat/lanes")
+local panel_state = require("@app/screens/panel/state")
+local shell_view = require("@app/screens/shell/view")
+
+local side_slot: string? = nil
+
+ui.command {
+	id = "fixture.open_side_chat_with_prompts",
+	title = "Open side chat",
+	run = function()
+		local k = panel_state.key("a2", nil)
+		if not k then
+			return
+		end
+		panel_state.open(k, "side_chat", {
+			chat = "side-rail-chat",
+			title = "Side chat",
+			data = { parent = "a2" },
+		})
+		side_slot = panel_state.of(k).active
+	end,
+}
+
+ui.command {
+	id = "fixture.seed_side_chat_prompts",
+	title = "Seed two user prompts in side chat",
+	run = function()
+		if not side_slot then
+			return
+		end
+		local view = lanes.view(side_slot)
+		view.session:set({
+			id = "side-rail-chat",
+			title = "Side chat",
+			state = "loaded",
+			device = "mac",
+			cwd = "/tmp",
+		})
+		view.messages:set({
+			{ id = "u1", role = "user", text = "First prompt" },
+			{ id = "a1", role = "assistant", text = "First answer" },
+			{ id = "u2", role = "user", text = "Second prompt" },
+			{ id = "a2", role = "assistant", text = "Second answer" },
+		})
+	end,
+}
+
+ui.command {
+	id = "fixture.toggle_panel_expanded",
+	title = "Toggle panel expanded",
+	run = function()
+		shell_view.toggle_expanded()
+	end,
+}
+
+return root
+"#,
+    )
+    .unwrap();
+
+    let mut app = TestApp::new(|runtime| ScriptHost::new(runtime, entry.clone()));
+    app.ui.scene.borrow_mut().resize(1200., 800.);
+    app.frames(30);
+    assert_eq!(app.error(), None);
+
+    app.click("#shell-sidebar >> role:button \"Write the docs\"");
+    app.frames(20);
+    app.click("#titlebar >> role:button \"Panel\"");
+    app.frames(20);
+    assert!(app.host.run_command("fixture.open_side_chat_with_prompts"));
+    app.frames(20);
+    assert!(app.host.run_command("fixture.seed_side_chat_prompts"));
+    app.frames(30);
+
+    assert!(
+        app.target("#message-rail").is_err(),
+        "narrow side chat panel must hide the message rail like main chat"
+    );
+
+    assert!(app.host.run_command("fixture.toggle_panel_expanded"));
+    app.frames(30);
+    assert!(
+        app.target("#message-rail").is_ok(),
+        "wide expanded side chat must show the message rail"
+    );
+
+    assert!(app.host.run_command("fixture.toggle_panel_expanded"));
+    app.frames(30);
+    assert!(
+        app.target("#message-rail").is_err(),
+        "returning side chat to narrow split width must hide the message rail again"
+    );
+}

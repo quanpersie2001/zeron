@@ -95,6 +95,8 @@ mod chip_copy_tests;
 #[cfg(test)]
 mod composer_atoms_tests;
 #[cfg(test)]
+mod workspace_quotes_tests;
+#[cfg(test)]
 mod drop_tests;
 #[cfg(test)]
 mod picker_settle_tests;
@@ -703,28 +705,60 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
     host
 }
 
+// Offsets are UTF-8 bytes in one scene text node, never in a message or
+// in selected_text() (which inserts separators and removes inline markers).
+fn selection_range(text: &str, from: usize, to: usize) -> Option<std::ops::Range<usize>> {
+    let range = from.min(to)..from.max(to);
+    text.get(range.clone()).map(|_| range)
+}
+
+// Accessibility omits rich-text icon placeholders. Only recover a node byte
+// offset when exactly one UTF-8 boundary maps to the semantic offset.
+fn selection_scene_offset(text: &str, semantic: usize) -> Option<usize> {
+    let mut found = None;
+    let mut visible = 0;
+    for (offset, ch) in text.char_indices().chain(std::iter::once((text.len(), '\0'))) {
+        if visible == semantic {
+            if found.is_some() {
+                return None;
+            }
+            found = Some(offset);
+        }
+        if ch != '\u{2060}' && offset < text.len() {
+            visible += ch.len_utf8();
+        }
+    }
+    found
+}
+
+fn selection_rects(rects: impl IntoIterator<Item = Rect>) -> Vec<Rect> {
+    let mut unique = Vec::new();
+    for rect in rects {
+        if !unique.contains(&rect) {
+            unique.push(rect);
+        }
+    }
+    unique
+}
+
 fn selected(ui: &Ui) -> Value {
+    use zgx::scene::{NodeId, NodeKind, Scene};
+
+    fn node_text(scene: &Scene, node: NodeId) -> Option<&str> {
+        if !scene.contains(node) {
+            return None;
+        }
+        match scene.kind(node) {
+            NodeKind::Text { text, .. } if !scene.font(node).masked => Some(text),
+            NodeKind::RichText { text } => Some(text.text()),
+            _ => None,
+        }
+    }
+
     if !ui.has_text_selection() {
         return Value::Nil;
     }
     let text = ui.selected_text();
-    let mut lines: Vec<Rect> = Vec::new();
-    if let Some((anchor, focus)) = ui.text_selection() {
-        let scene = ui.scene.borrow();
-        for node in [anchor.node, focus.node] {
-            if !scene.contains(node) {
-                continue;
-            }
-            let at = scene.bounds(node);
-            if let Some(highlight) = scene.text_highlight(node) {
-                lines.extend(highlight.rects.iter().map(|r| Rect {
-                    x: at.x + r.x,
-                    y: at.y + r.y,
-                    ..*r
-                }));
-            }
-        }
-    }
     let line = |r: &Rect| {
         let n = |v: f32| Value::from(f64::from(v));
         Value::record([
@@ -734,14 +768,265 @@ fn selected(ui: &Ui) -> Value {
             ("h", n(r.height)),
         ])
     };
+    let number = |n: usize| Value::from(n as f64);
     let mut fields = vec![("text", Value::from(text.as_str()))];
+    let mut lines = Vec::new();
+    let mut segments = Vec::new();
+    if let Some((anchor, focus)) = ui.text_selection() {
+        let scene = ui.scene.borrow();
+        let endpoint = |point: zgx::selection::TextPoint| {
+            let mut fields = vec![
+                ("node", Value::from(format!("{:?}", point.node).as_str())),
+                ("offset", number(point.offset)),
+            ];
+            if let Some(text) = node_text(&scene, point.node) {
+                fields.push(("text", Value::from(text)));
+            }
+            Value::record(fields)
+        };
+        fields.extend([
+            ("anchor_offset", number(anchor.offset)),
+            ("focus_offset", number(focus.offset)),
+            ("same_node", Value::Bool(anchor.node == focus.node)),
+            ("anchor", endpoint(anchor)),
+            ("focus", endpoint(focus)),
+        ]);
+        if anchor.node == focus.node
+            && let Some(text) = node_text(&scene, anchor.node)
+            && let Some(range) = selection_range(text, anchor.offset, focus.offset)
+        {
+            fields.extend([("start_byte", number(range.start)), ("end_byte", number(range.end))]);
+        }
+        let semantics = ui.semantics.borrow();
+        // Unlike text_selection(), this projection names the mounted shown
+        // ends even when an original endpoint is parked in a virtual row.
+        let projected = semantics.iter().find_map(|(root, meta)| {
+            meta.document_selection.map(|ends| (root, ends))
+        });
+        let root = scene.selection_root(anchor.node)
+            .or_else(|| scene.selection_root(focus.node))
+            .or_else(|| projected.map(|(root, _)| root));
+        let ends = if scene.contains(anchor.node) && scene.contains(focus.node) {
+            Some(((anchor.node, Some(anchor.offset)), (focus.node, Some(focus.offset))))
+        } else {
+            projected.map(|(_, (shown_anchor, shown_focus))| {
+                let endpoint = |(node, offset): (NodeId, usize)| {
+                    let offset = node_text(&scene, node).and_then(|text| {
+                        if node == anchor.node {
+                            Some(anchor.offset)
+                        } else if node == focus.node {
+                            Some(focus.offset)
+                        } else if matches!(scene.kind(node), NodeKind::RichText { .. }) {
+                            selection_scene_offset(text, offset)
+                        } else {
+                            Some(offset)
+                        }
+                    });
+                    (node, offset)
+                };
+                (endpoint(shown_anchor), endpoint(shown_focus))
+            })
+        };
+        let ends = ends.map(|(anchor, focus)| {
+            if scene.document_order(anchor.0, focus.0).is_gt()
+                || (anchor.0 == focus.0 && anchor.1 > focus.1)
+            {
+                (focus, anchor)
+            } else {
+                (anchor, focus)
+            }
+        });
+        let mut leaves = Vec::new();
+        if let Some(root) = root {
+            // Match zgx's selectable_leaves: scene traversal handles display,
+            // opacity, inert and user-select:none; exclude editors, buttons
+            // unless explicitly selectable, and leading list-item markers.
+            scene.selectable_text(root, |node| {
+                use zgx::semantics::Role;
+                let meta = semantics.get(node);
+                let button = meta.is_some_and(|m| m.role == Role::Button)
+                    && scene.user_select(node) != Some(true);
+                let marker = meta.is_some_and(|m| m.hidden)
+                    && matches!(scene.kind(node), NodeKind::Text { .. } | NodeKind::RichText { .. })
+                    && {
+                        let mut at = node;
+                        let mut marker = false;
+                        while let Some(parent) = scene.parent(at) {
+                            if scene.children(parent).first() != Some(&at) { break; }
+                            if semantics.get(parent).is_some_and(|m| m.role == Role::ListItem) {
+                                marker = true;
+                                break;
+                            }
+                            at = parent;
+                        }
+                        marker
+                    };
+                ui.is_editor(node) || button || marker
+            }, |leaf| leaves.push(leaf));
+        }
+        for leaf in leaves {
+            let node = leaf.id;
+            // TextLeaf.bounds is translated window/layout space (scrolling
+            // included), just as scene.bounds was; highlight rects are local.
+            let rects = selection_rects(scene.text_highlight(node).into_iter()
+                .flat_map(|highlight| highlight.rects.iter()).map(|r| Rect {
+                    x: leaf.bounds.x + r.x,
+                    y: leaf.bounds.y + r.y,
+                    ..*r
+                }));
+            lines.extend(rects.iter().copied());
+            if let Some((start, end)) = ends
+                && scene.document_order(node, start.0).is_ge()
+                && scene.document_order(node, end.0).is_le()
+                && let Some(text) = node_text(&scene, node)
+            {
+                let from = if node == start.0 { start.1 } else { Some(0) };
+                let to = if node == end.0 { end.1 } else { Some(text.len()) };
+                if let (Some(from), Some(to)) = (from, to)
+                    && let Some(range) = selection_range(text, from, to)
+                    && !range.is_empty()
+                {
+                    segments.push(Value::record([
+                        ("node", Value::from(format!("{node:?}").as_str())),
+                        ("node_text", Value::from(text)),
+                        ("text", Value::from(&text[range.clone()])),
+                        ("start_byte", number(range.start)),
+                        ("end_byte", number(range.end)),
+                        ("rects", Value::List(rects.iter().map(line).collect())),
+                        ("bounds", line(&leaf.bounds)),
+                    ]));
+                }
+            }
+        }
+    }
+    let lines = selection_rects(lines);
     if let Some(top) = lines.iter().min_by(|a, b| a.y.total_cmp(&b.y)) {
         fields.push(("top", line(top)));
     }
     if let Some(bottom) = lines.iter().max_by(|a, b| a.y.total_cmp(&b.y)) {
         fields.push(("bottom", line(bottom)));
     }
+    fields.push(("rects", Value::List(lines.iter().map(line).collect())));
+    fields.push(("segments", Value::List(segments.into())));
     Value::record(fields)
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::{selection_range, selection_rects};
+    use zgx::scene::Rect;
+
+    #[test]
+    fn mounted_ranges_include_unpainted_nodes_in_both_directions() {
+        use zgx::{compose::prelude::*, selection::TextPoint, widgets::Ui};
+        let mut ui = Ui::new(300., 30.);
+        let view = ui.mount(column().w(300.).selectable(true).children([
+            text("écho écho").id("first").h(40.),
+            text("middle").id("middle").h(40.),
+            text("third").id("last").h(40.),
+        ]));
+        ui.prepare_frame();
+        let first = view.find("first").unwrap();
+        let middle = view.find("middle").unwrap();
+        let last = view.find("last").unwrap();
+        let start = TextPoint { node: first, offset: 6 };
+        let end = TextPoint { node: last, offset: 3 };
+        for (anchor, focus) in [(start, end), (end, start)] {
+            assert!(ui.select_text(anchor, focus));
+            ui.prepare_frame();
+            assert!(ui.scene.borrow().text_highlight(middle).is_none());
+            assert!(ui.scene.borrow().text_highlight(last).is_none());
+            let payload = super::selected(&ui);
+            let segments = payload.field("segments").unwrap().list();
+            assert_eq!(segments.len(), 3);
+            for (part, words, from, to) in [
+                (&segments[0], "écho", 6., 11.),
+                (&segments[1], "middle", 0., 6.),
+                (&segments[2], "thi", 0., 3.),
+            ] {
+                assert_eq!(part.field("text"), Some(&zgx_script::Value::from(words)));
+                assert_eq!(part.field("start_byte"), Some(&zgx_script::Value::from(from)));
+                assert_eq!(part.field("end_byte"), Some(&zgx_script::Value::from(to)));
+            }
+            assert!(segments[1].field("rects").unwrap().list().is_empty());
+            assert!(segments[2].field("rects").unwrap().list().is_empty());
+            assert_eq!(payload.field("rects"), segments[0].field("rects"));
+        }
+    }
+
+    #[test]
+    fn parked_endpoint_keeps_available_mounted_ranges() {
+        use zgx::{compose::prelude::*, scene::NodeKind, selection::TextPoint, widgets::Ui};
+        let mut ui = Ui::new(300., 100.);
+        let offset = ui.signal(0.);
+        let _view = ui.mount(column().w(300.).selectable(true).child(
+            virtual_list(offset.clone(), 20., 1, || 100, |index| index,
+                |_, index, _| text(format!("Row {index}")).h(20.))
+                .w(300.).h(100.),
+        ));
+        ui.prepare_frame();
+        let nodes = {
+            let scene = ui.scene.borrow();
+            let mut nodes = Vec::new();
+            scene.selectable_text(scene.root(), |_| false, |leaf| {
+                if let NodeKind::Text { text, .. } = scene.kind(leaf.id) {
+                    nodes.push((text.to_string(), leaf.id));
+                }
+            });
+            nodes
+        };
+        let node = |words: &str| nodes.iter().find(|(text, _)| text == words).unwrap().1;
+        let start = TextPoint { node: node("Row 0"), offset: 1 };
+        let end = TextPoint { node: node("Row 4"), offset: 3 };
+        assert!(ui.select_text(start, end));
+        offset.set(60.);
+        ui.prepare_frame();
+        assert!(!ui.scene.borrow().contains(start.node));
+        assert!(ui.scene.borrow().contains(end.node));
+        let payload = super::selected(&ui);
+        let segments = payload.field("segments").unwrap().list();
+        assert!(!segments.is_empty());
+        assert_eq!(segments.last().unwrap().field("text"), Some(&zgx_script::Value::from("Row")));
+        let joined = segments.iter().map(|part| match part.field("text").unwrap() {
+            zgx_script::Value::Str(text) => text.as_ref(),
+            _ => panic!("segment text"),
+        }).collect::<Vec<_>>().join("\n");
+        assert_eq!(joined, "Row 2\nRow 3\nRow");
+        assert!(ui.selected_text().ends_with(&joined), "only mounted ranges have node metadata");
+    }
+
+    #[test]
+    fn semantic_offsets_do_not_guess_across_rich_icon_placeholders() {
+        assert_eq!(super::selection_scene_offset("écho", 2), Some(2));
+        assert_eq!(super::selection_scene_offset("écho", 1), None);
+        assert_eq!(super::selection_scene_offset("a\u{2060}b", 1), None);
+        assert_eq!(super::selection_scene_offset("a\u{2060}b", 2), Some(5));
+    }
+
+    #[test]
+    fn byte_ranges_preserve_direction_independent_unicode_and_repeated_text() {
+        let text = "écho écho";
+        let range = selection_range(text, 11, 6).unwrap();
+        assert_eq!(range, 6..11);
+        assert_eq!(&text[range], "écho");
+        assert_eq!(selection_range(text, 6, 11), Some(6..11));
+        assert_eq!(selection_range(text, 6, 6), Some(6..6));
+    }
+
+    #[test]
+    fn invalid_bytes_are_not_clamped_or_claimed_as_precise_ranges() {
+        assert_eq!(selection_range("é", 1, 2), None);
+        assert_eq!(selection_range("é", 0, 3), None);
+    }
+
+    #[test]
+    fn rectangles_are_unique_in_first_seen_order_across_nodes() {
+        let first = Rect::new(30., 20., 40., 10.);
+        let middle = Rect::new(0., 40., 80., 10.);
+        let last = Rect::new(0., 60., 50., 10.);
+        assert_eq!(selection_rects([first, first, middle, last, middle]), vec![first, middle, last]);
+        assert!(selection_rects([]).is_empty());
+    }
 }
 
 #[cfg(target_os = "macos")]

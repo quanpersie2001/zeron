@@ -5087,6 +5087,10 @@ fn split_block(words: &str, header: &str) -> (String, Vec<(String, String)>) {
 }
 
 fn quote_chip(place: &str, body: &str) -> Value {
+    let (quote_body, comment) = match body.split_once("\nComment: ") {
+        Some((q, c)) => (q, Some(c)),
+        None => (body, None),
+    };
     let line = body.split_whitespace().collect::<Vec<_>>().join(" ");
     let excerpt = if line.chars().count() <= 72 {
         line
@@ -5097,12 +5101,17 @@ fn quote_chip(place: &str, body: &str) -> Value {
             None => format!("{cut}…"),
         }
     };
-    Value::record([
+    let mut fields = vec![
         ("kind", Value::from("file")),
         ("icon", Value::from("cursor")),
         ("name", Value::from(place)),
         ("meta", Value::from(excerpt.as_str())),
-    ])
+        ("quote", Value::from(quote_body)),
+    ];
+    if let Some(c) = comment {
+        fields.push(("comment", Value::from(c)));
+    }
+    Value::record(fields)
 }
 
 const ANNOTATION_SCHEME: &str = "](zeron-annotation:";
@@ -9399,6 +9408,9 @@ mod tests {
         assert_eq!((words.as_str(), quotes.len()), ("", 1));
         let plain = "See: Selected from this conversation: is a header";
         assert_eq!(split_quotes(plain), (plain.to_owned(), Vec::new()));
+        let annotated = quote_chip("[1] Agent, Today", "eligibleFuelLiters\nComment: why required?\nline two");
+        assert!(matches!(annotated.field("quote"), Some(Value::Str(s)) if s.as_ref() == "eligibleFuelLiters"));
+        assert!(matches!(annotated.field("comment"), Some(Value::Str(s)) if s.as_ref() == "why required?\nline two"));
     }
 
     #[test]

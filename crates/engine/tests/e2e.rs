@@ -3655,7 +3655,7 @@ async fn publish_image_lands_in_the_live_turn() {
 }
 
 #[tokio::test]
-async fn chat_images_come_only_from_their_chats_own_folder() {
+async fn chat_images_follow_host_image_policy() {
     use base64::Engine as _;
     let dir = tempfile::tempdir().unwrap();
     let core = assemble(
@@ -3675,19 +3675,18 @@ async fn chat_images_come_only_from_their_chats_own_folder() {
     let (ours, theirs) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let before = ours.path().join("before.png");
     let after = theirs.path().join("after.png");
-    std::fs::write(&before, &png).unwrap();
-    std::fs::write(&after, &png).unwrap();
+    let internal = dir.path().join("internal.png");
+    let uploaded = dir.path().join("uploads").join("private.png");
+    std::fs::create_dir_all(uploaded.parent().unwrap()).unwrap();
+    for path in [&before, &after, &internal, &uploaded] {
+        std::fs::write(path, &png).unwrap();
+    }
     let here = core.device_id.clone();
     let folder = |path: &std::path::Path| Some(path.to_string_lossy().into_owned());
     for (chat, device, cwd) in [
         ("ours", here.as_str(), folder(ours.path())),
         ("theirs", here.as_str(), folder(theirs.path())),
-        (
-            "root",
-            here.as_str(),
-            folder(dir.path().ancestors().last().unwrap()),
-        ),
-        ("data", here.as_str(), folder(dir.path())),
+        ("projectless", here.as_str(), Some("~".into())),
         ("remote", "another-device", folder(ours.path())),
         (
             "scratch",
@@ -3705,16 +3704,23 @@ async fn chat_images_come_only_from_their_chats_own_folder() {
             serde_json::json!({ "chatId": chat, "path": path, "offset": 0 }),
         )
     };
-    let chunk = read("ours", &before).await.expect("its own folder");
-    let data = chunk["data"].as_str().unwrap();
-    assert_eq!(
-        base64::engine::general_purpose::STANDARD
-            .decode(data)
-            .unwrap(),
-        png
-    );
-    assert_eq!(chunk["mimeType"], "image/png");
-    assert!(read("theirs", &after).await.is_ok());
+    for (chat, path, label) in [
+        ("ours", before.as_path(), "its own folder"),
+        ("ours", after.as_path(), "outside the chat's folder on this host"),
+        ("theirs", before.as_path(), "another local folder"),
+        ("projectless", after.as_path(), "projectless chat reading local host image"),
+    ] {
+        let chunk = read(chat, path).await.expect(label);
+        let data = chunk["data"].as_str().unwrap();
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(data)
+                .unwrap(),
+            png
+        );
+        assert_eq!(chunk["mimeType"], "image/png");
+    }
+
     let scratch = dir.path().join("scratch").join("2026-10-25-a1b2c3d4");
     let refused = read("scratch", &scratch.join("x.png")).await.unwrap_err();
     assert!(refused.to_string().contains("doesn't exist"), "{refused}");
@@ -3722,16 +3728,27 @@ async fn chat_images_come_only_from_their_chats_own_folder() {
     std::fs::create_dir_all(&scratch).unwrap();
     std::fs::write(scratch.join("x.png"), &png).unwrap();
     assert!(read("scratch", &scratch.join("x.png")).await.is_ok());
-    for (chat, path, why) in [
-        ("ours", after.as_path(), "outside the chat's folder"),
-        ("theirs", before.as_path(), "outside the chat's folder"),
-        ("root", before.as_path(), "home folder, above it"),
-        ("data", before.as_path(), "around Zeron's data"),
-        ("remote", before.as_path(), "another device"),
-        ("missing", before.as_path(), "chat not found"),
-    ] {
-        let error = read(chat, path).await.expect_err(chat).to_string();
-        assert!(error.contains(why), "{chat}: {error}");
+
+    let mut blocked = vec![
+        ("ours", internal.clone(), "internal data"),
+        ("ours", uploaded.clone(), "internal data"),
+        ("ours", std::path::PathBuf::from("//host/share/x.png"), "Network"),
+        ("ours", std::path::PathBuf::from(r"\\host\share\x.png"), "Network"),
+        ("remote", before.clone(), "another device"),
+        ("missing", before.clone(), "chat not found"),
+    ];
+    #[cfg(unix)]
+    {
+        let link_in = ours.path().join("linked.png");
+        std::os::unix::fs::symlink(&after, &link_in).unwrap();
+        let link_out = theirs.path().join("linked-out.png");
+        std::os::unix::fs::symlink(&before, &link_out).unwrap();
+        blocked.push(("ours", link_in, "behind a link"));
+        blocked.push(("ours", link_out, "behind a link"));
+    }
+    for (chat, path, why) in blocked {
+        let error = read(chat, &path).await.expect_err(chat).to_string();
+        assert!(error.contains(why), "{chat} ({path:?}): {error}");
     }
     core.shutdown().await;
 }
