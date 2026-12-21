@@ -42,7 +42,6 @@ local Probe = ui.component(function(props: { edge: string }): Node
 	return ui.div {
 		w = 0,
 		h = 0,
-		private = true,
 		pointer_events = "none",
 		on_mount = function(el: any)
 			if type(message) ~= "string" then
