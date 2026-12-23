@@ -103,6 +103,15 @@ stub_sessions.fork = function(source: string, _parent: string?, id: string?): an
 	note(`fork:{source}:{id}`)
 	return settled(true, id)
 end
+stub_sessions.seen = function(id: string)
+	note(`seen:{id}`)
+	for _, c in children do
+		if c.id == id then
+			c.status = nil
+		end
+	end
+	ui.after(0, publish)
+end
 local stub_store = store :: any
 stub_store.send = function(req: any): any
 	note(`send:{req.session}:{req.text}`)

@@ -1,5 +1,8 @@
 --!strict
 
+local sessions = require("@account/sessions")
+local route = require("@app/screens/shell/route")
+local view = require("@app/screens/shell/view")
 local state = require("@app/screens/panel/state")
 
 local M = {}
@@ -88,6 +91,42 @@ ui.effect(function()
 		end
 	end
 	front = now
+end)
+
+-- Opening a chat marks it seen, but a side chat's tab stays open while it works. So the one on
+-- screen is told seen whenever it stands finished there: on finishing, or on coming back to it.
+local function finished(id: string): boolean
+	for _, kids in sessions.now:get().children or {} do
+		for _, kid in kids do
+			if kid.id == id then
+				return kid.status == "done" or kid.status == "failed"
+			end
+		end
+	end
+	return false
+end
+local shown = ui.computed(function(): string?
+	local session = route.session:get()
+	if not session or not view.files:get() then
+		return nil
+	end
+	local s = state.of(state.key(session, nil))
+	for _, t in s.tabs do
+		if t.id == s.active then
+			return if t.kind == "side_chat" then t.chat else nil
+		end
+	end
+	return nil
+end)
+local unseen = ui.computed(function(): string?
+	local id = shown:get()
+	return if id and finished(id) then id else nil
+end)
+ui.effect(function()
+	local id = unseen:get()
+	if id then
+		sessions.seen(id)
+	end
 end)
 
 return M

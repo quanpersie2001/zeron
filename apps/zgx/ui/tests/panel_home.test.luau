@@ -633,6 +633,36 @@ test("a finished lane shows its check until its tab is opened, then its time; fi
 	expect(kept["chat-1--sub--2"] ~= nil).to_be(true)
 end)
 
+test("a side chat is seen when it finishes in front, or when its tab comes back after it finished behind", function()
+	local app = home()
+	local function seen(): number
+		local _, n = calls(app):gsub("seen:side%-b", "")
+		return n
+	end
+	app:click('role:button "Open side chat Draft the release notes"')
+	expect(app:wait(".side-chat-tab", { timeout_ms = 15000 })).to_be(true)
+	expect(seen()).to_be(0)
+	app:command("side_done")
+	app:frames(10)
+	expect(seen()).to_be(1)
+
+	back_home(app)
+	app:command("side_done")
+	app:frames(10)
+	expect(seen()).to_be(1)
+	app:click('role:button "Open side chat Draft the release notes"')
+	app:frames(20)
+	expect(seen()).to_be(2)
+
+	app:set_state("screens/shell/view.luau::shell_panel_open", {})
+	app:command("side_done")
+	app:frames(10)
+	expect(seen()).to_be(2)
+	app:set_state("screens/shell/view.luau::shell_panel_open", { ["chat-1"] = true })
+	app:frames(10)
+	expect(seen()).to_be(3)
+end)
+
 test("unseen finished lanes count as those needing you: they show past the first five", function()
 	local app = home()
 	app:command("many")

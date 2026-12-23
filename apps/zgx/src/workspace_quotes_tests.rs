@@ -506,3 +506,59 @@ return root
         "returning side chat to narrow split width must hide the message rail again"
     );
 }
+
+#[test]
+fn workspace_rail_annotation_card_stays_in_its_chat_column() {
+    let root = tempfile::tempdir().unwrap();
+    let ui = composed(root.path());
+    let entry = ui.join("annotation_card_fixture.luau");
+    std::fs::write(
+        &entry,
+        r#"
+require("@ds/tokens").setup()
+local UserMessage = require("@ds/user_message")
+local width = ui.state("annotation_pane_w", 500)
+return ui.row {
+	w_full = true,
+	h_full = true,
+	ui.column {
+		id = "pane",
+		w = function(): number
+			return width:get()
+		end,
+		shrink = 0,
+		pt = 400,
+		UserMessage {
+			id = "m1",
+			text = "hi",
+			attachments = { { kind = "file", name = "Quote", quote = "A selected passage long enough to wrap over a line or two", comment = "What is this?" } },
+		},
+	},
+	ui.div { id = "next-pane", grow = 1 },
+}
+"#,
+    )
+    .unwrap();
+    let mut app = TestApp::new(|runtime| ScriptHost::new(runtime, entry.clone()));
+    app.ui.scene.borrow_mut().resize(1200., 800.);
+    app.frames(10);
+    assert_eq!(app.error(), None);
+
+    // A column wider than the card, then one narrower than it: the window has room for the card
+    // past both, so only the column keeps it out of the pane beside it.
+    for width in [500., 260.] {
+        app.host.set_state("annotation_pane_w", Value::Num(width)).unwrap();
+        app.hover("#next-pane");
+        app.frames(60);
+        app.hover("\"1 annotation\"");
+        assert!(app.wait_until(|a| a.target("#annotations-card").is_ok()));
+        app.frames(30);
+        assert_eq!(app.error(), None);
+        let (pane, card) = (app.bounds("#pane"), app.bounds("#annotations-card"));
+        assert!(card.x >= pane.x - 0.5, "{width}: {card:?} left of {pane:?}");
+        assert!(
+            card.x + card.width <= pane.x + pane.width + 0.5,
+            "{width}: {card:?} past {pane:?}"
+        );
+    }
+}

@@ -135,7 +135,11 @@ local function quote_parts(a: Attachment): (string, string?)
 	return raw, nil
 end
 
-local function annotations_pill(quotes: { Attachment }): Node
+local CARD_W = 340
+
+-- `room`: the message column's width. The pill ends the right-aligned row, so its card hangs from the
+-- pill's right edge and is never wider than the column: placement knows the window's edges, not a split's.
+local function annotations_pill(quotes: { Attachment }, room: () -> number): Node
 	local count = #quotes
 	local label = if count == 1 then "1 annotation" else `{count} annotations`
 	local rows: { Node } = {}
@@ -171,7 +175,11 @@ local function annotations_pill(quotes: { Attachment }): Node
 		)
 	end
 	local card = HoverCard.Card {
-		w = 340,
+		id = "annotations-card",
+		w = function(): number
+			local w = room()
+			return if w > 0 then math.min(CARD_W, w) else CARD_W
+		end,
 		p = "$space.3",
 		gap = "$space.2",
 		table.unpack(rows),
@@ -188,7 +196,7 @@ local function annotations_pill(quotes: { Attachment }): Node
 		color = "$text.secondary",
 		label = label,
 		tooltip = card,
-		tooltip_placement = { side = "top", align = "start", offset = 8 },
+		tooltip_placement = { side = "top", align = "end", offset = 8 },
 		Icon { name = "chat-round-line", size = 14 },
 		ui.text { label, literal = true, text_size = "$font.size.sm", color = "$text.primary" },
 	}
@@ -272,6 +280,7 @@ return ui.component(function(props: Props): Node
 		return (body.height or 0) <= 0 or long:get()
 	end
 	local attachments: { Node } = {}
+	local column_w = ui.use_state(0)
 	local pictures = props.pictures
 	local function source(n: number, a: Attachment): (string, boolean)
 		local m = if props.now then props.now() else nil
@@ -339,10 +348,17 @@ return ui.component(function(props: Props): Node
 		end
 	end
 	if #quote_attachments > 0 then
-		table.insert(attachments, annotations_pill(quote_attachments))
+		table.insert(attachments, annotations_pill(quote_attachments, function(): number
+			return column_w:get()
+		end))
 	end
 	return ui.column {
 		w_full = true,
+		on_resize = if #quote_attachments > 0
+			then function(size: { w: number, h: number })
+				column_w:set(size.w)
+			end
+			else nil,
 		items = "end",
 		gap = "$space.2",
 		role = "article",
