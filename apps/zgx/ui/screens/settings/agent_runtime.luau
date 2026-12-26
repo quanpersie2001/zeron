@@ -22,6 +22,10 @@ local function device_key(device: string?): string
 	return device or "<here>"
 end
 
+local function named(name: string, id: string): State<string>
+	return ui.state(`settings_agent_runtime_{name}_{id}`, "")
+end
+
 local function launch(id: string): State<any>
 	return ui.state(`settings_agent_runtime_view_{id}`, nil :: any)
 end
@@ -31,7 +35,7 @@ local function status(id: string): State<string>
 end
 
 local function loaded_device(id: string): State<string>
-	return ui.state(`settings_agent_runtime_device_{id}`, "")
+	return named("device", id)
 end
 
 local function reload_ticket(id: string): State<number>
@@ -42,64 +46,27 @@ local function reload_seen(id: string): State<number>
 	return ui.state(`settings_agent_runtime_reload_seen_{id}`, 0)
 end
 
-local function binary(id: string): State<string>
-	return ui.state(`settings_agent_runtime_binary_{id}`, "")
-end
-
-local function binary_saved(id: string): State<string>
-	return ui.state(`settings_agent_runtime_binary_saved_{id}`, "")
-end
-
-local function binary_error(id: string): State<string>
-	return ui.state(`settings_agent_runtime_binary_error_{id}`, "")
-end
-
-local function binary_problem(id: string): State<string>
-	return ui.state(`settings_agent_runtime_binary_problem_{id}`, "")
-end
-
-local function binary_problem_for(id: string): State<string>
-	return ui.state(`settings_agent_runtime_binary_problem_for_{id}`, "")
-end
-
 local function binary_warning(id: string): State<boolean>
 	return ui.state(`settings_agent_runtime_binary_warning_{id}`, false)
 end
 
-local function args(id: string): State<string>
-	return ui.state(`settings_agent_runtime_args_{id}`, "")
-end
-
-local function args_saved(id: string): State<string>
-	return ui.state(`settings_agent_runtime_args_saved_{id}`, "")
-end
-
-local function args_error(id: string): State<string>
-	return ui.state(`settings_agent_runtime_args_error_{id}`, "")
-end
-
-local function option_text(id: string, key: string): State<string>
-	return ui.state(`settings_agent_runtime_option_{key}_{id}`, "")
-end
-
-local function option_saved(id: string, key: string): State<string>
-	return ui.state(`settings_agent_runtime_option_saved_{key}_{id}`, "")
-end
-
-local function option_error(id: string, key: string): State<string>
-	return ui.state(`settings_agent_runtime_option_error_{key}_{id}`, "")
-end
-
-local FIELD_STATES = {
-	binary = { binary, binary_saved, binary_error },
-	args = { args, args_saved, args_error },
-}
-
-local function option_value_text(value: any): string
-	if type(value) == "boolean" then
-		return tostring(value)
+-- What is typed, what the engine last answered, and the refusal of the last save.
+local function states_for(id: string, name: string): (State<string>, State<string>, State<string>)
+	if name == "binary" or name == "args" then
+		return named(name, id), named(`{name}_saved`, id), named(`{name}_error`, id)
 	end
-	return if type(value) == "string" then value else ""
+	return named(`option_{name}`, id), named(`option_saved_{name}`, id), named(`option_error_{name}`, id)
+end
+
+-- A field is locked while its save to that device is on the way.
+local function saving(id: string, device: string, name: string): State<boolean>
+	return ui.state(`settings_agent_runtime_saving_{id}_{device}_{name}`, false)
+end
+
+local function locked(id: string, c: Context, name: string): () -> boolean
+	return function(): boolean
+		return saving(id, device_key(c.shown_device()), name):get()
+	end
 end
 
 local function option_of(v: any, key: string): any
@@ -114,56 +81,31 @@ local function option_of(v: any, key: string): any
 	return nil
 end
 
+local function option_value_text(value: any): string
+	if type(value) == "boolean" then
+		return tostring(value)
+	end
+	return if type(value) == "string" then value else ""
+end
+
 local function field_text(v: any, name: string): string
-	if FIELD_STATES[name] then
+	if name == "binary" or name == "args" then
 		return if type(v) == "table" and type(v[name]) == "string" then v[name] else ""
 	end
 	local o = option_of(v, name)
 	return if o then option_value_text(o.value) else ""
 end
 
-local field_states: { [string]: any } = {}
-local load_generations: { [string]: number } = {}
-local env_save_queues: { [string]: any } = {}
-
-local function field_state(id: string, device: string, name: string): any
-	local key = `{id}|{device}|{name}`
-	local state = field_states[key]
-	if not state then
-		state = { ticket = 0, in_flight = 0, saved = 0, wanted = nil, params = nil }
-		field_states[key] = state
-	end
-	return state
-end
-
-local function env_save_queue(id: string, device: string): any
-	local key = `{id}|{device}`
-	local queue = env_save_queues[key]
-	if not queue then
-		queue = { waiting = {}, running = false, saved = 0 }
-		env_save_queues[key] = queue
-	end
-	return queue
-end
-
-local function reset(id: string)
-	launch(id):set(nil)
-	status(id):set("loading")
-	binary(id):set("")
-	binary_saved(id):set("")
-	binary_error(id):set("")
-	binary_problem(id):set("")
-	binary_problem_for(id):set("")
-	binary_warning(id):set(false)
-	args(id):set("")
-	args_saved(id):set("")
-	args_error(id):set("")
+local function field_names(): { string }
+	local names = { "binary", "args" }
 	for _, key in agent_fields.OPTIONS do
-		option_text(id, key):set("")
-		option_saved(id, key):set("")
-		option_error(id, key):set("")
+		table.insert(names, key)
 	end
+	return names
 end
+
+local loads: { [string]: number } = {}
+local saves: { [string]: number } = {}
 
 local function on_device(id: string, c: Context, device: string): boolean
 	return loaded_device(id):peek() == device and device_key(c.shown_device()) == device
@@ -240,36 +182,12 @@ local function has_warning(list: any, name: string): boolean
 	return false
 end
 
-local function states_for(id: string, name: string): (State<string>, State<string>, State<string>)
-	local states = FIELD_STATES[name]
-	if not states then
-		return option_text(id, name), option_saved(id, name), option_error(id, name)
-	end
-	return states[1](id), states[2](id), states[3](id)
-end
-
-local function restore_wanted(id: string, device: string, name: string)
-	local state = field_state(id, device, name)
-	if state.in_flight == 0 or type(state.wanted) ~= "string" then
-		return
-	end
-	local value, saved, _problem = states_for(id, name)
-	if value:peek() == saved:peek() then
-		value:set(state.wanted)
-	end
-end
-
 local function launch_problem(v: any): string
 	local code = if type(v) == "table" then v.problem else nil
 	if code == "not_found" or code == "not_executable" then
 		return ui.t(`settings.providers.runtime.errors.{code}`):get()
 	end
 	return ""
-end
-
-local function set_launch_problem(id: string, v: any, text: string)
-	binary_problem_for(id):set(text)
-	binary_problem(id):set(launch_problem(v))
 end
 
 local function args_problem_text(id: string): string
@@ -281,111 +199,79 @@ local function args_problem_text(id: string): string
 	return ""
 end
 
-local function merge_launch(id: string, name: string, next: any)
-	local current = launch(id):peek()
-	local merged = if type(current) == "table" then table.clone(current) else {}
-	if name == "binary" then
-		merged.supported = next.supported
-		merged.fields = next.fields
-		merged.binary = next.binary
-		merged.resolved = next.resolved
-		merged.problem = next.problem
-	elseif name == "args" then
-		merged.args = next.args
-		merged.argsProblem = next.argsProblem
-	else
-		merged.options = next.options
-	end
-	launch(id):set(merged)
-end
-
-local function merge_env(id: string, next: any)
-	local current = launch(id):peek()
-	local merged = if type(current) == "table" then table.clone(current) else {}
-	merged.env = next.env
-	launch(id):set(merged)
-end
-
-local function apply_view(id: string, name: string, v: any, sent: string)
-	local value, saved, problem = states_for(id, name)
-	local next = if type(v) == "table" and type(v.view) == "table" then v.view else v
-	merge_launch(id, name, next)
-	local text = field_text(next, name)
-	if value:peek() == sent then
-		value:set(text)
-	end
-	saved:set(text)
-	problem:set("")
-	if name == "binary" then
-		binary_warning(id):set(type(v) == "table" and has_warning(v.warnings, name))
-		set_launch_problem(id, next, if type(next) == "table" and type(next.binary) == "string" then next.binary else "")
-	end
-end
-
-local function field_label(name: string): string
-	local field = agent_fields.named(name)
-	return if field then ui.t(field.label):get() else name
-end
-
-local function send_field(id: string, c: Context, name: string, device: string, text: string, params: { [string]: any })
-	local _value, _saved, problem = states_for(id, name)
-	local state = field_state(id, device, name)
-	state.ticket += 1
-	state.in_flight += 1
-	local function finished()
-		state.in_flight = math.max(0, state.in_flight - 1)
-	end
-	local function send_wanted()
-		local next_text = state.wanted
-		local next_params = state.params
-		if type(next_text) == "string" and next_text ~= text and type(next_params) == "table" then
-			send_field(id, c, name, device, next_text, next_params)
+-- Shows the engine's answer. Text typed since (or instead of) `sent` stays.
+local function show(id: string, v: any, saved_name: string?, sent: string?)
+	launch(id):set(v)
+	for _, name in field_names() do
+		local value, saved, problem = states_for(id, name)
+		local text = field_text(v, name)
+		if value:peek() == saved:peek() or (name == saved_name and value:peek() == sent) then
+			value:set(text)
+			problem:set("")
 		end
+		saved:set(text)
 	end
-	host.call("settings.engine", { method = "SetAgentLaunch", params = params }):after(function(v: any)
-		finished()
-		local same_device = on_device(id, c, device)
-		if type(v) ~= "table" or v.ok ~= false then
-			state.saved += 1
+end
+
+local function load(id: string, c: Context, device: string, quiet: boolean?)
+	if not quiet then
+		status(id):set("loading")
+	end
+	loads[id] = (loads[id] or 0) + 1
+	local ticket, sent = loads[id], saves[id]
+	local function late(): boolean
+		return loads[id] ~= ticket or not fresh(id, c, device)
+	end
+	host.call("settings.engine", { method = "GetAgentLaunch", params = c.engine_params({ harness = id }) }):after(function(v: any)
+		-- A save sent since answers with a newer view than this one.
+		if late() then
+			return
 		end
-		if type(v) == "table" and v.ok == false then
-			local message = error_text(error_for(v.errors, name), option_of(launch(id):peek(), name))
-			if same_device and state.wanted == text then
-				problem:set(message)
-			end
-			if not fresh(id, c, device) then
-				toast.show {
-					title = ui.t("settings.providers.runtime.save_refused", { field = field_label(name), error = message }):get(),
-					tone = "danger",
-				}
-			end
-		elseif same_device then
-			apply_view(id, name, v, text)
+		if quiet and saves[id] ~= sent then
+			load(id, c, device, true)
+			return
 		end
-		send_wanted()
+		if type(v) ~= "table" or v.supported == false then
+			status(id):set("failed")
+			return
+		end
+		show(id, v)
+		status(id):set("ready")
 	end, function(err: any)
-		finished()
-		if not fresh(id, c, device) then
-			save_failed()
-		elseif failure_word(err) == "outdated" then
-			status(id):set("outdated")
-		else
-			save_failed()
+		if not late() then
+			status(id):set(if failure_word(err) == "outdated" then "outdated" else "failed")
 		end
-		send_wanted()
 	end)
+end
+
+function M.reload(id: string)
+	reload_ticket(id):set(reload_ticket(id):peek() + 1)
+end
+
+-- A save whose answer never came: say so, and read what the device holds.
+local function lost(id: string, c: Context, device: string, err: any)
+	if fresh(id, c, device) and failure_word(err) == "outdated" then
+		status(id):set("outdated")
+		return
+	end
+	save_failed()
+	M.reload(id)
+end
+
+local function env_vars(id: string): { any }
+	local v = launch(id):get()
+	return if type(v) == "table" and type(v.env) == "table" then v.env else {}
 end
 
 local function save(id: string, c: Context, name: string, text: string)
 	local device = device_key(c.shown_device())
-	local _value, saved, _problem = states_for(id, name)
-	local state = field_state(id, device, name)
-	local flying = state.in_flight > 0
-	if text == (if flying then state.wanted else saved:peek()) then
+	local _value, saved, problem = states_for(id, name)
+	local busy = saving(id, device, name)
+	if busy:peek() or text == saved:peek() then
 		return
 	end
 	local patch: { [string]: any } = {}
-	if FIELD_STATES[name] then
+	if name == "binary" or name == "args" then
 		patch[name] = text
 	else
 		local o = option_of(launch(id):peek(), name)
@@ -395,17 +281,42 @@ local function save(id: string, c: Context, name: string, text: string)
 		end
 		patch.options = { [name] = value }
 	end
-	local params = c.engine_params({ harness = id, patch = patch })
-	state.wanted = text
-	state.params = params
-	if flying then
-		return
-	end
-	send_field(id, c, name, device, text, params)
+	busy:set(true)
+	saves[id] = (saves[id] or 0) + 1
+	host.call("settings.engine", { method = "SetAgentLaunch", params = c.engine_params({ harness = id, patch = patch }) }):after(function(v: any)
+		busy:set(false)
+		if type(v) == "table" and v.ok == true and type(v.view) == "table" then
+			if on_device(id, c, device) then
+				-- Only variable saves and loads change the list: this answer may be older than one of those.
+				local view = table.clone(v.view)
+				view.env = env_vars(id)
+				show(id, view, name, text)
+				if name == "binary" then
+					binary_warning(id):set(has_warning(v.warnings, name))
+				end
+			end
+			return
+		end
+		local errors = if type(v) == "table" then v.errors else nil
+		local message = error_text(error_for(errors, name), option_of(launch(id):peek(), name))
+		local value = states_for(id, name)
+		local shown = on_device(id, c, device) and value:peek() == text
+		if shown then
+			problem:set(message)
+		end
+		if not (shown and c.current(id)) then
+			local field = agent_fields.named(name)
+			local label = if field then ui.t(field.label):get() else name
+			toast.show { title = ui.t("settings.providers.runtime.save_refused", { field = label, error = message }):get(), tone = "danger" }
+		end
+	end, function(err: any)
+		busy:set(false)
+		lost(id, c, device, err)
+	end)
 end
 
 local function save_changed(id: string, c: Context, name: string)
-	local value, _saved, _problem = states_for(id, name)
+	local value = states_for(id, name)
 	save(id, c, name, value:peek())
 end
 
@@ -420,11 +331,6 @@ end
 
 local function env_epoch(id: string): State<number>
 	return ui.state(`settings_agent_runtime_env_epoch_{id}`, 0)
-end
-
-local function env_vars(id: string): { any }
-	local v = launch(id):get()
-	return if type(v) == "table" and type(v.env) == "table" then v.env else {}
 end
 
 local function env_error_text(e: any): string
@@ -451,78 +357,34 @@ local function env_error_text(e: any): string
 	return ui.t(`settings.providers.env_vars.errors.{code}`, { name = name }):get()
 end
 
-local function answer_env_save(item: any, reply: any, rejected: boolean)
-	item.done = true
-	item.reply = reply
-	item.rejected = rejected
-	if rejected then
-		if item.fail then
-			item.fail(reply)
-		end
-	elseif item.ok then
-		item.ok(reply)
-	end
-end
-
-local function send_next_env_save(id: string, c: Context, device: string)
-	local queue = env_save_queue(id, device)
-	if queue.running then
-		return
-	end
-	local item = table.remove(queue.waiting, 1)
-	if not item then
-		return
-	end
-	queue.running = true
-	host.call("settings.engine", { method = "SetAgentLaunch", params = item.params }):after(function(v: any)
-		queue.running = false
-		if type(v) == "table" and v.ok == false then
-			local problem = error_for(v.errors, "env")
-			if type(problem) == "table" and problem.code == "changed" and fresh(id, c, device) then
-				M.reload(id)
-			end
-			answer_env_save(item, { text = env_error_text(problem), code = if type(problem) == "table" then problem.code else nil }, false)
-		elseif type(v) == "table" and v.ok == true and type(v.view) == "table" then
-			queue.saved += 1
-			if on_device(id, c, device) then
-				merge_env(id, v.view)
-			end
-			answer_env_save(item, nil, false)
-		else
-			answer_env_save(item, { message = "bad_reply" }, true)
-		end
-		send_next_env_save(id, c, device)
-	end, function(err: any)
-		queue.running = false
-		if fresh(id, c, device) and failure_word(err) == "outdated" then
-			status(id):set("outdated")
-		end
-		answer_env_save(item, err, true)
-		send_next_env_save(id, c, device)
-	end)
-end
-
+-- The variable dialog locks itself while it saves, so nothing queues here.
 local function save_env(id: string, c: Context, patch: agent_env.Patch): any
 	local device = device_key(c.shown_device())
-	field_state(id, device, "env").ticket += 1
-	local params = c.engine_params({ harness = id, patch = { env = patch } })
-	local item = { params = params, done = false, rejected = false, reply = nil, ok = nil, fail = nil }
+	saves[id] = (saves[id] or 0) + 1
+	local call = host.call("settings.engine", { method = "SetAgentLaunch", params = c.engine_params({ harness = id, patch = { env = patch } }) })
 	local p = {}
-	function p.after(_self: any, ok: ((any) -> ())?, fail: ((any) -> ())?)
-		item.ok = ok
-		item.fail = fail
-		if item.done then
-			if item.rejected then
-				if fail then
-					fail(item.reply)
+	function p.after(_self: any, ok: (any) -> (), fail: (any) -> ())
+		call:after(function(v: any)
+			if type(v) == "table" and v.ok == true and type(v.view) == "table" then
+				if fresh(id, c, device) then
+					local view = table.clone(launch(id):peek() or {})
+					view.env = v.view.env
+					launch(id):set(view)
 				end
-			elseif ok then
-				ok(item.reply)
+				ok(nil)
+				return
 			end
-		end
+			local problem = error_for(if type(v) == "table" then v.errors else nil, "env")
+			local code = if type(problem) == "table" then problem.code else nil
+			if code == "changed" and fresh(id, c, device) then
+				M.reload(id)
+			end
+			ok({ text = env_error_text(problem), code = code })
+		end, function(err: any)
+			lost(id, c, device, err)
+			fail(err)
+		end)
 	end
-	table.insert(env_save_queue(id, device).waiting, item)
-	send_next_env_save(id, c, device)
 	return p
 end
 
@@ -536,110 +398,6 @@ local function env_section(id: string, c: Context): Node
 			return save_env(id, c, patch)
 		end,
 	}
-end
-
-local function merge_quiet_launch(id: string, next: any, binary_backed: boolean, args_backed: boolean, options_backed: boolean)
-	local current = launch(id):peek()
-	local merged = if type(current) == "table" then table.clone(current) else {}
-	merged.supported = next.supported
-	merged.fields = next.fields
-	merged.env = next.env
-	if binary_backed then
-		merged.binary = next.binary
-		merged.resolved = next.resolved
-		merged.problem = next.problem
-	end
-	if args_backed then
-		merged.args = next.args
-		merged.argsProblem = next.argsProblem
-	end
-	if options_backed then
-		merged.options = next.options
-	end
-	launch(id):set(merged)
-end
-
-local function quiet_field(id: string, device: string, name: string, text: string, sent: any): boolean
-	local value, saved, problem = states_for(id, name)
-	local state = field_state(id, device, name)
-	if state.ticket ~= sent.ticket or state.in_flight > 0 or sent.flying then
-		local untouched = value:peek() == saved:peek()
-		local backed = state.saved == sent.saved
-		if backed then
-			saved:set(text)
-		end
-		if untouched and state.in_flight == 0 then
-			value:set(saved:peek())
-		end
-		return backed
-	end
-	if value:peek() == saved:peek() then
-		value:set(text)
-		problem:set("")
-	end
-	saved:set(text)
-	if name == "binary" then
-		binary_warning(id):set(false)
-	end
-	return true
-end
-
-local function load(id: string, c: Context, device: string, quiet: boolean?)
-	if not quiet then
-		status(id):set("loading")
-	end
-	load_generations[id] = (load_generations[id] or 0) + 1
-	local generation = load_generations[id]
-	local function sent_of(name: string): any
-		local state = field_state(id, device, name)
-		return { ticket = state.ticket, saved = state.saved, flying = state.in_flight > 0 }
-	end
-	local binary_sent, args_sent = sent_of("binary"), sent_of("args")
-	local options_sent = {}
-	for _, key in agent_fields.OPTIONS do
-		options_sent[key] = sent_of(key)
-	end
-	local env_saved = env_save_queue(id, device).saved
-	host.call("settings.engine", { method = "GetAgentLaunch", params = c.engine_params({ harness = id }) }):after(function(v: any)
-		if load_generations[id] ~= generation or not fresh(id, c, device) then
-			return
-		end
-		if type(v) ~= "table" or v.supported == false then
-			status(id):set("failed")
-			return
-		end
-		local env_changed = env_save_queue(id, device).saved ~= env_saved
-		local options_saved = true
-		for key, sent in options_sent do
-			options_saved = options_saved and field_state(id, device, key).saved == sent.saved
-		end
-		if env_changed then
-			v = table.clone(v)
-			v.env = env_vars(id)
-		end
-		local binary_text = if type(v.binary) == "string" then v.binary else ""
-		local args_text = if type(v.args) == "string" then v.args else ""
-		local binary_backed = quiet_field(id, device, "binary", binary_text, binary_sent)
-		local args_backed = quiet_field(id, device, "args", args_text, args_sent)
-		local options_backed = true
-		for key, sent in options_sent do
-			options_backed = quiet_field(id, device, key, field_text(v, key), sent) and options_backed
-		end
-		if quiet then
-			merge_quiet_launch(id, v, binary_backed, args_backed, options_backed)
-		else
-			launch(id):set(v)
-		end
-		if binary_backed or not quiet then
-			set_launch_problem(id, v, binary_text)
-		end
-		status(id):set("ready")
-	end, function(err: any)
-		if load_generations[id] ~= generation or not fresh(id, c, device) then
-			return
-		end
-		status(id):set(if failure_word(err) == "outdated" then "outdated" else "failed")
-	end)
 end
 
 local function using(id: string): string
@@ -691,13 +449,7 @@ end
 
 local function binary_row(id: string, c: Context, f: agent_fields.Field): Node
 	clear_saved_error(id, "binary")
-	ui.effect(function()
-		local text = binary(id):get()
-		local message = binary_problem(id):get()
-		if message ~= "" and text ~= binary_problem_for(id):get() then
-			binary_problem(id):set("")
-		end
-	end)
+	local value, saved, refusal = states_for(id, "binary")
 	return ds.Settings.Row {
 		label = ui.t(f.label),
 		description = binary_description(id),
@@ -706,18 +458,20 @@ local function binary_row(id: string, c: Context, f: agent_fields.Field): Node
 			w_full = true,
 			gap = "$zeron.space.tight",
 			ds.TextField {
-				value = binary(id),
+				value = value,
+				disabled = locked(id, c, "binary"),
 				name = ui.t(f.label),
 				placeholder = if f.placeholder then ui.t(f.placeholder) else nil,
 				mono = true,
 				clearable = true,
 				w_full = true,
 				error = function(): string?
-					local e = binary_error(id):get()
+					local e = refusal:get()
 					if e ~= "" then
 						return e
 					end
-					local problem = binary_problem(id):get()
+					-- The stored binary's problem, until something else is typed.
+					local problem = if value:get() == saved:get() then launch_problem(launch(id):get()) else ""
 					return if problem == "" then nil else problem
 				end,
 				on_commit = function(text: string)
@@ -780,7 +534,8 @@ local function args_row(id: string, c: Context, f: agent_fields.Field): Node
 			w_full = true,
 			gap = "$zeron.space.tight",
 			ds.TextArea {
-				value = args(id),
+				value = states_for(id, "args"),
+				disabled = locked(id, c, "args"),
 				name = ui.t(f.label),
 				placeholder = args_placeholder(id),
 				mono = true,
@@ -788,7 +543,8 @@ local function args_row(id: string, c: Context, f: agent_fields.Field): Node
 				max_rows = 4,
 				w_full = true,
 				error = function(): string?
-					local e = args_error(id):get()
+					local _value, _saved, refusal = states_for(id, "args")
+					local e = refusal:get()
 					if e ~= "" then
 						return e
 					end
@@ -824,6 +580,7 @@ local function option_control(id: string, c: Context, f: agent_fields.Field, o: 
 	if o.kind == "select" then
 		return ds.Select {
 			value = value,
+			disabled = locked(id, c, f.name),
 			name = ui.t(f.label),
 			options = function(): { any }
 				local now = option_of(launch(id):get(), f.name) or o
@@ -853,6 +610,7 @@ local function option_control(id: string, c: Context, f: agent_fields.Field, o: 
 		end)
 		return ds.Switch {
 			value = on,
+			disabled = locked(id, c, f.name),
 			label = ui.t(f.label),
 			on_change = function(next: boolean)
 				value:set(tostring(next))
@@ -862,6 +620,7 @@ local function option_control(id: string, c: Context, f: agent_fields.Field, o: 
 	end
 	return ds.TextField {
 		value = value,
+		disabled = locked(id, c, f.name),
 		name = ui.t(f.label),
 		placeholder = if f.placeholder then ui.t(f.placeholder) else nil,
 		clearable = true,
@@ -952,10 +711,6 @@ local function ready(id: string, c: Context): Node
 	return ui.column(body)
 end
 
-function M.reload(id: string)
-	reload_ticket(id):set(reload_ticket(id):peek() + 1)
-end
-
 local function watch(id: string, c: Context)
 	ui.effect(function()
 		if c.on_cloud and c.on_cloud() then
@@ -965,11 +720,13 @@ local function watch(id: string, c: Context)
 		local ticket = reload_ticket(id):get()
 		if loaded_device(id):peek() ~= device then
 			env_epoch(id):add(1)
-			reset(id)
-			restore_wanted(id, device, "binary")
-			restore_wanted(id, device, "args")
-			for _, key in agent_fields.OPTIONS do
-				restore_wanted(id, device, key)
+			launch(id):set(nil)
+			binary_warning(id):set(false)
+			for _, name in field_names() do
+				local value, saved, problem = states_for(id, name)
+				value:set("")
+				saved:set("")
+				problem:set("")
 			end
 			loaded_device(id):set(device)
 			reload_seen(id):set(ticket)

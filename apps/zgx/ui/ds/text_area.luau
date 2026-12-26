@@ -22,7 +22,7 @@ export type Props = {
 	rows: number?,
 	max_rows: number?,
 	size: control.Size?,
-	disabled: boolean?,
+	disabled: (boolean | () -> boolean)?,
 	name: (string | Message)?,
 	autofocus: boolean?,
 	on_submit: ((text: string) -> ())?,
@@ -139,7 +139,7 @@ return ui.component(function(props: Props): Node
 	local spoken: Dictation.Binding? = nil
 	if props.dictation ~= false and (props.dictation or not props.mono) then
 		spoken = Dictation.bind(value, function(): boolean
-			return props.disabled == true
+			return control.value(props.disabled) == true
 		end)
 	end
 	local function submit()
