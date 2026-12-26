@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
@@ -274,36 +274,66 @@ pub fn validate_configured_binary(
     )))
 }
 
-fn table() -> &'static RwLock<HashMap<HarnessId, Arc<AgentLaunch>>> {
-    static TABLE: OnceLock<RwLock<HashMap<HarnessId, Arc<AgentLaunch>>>> = OnceLock::new();
+#[derive(Default)]
+struct Table {
+    launches: HashMap<HarnessId, Arc<AgentLaunch>>,
+    /// Secrets no longer configured: a running turn may still hold and print them.
+    replaced: VecDeque<String>,
+}
+
+fn table() -> &'static RwLock<Table> {
+    static TABLE: OnceLock<RwLock<Table>> = OnceLock::new();
     TABLE.get_or_init(Default::default)
 }
 
 const MIN_REDACTED_BYTES: usize = 8;
+const REPLACED_SECRETS_KEPT: usize = 64;
+
+fn secret_values(launch: &AgentLaunch) -> impl Iterator<Item = &str> {
+    launch
+        .secrets
+        .iter()
+        .filter_map(|name| launch.env.get(name))
+        .map(String::as_str)
+        .filter(|value| value.len() >= MIN_REDACTED_BYTES && !value.trim().is_empty())
+}
 
 pub fn set(id: HarnessId, launch: AgentLaunch) {
     let mut table = table().write().unwrap_or_else(PoisonError::into_inner);
-    if launch.is_empty() {
-        table.remove(&id);
+    let old = if launch.is_empty() {
+        table.launches.remove(&id)
     } else {
-        table.insert(id, Arc::new(launch));
+        table.launches.insert(id, Arc::new(launch.clone()))
+    };
+    let Some(old) = old else {
+        return;
+    };
+    let kept: BTreeSet<&str> = secret_values(&launch).collect();
+    for value in secret_values(&old).filter(|value| !kept.contains(value)) {
+        table.replaced.retain(|seen| seen != value);
+        table.replaced.push_back(value.to_owned());
+        if table.replaced.len() > REPLACED_SECRETS_KEPT {
+            table.replaced.pop_front();
+        }
     }
 }
 
-/// Hides the configured secret values. For text that leaves the process: chat
-/// errors, stderr tails, sign-in output and RPC errors.
+/// Hides the secret values, current and recently replaced. For text that leaves the
+/// process: chat errors, stderr tails, sign-in output and RPC errors.
 pub fn redact(text: &str) -> Cow<'_, str> {
     let table = table().read().unwrap_or_else(PoisonError::into_inner);
     let mut secrets: Vec<&str> = table
+        .launches
         .values()
-        .flat_map(|launch| {
-            launch
-                .secrets
-                .iter()
-                .filter_map(|name| launch.env.get(name))
-                .map(String::as_str)
+        .flat_map(|launch| secret_values(launch))
+        .chain(table.replaced.iter().map(String::as_str))
+        .flat_map(|value| {
+            // Output read line by line never holds a multi-line value whole.
+            let lines = value
+                .lines()
+                .filter(|line| line.len() >= MIN_REDACTED_BYTES && !line.trim().is_empty());
+            std::iter::once(value).chain(lines)
         })
-        .filter(|value| value.len() >= MIN_REDACTED_BYTES && !value.trim().is_empty())
         .collect();
     // Longest first, so a value holding another one goes whole.
     secrets.sort_by_key(|value| std::cmp::Reverse(value.len()));
@@ -320,6 +350,7 @@ pub fn get(id: HarnessId) -> Arc<AgentLaunch> {
     table()
         .read()
         .unwrap_or_else(PoisonError::into_inner)
+        .launches
         .get(&id)
         .cloned()
         .unwrap_or_default()
@@ -371,7 +402,26 @@ mod tests {
             "a [redacted] b [redacted] 1234567 production"
         );
         set(id, AgentLaunch::default());
-        assert_eq!(redact("secret-value"), "secret-value");
+    }
+
+    #[test]
+    fn redact_still_hides_replaced_secrets_and_lines_of_long_ones() {
+        let id = HarnessId::Devin;
+        set(id, env_only(&[("KEY", "sk-old-0f3b9a27")]));
+        set(id, env_only(&[("KEY", "sk-new-51c8d2e4")]));
+        assert_eq!(
+            redact("invalid sk-old-0f3b9a27, sk-new-51c8d2e4"),
+            "invalid [redacted], [redacted]"
+        );
+        set(id, AgentLaunch::default());
+        assert_eq!(redact("sk-new-51c8d2e4"), "[redacted]");
+
+        set(id, env_only(&[("PEM", "first-line-77aa\nshort\nsecond-line-88bb\n")]));
+        assert_eq!(
+            redact("got second-line-88bb, short"),
+            "got [redacted], short"
+        );
+        set(id, AgentLaunch::default());
     }
 
     #[test]
