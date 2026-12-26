@@ -187,6 +187,13 @@ test("runtime still shows binary, arguments and variables for Claude", function(
 	expect(shows(app, PAGE, "Added after Zeron's own arguments.")).to_be(false)
 end)
 
+test("runtime says when a settings file was set aside", function()
+	local app = open(false)
+	app:set_state("settings_stub_launch_set_aside", "/data/agent-launch.json.bad")
+	runtime(app, "Claude Code")
+	expect(shows(app, PAGE, "set aside as /data/")).to_be(true)
+end)
+
 test("runtime an older engine without fields still shows all three for a supported agent", function()
 	local app = open(false)
 	app:set_state("settings_stub_launch_old", true)

@@ -49,6 +49,7 @@ impl AgentLaunches {
             resolved.version = zeron_harness::binary_version_for(id, &resolved.path);
         }
         LaunchView {
+            settings_problem: self.settings_problem(),
             supported: agent_launch::supports(id),
             fields: agent_launch::fields(id)
                 .iter()
@@ -62,6 +63,13 @@ impl AgentLaunches {
             resolved,
             problem,
         }
+    }
+
+    fn settings_problem(&self) -> Option<crate::settings_file::Problem> {
+        let path = &self.store.path;
+        crate::settings_file::problem(path).or_else(|| {
+            crate::settings_file::problem(&path.with_file_name(crate::agent_models::FILE_NAME))
+        })
     }
 
     pub fn stored(&self, id: HarnessId) -> StoredLaunch {
@@ -515,6 +523,8 @@ struct ArgsProblem {
 #[derive(Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct LaunchView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    settings_problem: Option<crate::settings_file::Problem>,
     supported: bool,
     fields: Vec<&'static str>,
     binary: Option<String>,

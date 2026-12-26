@@ -1608,6 +1608,8 @@
         "binary_own": "运行此文件来代替你命令中的程序。保留它的参数。",
         "args_own": "添加在你添加此智能体时使用的命令之后。",
         "applies": "从每个对话的下一条消息开始生效，并等待其后台任务完成。",
+        "settings_set_aside": "某个设置文件无法使用，已另存为 {path}。请检查二进制路径、参数、环境变量、配置目录和模型。",
+        "settings_unreadable": "无法读取 {path}，因此不会覆盖它。请在该设备上重启 Zeron。",
         "claude_settings": "Claude 自己的 settings.json 中的值优先于此处设置的环境变量。",
         "precedence": "账户和 Zeron 自己的变量优先于此处设置的变量。",
         "sent": "通过 Zeron 的服务器发送到 {device}。",

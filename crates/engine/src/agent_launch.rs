@@ -554,6 +554,23 @@ mod tests {
     }
 
     #[test]
+    fn a_set_aside_settings_file_is_named_in_the_view() {
+        let tmp = tempfile::tempdir().unwrap();
+        let notice = |launches: &AgentLaunches| {
+            serde_json::to_value(launches.view(HarnessId::ClaudeCode, None)).unwrap()
+                ["settingsProblem"]
+                .clone()
+        };
+        assert_eq!(notice(&AgentLaunches::open(tmp.path())), json!(null));
+        std::fs::write(tmp.path().join(FILE_NAME), "not json").unwrap();
+        let bad = tmp.path().join(format!("{FILE_NAME}.bad"));
+        assert_eq!(
+            notice(&AgentLaunches::open(tmp.path())),
+            json!({"kind": "set_aside", "path": bad})
+        );
+    }
+
+    #[test]
     fn absent_null_string_and_blank_text_patch_fields_are_distinct() {
         let tmp = tempfile::tempdir().unwrap();
         let store = LaunchStore::open(tmp.path());

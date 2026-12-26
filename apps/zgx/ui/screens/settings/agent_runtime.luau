@@ -675,6 +675,26 @@ local function notes(id: string, c: Context, has_env: boolean): Node
 	}
 end
 
+-- A settings file the device couldn't use: what was typed there may not be in force.
+local function settings_problem(id: string): any
+	local v = launch(id):get()
+	return if type(v) == "table" and type(v.settingsProblem) == "table" then v.settingsProblem else nil
+end
+
+local function settings_problem_note(id: string): Node
+	return ds.Callout {
+		tone = "warning",
+		title = function(): string
+			local p = settings_problem(id)
+			if not p then
+				return ""
+			end
+			local kind = if p.kind == "unreadable" then "settings_unreadable" else "settings_set_aside"
+			return ui.t(`settings.providers.runtime.{kind}`, { path = p.path }):get()
+		end,
+	}
+end
+
 local function fields_of(id: string): { string }
 	return agent_fields.of_view(launch(id):peek()) or {}
 end
@@ -701,6 +721,11 @@ local function ready(id: string, c: Context): Node
 		w_full = true,
 		gap = "$space.3",
 	}
+	table.insert(body, ui.show(function(): boolean
+		return settings_problem(id) ~= nil
+	end, function(): Node
+		return settings_problem_note(id)
+	end))
 	if #rows > 0 then
 		table.insert(body, ds.Settings.Group(rows))
 	end

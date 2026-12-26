@@ -118,9 +118,13 @@ local banners = { desktop = true, background_only = true, agent_updates = true }
 local error_reporting = { enabled = true, envDisabled = false }
 
 local launch_old = ui.state("settings_stub_launch_old", false)
+local launch_set_aside = ui.state("settings_stub_launch_set_aside", "")
 
 local function copy_launch(v: any): any
 	local out = table.clone(v)
+	if launch_set_aside:peek() ~= "" then
+		out.settingsProblem = { kind = "set_aside", path = launch_set_aside:peek() }
+	end
 	if launch_old:peek() then
 		out.fields = nil
 		out.options = nil

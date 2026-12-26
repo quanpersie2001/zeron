@@ -7,7 +7,7 @@ use zeron_proto::{HarnessId, Model};
 
 use crate::model_presets;
 
-const FILE_NAME: &str = "agent-models.json";
+pub(crate) const FILE_NAME: &str = "agent-models.json";
 const VERSION: u32 = 1;
 const MAX_ID: usize = 256;
 const MAX_LABEL: usize = 64;
