@@ -2894,6 +2894,7 @@ impl Inner {
         chat_id: &str,
         event: AgentEvent,
         seen: &mut std::collections::HashSet<String>,
+        started_root: Option<&std::path::Path>,
     ) -> Vec<AgentEvent> {
         let mut parents = Vec::new();
         let mut leaf = event;
@@ -2919,12 +2920,18 @@ impl Inner {
                     let uploads = uploads.clone();
                     let root = allowed_root();
                     let stable_key = key.clone();
+                    // The agent keeps writing where it started if the setting moved.
+                    let started_root = started_root.map(std::path::Path::to_path_buf);
                     tokio::task::spawn_blocking(move || {
-                        uploads.import_generated_image(
-                            std::path::Path::new(&path),
-                            &root,
-                            &stable_key,
-                        )
+                        let path = std::path::Path::new(&path);
+                        uploads
+                            .import_generated_image(path, &root, &stable_key)
+                            .or_else(|error| match started_root {
+                                Some(started) if started != root => {
+                                    uploads.import_generated_image(path, &started, &stable_key)
+                                }
+                                _ => Err(error),
+                            })
                     })
                     .await
                     .unwrap_or_else(|err| Err(EngineError::Other(err.to_string())))
@@ -6066,6 +6073,7 @@ async fn drive_run(
 ) {
     let device_id = inner.device_id.clone();
     let harness_id = harness.id();
+    let started_image_root = inner.generated_images.get().map(|(_, root)| root());
     let user_prompt = request.prompt.clone();
     let run_cwd = request.cwd.clone();
     let resumed_session = request.resume.clone();
@@ -7227,7 +7235,12 @@ async fn drive_run(
 
             prepared_events.extend(
                 inner
-                    .prepare_generated_image(&chat_id, raw_event, &mut seen_images)
+                    .prepare_generated_image(
+                        &chat_id,
+                        raw_event,
+                        &mut seen_images,
+                        started_image_root.as_deref(),
+                    )
                     .await,
             );
             let Some(event) = prepared_events.pop_front() else {
@@ -8829,7 +8842,7 @@ mod tests {
         };
         let events = sessions
             .inner
-            .prepare_generated_image("chat", event, &mut std::collections::HashSet::new())
+            .prepare_generated_image("chat", event, &mut std::collections::HashSet::new(), None)
             .await;
         assert_eq!(events.len(), 2);
         let mut parts = vec![];
@@ -8896,7 +8909,45 @@ mod tests {
         };
         let events = sessions
             .inner
-            .prepare_generated_image("chat", event, &mut std::collections::HashSet::new())
+            .prepare_generated_image("chat", event, &mut std::collections::HashSet::new(), None)
+            .await;
+        assert!(
+            matches!(events.as_slice(), [AgentEvent::GeneratedImage { .. }]),
+            "{events:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_image_from_the_folder_the_run_started_with_is_kept_after_it_moves() {
+        use super::*;
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = SessionsEngine::new(
+            "host".into(),
+            Arc::new(RunJournal::open(dir.path().join("journals")).unwrap()),
+            Arc::new(HarnessRegistry::new()),
+        );
+        let uploads = crate::uploads::Uploads::from_root(&dir.path().join("uploads"));
+        let now = dir.path().join("now");
+        let started = dir.path().join("started");
+        std::fs::create_dir_all(&now).unwrap();
+        std::fs::create_dir_all(&started).unwrap();
+        sessions.set_generated_images(uploads, now);
+        let image = started.join("image.png");
+        std::fs::write(&image, b"\x89PNG\r\n\x1a\n0000").unwrap();
+        let event = AgentEvent::GeneratedImage {
+            id: "i:image".into(),
+            path: image.to_string_lossy().into_owned(),
+            name: "image".into(),
+            mime_type: "image/png".into(),
+        };
+        let events = sessions
+            .inner
+            .prepare_generated_image(
+                "chat",
+                event,
+                &mut std::collections::HashSet::new(),
+                Some(&started),
+            )
             .await;
         assert!(
             matches!(events.as_slice(), [AgentEvent::GeneratedImage { .. }]),
@@ -8952,7 +9003,7 @@ mod tests {
         };
         let events = sessions
             .inner
-            .prepare_generated_image("chat", payload(), &mut std::collections::HashSet::new())
+            .prepare_generated_image("chat", payload(), &mut std::collections::HashSet::new(), None)
             .await;
         assert_eq!(events.len(), 1);
         let AgentEvent::Subagent {
@@ -8992,7 +9043,7 @@ mod tests {
         );
         let again = sessions
             .inner
-            .prepare_generated_image("chat", payload(), &mut std::collections::HashSet::new())
+            .prepare_generated_image("chat", payload(), &mut std::collections::HashSet::new(), None)
             .await;
         let AgentEvent::Subagent {
             event: again_event, ..
@@ -9031,7 +9082,7 @@ mod tests {
         };
         let rejected = sessions
             .inner
-            .prepare_generated_image("chat", bad, &mut std::collections::HashSet::new())
+            .prepare_generated_image("chat", bad, &mut std::collections::HashSet::new(), None)
             .await;
         assert!(matches!(
             &rejected[..],
@@ -9062,7 +9113,7 @@ mod tests {
             };
             let out = sessions
                 .inner
-                .prepare_generated_image("chat", named, &mut std::collections::HashSet::new())
+                .prepare_generated_image("chat", named, &mut std::collections::HashSet::new(), None)
                 .await;
             let [AgentEvent::ToolResult { preview_paths, .. }] = &out[..] else {
                 panic!("expected one tool result, got {out:?}");
@@ -9087,7 +9138,7 @@ mod tests {
         );
         let dropped = bare
             .inner
-            .prepare_generated_image("chat", payload(), &mut std::collections::HashSet::new())
+            .prepare_generated_image("chat", payload(), &mut std::collections::HashSet::new(), None)
             .await;
         let AgentEvent::Subagent { event, .. } = &dropped[0] else {
             panic!("lost owner");
