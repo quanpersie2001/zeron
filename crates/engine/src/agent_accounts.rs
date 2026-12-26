@@ -675,6 +675,9 @@ impl Default for ProbeEndpoints {
     }
 }
 
+/// `Slot::source_fingerprint` of a login captured in a configured folder, not the machine's own.
+const CONFIG_FOLDER_LOGIN: &str = "config-folder";
+
 struct DefaultLogin {
     account: Option<String>,
     refresh: Option<String>,
@@ -920,6 +923,38 @@ impl AgentAccounts {
         self.default_login(slot.harness)
             .await
             .is_some_and(|login| login.holds(slot))
+    }
+
+    fn config_folder_mark(&self, harness: HarnessId) -> Option<String> {
+        self.machine_default(harness)
+            .map(|_| CONFIG_FOLDER_LOGIN.to_owned())
+    }
+
+    /// Copying a login the machine's own folder uses would give two folders one refresh token.
+    async fn refuse_to_share_machine_login(&self, slot: &Slot) -> Result<(), EngineError> {
+        if slot.profile.auth_kind == AgentAuthKind::ApiKey {
+            return Ok(());
+        }
+        let Some(login) = self.default_login(slot.harness).await else {
+            return Ok(());
+        };
+        // A login made in Zeron's folder has its own token even for the same account.
+        let own = slot.source_fingerprint.as_deref() == Some(CONFIG_FOLDER_LOGIN);
+        if !login.has_token_of(slot) && (own || !login.holds(slot)) {
+            return Ok(());
+        }
+        let folder = match slot.harness {
+            HarnessId::Codex => &self.inner.config.codex_home,
+            _ => &self.inner.config.claude_config_dir,
+        };
+        let folder = match folder.strip_prefix(home_dir()) {
+            Ok(rest) => format!("~/{}", rest.display()),
+            Err(_) => folder.display().to_string(),
+        };
+        Err(EngineError::Other(format!(
+            "This login is in use in {folder}. Sign in again with Add account to use it in \
+             Zeron's folder."
+        )))
     }
 
     fn check_config_dir(&self, harness: HarnessId) -> Result<(), EngineError> {
@@ -1303,6 +1338,7 @@ impl AgentAccounts {
             })?;
         match harness {
             HarnessId::ClaudeCode => {
+                self.refuse_to_share_machine_login(&slot).await?;
                 if slot.profile.auth_kind == AgentAuthKind::ApiKey {
                     self.set_claude_key(Some(&slot.id))?;
                 } else {
@@ -1311,7 +1347,10 @@ impl AgentAccounts {
                     self.set_claude_key(None)?;
                 }
             }
-            HarnessId::Codex => self.activate_codex(&slot)?,
+            HarnessId::Codex => {
+                self.refuse_to_share_machine_login(&slot).await?;
+                self.activate_codex(&slot)?
+            }
             HarnessId::Cursor => self.write_cursor_auth(&slot.credentials)?,
             HarnessId::Grok => {
                 self.write_grok_entry(slot.store_key.as_deref(), &slot.credentials)?
@@ -3511,7 +3550,7 @@ impl AgentAccounts {
             created_at: None,
             store_key: None,
             credentials_verified: true,
-            source_fingerprint: None,
+            source_fingerprint: self.config_folder_mark(HarnessId::ClaudeCode),
         };
         zeron_harness::model_context::remember_verified_claude_binding(
             &slot.credentials,
@@ -4443,7 +4482,7 @@ impl AgentAccounts {
                 (credentials.clone(), Some(live_fp))
             }
         } else {
-            (credentials.clone(), None)
+            (credentials.clone(), self.config_folder_mark(harness))
         };
         let mut created_at = existing_slot.as_ref().and_then(|e| e.created_at);
         let mut stale_ids = Vec::new();

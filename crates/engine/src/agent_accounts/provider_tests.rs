@@ -3924,3 +3924,64 @@ fn save_claude_slot(accounts: &AgentAccounts, who: &str, refresh: &str) -> Strin
         .unwrap();
     id
 }
+
+#[tokio::test]
+async fn use_never_copies_a_login_the_machine_folder_uses() {
+    let _table = crate::agent_launch::test_table();
+    let server = MockServer::start(|_, _, _| (401, String::new())).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let config = AgentAccountsConfig {
+        follow_agent_launch: true,
+        ..AgentAccountsConfig::isolated(tmp.path())
+    };
+    let accounts =
+        AgentAccounts::with_endpoints(config.clone(), mocked(&server.base), Default::default());
+    let default_auth = config.codex_home.join("auth.json");
+    write(&default_auth, &with_refresh("ada@example.com", "acct-ada", "rt-ada"));
+    let ada = rows(&accounts.list(false).await.unwrap(), HarnessId::Codex)[0].id.clone();
+    write(
+        &config.claude_config_file,
+        &serde_json::json!({ "oauthAccount": { "accountUuid": "u-a" } }).to_string(),
+    );
+    write(
+        &config.claude_config_dir.join(".credentials.json"),
+        &serde_json::json!({ "claudeAiOauth": { "accessToken": "at", "refreshToken": "r-a" } })
+            .to_string(),
+    );
+    let a = save_claude_slot(&accounts, "u-a", "r-a");
+
+    let codex = tmp.path().join("zeron-codex");
+    let claude = tmp.path().join("zeron-claude");
+    std::fs::create_dir_all(&codex).unwrap();
+    std::fs::create_dir_all(&claude).unwrap();
+    set_config_dir(HarnessId::Codex, &codex);
+    set_config_dir(HarnessId::ClaudeCode, &claude);
+
+    for (harness, id) in [(HarnessId::Codex, &ada), (HarnessId::ClaudeCode, &a)] {
+        let err = accounts.activate(harness, id).await.unwrap_err().to_string();
+        assert!(err.contains("Sign in again"), "{err}");
+    }
+    assert!(!codex.join("auth.json").exists());
+    assert!(!claude.join(".credentials.json").exists());
+
+    // The machine's token moving on doesn't make the saved copy safe to use.
+    write(&default_auth, &with_refresh("ada@example.com", "acct-ada", "rt-moved"));
+    assert!(accounts.activate(HarnessId::Codex, &ada).await.is_err());
+
+    // Signed in again in Zeron's folder, the same account can be switched back to.
+    write(
+        &codex.join("auth.json"),
+        &with_refresh("ada@example.com", "acct-ada", "zeron-rt"),
+    );
+    accounts.list(false).await.unwrap();
+    write(&codex.join("auth.json"), &codex_auth("bob@example.com", "acct-bob"));
+    accounts.list(false).await.unwrap();
+    accounts.activate(HarnessId::Codex, &ada).await.unwrap();
+    assert!(std::fs::read_to_string(codex.join("auth.json")).unwrap().contains("zeron-rt"));
+}
+
+fn with_refresh(email: &str, account_id: &str, refresh: &str) -> String {
+    let mut auth: serde_json::Value = serde_json::from_str(&codex_auth(email, account_id)).unwrap();
+    auth["tokens"]["refresh_token"] = refresh.into();
+    auth.to_string()
+}
