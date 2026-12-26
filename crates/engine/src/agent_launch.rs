@@ -12,8 +12,6 @@ pub use service::{AgentLaunches, FieldError, LaunchView, Warning};
 const FILE_NAME: &str = "agent-launch.json";
 const VERSION: u32 = 2;
 
-type Extra = serde_json::Map<String, serde_json::Value>;
-
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -28,8 +26,6 @@ pub struct StoredLaunch {
     pub env: Vec<StoredVar>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub options: BTreeMap<String, serde_json::Value>,
-    #[serde(flatten)]
-    pub extra: Extra,
 }
 
 impl StoredLaunch {
@@ -38,7 +34,6 @@ impl StoredLaunch {
             && self.args.is_none()
             && self.env.is_empty()
             && self.options.is_empty()
-            && self.extra.is_empty()
     }
 }
 
@@ -56,7 +51,6 @@ impl std::fmt::Debug for StoredLaunch {
                     .collect::<Vec<_>>(),
             )
             .field("options", &self.options)
-            .field("extra_keys", &self.extra.keys().collect::<Vec<_>>())
             .finish()
     }
 }
@@ -443,7 +437,6 @@ mod tests {
             args: args.map(str::to_string),
             env,
             options: BTreeMap::new(),
-            extra: Extra::new(),
         }
     }
 
@@ -928,15 +921,14 @@ mod tests {
 
     #[test]
     fn debug_names_variables_without_values() {
-        let mut stored = launch(
+        let stored = launch(
             Some("/binary/value"),
             Some("--arg=value"),
             vec![var("TOKEN", "env-secret", true)],
         );
-        stored.extra.insert("future".into(), json!("extra-secret"));
         let stored_debug = format!("{stored:?} {:?}", stored.env[0]);
         assert!(stored_debug.contains("TOKEN"));
-        for value in ["/binary/value", "--arg=value", "env-secret", "extra-secret"] {
+        for value in ["/binary/value", "--arg=value", "env-secret"] {
             assert!(!stored_debug.contains(value), "{stored_debug}");
         }
 

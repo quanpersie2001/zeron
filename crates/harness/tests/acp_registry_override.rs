@@ -44,17 +44,6 @@ fn a_registry_agent_reports_its_configured_program_and_waits_for_old_variables()
     assert_eq!(harness.executable_path(), Some(custom.clone()));
     assert_eq!(reg::launch(agent).unwrap().0, custom);
 
-    std::fs::write(dir.join("env"), "MODE=plain\n").unwrap();
-    let error = reg::launch(agent).unwrap_err().to_string();
-    assert!(error.contains("Listed's saved variables weren't moved"), "{error}");
-    let legacy = reg::legacy_env(agent).unwrap().unwrap();
-    assert_eq!(legacy.env.get("MODE").map(String::as_str), Some("plain"));
-    assert!(!dir.join("env").exists());
-    assert!(reg::launch(agent).is_err());
-    reg::remove_legacy_env(agent).unwrap();
-    assert_eq!(reg::launch(agent).unwrap().0, custom);
-    assert!(reg::legacy_env(agent).unwrap().is_none());
-
     let captured = AgentLaunch {
         binary: Some(custom.clone()),
         env: [("TOKEN".to_owned(), "old-agent-secret".to_owned())].into(),

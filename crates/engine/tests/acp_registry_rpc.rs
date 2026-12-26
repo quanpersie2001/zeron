@@ -253,17 +253,17 @@ async fn registry_agents_are_listed_added_as_harnesses_and_removed() {
     assert_eq!(status["phase"], "current");
     assert!(dir.path().join("agents/fake-agent/2.1.0").is_dir());
 
-    assert!(client
-        .call(methods::SET_ACP_AGENT_ENV, json!({ "id": "fake-agent", "env": "not a pair" }))
-        .await
-        .is_err());
     let set = client
-        .call(methods::SET_ACP_AGENT_ENV, json!({ "id": "fake-agent", "env": "FAKE_KEY=sk-1\n# note\nexport MODEL=\"m 1\"\n" }))
+        .call(
+            methods::SET_AGENT_LAUNCH,
+            json!({ "harness": "acp.fake-agent", "patch": {"env": {"put": [
+                {"name": "FAKE_KEY", "value": "sk-1", "secret": false},
+                {"name": "MODEL", "value": "m 1", "secret": false}
+            ]}} }),
+        )
         .await
         .unwrap();
-    assert_eq!(set["env"], "FAKE_KEY=sk-1\nMODEL=m 1\n");
-    let got = client.call(methods::GET_ACP_AGENT_ENV, json!({ "id": "fake-agent" })).await.unwrap();
-    assert_eq!(got["env"], set["env"]);
+    assert_eq!(set["ok"], true, "{set}");
     assert!(!dir.path().join("agents/fake-agent/env").exists());
     let saved: Value = serde_json::from_slice(&std::fs::read(dir.path().join("agent-launch.json")).unwrap()).unwrap();
     assert_eq!(

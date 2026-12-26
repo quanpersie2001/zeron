@@ -69,36 +69,6 @@ fn actions(host: &ScriptHost) {
         { let allowed = crate::plugins::preview::refuse("acp_registry.remove"); async move { allowed?; r.remove(text(&id)).await } }
     });
     let r = registry.clone();
-    host.async_action("acp_registry.env_get", move |id| {
-        let params = r.addressed(json!({ "id": text(&id) }));
-        { let allowed = crate::plugins::preview::refuse("acp_registry.env_get"); async move { allowed?;
-            match engine::get().call("GetAcpAgentEnv", params).await {
-                Ok(reply) => Ok(Value::from(reply["env"].as_str().unwrap_or_default())),
-                Err(error) => Err(reason(&error)),
-            }
-        } }
-    });
-    let r = registry.clone();
-    host.async_action("acp_registry.env_set", move |args| {
-        let id = args.field("id").map(text).unwrap_or_default();
-        let env = args.field("env").map(text).unwrap_or_default();
-        let mut params = json!({ "id": id, "env": env });
-        let params = match args.field("targetDeviceId").map(text) {
-            None => r.addressed(params),
-            Some(target) if target.is_empty() => params,
-            Some(target) => {
-                params["targetDeviceId"] = json!(target);
-                params
-            }
-        };
-        { let allowed = crate::plugins::preview::refuse("acp_registry.env_set"); async move { allowed?;
-            match engine::get().call("SetAcpAgentEnv", params).await {
-                Ok(reply) => Ok(Value::from(reply["env"].as_str().unwrap_or_default())),
-                Err(error) => Err(reason(&error)),
-            }
-        } }
-    });
-    let r = registry.clone();
     host.async_action("acp_registry.add_own", move |args| {
         let r = r.clone();
         let field = |k: &str| args.field(k).map(text).unwrap_or_default();

@@ -688,13 +688,6 @@ pub fn launch_with(
             record.name
         )));
     }
-    if let Some(file) = legacy_env_left(agent) {
-        return Err(HarnessError::NotInstalled(format!(
-            "{}'s saved variables weren't moved to Settings. Restart Zeron to try again, or delete {}.",
-            record.name,
-            file.display()
-        )));
-    }
     let (program, mut args) = match &settings.binary {
         Some(binary) if !agent_launch::launchable_file(binary) => {
             return Err(HarnessError::NotInstalled(format!(
@@ -728,26 +721,13 @@ pub fn launch_with(
 
 pub const OWN_PREFIX: &str = "own.";
 
-fn env_file(agent: RegistryAgent) -> Option<PathBuf> {
+/// Where an older Zeron kept an agent's variables.
+pub fn env_file(agent: RegistryAgent) -> Option<PathBuf> {
     agent_dir(agent).map(|d| d.join("env"))
 }
 
-pub fn parse_env(text: &str) -> Result<BTreeMap<String, String>, String> {
-    parse_launch_env(text, None, None).map(|launch| launch.env)
-}
-
-fn valid_env_name(key: &str) -> bool {
-    !key.is_empty()
-        && key.len() <= 128
-        && !key.as_bytes()[0].is_ascii_digit()
-        && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-}
-
-fn parse_launch_env(
-    text: &str,
-    saved: Option<&AgentLaunch>,
-    stored: Option<RegistryAgent>,
-) -> Result<AgentLaunch, String> {
+/// `KEY=VALUE` a line; `secret ` in front hides the value from then on.
+pub fn parse_env(text: &str) -> Result<AgentLaunch, String> {
     let mut out = AgentLaunch::default();
     for (n, line) in text.lines().enumerate() {
         let line = line.trim();
@@ -755,53 +735,26 @@ fn parse_launch_env(
             continue;
         }
         let secret = line.starts_with("secret ");
-        let line = line.strip_prefix("secret ").or_else(|| line.strip_prefix("export "))
-            .unwrap_or(line).trim_start();
-        let (key, value) = match line.split_once('=') {
-            Some((key, value)) => (key.trim(), Some(value)),
-            None if secret => (line, None),
-            None => return Err(format!("line {} isn't KEY=VALUE", n + 1)),
+        let line = line
+            .strip_prefix("secret ")
+            .or_else(|| line.strip_prefix("export "))
+            .unwrap_or(line)
+            .trim_start();
+        let Some((key, value)) = line.split_once('=') else {
+            return Err(format!("line {} isn't KEY=VALUE", n + 1));
         };
+        let key = key.trim();
         if !valid_env_name(key) {
             return Err(format!("line {}: invalid variable name", n + 1));
         }
-        if let Err(error) = agent_launch::check_common_env_name(key) {
-            if let Some(agent) = stored {
-                if first_time(agent.registry_id(), key, "stored left out") {
-                    tracing::warn!(
-                        agent = agent.registry_id(),
-                        code = error.code,
-                        "a stored agent variable was left out"
-                    );
-                }
-                continue;
-            }
-            return Err(format!("line {}: Zeron sets {key} itself", n + 1));
-        }
-        let value = if let Some(value) = value {
-            let value = value.trim();
-            value.strip_prefix('"').and_then(|v| v.strip_suffix('"'))
-                .or_else(|| value.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')))
-                .unwrap_or(value)
-        } else {
-            saved.filter(|s| s.secrets.contains(key)).and_then(|s| s.env.get(key))
-                .ok_or_else(|| format!("line {}: enter a secret value", n + 1))?
-        };
+        let value = value.trim();
+        let value = value
+            .strip_prefix('"')
+            .and_then(|v| v.strip_suffix('"'))
+            .or_else(|| value.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')))
+            .unwrap_or(value);
         if value.contains('\0') || value.len() > 8192 {
             return Err(format!("line {}: the value can't be used", n + 1));
-        }
-        if out.secrets.contains(key) || ((secret || stored.is_none()) && out.env.contains_key(key)) {
-            return Err(format!("line {}: duplicate variable", n + 1));
-        }
-        if let Some(agent) = stored
-            && out.env.contains_key(key)
-            && first_time(agent.registry_id(), key, "repeated")
-        {
-            tracing::warn!(
-                agent = agent.registry_id(),
-                name = key,
-                "a stored agent variable is repeated; the last one is used"
-            );
         }
         if secret {
             out.secrets.insert(key.to_owned());
@@ -814,72 +767,11 @@ fn parse_launch_env(
     Ok(out)
 }
 
-fn env_text(launch: &AgentLaunch, masked: bool) -> String {
-    let mut text = String::new();
-    for (name, value) in &launch.env {
-        if launch.secrets.contains(name) {
-            text.push_str("secret ");
-            if masked {
-                text.push_str(name);
-                text.push('\n');
-                continue;
-            }
-        }
-        if value.trim() != value || value.starts_with(['"', '\'']) {
-            text.push_str(&format!("{name}=\"{value}\"\n"));
-        } else {
-            text.push_str(&format!("{name}={value}\n"));
-        }
-    }
-    text
-}
-
-fn importing_env_file(agent: RegistryAgent) -> Option<PathBuf> {
-    agent_dir(agent).map(|d| d.join("env.importing"))
-}
-
-fn legacy_env_left(agent: RegistryAgent) -> Option<PathBuf> {
-    [env_file(agent), importing_env_file(agent)]
-        .into_iter()
-        .flatten()
-        .find(|file| file.exists())
-}
-
-pub fn legacy_env(agent: RegistryAgent) -> Result<Option<AgentLaunch>, HarnessError> {
-    let (Some(file), Some(importing)) = (env_file(agent), importing_env_file(agent)) else {
-        return Err(HarnessError::Install("no data directory for agents".into()));
-    };
-    match std::fs::rename(&file, &importing) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
-        _ => {}
-    }
-    match std::fs::read_to_string(importing) {
-        Ok(text) => parse_launch_env(&text, None, Some(agent)).map(Some).map_err(HarnessError::Install),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e.into()),
-    }
-}
-
-pub fn legacy_env_waiting(agent: RegistryAgent) -> bool {
-    env_file(agent).is_some_and(|file| file.exists())
-}
-
-pub fn remove_legacy_env(agent: RegistryAgent) -> std::io::Result<()> {
-    let Some(file) = importing_env_file(agent) else {
-        return Ok(());
-    };
-    match std::fs::remove_file(file) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-        _ => Ok(()),
-    }
-}
-
-pub fn masked_env(launch: &AgentLaunch) -> String {
-    env_text(launch, true)
-}
-
-pub fn parse_user_env(text: &str, saved: &AgentLaunch) -> Result<AgentLaunch, HarnessError> {
-    parse_launch_env(text, Some(saved), None).map_err(HarnessError::Install)
+fn valid_env_name(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= 128
+        && !key.as_bytes()[0].is_ascii_digit()
+        && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
 pub fn check_user_key(name: &str, value: &str) -> Result<(), HarnessError> {
@@ -1042,7 +934,6 @@ pub enum RenameOwnError {
     NotOwn,
     InvalidName(OwnNameError),
     NameInUse(String),
-    Changed,
     Io(std::io::Error),
 }
 
@@ -1053,7 +944,6 @@ impl std::fmt::Display for RenameOwnError {
             Self::NotOwn => f.write_str("only an agent you added can be renamed"),
             Self::InvalidName(error) => write!(f, "{error}"),
             Self::NameInUse(name) => write!(f, "there's already an agent called {name}"),
-            Self::Changed => f.write_str("the agent changed meanwhile; try again"),
             Self::Io(error) => write!(f, "the renamed agent couldn't be saved ({error})"),
         }
     }
@@ -1143,46 +1033,23 @@ pub fn add_own(name: &str, command: &str) -> Result<Record, HarnessError> {
         icon_svg: None,
         verified: false,
     };
-    next_generation(agent);
     write_record(&dir, &record)?;
     Ok(record)
 }
 
-fn generations() -> &'static std::sync::Mutex<std::collections::HashMap<RegistryAgent, u64>> {
-    static GENERATIONS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<RegistryAgent, u64>>> =
-        std::sync::OnceLock::new();
-    GENERATIONS.get_or_init(Default::default)
-}
-
-pub fn generation(agent: RegistryAgent) -> u64 {
-    generations()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(&agent)
-        .copied()
-        .unwrap_or_default()
-}
-
-fn next_generation(agent: RegistryAgent) {
-    *generations()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .entry(agent)
-        .or_default() += 1;
-}
-
 pub fn remove(agent: RegistryAgent) -> Result<(), HarnessError> {
-    remove_with(agent, || {
-        agent_launch::set(HarnessId::Registry(agent), AgentLaunch::default());
-        Ok(())
-    })
+    let _mutation = mutations().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    agent_launch::set(HarnessId::Registry(agent), AgentLaunch::default());
+    let Some(dir) = agent_dir(agent) else {
+        return Ok(());
+    };
+    match std::fs::remove_dir_all(dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
 }
 
-pub fn rename_own(
-    agent: RegistryAgent,
-    name: &str,
-    expected_generation: u64,
-) -> Result<Record, RenameOwnError> {
+pub fn rename_own(agent: RegistryAgent, name: &str) -> Result<Record, RenameOwnError> {
     let (name, wanted) = checked_own_name(name).map_err(RenameOwnError::InvalidName)?;
     let _mutation = mutations().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut record = read_record(agent)
@@ -1190,9 +1057,6 @@ pub fn rename_own(
         .ok_or(RenameOwnError::NotAdded)?;
     if record.kind != Kind::Own {
         return Err(RenameOwnError::NotOwn);
-    }
-    if generation(agent) != expected_generation {
-        return Err(RenameOwnError::Changed);
     }
     if wanted != record.id {
         let wanted_agent = RegistryAgent::new(&wanted).expect("an own id is a registry id");
@@ -1214,63 +1078,7 @@ pub fn rename_own(
             RenameOwnError::Io(std::io::Error::new(std::io::ErrorKind::Other, other.to_string()))
         }
     })?;
-    next_generation(agent);
     Ok(record)
-}
-
-pub fn remove_with(
-    agent: RegistryAgent,
-    forget: impl FnOnce() -> std::io::Result<()>,
-) -> Result<(), HarnessError> {
-    let _mutation = mutations().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let removed = remove_out_of_sight(agent, forget);
-    next_generation(agent);
-    removed
-}
-
-fn remove_out_of_sight(
-    agent: RegistryAgent,
-    forget: impl FnOnce() -> std::io::Result<()>,
-) -> Result<(), HarnessError> {
-    let Some(root) = agents_root() else {
-        return Ok(forget()?);
-    };
-    let dir = root.join(agent.registry_id());
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or_default();
-    let removing = root.join(format!("{REMOVING_PREFIX}{}-{}-{nanos}", agent.registry_id(), std::process::id()));
-    let moved = match std::fs::rename(&dir, &removing) {
-        Ok(()) => true,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-        Err(e) => return Err(e.into()),
-    };
-    if let Err(error) = forget() {
-        if moved && let Err(back) = std::fs::rename(&removing, &dir) {
-            tracing::warn!(target: "zeron_harness::acp_registry", "{} wasn't put back: {back}", dir.display());
-        }
-        return Err(error.into());
-    }
-    if moved && let Err(e) = std::fs::remove_dir_all(&removing) {
-        tracing::warn!(target: "zeron_harness::acp_registry", "{} left files behind: {e}", removing.display());
-    }
-    Ok(())
-}
-
-const REMOVING_PREFIX: &str = ".removing-";
-
-pub fn sweep_removed() {
-    let Some(Ok(dirs)) = agents_root().map(std::fs::read_dir) else {
-        return;
-    };
-    for dir in dirs.filter_map(Result::ok) {
-        if dir.file_name().to_string_lossy().starts_with(REMOVING_PREFIX)
-            && let Err(e) = std::fs::remove_dir_all(dir.path())
-        {
-            tracing::warn!(target: "zeron_harness::acp_registry", "{} left files behind: {e}", dir.path().display());
-        }
-    }
 }
 
 pub fn installable(entry: &Entry) -> Result<(), HarnessError> {
@@ -1335,7 +1143,6 @@ pub async fn install(entry: &Entry, icon_svg: Option<String>) -> Result<Record, 
         verified,
     };
     let previous = record_in(&dir).map(|r| r.program);
-    next_generation(agent);
     write_record(&dir, &record)?;
     replacement.commit();
     if let Ok(children) = std::fs::read_dir(&dir) {
@@ -2562,12 +2369,18 @@ mod tests {
 
     #[test]
     fn environments_and_commands_read_as_a_shell_would() {
-        let env = parse_env("# keys\nOPENAI_API_KEY=sk-1\nexport MODEL=\"gpt 5\"\n\n").unwrap();
+        let parsed =
+            parse_env("# keys\nsecret OPENAI_API_KEY=sk-1\nexport MODEL=\"gpt 5\"\n\n").unwrap();
+        assert!(parsed.secrets.contains("OPENAI_API_KEY") && !parsed.secrets.contains("MODEL"));
+        let env = parsed.env;
         assert_eq!(env["OPENAI_API_KEY"], "sk-1");
         assert_eq!(env["MODEL"], "gpt 5");
         assert!(parse_env("not a pair").is_err());
         assert!(parse_env("1X=y").is_err());
-        assert_eq!(env_text(&AgentLaunch { env, ..Default::default() }, true), "MODEL=gpt 5\nOPENAI_API_KEY=sk-1\n");
+        for name in ["PATH", "HOME", "ZERON_X"] {
+            let error = check_user_key(name, "value").unwrap_err().to_string();
+            assert!(error.contains(&format!("Zeron sets {name} itself")), "{error}");
+        }
         assert_eq!(split_command("~/bin/agent --acp 'a b' c\\ d").unwrap(), ["~/bin/agent", "--acp", "a b", "c d"]);
         assert!(split_command("agent | tee").is_err());
         assert!(split_command("agent 'open").is_err());

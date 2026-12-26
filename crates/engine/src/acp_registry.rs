@@ -10,7 +10,7 @@ use zeron_harness::agent_launch::SIGN_IN_METHOD;
 use zeron_proto::{HarnessId, RegistryAgent};
 use zeron_rpc::{RpcError, RpcReply, methods};
 
-use crate::agent_launch::{AgentLaunches, EnvPatch, FieldError, LaunchPatch, VarPatch, Warning};
+use crate::agent_launch::{AgentLaunches, EnvPatch, FieldError, LaunchPatch, VarPatch};
 use crate::registry::HarnessRegistry;
 
 const FRESH: Duration = Duration::from_secs(5 * 60);
@@ -79,7 +79,6 @@ static SERVICE: OnceLock<Arc<AcpRegistry>> = OnceLock::new();
 
 pub fn start(data_dir: &Path, registry: &HarnessRegistry) {
     reg::set_agents_root(data_dir.join("agents"));
-    reg::sweep_removed();
     let _ = SERVICE.set(Arc::new(AcpRegistry::new(data_dir.join("acp-registry"))));
     if crate::runner::is_cloud_platform() {
         return;
@@ -89,7 +88,9 @@ pub fn start(data_dir: &Path, registry: &HarnessRegistry) {
     }
 }
 
-pub(crate) fn adopt_env(launches: &AgentLaunches) {
+/// Variables an older Zeron kept in an agent's `env` file move to the launch
+/// settings, once.
+pub(crate) fn import_env_files(launches: &AgentLaunches) {
     if crate::runner::is_cloud_platform() {
         return;
     }
@@ -97,50 +98,44 @@ pub(crate) fn adopt_env(launches: &AgentLaunches) {
         let Some(agent) = RegistryAgent::new(&record.id) else {
             continue;
         };
-        let id = HarnessId::Registry(agent);
-        if launches.legacy_env_imported(id) && !reg::legacy_env_waiting(agent) {
-            if let Err(error) = reg::remove_legacy_env(agent) {
-                tracing::warn!(agent = agent.registry_id(), %error, "a registry agent's old variables file stayed");
-            }
+        let Some(file) = reg::env_file(agent) else {
             continue;
-        }
-        let legacy = match reg::legacy_env(agent) {
-            Ok(Some(legacy)) => legacy,
-            Ok(None) => continue,
-            Err(error) => {
-                tracing::warn!(agent = agent.registry_id(), %error, "a registry agent's variables file wasn't moved");
+        };
+        let Ok(text) = std::fs::read_to_string(&file) else {
+            continue;
+        };
+        let id = HarnessId::Registry(agent);
+        if launches.stored(id).env.is_empty() {
+            let saved = reg::parse_env(&text).is_ok_and(|mut old| {
+                old.env.retain(|name, value| {
+                    zeron_harness::agent_launch::check_env_name(id, name).is_ok()
+                        && zeron_harness::agent_launch::check_env_value(value).is_ok()
+                });
+                launches.set(id, &env_patch(Vec::new(), puts(&old))).is_ok()
+            });
+            if !saved {
+                tracing::warn!(agent = agent.registry_id(), "old variables weren't moved");
                 continue;
             }
-        };
-        let put = legacy
-            .env
-            .iter()
-            .filter(|(name, value)| {
-                let usable = zeron_harness::agent_launch::check_env_name(id, name).is_ok()
-                    && zeron_harness::agent_launch::check_env_value(value).is_ok();
-                if !usable {
-                    tracing::warn!(agent = agent.registry_id(), name = name.as_str(), "a stored agent variable was left out");
-                }
-                usable
-            })
-            .map(|(name, value)| VarPatch {
-                name: name.clone(),
-                was: None,
-                value: Some(value.clone()),
-                secret: legacy.secrets.contains(name),
-                add: false,
-            })
-            .collect();
-        let patch = env_patch(Vec::new(), put);
-        if let Err(errors) = launches.import_legacy_env(id, &patch) {
-            let codes: Vec<&str> = errors.iter().map(FieldError::code).collect();
-            tracing::warn!(agent = agent.registry_id(), ?codes, "a registry agent's variables weren't moved");
-            continue;
         }
-        if let Err(error) = reg::remove_legacy_env(agent) {
-            tracing::warn!(agent = agent.registry_id(), %error, "a registry agent's old variables file stayed");
+        if let Err(error) = std::fs::remove_file(&file) {
+            tracing::warn!(agent = agent.registry_id(), %error, "an old variables file stayed");
         }
     }
+}
+
+fn puts(launch: &zeron_harness::agent_launch::AgentLaunch) -> Vec<VarPatch> {
+    launch
+        .env
+        .iter()
+        .map(|(name, value)| VarPatch {
+            name: name.clone(),
+            was: None,
+            value: Some(value.clone()),
+            secret: launch.secrets.contains(name),
+            add: false,
+        })
+        .collect()
 }
 
 fn env_patch(remove: Vec<String>, put: Vec<VarPatch>) -> LaunchPatch {
@@ -169,13 +164,7 @@ fn not_saved(errors: Vec<FieldError>) -> RpcError {
     };
     let name = error.name().unwrap_or("a variable");
     RpcError::Failed(match error.code() {
-        "secret_store_locked" => {
-            "The variables weren't saved because the Keychain is locked or doesn't let Zeron in".into()
-        }
-        "secret_not_stored" => format!("The variables weren't saved because Zeron couldn't store {name} securely"),
-        "stored_not_saved" => format!("The new value of {name} was stored, but the settings file couldn't be written"),
-        "changed" | "not_added" => "The variables weren't saved because the agent changed meanwhile. Try again".into(),
-        "newer_file" => "The variables weren't saved because a newer Zeron saved these settings".into(),
+        "not_added" => "The variables weren't saved because the agent changed meanwhile. Try again".into(),
         "couldnt_save" => "The variables weren't saved because the settings file couldn't be written".into(),
         _ if error.name().is_some() => format!("The variables weren't saved because {name} can't be used here"),
         _ => "The variables weren't saved".into(),
@@ -188,45 +177,9 @@ fn added(agent: RegistryAgent) -> Result<(), RpcError> {
         .ok_or_else(|| RpcError::Failed(format!("{} isn't added on this device", agent.registry_id())))
 }
 
-fn set_env_text(
-    launches: &AgentLaunches,
-    agent: RegistryAgent,
-    generation: u64,
-    text: &str,
-) -> Result<String, RpcError> {
-    let id = HarnessId::Registry(agent);
-    let saved = zeron_harness::agent_launch::get(id);
-    let launch = reg::parse_user_env(text, &saved).map_err(|e| RpcError::Failed(e.to_string()))?;
-    added(agent)?;
-    let mut remove: Vec<String> = launches
-        .stored(id)
-        .env
-        .into_iter()
-        .map(|var| var.name)
-        .collect();
-    remove.sort();
-    remove.dedup();
-    let put = launch
-        .env
-        .iter()
-        .map(|(name, value)| VarPatch {
-            name: name.clone(),
-            was: None,
-            value: Some(value.clone()),
-            secret: launch.secrets.contains(name),
-            add: false,
-        })
-        .collect();
-    launches
-        .set_if_same_agent(id, &env_patch(remove, put), generation)
-        .map_err(not_saved)?;
-    Ok(reg::masked_env(&launch))
-}
-
 fn set_key(
     launches: &AgentLaunches,
     agent: RegistryAgent,
-    generation: u64,
     name: &str,
     value: &str,
 ) -> Result<(), RpcError> {
@@ -250,28 +203,7 @@ fn set_key(
             }],
         )
     };
-    save_launch(launches, id, &patch, Some(generation)).map(drop).map_err(not_saved)
-}
-
-pub fn save_launch(
-    launches: &AgentLaunches,
-    id: HarnessId,
-    patch: &LaunchPatch,
-    generation: Option<u64>,
-) -> Result<Vec<Warning>, Vec<FieldError>> {
-    match generation {
-        Some(generation) => launches.set_if_same_agent(id, patch, generation),
-        None => launches.set(id, patch),
-    }
-}
-
-pub fn undo_own_add(launches: &AgentLaunches, agent: RegistryAgent, generation: u64) {
-    if reg::generation(agent) != generation {
-        return;
-    }
-    if let Err(error) = reg::remove_with(agent, || launches.forget(HarnessId::Registry(agent))) {
-        tracing::warn!(agent = agent.registry_id(), %error, "an agent that wasn't added stayed");
-    }
+    launches.set(id, &patch).map(drop).map_err(not_saved)
 }
 
 pub(crate) fn from_registry(agent: RegistryAgent) -> bool {
@@ -353,8 +285,6 @@ pub(crate) fn handles(method: &str) -> bool {
         methods::LIST_ACP_REGISTRY
             | methods::ADD_ACP_AGENT
             | methods::REMOVE_ACP_AGENT
-            | methods::GET_ACP_AGENT_ENV
-            | methods::SET_ACP_AGENT_ENV
             | methods::GET_ACP_AGENT_SIGN_IN
             | methods::SIGN_OUT_ACP_AGENT
             | methods::SET_ACP_AGENT_KEY
@@ -420,14 +350,14 @@ fn fresh_offer(agent: RegistryAgent, launched: Launched) -> Option<Vec<(String, 
         .and_then(|(_, state)| offered_by(&state))
 }
 
-pub fn remember_sign_in_method(launches: &AgentLaunches, agent: RegistryAgent, generation: u64, method: &str) {
+pub fn remember_sign_in_method(launches: &AgentLaunches, agent: RegistryAgent, method: &str) {
     let patch = LaunchPatch {
         binary: None,
         args: None,
         env: None,
         options: Some([(SIGN_IN_METHOD.key.to_owned(), method.into())].into()),
     };
-    if let Err(errors) = launches.set_if_same_agent(HarnessId::Registry(agent), &patch, generation) {
+    if let Err(errors) = launches.set(HarnessId::Registry(agent), &patch) {
         let codes: Vec<&str> = errors.iter().map(FieldError::code).collect();
         tracing::warn!(agent = agent.registry_id(), ?codes, "the sign-in method wasn't remembered");
     }
@@ -441,13 +371,6 @@ fn harness_of(agent: RegistryAgent) -> Result<zeron_harness::AcpHarness, RpcErro
 #[derive(Deserialize)]
 struct IdParams {
     id: String,
-}
-
-#[derive(Deserialize)]
-struct EnvParams {
-    id: String,
-    #[serde(default)]
-    env: String,
 }
 
 #[derive(Deserialize)]
@@ -546,35 +469,17 @@ pub(crate) async fn dispatch(
             let agent = RegistryAgent::new(&p.id)
                 .ok_or_else(|| RpcError::BadParams(format!("{:?} isn't a registry id", p.id)))?;
             let harness = HarnessId::Registry(agent);
+            launches
+                .forget(harness)
+                .map_err(|error| RpcError::Failed(format!("it wasn't removed ({error})")))?;
             registry.unregister(harness);
             if let Some(updates) = updates {
                 updates.untrack(harness);
             }
-            let removed = reg::remove_with(agent, || launches.forget(harness));
             forget_sign_in(agent);
-            if let Err(error) = removed {
-                tracing::warn!(agent = agent.registry_id(), %error, "an agent wasn't removed");
-                if let Some(record) = reg::record(agent) {
-                    registry.register_registry_agent(&record);
-                    if let Some(updates) = updates {
-                        updates.track(harness);
-                    }
-                }
-                return Err(RpcError::Failed(format!("it wasn't removed ({error})")));
-            }
+            reg::remove(agent).map_err(|e| RpcError::Failed(e.to_string()))?;
             registry.forget_preferences(harness);
             RpcReply::value(&json!({ "harnesses": registry.descriptors_for(true) }))
-        }
-        methods::GET_ACP_AGENT_ENV => {
-            let p: EnvParams = parse(params)?;
-            let launch = zeron_harness::agent_launch::get(HarnessId::Registry(agent_of(&p.id)?));
-            RpcReply::value(&json!({ "env": reg::masked_env(&launch) }))
-        }
-        methods::SET_ACP_AGENT_ENV => {
-            let p: EnvParams = parse(params)?;
-            let agent = agent_of(&p.id)?;
-            let env = set_env_text(launches, agent, reg::generation(agent), &p.env)?;
-            RpcReply::value(&json!({ "env": env }))
         }
         methods::GET_ACP_AGENT_SIGN_IN => {
             let p: SignInParams = parse(params)?;
@@ -605,7 +510,6 @@ pub(crate) async fn dispatch(
         methods::SET_ACP_AGENT_KEY => {
             let p: KeyParams = parse(params)?;
             let agent = agent_of(&p.id)?;
-            let generation = reg::generation(agent);
             let valid = !p.var.is_empty()
                 && p.var.len() <= 64
                 && p.var.starts_with(|c: char| c.is_ascii_uppercase())
@@ -614,7 +518,7 @@ pub(crate) async fn dispatch(
             if !valid || value.chars().any(char::is_control) || value.len() > 4096 {
                 return Err(RpcError::BadParams("not a key".into()));
             }
-            set_key(launches, agent, generation, &p.var, value)?;
+            set_key(launches, agent, &p.var, value)?;
             forget_sign_in(agent);
             tracing::info!(agent = agent.registry_id(), var = %p.var, set = !value.is_empty(), "registry agent key set");
             RpcReply::value(&json!({ "ok": true }))
@@ -622,8 +526,7 @@ pub(crate) async fn dispatch(
         methods::RENAME_OWN_AGENT => {
             let p: RenameOwnParams = parse(params)?;
             let agent = agent_of(&p.id)?;
-            let generation = reg::generation(agent);
-            let record = reg::rename_own(agent, &p.name, generation)
+            let record = reg::rename_own(agent, &p.name)
                 .map_err(|e| RpcError::Failed(e.to_string()))?;
             registry.register_registry_agent(&record);
             let agent = {
@@ -634,7 +537,10 @@ pub(crate) async fn dispatch(
         }
         methods::ADD_OWN_AGENT => {
             let p: OwnParams = parse(params)?;
-            let env = reg::parse_user_env(&p.env, &Default::default()).map_err(|e| RpcError::Failed(e.to_string()))?;
+            let env = reg::parse_env(&p.env).map_err(RpcError::Failed)?;
+            for (name, value) in &env.env {
+                reg::check_user_key(name, value).map_err(|e| RpcError::Failed(e.to_string()))?;
+            }
             if let Some(agent) = reg::own_id(&p.name).as_deref().and_then(RegistryAgent::new)
                 && read_record(agent)?.is_none()
             {
@@ -642,12 +548,16 @@ pub(crate) async fn dispatch(
             }
             let record = reg::add_own(&p.name, &p.command).map_err(|e| RpcError::Failed(e.to_string()))?;
             let agent = agent_of(&record.id)?;
-            let created = reg::generation(agent);
             if !env.env.is_empty()
-                && let Err(error) = set_env_text(launches, agent, created, &p.env)
+                && let Err(errors) = launches.set(
+                    HarnessId::Registry(agent),
+                    &env_patch(Vec::new(), puts(&env)),
+                )
             {
-                undo_own_add(launches, agent, created);
-                return Err(error);
+                if let Err(error) = reg::remove(agent) {
+                    tracing::warn!(agent = agent.registry_id(), %error, "an agent that wasn't added stayed");
+                }
+                return Err(not_saved(errors));
             }
             registry.register_registry_agent(&record);
             let agent = {
@@ -906,14 +816,9 @@ mod tests {
             other => panic!("{other:?}"),
         };
         assert_eq!(
-            reason("secret_store_locked"),
-            "The variables weren't saved because the Keychain is locked or doesn't let Zeron in"
-        );
-        assert_eq!(
-            reason("changed"),
+            reason("not_added"),
             "The variables weren't saved because the agent changed meanwhile. Try again"
         );
-        assert_eq!(reason("secret_not_stored"), "The variables weren't saved because Zeron couldn't store a variable securely");
         assert_eq!(reason("too_many"), "The variables weren't saved");
     }
 

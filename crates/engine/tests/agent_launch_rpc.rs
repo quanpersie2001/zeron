@@ -172,8 +172,6 @@ impl RpcService for RecordingService {
             method,
             methods::GET_AGENT_LAUNCH
                 | methods::SET_AGENT_LAUNCH
-                | methods::GET_ACP_AGENT_ENV
-                | methods::SET_ACP_AGENT_ENV
                 | methods::SET_ACP_AGENT_KEY
                 | methods::ADD_OWN_AGENT
                 | methods::RENAME_OWN_AGENT
@@ -267,12 +265,8 @@ async fn local_get_and_set_are_forwarded_with_their_params() {
         &format!("\"{}\"", custom.display()),
     )
     .unwrap();
-    let env_params = json!({"targetDeviceId": "device-b", "id": own.id, "env": "MODE=remote"});
     let key_params = json!({"targetDeviceId": "device-b", "id": own.id, "var": "REMOTE_KEY", "value": "remote-test-value"});
-    let get_env_params = json!({"targetDeviceId": "device-b", "id": own.id});
-    let set_env = client.call(methods::SET_ACP_AGENT_ENV, env_params.clone()).await;
     let set_key = client.call(methods::SET_ACP_AGENT_KEY, key_params.clone()).await;
-    let got_env = client.call(methods::GET_ACP_AGENT_ENV, get_env_params.clone()).await;
     let add_own_params = json!({
         "targetDeviceId": "device-b",
         "name": "Remote added",
@@ -293,9 +287,7 @@ async fn local_get_and_set_are_forwarded_with_their_params() {
     let remove_params = json!({"targetDeviceId": "device-b", "id": own.id});
     let removed = client.call(methods::REMOVE_ACP_AGENT, remove_params.clone()).await;
     unsafe { std::env::remove_var("ZERON_AGENTS_DIR") };
-    assert_eq!(set_env.unwrap()["env"], json!("MODE=remote\n"));
     assert_eq!(set_key.unwrap()["ok"], json!(true));
-    assert_eq!(got_env.unwrap()["env"], json!("MODE=remote\nsecret REMOTE_KEY\n"));
     assert_eq!(added.unwrap()["agent"]["name"], json!("Remote added"));
     assert_eq!(renamed.unwrap()["agent"]["name"], json!("Remote renamed"));
     assert!(removed.is_ok(), "{removed:?}");
@@ -308,9 +300,7 @@ async fn local_get_and_set_are_forwarded_with_their_params() {
         &[
             (methods::GET_AGENT_LAUNCH.to_owned(), get_params),
             (methods::SET_AGENT_LAUNCH.to_owned(), set_params),
-            (methods::SET_ACP_AGENT_ENV.to_owned(), env_params),
             (methods::SET_ACP_AGENT_KEY.to_owned(), key_params),
-            (methods::GET_ACP_AGENT_ENV.to_owned(), get_env_params),
             (methods::ADD_OWN_AGENT.to_owned(), add_own_params),
             (methods::RENAME_OWN_AGENT.to_owned(), rename_params),
             (methods::START_AGENT_LOGIN.to_owned(), peer_login),
@@ -496,11 +486,6 @@ async fn agents_peers_and_cloud_targets_may_not_change_launch_settings() {
             methods::SET_AGENT_LAUNCH,
             json!({"targetDeviceId": "device-b", "harness": "pi", "patch": {"args": "--extension test"}}),
         ),
-        (methods::GET_ACP_AGENT_ENV, json!({"targetDeviceId": "device-b", "id": "own.remote"})),
-        (
-            methods::SET_ACP_AGENT_ENV,
-            json!({"targetDeviceId": "device-b", "id": "own.remote", "env": "PATH=/tmp/x"}),
-        ),
         (
             methods::SET_ACP_AGENT_KEY,
             json!({"targetDeviceId": "device-b", "id": "own.remote", "var": "TOKEN", "value": "peer-test-value"}),
@@ -561,11 +546,6 @@ async fn agents_peers_and_cloud_targets_may_not_change_launch_settings() {
                 methods::SET_AGENT_LAUNCH,
                 json!({"targetDeviceId": target, "harness": "pi", "patch": {"args": "--extension test"}}),
             ),
-            (methods::GET_ACP_AGENT_ENV, json!({"targetDeviceId": target, "id": "own.remote"})),
-            (
-                methods::SET_ACP_AGENT_ENV,
-                json!({"targetDeviceId": target, "id": "own.remote", "env": "TOKEN=cloud-env-value"}),
-            ),
             (
                 methods::SET_ACP_AGENT_KEY,
                 json!({"targetDeviceId": target, "id": "own.remote", "var": "TOKEN", "value": "cloud-key-value"}),
@@ -606,8 +586,6 @@ async fn cloud_peers_may_not_use_launch_settings_but_other_peers_may() {
             methods::SET_AGENT_LAUNCH,
             json!({"harness": "pi", "patch": {"args": "--extension test"}}),
         ),
-        (methods::GET_ACP_AGENT_ENV, json!({"id": "own.remote"})),
-        (methods::SET_ACP_AGENT_ENV, json!({"id": "own.remote", "env": "PATH=/tmp/x"})),
         (
             methods::SET_ACP_AGENT_KEY,
             json!({"id": "own.remote", "var": "TOKEN", "value": "peer-test-value"}),

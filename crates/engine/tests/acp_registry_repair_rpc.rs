@@ -94,8 +94,11 @@ async fn reinstalling_a_missing_registry_agent_preserves_its_settings_and_identi
     client.call(methods::ADD_ACP_AGENT, json!({ "id": "repair-agent" })).await.unwrap();
     client
         .call(
-            methods::SET_ACP_AGENT_ENV,
-            json!({ "id": "repair-agent", "env": "MODE=kept\nsecret TOKEN=reinstall-secret-value" }),
+            methods::SET_AGENT_LAUNCH,
+            json!({ "harness": "acp.repair-agent", "patch": {"env": {"put": [
+                {"name": "MODE", "value": "kept", "secret": false},
+                {"name": "TOKEN", "value": "reinstall-secret-value", "secret": true}
+            ]}} }),
         )
         .await
         .unwrap();

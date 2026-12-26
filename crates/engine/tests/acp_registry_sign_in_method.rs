@@ -75,8 +75,7 @@ fn a_sign_in_that_worked_is_remembered() {
     let agent = added("Remembered method");
     let tmp = tempfile::tempdir().unwrap();
     let launches = AgentLaunches::open(tmp.path());
-    let started = reg::generation(agent);
-    acp_registry::remember_sign_in_method(&launches, agent, started, "cli");
+    acp_registry::remember_sign_in_method(&launches, agent, "cli");
     let id = HarnessId::Registry(agent);
     assert_eq!(
         launches.stored(id).options,
@@ -86,37 +85,5 @@ fn a_sign_in_that_worked_is_remembered() {
         agent_launch::get(id).option(&agent_launch::SIGN_IN_METHOD),
         Some(&json!("cli"))
     );
-
-    reg::remove_with(agent, || launches.forget(id)).unwrap();
-    assert_eq!(added("Remembered method"), agent);
-    acp_registry::remember_sign_in_method(&launches, agent, started, "cli");
-    assert!(launches.stored(id).options.is_empty());
-    assert!(agent_launch::get(id).is_empty());
     launches.forget(id).unwrap();
-}
-
-#[test]
-fn a_save_that_arrived_before_the_agent_was_replaced_is_refused() {
-    let agent = added("Replaced while saving");
-    let tmp = tempfile::tempdir().unwrap();
-    let launches = AgentLaunches::open(tmp.path());
-    let id = HarnessId::Registry(agent);
-    let arrived = Some(reg::generation(agent));
-    let save = patch(json!({"env": {"put": [{"name": "TOKEN", "value": "old-agent-secret", "secret": true}]}}));
-    reg::remove_with(agent, || launches.forget(id)).unwrap();
-    assert_eq!(added("Replaced while saving"), agent);
-    let errors = acp_registry::save_launch(&launches, id, &save, arrived).unwrap_err();
-    assert_eq!(serde_json::to_value(&errors).unwrap(), json!([{"field": "agent", "code": "changed"}]));
-    assert!(launches.stored(id).env.is_empty());
-    acp_registry::save_launch(&launches, id, &save, Some(reg::generation(agent))).unwrap();
-    assert_eq!(launches.stored(id).env.len(), 1);
-    launches.forget(id).unwrap();
-
-    let created = reg::generation(agent);
-    reg::remove_with(agent, || launches.forget(id)).unwrap();
-    assert_eq!(added("Replaced while saving"), agent);
-    acp_registry::undo_own_add(&launches, agent, created);
-    assert!(reg::record(agent).is_some(), "the agent added since stays");
-    acp_registry::undo_own_add(&launches, agent, reg::generation(agent));
-    assert!(reg::record(agent).is_none());
 }

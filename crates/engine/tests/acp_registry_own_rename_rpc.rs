@@ -135,13 +135,11 @@ async fn own_agent_rename_changes_only_the_display_name_and_keeps_identity() {
     let view = client.call(methods::GET_AGENT_LAUNCH, json!({ "harness": harness })).await.unwrap();
     assert_eq!(view["args"], "--verbose 'two words'", "{view}");
 
-    let generation = reg::generation(agent);
     let same = client
         .call(methods::RENAME_OWN_AGENT, json!({ "id": "own.halcyon-agent", "name": " Halcyon Studio " }))
         .await
         .unwrap();
     assert_eq!(same["agent"]["name"], "Halcyon Studio", "{same}");
-    assert_eq!(reg::generation(agent), generation, "a no-op rename does not look like a mutation");
 
     let other = client
         .call(
@@ -154,7 +152,7 @@ async fn own_agent_rename_changes_only_the_display_name_and_keeps_identity() {
 
     let other_id = RegistryAgent::new("own.other-agent").unwrap();
     assert!(matches!(
-        reg::rename_own(other_id, "Halcyon Studio", reg::generation(other_id)),
+        reg::rename_own(other_id, "Halcyon Studio"),
         Err(reg::RenameOwnError::NameInUse(_))
     ));
     assert!(reg::add_own("Halcyon Studio", &program.to_string_lossy()).is_err());
@@ -215,14 +213,6 @@ async fn own_agent_rename_changes_only_the_display_name_and_keeps_identity() {
     let mut writable = std::fs::metadata(agents.join("own.halcyon-agent")).unwrap().permissions();
     writable.set_mode(0o755);
     std::fs::set_permissions(agents.join("own.halcyon-agent"), writable).unwrap();
-
-    let stale = reg::generation(agent);
-    reg::remove_with(agent, || Ok(())).unwrap();
-    let readded = reg::add_own("Halcyon agent", &format!("\"{}\" --acp", program.display())).unwrap();
-    assert_eq!(readded.id, "own.halcyon-agent");
-    let raced = reg::rename_own(agent, "Halcyon Again", stale).unwrap_err();
-    assert!(matches!(raced, reg::RenameOwnError::Changed), "{raced:?}");
-    assert_eq!(reg::record(agent).unwrap().name, "Halcyon agent");
 
     core.shutdown().await;
     unsafe { std::env::remove_var("ZERON_AGENTS_DIR") };

@@ -37,8 +37,6 @@ pub mod methods {
     pub const LIST_ACP_REGISTRY: &str = "ListAcpRegistry";
     pub const ADD_ACP_AGENT: &str = "AddAcpAgent";
     pub const REMOVE_ACP_AGENT: &str = "RemoveAcpAgent";
-    pub const GET_ACP_AGENT_ENV: &str = "GetAcpAgentEnv";
-    pub const SET_ACP_AGENT_ENV: &str = "SetAcpAgentEnv";
     pub const GET_ACP_AGENT_SIGN_IN: &str = "GetAcpAgentSignIn";
     pub const SIGN_OUT_ACP_AGENT: &str = "SignOutAcpAgent";
     pub const SET_ACP_AGENT_KEY: &str = "SetAcpAgentKey";

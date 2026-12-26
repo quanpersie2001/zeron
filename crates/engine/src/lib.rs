@@ -429,8 +429,8 @@ impl EngineCore {
         )));
         {
             let launches = agent_launches.clone();
-            agent_accounts.set_sign_in_method_hook(Arc::new(move |agent, generation, method| {
-                acp_registry::remember_sign_in_method(&launches, agent, generation, method)
+            agent_accounts.set_sign_in_method_hook(Arc::new(move |agent, method| {
+                acp_registry::remember_sign_in_method(&launches, agent, method)
             }));
         }
         {
@@ -455,7 +455,7 @@ impl EngineCore {
             workspace.watch_chats(),
         );
         acp_registry::start(data_dir, &registry);
-        acp_registry::adopt_env(&agent_launches);
+        acp_registry::import_env_files(&agent_launches);
         let harness_updates =
             harness_updates::HarnessUpdateCoordinator::new(data_dir, registry.clone());
         harness_updates.start();
