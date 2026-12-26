@@ -43,6 +43,9 @@ fn own_names(id: HarnessId) -> &'static [&'static str] {
         HarnessId::Pi | HarnessId::Omp => &["PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR"],
         HarnessId::Hermes => &["HERMES_HOME", "HERMES_SHARED_AUTH_DIR"],
         HarnessId::Grok => &["GROK_HOME", "BROWSER"],
+        // Accounts reads and writes Devin's login where Zeron's own environment points.
+        HarnessId::Devin if cfg!(windows) => &["XDG_DATA_HOME", "APPDATA"],
+        HarnessId::Devin => &["XDG_DATA_HOME"],
         HarnessId::Muse => &[
             "XDG_CONFIG_HOME",
             "MUSE_AUTH_PATH",
@@ -267,7 +270,7 @@ mod tests {
         use HarnessId::*;
         let owned: [(&str, &[HarnessId]); 11] = [
             ("XDG_CONFIG_HOME", &[Muse]),
-            ("XDG_DATA_HOME", &[Opencode]),
+            ("XDG_DATA_HOME", &[Opencode, Devin]),
             ("BROWSER", &[Grok, Antigravity]),
             ("SSH_CONNECTION", &[Antigravity]),
             ("GROK_HOME", &[Grok]),
