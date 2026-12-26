@@ -6,7 +6,7 @@ local function shows(app: any, scope: string, text: string): boolean
 end
 
 local function clear(app: any)
-	app:set_state("model_favorites", {})
+	app:set_state("account/model_favorites.luau::model_favorites", {})
 	app:set_state("model_favorites_moved", 0)
 	app:set_state("settings_stub_agent_models", {})
 	app:set_state("settings_stub_agent_models_mode", "ok")

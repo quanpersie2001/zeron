@@ -100,7 +100,7 @@ local function ordered(m: Model): { Option }
 	return out
 end
 local STARRED = "*starred"
-local FAVORITES = ui.persist("ds_model_favorites", {} :: { [string]: boolean })
+local FAVORITES = ui.persist("model_favorites", {} :: { [string]: boolean })
 
 
 local function read(given: any): any
@@ -251,6 +251,18 @@ return ui.component(function(props: Props): Node
 	end
 	local store = props.favorite_store
 	local favorites: State<{ [string]: boolean }> = props.favorites or (if store then store.legacy else FAVORITES)
+	-- A module's kept state is its own: stars kept here before the app had a store move to it.
+	ui.effect(function()
+		if not store or next(FAVORITES:peek()) == nil then
+			return
+		end
+		local kept = table.clone(store.legacy:peek())
+		for value, on in FAVORITES:peek() do
+			kept[value] = on
+		end
+		store.legacy:set(kept)
+		FAVORITES:set({})
+	end)
 	local function engine_row(value: string): Model?
 		local m = by_id:get()[value]
 		return if store and m and type(m.favorite) == "boolean" then m else nil
