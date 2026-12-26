@@ -41,7 +41,6 @@ local function signed_in_again(word: string?)
 end
 local photo_word = ui.state("settings_stub_photo_word", "ok")
 local launch_mode = ui.state("settings_stub_launch_mode", "ok")
-local launch_file = ui.state("settings_stub_launch_file", nil :: string?)
 local launch_get_wait = ui.state("settings_stub_launch_get_wait", false)
 local launch_not_added = ui.state("settings_stub_launch_not_added", false)
 local launch_save_wait = ui.state("settings_stub_launch_save_wait", false)
@@ -417,7 +416,6 @@ local function save_env_launch(params: any, view: any, patch: any): any
 		return settled({ ok = false, errors = { problem } })
 	end
 	view.env = next_env
-	launch_file:set(nil)
 	return settled({ ok = true, view = copy_launch(view), warnings = {} })
 end
 
@@ -430,7 +428,6 @@ local function answer_launch_now(params: any): any
 		return settled(nil, if mode == "outdated" then "outdated" else "offline")
 	end
 	local view = copy_launch(launch_view(params))
-	view.file = launch_file:peek()
 	return settled(view)
 end
 
@@ -461,7 +458,6 @@ local function answer_launch(params: any): any
 		}
 	end
 	local view = copy_launch(launch_view(params))
-	view.file = launch_file:peek()
 	return {
 		after = function(_self: any, ok: ((any) -> ())?, _bad: ((any) -> ())?)
 			ui.after(0, function()
@@ -507,7 +503,6 @@ local function save_option_launch(view: any, options: any): any
 		end
 		option.problem = nil
 	end
-	launch_file:set(nil)
 	return settled({ ok = true, view = copy_launch(view), warnings = {} })
 end
 
@@ -560,7 +555,6 @@ local function save_launch_now(params: any): any
 	else
 		view.argsProblem = nil
 	end
-	launch_file:set(nil)
 	return settled({ ok = true, view = copy_launch(view), warnings = warnings })
 end
 
@@ -642,7 +636,6 @@ end
 
 local agent_models = ui.state("settings_stub_agent_models", {} :: { [string]: any })
 local agent_models_mode = ui.state("settings_stub_agent_models_mode", "ok")
-local agent_models_file = ui.state("settings_stub_agent_models_file", nil :: string?)
 local agent_models_wait = ui.state("settings_stub_agent_models_wait", false)
 local pending_agent_models: { any } = {}
 local usage_fallbacks = ui.state("settings_stub_usage_fallbacks", {} :: { [string]: any })
@@ -759,7 +752,6 @@ local function models_view(params: any, raw: boolean?): any
 		favorites = table.clone(if v and v.favorites then v.favorites else {}),
 		customEfforts = if custom_ok then clone_presets(CUSTOM_EFFORTS) else nil,
 		customOptions = if custom_ok then clone_presets(custom_options_for(params.harness or "")) else nil,
-		file = agent_models_file:peek(),
 	}
 end
 
@@ -773,14 +765,6 @@ local function answer_agent_models_now(method: string, params: any): any
 	if method == "GetAgentModels" then
 		log(`settings.engine:GetAgentModels:{params.harness or ""}:{target}`)
 		return settled(models_view(params))
-	end
-	local file_state = agent_models_file:peek()
-	if file_state == "newer" or file_state == "unreadable" then
-		log(`settings.engine:SetAgentModels:{params.harness or ""}:file:{target}`)
-		return settled({
-			ok = false,
-			errors = { { field = "file", code = if file_state == "newer" then "newer_file" else "couldnt_save" } },
-		})
 	end
 	local patch = params.patch or {}
 	local v = models_view(params, true)

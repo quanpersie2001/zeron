@@ -167,7 +167,7 @@ fn usage_fallback_round_trips_at_file_scope_and_survives_agent_writes() {
 }
 
 #[test]
-fn usage_fallback_validation_and_malformed_legacy_values_are_conservative() {
+fn a_bad_usage_fallback_is_refused_and_a_stored_one_is_dropped() {
     let tmp = tempfile::tempdir().unwrap();
     let store = AgentModels::open(tmp.path());
     assert_eq!(
@@ -182,27 +182,9 @@ fn usage_fallback_validation_and_malformed_legacy_values_are_conservative() {
 
     write_raw(
         tmp.path(),
-        json!({
-            "version": 1,
-            "agents": {},
-            "usageFallback": {"harness": "", "model": "x"},
-            "future": {"kept": true}
-        }),
+        json!({"version": 1, "agents": {}, "usageFallback": {"harness": "", "model": "x"}}),
     );
-    let store = AgentModels::open(tmp.path());
-    assert_eq!(store.usage_fallback(), None);
-    store
-        .set(HarnessId::Codex, &patch(json!({"default": "gpt-a"})))
-        .unwrap();
-    assert_eq!(
-        file_json(tmp.path()),
-        json!({
-            "version": 1,
-            "agents": {"codex": {"default": "gpt-a"}},
-            "usageFallback": {"harness": "", "model": "x"},
-            "future": {"kept": true}
-        })
-    );
+    assert_eq!(AgentModels::open(tmp.path()).usage_fallback(), None);
 }
 
 #[test]
@@ -241,97 +223,17 @@ fn files_from_before_favorites_decode_with_none_starred() {
 }
 
 #[test]
-fn unknown_keys_at_every_level_survive_a_save() {
-    let tmp = tempfile::tempdir().unwrap();
-    write_raw(
-        tmp.path(),
-        json!({
-            "version": 1,
-            "future": {"a": 1},
-            "agents": {
-                "codex": {"futureList": ["f"], "custom": [{"id": "c1", "futureChoice": ["x"]}]},
-                "registry:someone.agent": {"default": "m", "later": true}
-            }
-        }),
-    );
-    let store = AgentModels::open(tmp.path());
-    store
-        .set(HarnessId::Codex, &patch(json!({"custom": {"put": [{"id": "c2"}]}})))
-        .unwrap();
-    assert_eq!(
-        file_json(tmp.path()),
-        json!({
-            "version": 1,
-            "future": {"a": 1},
-            "agents": {
-                "codex": {"futureList": ["f"], "custom": [{"id": "c1", "futureChoice": ["x"]}, {"id": "c2"}]},
-                "registry:someone.agent": {"default": "m", "later": true}
-            }
-        })
-    );
-}
-
-#[test]
-fn a_newer_file_is_kept_and_blocks_saving() {
-    let tmp = tempfile::tempdir().unwrap();
-    let newer = json!({"version": 2, "agents": {"codex": {"default": "m"}}});
-    write_raw(tmp.path(), newer.clone());
-    let store = AgentModels::open(tmp.path());
-    assert_eq!(store.view(HarnessId::Codex).file, Some(FileState::Newer));
-    assert_eq!(store.get(HarnessId::Codex), StoredModels::default());
-    assert_eq!(
-        codes(store.set(HarnessId::Codex, &patch(json!({"default": "x"})))),
-        [("file", None, "newer_file")]
-    );
-    assert_eq!(file_json(tmp.path()), newer);
-}
-
-#[test]
-fn a_file_that_is_not_json_is_moved_aside_and_the_store_starts_empty() {
-    let tmp = tempfile::tempdir().unwrap();
-    std::fs::write(tmp.path().join(FILE_NAME), b"{not json").unwrap();
-    let store = AgentModels::open(tmp.path());
-    let bad = tmp.path().join(format!("{FILE_NAME}.bad"));
-    assert_eq!(std::fs::read(&bad).unwrap(), b"{not json");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        assert_eq!(std::fs::metadata(&bad).unwrap().permissions().mode() & 0o777, 0o600);
+fn a_damaged_or_newer_file_is_kept_as_bad_and_the_store_starts_empty() {
+    for text in ["{not json", r#"{"version": 2, "agents": {"codex": {"default": "m"}}}"#] {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join(FILE_NAME), text).unwrap();
+        let store = AgentModels::open(tmp.path());
+        assert_eq!(store.get(HarnessId::Codex), StoredModels::default());
+        let bad = tmp.path().join(format!("{FILE_NAME}.bad"));
+        assert_eq!(std::fs::read_to_string(bad).unwrap(), text);
+        store.set(HarnessId::Codex, &patch(json!({"default": "x"}))).unwrap();
+        assert_eq!(file_json(tmp.path())["agents"]["codex"]["default"], json!("x"));
     }
-    assert!(!tmp.path().join(FILE_NAME).exists());
-    assert_eq!(store.view(HarnessId::Codex).file, Some(FileState::Reset));
-    store.set(HarnessId::Codex, &patch(json!({"default": "m"}))).unwrap();
-    assert_eq!(store.view(HarnessId::Codex).file, None);
-    assert_eq!(store.view(HarnessId::Pi).file, Some(FileState::Reset));
-    std::fs::write(tmp.path().join(FILE_NAME), b"[]").unwrap();
-    AgentModels::open(tmp.path());
-    assert!(tmp.path().join(format!("{FILE_NAME}.bad.1")).exists());
-}
-
-#[test]
-fn one_bad_agent_entry_is_left_out_and_the_original_survives_a_write() {
-    let tmp = tempfile::tempdir().unwrap();
-    let original = json!({
-        "version": 1,
-        "agents": {"codex": {"order": "not a list"}, "pi": {"default": "p"}}
-    });
-    write_raw(tmp.path(), original.clone());
-    let store = AgentModels::open(tmp.path());
-    assert_eq!(store.get(HarnessId::Pi).default.as_deref(), Some("p"));
-    assert_eq!(store.view(HarnessId::Codex).file, Some(FileState::Reset));
-    assert_eq!(store.view(HarnessId::Pi).file, None);
-    store.set(HarnessId::Pi, &patch(json!({"order": ["p"]}))).unwrap();
-    let kept: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(tmp.path().join(format!("{FILE_NAME}.bad"))).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(kept, original);
-    store.set(HarnessId::Pi, &patch(json!({"order": []}))).unwrap();
-    assert!(!tmp.path().join(format!("{FILE_NAME}.bad.1")).exists());
-    assert_eq!(
-        file_json(tmp.path()),
-        json!({"version": 1, "agents": {"pi": {"default": "p"}}})
-    );
 }
 
 #[test]

@@ -85,6 +85,7 @@ pub mod spaces;
 pub mod terminals;
 pub mod titles;
 pub mod tool_output;
+mod settings_file;
 mod transcript_history;
 mod update_trial;
 pub mod uploads;

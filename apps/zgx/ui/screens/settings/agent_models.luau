@@ -363,7 +363,6 @@ local function error_text(code: string?, field: string?): string
 		duplicate = true,
 		too_many = true,
 		listed = true,
-		newer_file = true,
 		label_control = true,
 		label_too_long = true,
 		unknown_effort = true,
@@ -565,7 +564,7 @@ end
 
 local function editable(id: string, c: Context): boolean
 	local v = view_of(id, c)
-	return v ~= nil and v.file ~= "newer" and v.file ~= "unreadable"
+	return v ~= nil
 end
 
 local function custom_changed(id: string, c: Context)
@@ -1255,30 +1254,6 @@ local function prefs_note(id: string, c: Context): Node
 	end)
 end
 
-local function file_notice(id: string, c: Context): string
-	local v = view_of(id, c)
-	local file = if v then v.file else nil
-	if file == "newer" or file == "unreadable" or file == "reset" then
-		return ui.t(`settings.providers.models.file_{file}`):get()
-	end
-	return ""
-end
-
-local function file_note(id: string, c: Context): Node
-	return ui.show(function(): boolean
-		return file_notice(id, c) ~= ""
-	end, function(): Node
-		return ui.div {
-			px = ds.Settings.inset(),
-			ds.Hint {
-				function(): string
-					return file_notice(id, c)
-				end,
-			},
-		}
-	end)
-end
-
 local function custom_section(id: string, c: Context, rows: any): Node
 	return ui.show(function(): boolean
 		local v = view_of(id, c)
@@ -1353,7 +1328,6 @@ local function head(id: string, c: Context, rows: any, counts: any, held: any, c
 		w_full = true,
 		gap = "$space.3",
 		prefs_note(id, c),
-		file_note(id, c),
 		update_required_section(id, c, catalog),
 		default_select(id, c, rows),
 		custom_section(id, c, rows),
@@ -1439,7 +1413,6 @@ local function empty(id: string, c: Context, rows: any, catalog: any): Node
 		w_full = true,
 		gap = "$space.3",
 		prefs_note(id, c),
-		file_note(id, c),
 		update_required_section(id, c, catalog),
 		custom_section(id, c, rows),
 		ui.row {

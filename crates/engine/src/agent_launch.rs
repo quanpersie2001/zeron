@@ -1,5 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
-use std::io::Write;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -70,8 +69,6 @@ pub struct StoredVar {
     /// A secret value is never sent back to the UI or logged.
     #[serde(default = "default_secret")]
     pub secret: bool,
-    #[serde(flatten)]
-    pub extra: Extra,
 }
 
 fn default_secret() -> bool {
@@ -83,7 +80,6 @@ impl std::fmt::Debug for StoredVar {
         f.debug_struct("StoredVar")
             .field("name", &self.name)
             .field("secret", &self.secret)
-            .field("extra_keys", &self.extra.keys().collect::<Vec<_>>())
             .finish()
     }
 }
@@ -208,162 +204,45 @@ pub enum UpdateError<E> {
     Io(#[from] std::io::Error),
 }
 
-#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum LaunchFileState {
-    Newer,
-    Unreadable,
-    Reset,
-}
-
-#[derive(Default)]
-struct LaunchState {
-    agents: BTreeMap<String, StoredLaunch>,
-    extra: Extra,
-    write_blocked: bool,
-    file: Option<LaunchFileState>,
-    bad_entries: BTreeSet<String>,
-    reset_agents: BTreeSet<String>,
-    bad_entries_kept: bool,
-}
-
-#[derive(Deserialize)]
-struct LaunchEnvelope {
-    version: u32,
-}
-
-#[derive(Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 struct LaunchFile {
-    #[serde(default)]
-    agents: BTreeMap<String, serde_json::Value>,
-    #[serde(flatten)]
-    extra: Extra,
-}
-
-struct ParsedLaunchFile {
-    agents: BTreeMap<String, StoredLaunch>,
-    extra: Extra,
-    bad_entries: BTreeSet<String>,
-}
-
-enum LaunchFileParse {
-    Current(ParsedLaunchFile),
-    Newer,
-    Corrupt,
-}
-
-#[derive(Serialize)]
-struct LaunchFileRef<'a> {
     version: u32,
-    agents: &'a BTreeMap<String, StoredLaunch>,
-    #[serde(flatten)]
-    extra: &'a Extra,
+    #[serde(default)]
+    agents: BTreeMap<String, StoredLaunch>,
+}
+
+fn parse_launch_file(bytes: &[u8]) -> Option<LaunchFile> {
+    let file: LaunchFile = serde_json::from_slice(bytes).ok()?;
+    (file.version <= VERSION).then_some(file)
 }
 
 pub struct LaunchStore {
     path: PathBuf,
-    state: Mutex<LaunchState>,
+    agents: Mutex<BTreeMap<String, StoredLaunch>>,
 }
 
 impl LaunchStore {
     pub fn open(device_root: &Path) -> LaunchStore {
         let path = device_root.join(FILE_NAME);
-        let state = match std::fs::read(&path) {
-            Ok(bytes) => match parse_launch_bytes(&bytes) {
-                LaunchFileParse::Current(file) => LaunchState {
-                    agents: file.agents,
-                    extra: file.extra,
-                    write_blocked: false,
-                    file: None,
-                    bad_entries: file.bad_entries,
-                    reset_agents: BTreeSet::new(),
-                    bad_entries_kept: false,
-                },
-                LaunchFileParse::Newer => {
-                    tracing::warn!("agent launch settings were saved by a newer Zeron");
-                    LaunchState {
-                        write_blocked: true,
-                        file: Some(LaunchFileState::Newer),
-                        ..Default::default()
-                    }
-                }
-                LaunchFileParse::Corrupt => {
-                    let bad = bad_path(&path);
-                    let (write_blocked, file) = match move_bad_file(&path, &bad) {
-                        Ok(()) => {
-                            tracing::warn!(
-                                "agent launch settings did not parse and were moved aside"
-                            );
-                            (false, None)
-                        }
-                        Err(error) => {
-                            tracing::warn!(
-                                %error,
-                                "agent launch settings did not parse and could not be moved aside"
-                            );
-                            (true, Some(LaunchFileState::Unreadable))
-                        }
-                    };
-                    let reset_agents = if write_blocked {
-                        BTreeSet::new()
-                    } else {
-                        HarnessId::ALL
-                            .into_iter()
-                            .filter(|id| zeron_harness::agent_launch::supports(*id))
-                            .map(|id| id.as_str().to_string())
-                            .collect()
-                    };
-                    LaunchState {
-                        write_blocked,
-                        file,
-                        reset_agents,
-                        ..Default::default()
-                    }
-                }
-            },
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => LaunchState::default(),
-            Err(error) => {
-                tracing::warn!(%error, "agent launch settings could not be read");
-                LaunchState {
-                    write_blocked: true,
-                    file: Some(LaunchFileState::Unreadable),
-                    ..Default::default()
-                }
-            }
-        };
+        let agents = crate::settings_file::load(&path, parse_launch_file).agents;
         LaunchStore {
             path,
-            state: Mutex::new(state),
+            agents: Mutex::new(agents),
         }
     }
 
     pub fn get(&self, id: HarnessId) -> StoredLaunch {
-        lock(&self.state)
-            .agents
+        lock(&self.agents)
             .get(id.as_str())
             .cloned()
             .unwrap_or_default()
     }
 
     pub fn ids(&self) -> Vec<HarnessId> {
-        lock(&self.state)
-            .agents
+        lock(&self.agents)
             .keys()
             .filter_map(|key| HarnessId::from_slug(key))
             .collect()
-    }
-
-    pub fn file(&self, id: HarnessId) -> Option<LaunchFileState> {
-        let state = lock(&self.state);
-        if state.write_blocked {
-            state.file
-        } else if state.bad_entries.contains(id.as_str())
-            || state.reset_agents.contains(id.as_str())
-        {
-            Some(LaunchFileState::Reset)
-        } else {
-            None
-        }
     }
 
     pub fn update<E>(
@@ -371,247 +250,44 @@ impl LaunchStore {
         id: HarnessId,
         patch: &LaunchPatch,
         check: impl FnOnce(&mut StoredLaunch) -> Result<(), E>,
-    ) -> UpdateOutcome<E> {
-        let mut state = lock(&self.state);
-        let recovered = match self.retry_read(&mut state) {
-            Ok(recovered) => recovered,
-            Err(error) => {
-                return UpdateOutcome {
-                    result: Err(UpdateError::Io(error)),
-                    recovered: None,
-                };
-            }
-        };
-        let result = (|| -> Result<(), UpdateError<E>> {
-            let current = state.agents.get(id.as_str()).cloned().unwrap_or_default();
-            let mut next = apply_patch(current, patch).map_err(UpdateError::Patch)?;
-            check(&mut next).map_err(UpdateError::Check)?;
-            let mut agents = state.agents.clone();
-            insert_or_remove(&mut agents, id, next);
-            preserve_bad_entries(&self.path, &state)
-                .and_then(|()| write_file(&self.path, &agents, &state.extra))?;
-            state.agents = agents;
-            state.file = None;
-            state.bad_entries.remove(id.as_str());
-            state.reset_agents.remove(id.as_str());
-            state.bad_entries_kept = true;
-            Ok(())
-        })();
-        UpdateOutcome { result, recovered }
-    }
-
-    pub fn remove(&self, id: HarnessId) -> UpdateOutcome<std::convert::Infallible> {
-        let mut state = lock(&self.state);
-        let recovered = match self.retry_read(&mut state) {
-            Ok(recovered) => recovered,
-            Err(error) => {
-                return UpdateOutcome {
-                    result: Err(UpdateError::Io(error)),
-                    recovered: None,
-                };
-            }
-        };
-        let result = (|| -> Result<(), UpdateError<std::convert::Infallible>> {
-            let mut agents = state.agents.clone();
-            if agents.remove(id.as_str()).is_none() {
-                return Ok(());
-            }
-            preserve_bad_entries(&self.path, &state)
-                .and_then(|()| write_file(&self.path, &agents, &state.extra))?;
-            state.agents = agents;
-            state.bad_entries_kept = true;
-            Ok(())
-        })();
-        UpdateOutcome { result, recovered }
-    }
-
-    fn retry_read(
-        &self,
-        state: &mut LaunchState,
-    ) -> std::io::Result<Option<BTreeMap<String, StoredLaunch>>> {
-        let recovered = retry_read(&self.path, state)?;
-        Ok(recovered.then(|| state.agents.clone()))
-    }
-}
-
-pub struct UpdateOutcome<E> {
-    pub result: Result<(), UpdateError<E>>,
-    pub recovered: Option<BTreeMap<String, StoredLaunch>>,
-}
-
-fn parse_launch_bytes(bytes: &[u8]) -> LaunchFileParse {
-    let Ok(envelope) = serde_json::from_slice::<LaunchEnvelope>(bytes) else {
-        return LaunchFileParse::Corrupt;
-    };
-    if envelope.version > VERSION {
-        return LaunchFileParse::Newer;
-    }
-    let Ok(file) = serde_json::from_slice::<LaunchFile>(bytes) else {
-        return LaunchFileParse::Corrupt;
-    };
-    let LaunchFile {
-        agents: raw_agents,
-        mut extra,
-    } = file;
-    extra.remove("version");
-    let mut agents = BTreeMap::new();
-    let mut bad_entries = BTreeSet::new();
-    for (agent, raw) in raw_agents {
-        match serde_json::from_value::<StoredLaunch>(raw) {
-            Ok(launch) => {
-                agents.insert(agent, launch);
-            }
-            Err(error) => {
-                tracing::warn!(
-                    agent,
-                    class = ?error.classify(),
-                    line = error.line(),
-                    "an agent launch settings entry was left out"
-                );
-                bad_entries.insert(agent);
-            }
-        }
-    }
-    LaunchFileParse::Current(ParsedLaunchFile {
-        agents,
-        extra,
-        bad_entries,
-    })
-}
-
-fn retry_read(path: &Path, state: &mut LaunchState) -> std::io::Result<bool> {
-    if !state.write_blocked {
-        return Ok(false);
-    }
-    let bytes = match std::fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            state.agents.clear();
-            state.extra.clear();
-            state.bad_entries.clear();
-            state.reset_agents.clear();
-            state.write_blocked = false;
-            state.file = None;
-            return Ok(false);
-        }
-        Err(error) => {
-            state.file = Some(LaunchFileState::Unreadable);
-            return Err(error);
-        }
-    };
-    let file = match parse_launch_bytes(&bytes) {
-        LaunchFileParse::Current(file) => file,
-        LaunchFileParse::Newer => {
-            state.file = Some(LaunchFileState::Newer);
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::Unsupported,
-                "agent launch settings were saved by a newer Zeron",
-            ));
-        }
-        LaunchFileParse::Corrupt => {
-            state.file = Some(LaunchFileState::Unreadable);
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "agent launch settings could not be parsed",
-            ));
-        }
-    };
-    state.agents = file.agents;
-    state.extra = file.extra;
-    state.bad_entries = file.bad_entries;
-    state.reset_agents.clear();
-    state.bad_entries_kept = false;
-    state.write_blocked = false;
-    state.file = None;
-    Ok(true)
-}
-
-fn bad_path(path: &Path) -> PathBuf {
-    for index in 0usize.. {
-        let name = if index == 0 {
-            format!("{FILE_NAME}.bad")
+    ) -> Result<(), UpdateError<E>> {
+        let mut agents = lock(&self.agents);
+        let current = agents.get(id.as_str()).cloned().unwrap_or_default();
+        let mut next = apply_patch(current, patch).map_err(UpdateError::Patch)?;
+        check(&mut next).map_err(UpdateError::Check)?;
+        let mut changed = agents.clone();
+        if next.is_empty() {
+            changed.remove(id.as_str());
         } else {
-            format!("{FILE_NAME}.bad.{index}")
-        };
-        let candidate = path.with_file_name(name);
-        if !candidate.exists() {
-            return candidate;
+            changed.insert(id.as_str().to_string(), next);
         }
+        self.write(&mut agents, changed)?;
+        Ok(())
     }
-    unreachable!()
-}
 
-fn move_bad_file(path: &Path, bad: &Path) -> std::io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    pub fn remove(&self, id: HarnessId) -> std::io::Result<()> {
+        let mut agents = lock(&self.agents);
+        let mut changed = agents.clone();
+        if changed.remove(id.as_str()).is_none() {
+            return Ok(());
+        }
+        self.write(&mut agents, changed)
     }
-    std::fs::rename(path, bad)
-}
 
-fn copy_bad_file(path: &Path, bad: &Path) -> std::io::Result<()> {
-    std::fs::copy(path, bad)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(bad, std::fs::Permissions::from_mode(0o600))?;
+    /// Memory changes only once the file has.
+    fn write(
+        &self,
+        agents: &mut BTreeMap<String, StoredLaunch>,
+        changed: BTreeMap<String, StoredLaunch>,
+    ) -> std::io::Result<()> {
+        let file = LaunchFile {
+            version: VERSION,
+            agents: changed,
+        };
+        crate::settings_file::save(&self.path, &file)?;
+        *agents = file.agents;
+        Ok(())
     }
-    Ok(())
-}
-
-fn preserve_bad_entries(path: &Path, state: &LaunchState) -> std::io::Result<()> {
-    if state.bad_entries.is_empty() || state.bad_entries_kept {
-        return Ok(());
-    }
-    let bad = bad_path(path);
-    match copy_bad_file(path, &bad) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error),
-    }
-}
-
-fn insert_or_remove(
-    agents: &mut BTreeMap<String, StoredLaunch>,
-    id: HarnessId,
-    launch: StoredLaunch,
-) {
-    if launch.is_empty() {
-        agents.remove(id.as_str());
-    } else {
-        agents.insert(id.as_str().to_string(), launch);
-    }
-}
-
-fn write_file(
-    path: &Path,
-    agents: &BTreeMap<String, StoredLaunch>,
-    extra: &Extra,
-) -> std::io::Result<()> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| std::io::Error::other("agent launch path has no parent"))?;
-    std::fs::create_dir_all(parent)?;
-    let mut builder = tempfile::Builder::new();
-    builder.prefix(".agent-launch-").suffix(".tmp");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        builder.permissions(std::fs::Permissions::from_mode(0o600));
-    }
-    let mut temp = builder.tempfile_in(parent)?;
-    let mut bytes = serde_json::to_vec_pretty(&LaunchFileRef {
-        version: VERSION,
-        agents,
-        extra,
-    })
-    .map_err(std::io::Error::other)?;
-    bytes.push(b'\n');
-    temp.write_all(&bytes)?;
-    temp.as_file().sync_all()?;
-    temp.persist(path).map_err(|error| error.error)?;
-    Ok(())
 }
 
 fn same_name(left: &str, right: &str) -> bool {
@@ -714,7 +390,6 @@ fn apply_var(env: &mut Vec<StoredVar>, patch: &VarPatch) -> Result<(), PatchErro
             name: patch.name.clone(),
             value,
             secret: patch.secret,
-            extra: Extra::new(),
         });
     }
     Ok(())
@@ -759,7 +434,6 @@ mod tests {
             name: name.into(),
             value: value.into(),
             secret,
-            extra: Extra::new(),
         }
     }
 
@@ -781,7 +455,6 @@ mod tests {
         let change = patch(value);
         store
             .update(id, &change, |_| Ok::<(), &'static str>(()))
-            .result
             .unwrap();
     }
 
@@ -819,25 +492,6 @@ mod tests {
         drop(guard);
         let text = String::from_utf8_lossy(&lock(&sink.0)).into_owned();
         (out, text)
-    }
-
-    #[test]
-    fn a_bad_agent_entry_log_omits_the_deserialize_message() {
-        let secret_pin = 90210;
-        let bytes = serde_json::to_vec(&json!({
-            "version": 1,
-            "agents": {"claude-code": {"binary": secret_pin}}
-        }))
-        .unwrap();
-        let (parsed, log) = logged(|| parse_launch_bytes(&bytes));
-        assert!(matches!(
-            parsed,
-            LaunchFileParse::Current(file) if file.bad_entries.contains("claude-code")
-        ));
-        assert!(log.contains("claude-code"), "{log}");
-        assert!(log.contains("an agent launch settings entry was left out"), "{log}");
-        assert!(!log.contains("invalid type"), "{log}");
-        assert!(!log.contains(&secret_pin.to_string()), "{log}");
     }
 
     #[test]
@@ -893,306 +547,17 @@ mod tests {
     }
 
     #[test]
-    fn unknown_fields_at_every_level_survive_a_save() {
-        let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(
-            tmp.path().join(FILE_NAME),
-            r#"{
-              "version": 1,
-              "futureRoot": {"keep": true},
-              "agents": {
-                "claude-code": {
-                  "binary": "~/bin/claude",
-                  "futureAgent": [1, 2],
-                  "env": [
-                    {"name": "A", "value": "1", "secret": false, "futureVar": "keep"}
-                  ]
-                }
-              }
-            }"#,
-        )
-        .unwrap();
-        let store = LaunchStore::open(tmp.path());
-        let id = HarnessId::ClaudeCode;
-        update(&store, id, json!({}));
-        let raw = file_json(tmp.path());
-        assert_eq!(raw["futureRoot"], json!({"keep": true}));
-        assert_eq!(raw["agents"]["claude-code"]["futureAgent"], json!([1, 2]));
-        assert_eq!(
-            raw["agents"]["claude-code"]["env"][0]["futureVar"],
-            json!("keep")
-        );
-    }
-
-    #[test]
-    fn corrupt_file_is_kept_as_bad_and_the_store_starts_empty() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join(FILE_NAME);
-        std::fs::write(&path, b"not json").unwrap();
-        let store = LaunchStore::open(tmp.path());
-        assert_eq!(store.get(HarnessId::ClaudeCode), StoredLaunch::default());
-        assert!(!path.exists());
-        assert_eq!(
-            std::fs::read(tmp.path().join(format!("{FILE_NAME}.bad"))).unwrap(),
-            b"not json"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn corrupt_file_moved_aside_is_owner_only() {
-        use std::os::unix::fs::PermissionsExt;
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join(FILE_NAME);
-        std::fs::write(&path, b"not json").unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-        let _store = LaunchStore::open(tmp.path());
-        let mode = std::fs::metadata(tmp.path().join(format!("{FILE_NAME}.bad")))
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o600);
-    }
-
-    #[test]
-    fn a_newer_file_with_the_same_shape_is_kept_and_blocks_saving() {
-        let tmp = tempfile::tempdir().unwrap();
-        write_launch_file(
-            tmp.path(),
-            json!({
-                "version": 3,
-                "agents": {"pi": {"binary": "/bin/newer"}}
-            }),
-        );
-        let before = std::fs::read(tmp.path().join(FILE_NAME)).unwrap();
-        let store = LaunchStore::open(tmp.path());
-        assert_eq!(store.get(HarnessId::Pi), StoredLaunch::default());
-        let change = patch(json!({}));
-        let outcome = store.update(HarnessId::Pi, &change, |_| Ok::<(), &'static str>(()));
-        assert!(matches!(outcome.result, Err(UpdateError::Io(_))));
-        if let Err(UpdateError::Io(error)) = outcome.result {
-            assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
-            assert!(
-                error
-                    .to_string()
-                    .contains("agent launch settings were saved by a newer Zeron"),
-                "{error}"
-            );
+    fn a_damaged_or_newer_file_is_kept_as_bad_and_the_store_starts_empty() {
+        for text in ["not json", r#"{"version": 99, "agents": {"pi": {"args": "-x"}}}"#] {
+            let tmp = tempfile::tempdir().unwrap();
+            std::fs::write(tmp.path().join(FILE_NAME), text).unwrap();
+            let store = LaunchStore::open(tmp.path());
+            assert!(store.ids().is_empty());
+            let bad = tmp.path().join(format!("{FILE_NAME}.bad"));
+            assert_eq!(std::fs::read_to_string(bad).unwrap(), text);
+            update(&store, HarnessId::Pi, json!({"args": "--new"}));
+            assert_eq!(file_json(tmp.path())["agents"]["pi"]["args"], json!("--new"));
         }
-        assert_eq!(std::fs::read(tmp.path().join(FILE_NAME)).unwrap(), before);
-        assert!(!tmp.path().join(format!("{FILE_NAME}.bad")).exists());
-    }
-
-    #[test]
-    fn a_newer_file_with_a_changed_shape_is_newer_not_corrupt() {
-        let tmp = tempfile::tempdir().unwrap();
-        write_launch_file(
-            tmp.path(),
-            json!({
-                "version": 3,
-                "futureSettings": {"pi": {"binary": "/bin/newer"}}
-            }),
-        );
-        let before = std::fs::read(tmp.path().join(FILE_NAME)).unwrap();
-        let store = LaunchStore::open(tmp.path());
-        assert_eq!(store.get(HarnessId::Pi), StoredLaunch::default());
-        let change = patch(json!({}));
-        let outcome = store.update(HarnessId::Pi, &change, |_| Ok::<(), &'static str>(()));
-        assert!(matches!(outcome.result, Err(UpdateError::Io(_))));
-        assert_eq!(std::fs::read(tmp.path().join(FILE_NAME)).unwrap(), before);
-        assert!(!tmp.path().join(format!("{FILE_NAME}.bad")).exists());
-    }
-
-    #[test]
-    fn one_bad_agent_entry_is_left_out_and_the_original_file_survives_a_write() {
-        let tmp = tempfile::tempdir().unwrap();
-        write_launch_file(
-            tmp.path(),
-            json!({
-                "version": 1,
-                "agents": {
-                    "pi": {
-                        "args": "--safe",
-                        "env": [{"name": "TOKEN", "value": "secret"}]
-                    },
-                    "claude-code": {"binary": 7},
-                    "codex": {"args": "--codex"}
-                }
-            }),
-        );
-        let before = std::fs::read(tmp.path().join(FILE_NAME)).unwrap();
-        let store = LaunchStore::open(tmp.path());
-        let pi = store.get(HarnessId::Pi);
-        assert_eq!(pi.args.as_deref(), Some("--safe"));
-        assert_eq!(pi.env.len(), 1);
-        assert!(pi.env[0].secret);
-        assert_eq!(store.get(HarnessId::Codex).args.as_deref(), Some("--codex"));
-        assert_eq!(store.get(HarnessId::ClaudeCode), StoredLaunch::default());
-
-        let change = patch(json!({}));
-        store
-            .update(HarnessId::Pi, &change, |_| Ok::<(), &'static str>(()))
-            .result
-            .unwrap();
-        let disk = file_json(tmp.path());
-        assert_eq!(disk["agents"]["pi"]["args"], json!("--safe"));
-        assert_eq!(disk["agents"]["codex"]["args"], json!("--codex"));
-        assert!(
-            !disk["agents"]
-                .as_object()
-                .unwrap()
-                .contains_key("claude-code")
-        );
-        assert_eq!(
-            std::fs::read(tmp.path().join(format!("{FILE_NAME}.bad"))).unwrap(),
-            before
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn bad_entries_copy_is_owner_only() {
-        use std::os::unix::fs::PermissionsExt;
-        let tmp = tempfile::tempdir().unwrap();
-        write_launch_file(
-            tmp.path(),
-            json!({
-                "version": 1,
-                "agents": {
-                    "pi": {"args": "--safe"},
-                    "claude-code": {"binary": 7}
-                }
-            }),
-        );
-        let path = tmp.path().join(FILE_NAME);
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-        let store = LaunchStore::open(tmp.path());
-        let change = patch(json!({}));
-        store
-            .update(HarnessId::Pi, &change, |_| Ok::<(), &'static str>(()))
-            .result
-            .unwrap();
-        let mode = std::fs::metadata(tmp.path().join(format!("{FILE_NAME}.bad")))
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o600);
-    }
-
-    #[test]
-    fn repeated_corrupt_files_use_numbered_bad_names() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join(FILE_NAME);
-        std::fs::write(&path, b"first bad").unwrap();
-        let _first = LaunchStore::open(tmp.path());
-        std::fs::write(&path, b"second bad").unwrap();
-        let _second = LaunchStore::open(tmp.path());
-        assert_eq!(
-            std::fs::read(tmp.path().join(format!("{FILE_NAME}.bad"))).unwrap(),
-            b"first bad"
-        );
-        assert_eq!(
-            std::fs::read(tmp.path().join(format!("{FILE_NAME}.bad.1"))).unwrap(),
-            b"second bad"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn deleting_an_unreadable_file_allows_saving_again() {
-        use std::os::unix::fs::PermissionsExt;
-        if unsafe { libc::geteuid() } == 0 {
-            return;
-        }
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join(FILE_NAME);
-        std::fs::write(&path, br#"{"version": 1, "agents": {}}"#).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let store = LaunchStore::open(tmp.path());
-        std::fs::remove_file(&path).unwrap();
-        let change = patch(json!({"args": "--new"}));
-        store
-            .update(HarnessId::Pi, &change, |_| Ok::<(), &'static str>(()))
-            .result
-            .unwrap();
-        assert_eq!(
-            file_json(tmp.path())["agents"]["pi"]["args"],
-            json!("--new")
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn unreadable_file_is_not_replaced_and_a_retry_keeps_it() {
-        use std::os::unix::fs::PermissionsExt;
-        if unsafe { libc::geteuid() } == 0 {
-            return;
-        }
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join(FILE_NAME);
-        let original = br#"{
-  "version": 1,
-  "agents": {
-    "claude-code": {"binary": "/bin/claude"}
-  }
-}
-"#;
-        std::fs::write(&path, original).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
-
-        let store = LaunchStore::open(tmp.path());
-        assert_eq!(store.get(HarnessId::ClaudeCode), StoredLaunch::default());
-        let codex = patch(json!({"binary": "/bin/codex"}));
-        let saved = store
-            .update(HarnessId::Codex, &codex, |_| Ok::<(), &'static str>(()))
-            .result;
-        let change = patch(json!({"binary": "/bin/new"}));
-        let updated = store
-            .update(HarnessId::Codex, &change, |_| Ok::<(), &'static str>(()))
-            .result;
-
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-        assert!(saved.is_err());
-        assert!(matches!(updated, Err(UpdateError::Io(_))));
-        assert_eq!(store.get(HarnessId::Codex), StoredLaunch::default());
-        assert_eq!(std::fs::read(&path).unwrap(), original.to_vec());
-
-        store
-            .update(HarnessId::Codex, &codex, |_| Ok::<(), &'static str>(()))
-            .result
-            .unwrap();
-        let raw = file_json(tmp.path());
-        assert_eq!(raw["agents"]["claude-code"]["binary"], json!("/bin/claude"));
-        assert_eq!(raw["agents"]["codex"]["binary"], json!("/bin/codex"));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn corrupt_file_that_cannot_move_aside_is_not_replaced() {
-        use std::os::unix::fs::PermissionsExt;
-        if unsafe { libc::geteuid() } == 0 {
-            return;
-        }
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join(FILE_NAME);
-        std::fs::write(&path, b"not json").unwrap();
-        std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
-        let store = LaunchStore::open(tmp.path());
-        std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-
-        assert_eq!(store.get(HarnessId::ClaudeCode), StoredLaunch::default());
-        let codex = patch(json!({"binary": "/bin/codex"}));
-        let saved = store
-            .update(HarnessId::Codex, &codex, |_| Ok::<(), &'static str>(()))
-            .result;
-        let change = patch(json!({"binary": "/bin/new"}));
-        let updated = store
-            .update(HarnessId::Codex, &change, |_| Ok::<(), &'static str>(()))
-            .result;
-        assert!(saved.is_err());
-        assert!(matches!(updated, Err(UpdateError::Io(_))));
-        assert_eq!(std::fs::read(&path).unwrap(), b"not json");
-        assert!(!tmp.path().join(format!("{FILE_NAME}.bad")).exists());
     }
 
     #[test]
@@ -1340,7 +705,7 @@ mod tests {
         let change = patch(json!({"env": {"remove": ["Token"]}}));
         let outcome = store.update(id, &change, |_| Ok::<(), &'static str>(()));
         assert!(
-            matches!(outcome.result, Err(UpdateError::Patch(PatchError::Changed(name))) if name == "Token")
+            matches!(outcome, Err(UpdateError::Patch(PatchError::Changed(name))) if name == "Token")
         );
         assert_eq!(store.get(id), before_memory);
         assert_eq!(
@@ -1444,7 +809,7 @@ mod tests {
             let change = patch(value);
             let outcome = store.update(id, &change, |_| Ok::<(), &'static str>(()));
             assert!(matches!(
-                outcome.result,
+                outcome,
                 Err(UpdateError::Patch(PatchError::ValueNeeded(ref needed))) if needed == name
             ));
         }
@@ -1453,7 +818,7 @@ mod tests {
         );
         let outcome = store.update(id, &change, |_| Ok::<(), &'static str>(()));
         assert!(matches!(
-            outcome.result,
+            outcome,
             Err(UpdateError::Patch(PatchError::Duplicate(ref name))) if name == "B"
         ));
     }
@@ -1475,7 +840,7 @@ mod tests {
         ]}}));
         let outcome = store.update(id, &change, |_| Ok::<(), &'static str>(()));
         assert!(
-            matches!(outcome.result, Err(UpdateError::Patch(PatchError::Changed(name))) if name == "B")
+            matches!(outcome, Err(UpdateError::Patch(PatchError::Changed(name))) if name == "B")
         );
         assert_eq!(store.get(id), before_memory);
         assert_eq!(
@@ -1501,7 +866,7 @@ mod tests {
         ]}}));
         let outcome = store.update(id, &change, |_| Ok::<(), &'static str>(()));
         assert!(
-            matches!(outcome.result, Err(UpdateError::Patch(PatchError::Duplicate(name))) if name == "TOKEN")
+            matches!(outcome, Err(UpdateError::Patch(PatchError::Duplicate(name))) if name == "TOKEN")
         );
         assert_eq!(store.get(id), before_memory);
         assert_eq!(
@@ -1523,7 +888,7 @@ mod tests {
             assert_eq!(next.binary.as_deref(), Some("/bin/new"));
             Err("stop")
         });
-        assert!(matches!(outcome.result, Err(UpdateError::Check("stop"))));
+        assert!(matches!(outcome, Err(UpdateError::Check("stop"))));
         assert_eq!(store.get(id), before_memory);
         assert_eq!(
             std::fs::read(tmp.path().join(FILE_NAME)).unwrap(),
@@ -1532,7 +897,6 @@ mod tests {
 
         store
             .update(id, &change, |_| Ok::<(), &'static str>(()))
-            .result
             .unwrap();
         assert_eq!(store.get(id).binary.as_deref(), Some("/bin/new"));
     }
@@ -1554,7 +918,7 @@ mod tests {
         let change = patch(json!({"binary": "/bin/new"}));
         let outcome = store.update(id, &change, |_| Ok::<(), &'static str>(()));
         std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        assert!(outcome.result.is_err());
+        assert!(outcome.is_err());
         assert_eq!(store.get(id), before_memory);
         assert_eq!(
             std::fs::read(tmp.path().join(FILE_NAME)).unwrap(),

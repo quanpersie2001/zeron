@@ -7,8 +7,7 @@ use zeron_harness::agent_launch::{self, AgentLaunch, Field, LaunchError, OptionK
 use zeron_proto::HarnessId;
 
 use super::{
-    LaunchFileState, LaunchPatch, LaunchStore, PatchError, StoredLaunch, StoredVar, UpdateError,
-    lock,
+    LaunchPatch, LaunchStore, PatchError, StoredLaunch, StoredVar, UpdateError, lock,
 };
 
 const LEGACY_ENV_IMPORTED: &str = "legacyEnvImported";
@@ -64,7 +63,6 @@ impl AgentLaunches {
             options,
             resolved,
             problem,
-            file: self.store.file(id),
         }
     }
 
@@ -82,18 +80,9 @@ impl AgentLaunches {
         then: impl FnOnce() -> std::io::Result<()>,
     ) -> std::io::Result<()> {
         let _update = lock(&self.updates);
-        let outcome = self.store.remove(id);
-        if let Some(recovered) = &outcome.recovered {
-            publish_recovered(recovered);
-        }
-        match outcome.result {
-            Ok(()) => {
-                agent_launch::set(id, AgentLaunch::default());
-                then()
-            }
-            Err(UpdateError::Io(error)) => Err(error),
-            Err(error) => Err(std::io::Error::other(error.to_string())),
-        }
+        self.store.remove(id)?;
+        agent_launch::set(id, AgentLaunch::default());
+        then()
     }
 
     pub fn set(&self, id: HarnessId, patch: &LaunchPatch) -> Result<Vec<Warning>, Vec<FieldError>> {
@@ -155,7 +144,7 @@ impl AgentLaunches {
             return Err(vec![FieldError::new("agent", "changed")]);
         }
         let mut publish = None;
-        let outcome = self.store.update(id, patch, |next| {
+        let result = self.store.update(id, patch, |next| {
             if let Some(mark) = mark {
                 next.extra.insert(mark.to_owned(), true.into());
             }
@@ -167,10 +156,7 @@ impl AgentLaunches {
                 Err(errors)
             }
         });
-        if let Some(recovered) = &outcome.recovered {
-            publish_recovered(recovered);
-        }
-        match outcome.result {
+        match result {
             Ok(()) => {
                 let launch = publish.unwrap_or_default();
                 agent_launch::set(id, launch.clone());
@@ -189,11 +175,7 @@ impl AgentLaunches {
             Err(UpdateError::Io(error)) => Err(vec![FieldError {
                 field: "file".into(),
                 name: None,
-                code: if error.kind() == std::io::ErrorKind::Unsupported {
-                    "newer_file".into()
-                } else {
-                    "couldnt_save".into()
-                },
+                code: "couldnt_save".into(),
                 detail: Some(error.to_string()),
             }]),
         }
@@ -362,16 +344,6 @@ fn duplicate_key(name: &str) -> String {
 #[cfg(not(windows))]
 fn duplicate_key(name: &str) -> String {
     name.to_string()
-}
-
-fn publish_recovered(recovered: &BTreeMap<String, StoredLaunch>) {
-    for (key, stored) in recovered {
-        if let Some(id) = HarnessId::from_slug(key)
-            && agent_launch::supports(id)
-        {
-            agent_launch::set(id, table_launch(id, stored, true));
-        }
-    }
 }
 
 fn stored_env_problem(
@@ -598,8 +570,6 @@ pub struct LaunchView {
     options: Vec<LaunchOption>,
     resolved: Option<ResolvedLaunch>,
     problem: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    file: Option<LaunchFileState>,
 }
 
 impl std::fmt::Debug for LaunchView {
@@ -614,7 +584,6 @@ impl std::fmt::Debug for LaunchView {
             .field("options", &self.options)
             .field("resolved", &self.resolved)
             .field("problem", &self.problem)
-            .field("file", &self.file)
             .finish()
     }
 }
@@ -1034,128 +1003,6 @@ mod tests {
             ])
         );
         assert!(!view.to_string().contains("bad-secret"));
-    }
-
-    #[test]
-    fn the_view_marks_a_newer_file_until_a_save_reads_the_file_again() {
-        let _test = table_guard();
-        let tmp = tempfile::tempdir().unwrap();
-        write_launch_file(
-            tmp.path(),
-            json!({"version": 3, "agents": {"pi": {"args": "--newer"}}}),
-        );
-        let service = AgentLaunches::open(tmp.path());
-        let view = serde_json::to_value(service.view(HarnessId::Pi, None)).unwrap();
-        assert_eq!(view["file"], json!("newer"));
-
-        write_launch_file(
-            tmp.path(),
-            json!({"version": 1, "agents": {"pi": {"args": "--safe"}}}),
-        );
-        service.set(HarnessId::Pi, &patch(json!({}))).unwrap();
-        let view = serde_json::to_value(service.view(HarnessId::Pi, None)).unwrap();
-        assert!(view.get("file").is_none(), "{view}");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn the_view_marks_an_unreadable_file_until_a_save_reads_it_again() {
-        use std::os::unix::fs::PermissionsExt;
-        if unsafe { libc::geteuid() } == 0 {
-            return;
-        }
-        let _test = table_guard();
-        let tmp = tempfile::tempdir().unwrap();
-        write_launch_file(
-            tmp.path(),
-            json!({"version": 1, "agents": {"pi": {"args": "--safe"}}}),
-        );
-        let path = tmp.path().join(FILE_NAME);
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let service = AgentLaunches::open(tmp.path());
-        let view = serde_json::to_value(service.view(HarnessId::Pi, None)).unwrap();
-        assert_eq!(view["file"], json!("unreadable"));
-
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-        service.set(HarnessId::Pi, &patch(json!({}))).unwrap();
-        let view = serde_json::to_value(service.view(HarnessId::Pi, None)).unwrap();
-        assert!(view.get("file").is_none(), "{view}");
-    }
-
-    #[test]
-    fn the_view_marks_a_reset_file_until_a_save_succeeds() {
-        let _test = table_guard();
-        let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(tmp.path().join(FILE_NAME), b"not json").unwrap();
-        let service = AgentLaunches::open(tmp.path());
-        let view = serde_json::to_value(service.view(HarnessId::Pi, None)).unwrap();
-        assert_eq!(view["file"], json!("reset"));
-
-        service.set(HarnessId::Pi, &patch(json!({}))).unwrap();
-        let view = serde_json::to_value(service.view(HarnessId::Pi, None)).unwrap();
-        assert!(view.get("file").is_none(), "{view}");
-    }
-
-    #[test]
-    fn a_reset_file_notice_clears_only_for_the_saved_agent() {
-        let _test = table_guard();
-        let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(tmp.path().join(FILE_NAME), b"not json").unwrap();
-        let service = AgentLaunches::open(tmp.path());
-        for id in [HarnessId::Pi, HarnessId::ClaudeCode, HarnessId::Codex] {
-            let view = serde_json::to_value(service.view(id, None)).unwrap();
-            assert_eq!(view["file"], json!("reset"));
-        }
-
-        service.set(HarnessId::Pi, &patch(json!({}))).unwrap();
-        let pi = serde_json::to_value(service.view(HarnessId::Pi, None)).unwrap();
-        let claude = serde_json::to_value(service.view(HarnessId::ClaudeCode, None)).unwrap();
-        let codex = serde_json::to_value(service.view(HarnessId::Codex, None)).unwrap();
-        assert!(pi.get("file").is_none(), "{pi}");
-        assert_eq!(claude["file"], json!("reset"));
-        assert_eq!(codex["file"], json!("reset"));
-
-        service
-            .set(HarnessId::ClaudeCode, &patch(json!({})))
-            .unwrap();
-        let claude = serde_json::to_value(service.view(HarnessId::ClaudeCode, None)).unwrap();
-        let codex = serde_json::to_value(service.view(HarnessId::Codex, None)).unwrap();
-        assert!(claude.get("file").is_none(), "{claude}");
-        assert_eq!(codex["file"], json!("reset"));
-    }
-
-    #[test]
-    fn the_view_marks_only_the_agent_whose_entry_was_left_out() {
-        let _test = table_guard();
-        let tmp = tempfile::tempdir().unwrap();
-        write_launch_file(
-            tmp.path(),
-            json!({
-                "version": 1,
-                "agents": {
-                    "claude-code": {"binary": 7},
-                    "pi": {"args": "--safe"}
-                }
-            }),
-        );
-        let service = AgentLaunches::open(tmp.path());
-        let claude = serde_json::to_value(service.view(HarnessId::ClaudeCode, None)).unwrap();
-        let pi = serde_json::to_value(service.view(HarnessId::Pi, None)).unwrap();
-        assert_eq!(claude["file"], json!("reset"));
-        assert!(pi.get("file").is_none(), "{pi}");
-
-        service.set(HarnessId::Pi, &patch(json!({}))).unwrap();
-        service.set(HarnessId::Pi, &patch(json!({}))).unwrap();
-        let claude = serde_json::to_value(service.view(HarnessId::ClaudeCode, None)).unwrap();
-        assert_eq!(claude["file"], json!("reset"));
-        assert!(tmp.path().join("agent-launch.json.bad").exists());
-        assert!(!tmp.path().join("agent-launch.json.bad.1").exists());
-
-        service
-            .set(HarnessId::ClaudeCode, &patch(json!({})))
-            .unwrap();
-        let claude = serde_json::to_value(service.view(HarnessId::ClaudeCode, None)).unwrap();
-        assert!(claude.get("file").is_none(), "{claude}");
     }
 
     #[test]
@@ -1694,7 +1541,6 @@ mod tests {
                 name: "A".into(),
                 value: "1".into(),
                 secret: false,
-                extra: Default::default(),
             }],
             ..Default::default()
         };
@@ -1955,7 +1801,6 @@ mod tests {
             name: name.to_string(),
             value: "x".to_string(),
             secret: true,
-            extra: Default::default(),
         };
         let errors = duplicate_errors(&[var(&pasted), var(&pasted)]);
         assert_eq!(errors.len(), 1);
@@ -2096,99 +1941,6 @@ mod tests {
         assert_eq!(
             codes(&errors),
             vec![("file".to_string(), None, "couldnt_save".to_string())]
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn recovery_publishes_every_agent_when_the_patch_is_saved() {
-        use std::os::unix::fs::PermissionsExt;
-        if unsafe { libc::geteuid() } == 0 {
-            return;
-        }
-        let _test = table_guard();
-        let tmp = tempfile::tempdir().unwrap();
-        write_launch_file(
-            tmp.path(),
-            json!({
-                "version": 1,
-                "agents": {
-                    "pi": {"env": [{"name": "A", "value": "1", "secret": false}]},
-                    "codex": {"env": [{"name": "B", "value": "2", "secret": false}]}
-                }
-            }),
-        );
-        let path = tmp.path().join(FILE_NAME);
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let service = AgentLaunches::open(tmp.path());
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-
-        service
-            .set(
-                HarnessId::Pi,
-                &patch(json!({"env": {"put": [
-                    {"name": "C", "value": "3", "secret": false}
-                ]}})),
-            )
-            .unwrap();
-        let pi = agent_launch::get(HarnessId::Pi);
-        assert_eq!(pi.env.get("A").map(String::as_str), Some("1"));
-        assert_eq!(pi.env.get("C").map(String::as_str), Some("3"));
-        assert_eq!(
-            agent_launch::get(HarnessId::Codex)
-                .env
-                .get("B")
-                .map(String::as_str),
-            Some("2")
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn recovery_publishes_every_agent_even_when_the_patch_is_refused() {
-        use std::os::unix::fs::PermissionsExt;
-        if unsafe { libc::geteuid() } == 0 {
-            return;
-        }
-        let _test = table_guard();
-        let tmp = tempfile::tempdir().unwrap();
-        write_launch_file(
-            tmp.path(),
-            json!({
-                "version": 1,
-                "agents": {
-                    "pi": {"env": [{"name": "A", "value": "1", "secret": false}]},
-                    "codex": {"env": [{"name": "B", "value": "2", "secret": false}]}
-                }
-            }),
-        );
-        let path = tmp.path().join(FILE_NAME);
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let service = AgentLaunches::open(tmp.path());
-        assert!(agent_launch::get(HarnessId::Pi).is_empty());
-        assert!(agent_launch::get(HarnessId::Codex).is_empty());
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-
-        let errors = service
-            .set(HarnessId::Pi, &patch(json!({"args": "--print"})))
-            .unwrap_err();
-        assert_eq!(
-            codes(&errors),
-            vec![("args".to_string(), None, "reserved_flag".to_string())]
-        );
-        assert_eq!(
-            agent_launch::get(HarnessId::Pi)
-                .env
-                .get("A")
-                .map(String::as_str),
-            Some("1")
-        );
-        assert_eq!(
-            agent_launch::get(HarnessId::Codex)
-                .env
-                .get("B")
-                .map(String::as_str),
-            Some("2")
         );
     }
 

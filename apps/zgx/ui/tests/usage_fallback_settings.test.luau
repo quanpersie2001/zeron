@@ -6,7 +6,7 @@ local function open_with_models(): any
 	app:resize(1200, 900)
 	app:frames(30)
 	app:set_state("settings_stub_usage_fallbacks", {})
-	app:set_state("settings_usage_fallback_pref", { state = "idle", device = "", fallback = nil, file = nil })
+	app:set_state("settings_usage_fallback_pref", { state = "idle", device = "", fallback = nil })
 	app:set_state("settings_usage_fallback_models", { state = "idle", device = "", key = "", rows = {} })
 	app:set_state("settings_usage_fallback_choice", "")
 	app:set_state("settings_usage_fallback_dirty", false)

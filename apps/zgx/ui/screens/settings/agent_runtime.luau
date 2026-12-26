@@ -198,7 +198,6 @@ local function error_text(e: any, extra: { [string]: any }?): string
 		bad_value = true,
 		too_long = true,
 		couldnt_save = true,
-		newer_file = true,
 		not_a_number = true,
 		out_of_range = true,
 		not_a_choice = true,
@@ -285,7 +284,6 @@ end
 local function merge_launch(id: string, name: string, next: any)
 	local current = launch(id):peek()
 	local merged = if type(current) == "table" then table.clone(current) else {}
-	merged.file = next.file
 	if name == "binary" then
 		merged.supported = next.supported
 		merged.fields = next.fields
@@ -305,7 +303,6 @@ local function merge_env(id: string, next: any)
 	local current = launch(id):peek()
 	local merged = if type(current) == "table" then table.clone(current) else {}
 	merged.env = next.env
-	merged.file = next.file
 	launch(id):set(merged)
 end
 
@@ -445,7 +442,7 @@ local function env_error_text(e: any): string
 		value_needed = true,
 		too_many = true,
 	}
-	if code == "newer_file" or code == "not_added" then
+	if code == "not_added" then
 		return error_text(e)
 	end
 	if not known[code] then
@@ -547,7 +544,6 @@ local function merge_quiet_launch(id: string, next: any, binary_backed: boolean,
 	merged.supported = next.supported
 	merged.fields = next.fields
 	merged.env = next.env
-	merged.file = next.file
 	if binary_backed then
 		merged.binary = next.binary
 		merged.resolved = next.resolved
@@ -617,18 +613,9 @@ local function load(id: string, c: Context, device: string, quiet: boolean?)
 		for key, sent in options_sent do
 			options_saved = options_saved and field_state(id, device, key).saved == sent.saved
 		end
-		local file_backed = field_state(id, device, "binary").saved == binary_sent.saved
-			and field_state(id, device, "args").saved == args_sent.saved
-			and options_saved
-			and not env_changed
-		if env_changed or not file_backed then
+		if env_changed then
 			v = table.clone(v)
-			if env_changed then
-				v.env = env_vars(id)
-			end
-			if not file_backed then
-				v.file = nil
-			end
+			v.env = env_vars(id)
 		end
 		local binary_text = if type(v.binary) == "string" then v.binary else ""
 		local args_text = if type(v.args) == "string" then v.args else ""
@@ -929,15 +916,6 @@ local function notes(id: string, c: Context, has_env: boolean): Node
 	}
 end
 
-local function file_notice(id: string): string
-	local v = launch(id):get()
-	local file = if type(v) == "table" then v.file else nil
-	if file == "newer" or file == "unreadable" or file == "reset" then
-		return ui.t(`settings.providers.runtime.file_{file}`):get()
-	end
-	return ""
-end
-
 local function fields_of(id: string): { string }
 	return agent_fields.of_view(launch(id):peek()) or {}
 end
@@ -963,18 +941,6 @@ local function ready(id: string, c: Context): Node
 	local body: { any } = {
 		w_full = true,
 		gap = "$space.3",
-		ui.show(function(): boolean
-			return file_notice(id) ~= ""
-		end, function(): Node
-			return ui.div {
-				px = ds.Settings.inset(),
-				ds.Hint {
-					function(): string
-						return file_notice(id)
-					end,
-				},
-			}
-		end),
 	}
 	if #rows > 0 then
 		table.insert(body, ds.Settings.Group(rows))

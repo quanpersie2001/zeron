@@ -34,17 +34,6 @@ local function split_value(value: string): (string?, string?)
 	return string.match(value, "^([^/]+)/(.+)$")
 end
 
-local function file_description(file: any): string?
-	if file == "newer" then
-		return ui.t("settings.providers.models.file_newer"):get()
-	elseif file == "unreadable" then
-		return ui.t("settings.providers.models.file_unreadable"):get()
-	elseif file == "reset" then
-		return ui.t("settings.providers.models.file_reset"):get()
-	end
-	return nil
-end
-
 local function answer_models(answer: any): { any }
 	if type(answer) ~= "table" then
 		return {}
@@ -69,16 +58,16 @@ local function load(c: Context)
 	choice:set("")
 	pref_requests += 1
 	local request = pref_requests
-	pref:set({ state = "loading", device = device, fallback = nil, file = nil })
+	pref:set({ state = "loading", device = device, fallback = nil })
 	host.call("settings.engine", { method = "GetUsageFallback", params = c.engine_params({}) }):after(function(answer: any)
 		if request ~= pref_requests then
 			return
 		end
 		if type(answer) ~= "table" then
-			pref:set({ state = "error", device = device, fallback = nil, file = nil })
+			pref:set({ state = "error", device = device, fallback = nil })
 			return
 		end
-		pref:set({ state = "ready", device = device, fallback = answer.usageFallback, file = answer.file })
+		pref:set({ state = "ready", device = device, fallback = answer.usageFallback })
 		if not dirty:peek() then
 			choice:set(value_of(answer.usageFallback))
 		end
@@ -87,7 +76,7 @@ local function load(c: Context)
 			return
 		end
 		local word = if type(err) == "table" then err.message else err
-		pref:set({ state = if word == "outdated" then "outdated" else "error", device = device, fallback = nil, file = nil })
+		pref:set({ state = if word == "outdated" then "outdated" else "error", device = device, fallback = nil })
 	end)
 end
 
@@ -184,7 +173,6 @@ local function save(c: Context, value: string)
 				state = "ready",
 				device = device,
 				fallback = answer.view.usageFallback,
-				file = answer.view.file,
 			})
 			if device_key(c.shown_device()) == device then
 				choice:set(value_of(answer.view.usageFallback))
@@ -254,11 +242,7 @@ function M.view(c: Context): Node
 				ds.Settings.Row {
 					label = ui.t("settings.providers.usage_fallback.row_label"),
 					description = function(): string
-						local now = pref:get()
-						local file = file_description(now.file)
-						if file then
-							return file
-						elseif state() == "outdated" then
+						if state() == "outdated" then
 							return ui.t("settings.providers.usage_fallback.outdated", { device = c.device_name() }):get()
 						elseif state() == "error" then
 							return ui.t("settings.providers.usage_fallback.couldnt_load"):get()

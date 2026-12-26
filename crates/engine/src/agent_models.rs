@@ -1,5 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::io::Write;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -14,8 +13,6 @@ const MAX_ID: usize = 256;
 const MAX_LABEL: usize = 64;
 const MAX_CUSTOM: usize = 50;
 const MAX_IDS: usize = 500;
-
-type Extra = serde_json::Map<String, serde_json::Value>;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -62,8 +59,6 @@ pub struct StoredModels {
     pub hidden: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub favorites: Vec<String>,
-    #[serde(flatten)]
-    pub extra: Extra,
 }
 
 impl StoredModels {
@@ -73,7 +68,6 @@ impl StoredModels {
             && self.order.is_empty()
             && self.hidden.is_empty()
             && self.favorites.is_empty()
-            && self.extra.is_empty()
     }
 }
 
@@ -81,8 +75,6 @@ impl StoredModels {
 pub struct UsageFallback {
     pub harness: String,
     pub model: String,
-    #[serde(flatten)]
-    pub extra: Extra,
 }
 
 impl UsageFallback {
@@ -90,7 +82,6 @@ impl UsageFallback {
         Self {
             harness,
             model,
-            extra: Extra::new(),
         }
     }
 }
@@ -99,8 +90,6 @@ impl UsageFallback {
 #[serde(rename_all = "camelCase")]
 pub struct UsageFallbackView {
     pub usage_fallback: Option<UsageFallback>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub file: Option<FileState>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -112,8 +101,6 @@ pub struct CustomModel {
     pub efforts: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<String>,
-    #[serde(flatten)]
-    pub extra: Extra,
 }
 
 fn absent_null_or_string<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
@@ -192,14 +179,6 @@ impl FieldError {
     }
 }
 
-#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum FileState {
-    Newer,
-    Unreadable,
-    Reset,
-}
-
 #[derive(Clone, Debug, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelsView {
@@ -213,8 +192,6 @@ pub struct ModelsView {
     custom_efforts: Vec<PresetView>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     custom_options: Vec<PresetView>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    file: Option<FileState>,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -235,59 +212,30 @@ struct PresetView {
     option_id: Option<String>,
 }
 
-#[derive(Default)]
-struct State {
-    agents: BTreeMap<String, StoredModels>,
-    usage_fallback: Option<UsageFallback>,
-    extra: Extra,
-    write_blocked: bool,
-    file: Option<FileState>,
-    bad_entries: BTreeSet<String>,
-    bad_entries_kept: bool,
-    reset_all: bool,
-    saved_since_reset: BTreeSet<String>,
-    usage_fallback_saved_since_reset: bool,
-}
-
-#[derive(Deserialize)]
-struct Envelope {
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct ModelsFile {
     version: u32,
-}
-
-#[derive(Deserialize)]
-struct RawFile {
     #[serde(default)]
-    agents: BTreeMap<String, serde_json::Value>,
-    #[serde(flatten)]
-    extra: Extra,
-}
-
-#[derive(Serialize)]
-struct FileRef<'a> {
-    version: u32,
-    agents: &'a BTreeMap<String, StoredModels>,
-    #[serde(rename = "usageFallback", skip_serializing_if = "Option::is_none")]
-    usage_fallback: Option<&'a UsageFallback>,
-    #[serde(flatten)]
-    extra: &'a Extra,
-}
-
-struct Parsed {
     agents: BTreeMap<String, StoredModels>,
+    #[serde(
+        default,
+        rename = "usageFallback",
+        skip_serializing_if = "Option::is_none"
+    )]
     usage_fallback: Option<UsageFallback>,
-    extra: Extra,
-    bad_entries: BTreeSet<String>,
 }
 
-enum Parse {
-    Current(Parsed),
-    Newer,
-    Corrupt,
+fn parse(bytes: &[u8]) -> Option<ModelsFile> {
+    let mut file: ModelsFile = serde_json::from_slice(bytes).ok()?;
+    file.usage_fallback = file.usage_fallback.filter(|fallback| {
+        check_harness_key(&fallback.harness).is_ok() && check_id(&fallback.model).is_ok()
+    });
+    (file.version <= VERSION).then_some(file)
 }
 
 pub struct AgentModels {
     path: PathBuf,
-    state: Mutex<State>,
+    state: Mutex<ModelsFile>,
 }
 
 impl AgentModels {
@@ -302,54 +250,7 @@ impl AgentModels {
 
     pub fn open(data_dir: &Path) -> Self {
         let path = data_dir.join(FILE_NAME);
-        let state = match std::fs::read(&path) {
-            Ok(bytes) => match parse(&bytes) {
-                Parse::Current(parsed) => State {
-                    agents: parsed.agents,
-                    usage_fallback: parsed.usage_fallback,
-                    extra: parsed.extra,
-                    bad_entries: parsed.bad_entries,
-                    ..Default::default()
-                },
-                Parse::Newer => {
-                    tracing::warn!("agent model settings were saved by a newer Zeron");
-                    State {
-                        write_blocked: true,
-                        file: Some(FileState::Newer),
-                        ..Default::default()
-                    }
-                }
-                Parse::Corrupt => match move_aside(&path, &bad_path(&path)) {
-                    Ok(()) => {
-                        tracing::warn!("agent model settings did not parse and were moved aside");
-                        State {
-                            reset_all: true,
-                            ..Default::default()
-                        }
-                    }
-                    Err(error) => {
-                        tracing::warn!(
-                            %error,
-                            "agent model settings did not parse and could not be moved aside"
-                        );
-                        State {
-                            write_blocked: true,
-                            file: Some(FileState::Unreadable),
-                            ..Default::default()
-                        }
-                    }
-                },
-            },
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => State::default(),
-            Err(error) => {
-                tracing::warn!(%error, "agent model settings could not be read");
-                State {
-                    write_blocked: true,
-                    file: Some(FileState::Unreadable),
-                    ..Default::default()
-                }
-            }
-        };
+        let state = crate::settings_file::load(&path, parse);
         Self {
             path,
             state: Mutex::new(state),
@@ -367,15 +268,6 @@ impl AgentModels {
     pub fn view(&self, id: HarnessId) -> ModelsView {
         let state = lock(&self.state);
         let stored = state.agents.get(id.as_str()).cloned().unwrap_or_default();
-        let file = if state.write_blocked {
-            state.file
-        } else if state.bad_entries.contains(id.as_str())
-            || (state.reset_all && !state.saved_since_reset.contains(id.as_str()))
-        {
-            Some(FileState::Reset)
-        } else {
-            None
-        };
         ModelsView {
             custom_supported: supports_custom(id),
             default: stored.default,
@@ -394,7 +286,6 @@ impl AgentModels {
             favorites: stored.favorites,
             custom_efforts: effort_preset_views(id),
             custom_options: option_preset_views(id),
-            file,
         }
     }
 
@@ -403,32 +294,23 @@ impl AgentModels {
             return Err(vec![FieldError::new("custom", None, "unsupported")]);
         }
         let mut state = lock(&self.state);
-        retry_read(&self.path, &mut state).map_err(|error| vec![io_error(&error)])?;
         let current = state.agents.get(id.as_str()).cloned().unwrap_or_default();
         let next = apply_patch(id, current, patch)?;
-        let mut agents = state.agents.clone();
+        let mut file = state.clone();
         if next.is_empty() {
-            agents.remove(id.as_str());
+            file.agents.remove(id.as_str());
         } else {
-            agents.insert(id.as_str().to_string(), next);
+            file.agents.insert(id.as_str().to_string(), next);
         }
-        let written = (|| {
-            if !state.bad_entries.is_empty() && !state.bad_entries_kept {
-                match copy_aside(&self.path, &bad_path(&self.path)) {
-                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                        return Err(error);
-                    }
-                    _ => {}
-                }
-            }
-            write_file(&self.path, &agents, state.usage_fallback.as_ref(), &state.extra)
-        })();
-        written.map_err(|error| vec![io_error(&error)])?;
-        state.agents = agents;
-        state.file = None;
-        state.bad_entries.remove(id.as_str());
-        state.bad_entries_kept = true;
-        state.saved_since_reset.insert(id.as_str().to_string());
+        self.write(&mut state, file)
+    }
+
+    /// Memory changes only once the file has.
+    fn write(&self, state: &mut ModelsFile, mut file: ModelsFile) -> Result<(), Vec<FieldError>> {
+        file.version = VERSION;
+        crate::settings_file::save(&self.path, &file)
+            .map_err(|_| vec![FieldError::new("file", None, "couldnt_save")])?;
+        *state = file;
         Ok(())
     }
 
@@ -437,16 +319,8 @@ impl AgentModels {
     }
 
     pub fn usage_fallback_view(&self) -> UsageFallbackView {
-        let state = lock(&self.state);
         UsageFallbackView {
-            usage_fallback: state.usage_fallback.clone(),
-            file: if state.write_blocked {
-                state.file
-            } else if state.reset_all && !state.usage_fallback_saved_since_reset {
-                Some(FileState::Reset)
-            } else {
-                None
-            },
+            usage_fallback: self.usage_fallback(),
         }
     }
 
@@ -467,41 +341,14 @@ impl AgentModels {
             }
         }
         let mut state = lock(&self.state);
-        retry_read(&self.path, &mut state).map_err(|error| vec![io_error(&error)])?;
-        let mut extra = state.extra.clone();
-        extra.remove("usageFallback");
-        let written = (|| {
-            if !state.bad_entries.is_empty() && !state.bad_entries_kept {
-                match copy_aside(&self.path, &bad_path(&self.path)) {
-                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                        return Err(error);
-                    }
-                    _ => {}
-                }
-            }
-            write_file(&self.path, &state.agents, fallback.as_ref(), &extra)
-        })();
-        written.map_err(|error| vec![io_error(&error)])?;
-        state.usage_fallback = fallback;
-        state.extra = extra;
-        state.file = None;
-        state.usage_fallback_saved_since_reset = true;
-        state.bad_entries_kept = true;
-        Ok(())
+        let mut file = state.clone();
+        file.usage_fallback = fallback;
+        self.write(&mut state, file)
     }
 
     pub fn apply(&self, id: HarnessId, models: Vec<Model>) -> Vec<Model> {
         apply(id, models, &self.get(id))
     }
-}
-
-fn io_error(error: &std::io::Error) -> FieldError {
-    let code = if error.kind() == std::io::ErrorKind::Unsupported {
-        "newer_file"
-    } else {
-        "couldnt_save"
-    };
-    FieldError::new("file", None, code)
 }
 
 pub fn apply(id: HarnessId, mut models: Vec<Model>, stored: &StoredModels) -> Vec<Model> {
@@ -750,8 +597,7 @@ fn apply_patch(
                     label: label.map(str::to_string),
                     efforts: efforts.unwrap_or_default(),
                     options: options.unwrap_or_default(),
-                    extra: Extra::new(),
-                }),
+                        }),
             }
         }
         if stored.custom.len() > MAX_CUSTOM {
@@ -826,167 +672,6 @@ fn apply_patch(
     } else {
         Err(errors)
     }
-}
-
-fn parse(bytes: &[u8]) -> Parse {
-    let Ok(envelope) = serde_json::from_slice::<Envelope>(bytes) else {
-        return Parse::Corrupt;
-    };
-    if envelope.version > VERSION {
-        return Parse::Newer;
-    }
-    let Ok(RawFile { agents: raw, mut extra }) = serde_json::from_slice::<RawFile>(bytes) else {
-        return Parse::Corrupt;
-    };
-    extra.remove("version");
-    let raw_fallback = extra.remove("usageFallback");
-    let mut usage_fallback = None;
-    if let Some(raw) = raw_fallback {
-        match serde_json::from_value::<UsageFallback>(raw.clone()) {
-            Ok(fallback)
-                if check_harness_key(&fallback.harness).is_ok() && check_id(&fallback.model).is_ok() =>
-            {
-                usage_fallback = Some(fallback);
-            }
-            _ => {
-                extra.insert("usageFallback".into(), raw);
-            }
-        }
-    }
-    let mut agents = BTreeMap::new();
-    let mut bad_entries = BTreeSet::new();
-    for (agent, value) in raw {
-        match serde_json::from_value::<StoredModels>(value) {
-            Ok(stored) => {
-                agents.insert(agent, stored);
-            }
-            Err(error) => {
-                tracing::warn!(
-                    agent,
-                    class = ?error.classify(),
-                    "an agent model settings entry was left out"
-                );
-                bad_entries.insert(agent);
-            }
-        }
-    }
-    Parse::Current(Parsed {
-        agents,
-        usage_fallback,
-        extra,
-        bad_entries,
-    })
-}
-
-fn retry_read(path: &Path, state: &mut State) -> std::io::Result<()> {
-    if !state.write_blocked {
-        return Ok(());
-    }
-    let parsed = match std::fs::read(path) {
-        Ok(bytes) => parse(&bytes),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            *state = State::default();
-            return Ok(());
-        }
-        Err(error) => {
-            state.file = Some(FileState::Unreadable);
-            return Err(error);
-        }
-    };
-    match parsed {
-        Parse::Current(parsed) => {
-            *state = State {
-                agents: parsed.agents,
-                usage_fallback: parsed.usage_fallback,
-                extra: parsed.extra,
-                bad_entries: parsed.bad_entries,
-                ..Default::default()
-            };
-            Ok(())
-        }
-        Parse::Newer => {
-            state.file = Some(FileState::Newer);
-            Err(std::io::Error::new(
-                std::io::ErrorKind::Unsupported,
-                "agent model settings were saved by a newer Zeron",
-            ))
-        }
-        Parse::Corrupt => {
-            state.file = Some(FileState::Unreadable);
-            Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "agent model settings could not be parsed",
-            ))
-        }
-    }
-}
-
-fn bad_path(path: &Path) -> PathBuf {
-    for index in 0usize.. {
-        let name = if index == 0 {
-            format!("{FILE_NAME}.bad")
-        } else {
-            format!("{FILE_NAME}.bad.{index}")
-        };
-        let candidate = path.with_file_name(name);
-        if !candidate.exists() {
-            return candidate;
-        }
-    }
-    unreachable!()
-}
-
-fn owner_only(path: &Path) -> std::io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-    }
-    #[cfg(not(unix))]
-    let _ = path;
-    Ok(())
-}
-
-fn move_aside(path: &Path, bad: &Path) -> std::io::Result<()> {
-    owner_only(path)?;
-    std::fs::rename(path, bad)
-}
-
-fn copy_aside(path: &Path, bad: &Path) -> std::io::Result<()> {
-    std::fs::copy(path, bad)?;
-    owner_only(bad)
-}
-
-fn write_file(
-    path: &Path,
-    agents: &BTreeMap<String, StoredModels>,
-    usage_fallback: Option<&UsageFallback>,
-    extra: &Extra,
-) -> std::io::Result<()> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| std::io::Error::other("agent models path has no parent"))?;
-    std::fs::create_dir_all(parent)?;
-    let mut builder = tempfile::Builder::new();
-    builder.prefix(".agent-models-").suffix(".tmp");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        builder.permissions(std::fs::Permissions::from_mode(0o600));
-    }
-    let mut temp = builder.tempfile_in(parent)?;
-    let mut bytes = serde_json::to_vec_pretty(&FileRef {
-        version: VERSION,
-        agents,
-        usage_fallback,
-        extra,
-    })
-    .map_err(std::io::Error::other)?;
-    bytes.push(b'\n');
-    temp.write_all(&bytes)?;
-    temp.as_file().sync_all()?;
-    temp.persist(path).map_err(|error| error.error)?;
-    Ok(())
 }
 
 #[cfg(test)]
