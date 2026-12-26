@@ -487,15 +487,17 @@ pub(crate) async fn dispatch(
             let agent = RegistryAgent::new(&p.id)
                 .ok_or_else(|| RpcError::BadParams(format!("{:?} isn't a registry id", p.id)))?;
             let harness = HarnessId::Registry(agent);
-            launches
-                .forget(harness)
-                .map_err(|error| RpcError::Failed(format!("it wasn't removed ({error})")))?;
+            // The folder first: an agent that stays must keep its settings.
+            reg::remove(agent).map_err(|e| RpcError::Failed(e.to_string()))?;
             registry.unregister(harness);
             if let Some(updates) = updates {
                 updates.untrack(harness);
             }
             forget_sign_in(agent);
-            reg::remove(agent).map_err(|e| RpcError::Failed(e.to_string()))?;
+            // Adding it again clears anything left behind (`clear_leftover`).
+            if let Err(error) = launches.forget(harness) {
+                tracing::warn!(agent = agent.registry_id(), %error, "a removed agent's settings stayed");
+            }
             registry.forget_preferences(harness);
             RpcReply::value(&json!({ "harnesses": registry.descriptors_for(true) }))
         }

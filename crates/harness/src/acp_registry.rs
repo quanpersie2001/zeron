@@ -982,14 +982,14 @@ pub fn add_own(name: &str, command: &str) -> Result<Record, HarnessError> {
 
 pub fn remove(agent: RegistryAgent) -> Result<(), HarnessError> {
     let _mutation = mutations().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    agent_launch::set(HarnessId::Registry(agent), AgentLaunch::default());
-    let Some(dir) = agent_dir(agent) else {
-        return Ok(());
-    };
-    match std::fs::remove_dir_all(dir) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
-        _ => Ok(()),
+    if let Some(dir) = agent_dir(agent)
+        && let Err(e) = std::fs::remove_dir_all(dir)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(e.into());
     }
+    agent_launch::set(HarnessId::Registry(agent), AgentLaunch::default());
+    Ok(())
 }
 
 pub fn rename_own(agent: RegistryAgent, name: &str) -> Result<Record, RenameOwnError> {

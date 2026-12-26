@@ -93,6 +93,20 @@ async fn registry_and_own_agents_keep_their_settings_in_the_launch_store() {
         json!([{"name": "HALCYON", "value": "added-secret-value", "secret": true}])
     );
 
+    // A removal that fails leaves the agent with its settings.
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = agents.join("own.added-env");
+        let mode = |bits| std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(bits)).unwrap();
+        mode(0o500);
+        let refused = client.call(methods::REMOVE_ACP_AGENT, json!({ "id": "own.added-env" })).await;
+        mode(0o700);
+        assert!(refused.is_err(), "{refused:?}");
+        assert!(saved(dir.path())["agents"]["acp.own.added-env"].is_object());
+        let added = HarnessId::from_slug("acp.own.added-env").unwrap();
+        assert!(!agent_launch::get(added).is_empty());
+    }
+
     for id in [record.id.as_str(), "own.added-env"] {
         client.call(methods::REMOVE_ACP_AGENT, json!({ "id": id })).await.unwrap();
     }
