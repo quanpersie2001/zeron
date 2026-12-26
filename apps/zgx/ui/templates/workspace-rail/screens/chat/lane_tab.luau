@@ -13,6 +13,7 @@ local model_switch = require("@app/screens/chat/model_switch")
 local prefs = require("@app/screens/settings/prefs")
 local locale = require("@ds/locale")
 local sessions = require("@account/sessions")
+local Hidden = require("@account/hidden_models")
 local route = require("@app/screens/shell/route")
 local Where = require("@app/screens/chat/where")
 local Dock = require("@app/screens/chat/dock")
@@ -407,15 +408,22 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		return nil, nil, nil, nil
 	end
 	local seeded = ui.state(`chat_lane_seeded_{chat}`, {} :: { [string]: any })
+	local function first_visible(harness: string): string?
+		for _, m in Hidden.visible(store.catalog:get().models) do
+			if m.harness == harness then
+				return m.value
+			end
+		end
+		return nil
+	end
 	ui.effect(function()
 		local harness, want, eff, acc = as_made()
+		local fresh = unsent()
+		if want and harness and fresh and Hidden.is(want) then
+			want = first_visible(harness)
+		end
 		if not want and harness then
-			for _, m in store.catalog:get().models do
-				if m.harness == harness then
-					want = m.value
-					break
-				end
-			end
+			want = first_visible(harness)
 		end
 		acc = acc or "full"
 		local was = seeded:peek()
@@ -618,6 +626,9 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 				return chat
 			end,
 		}
+	local catalog_model_device = ui.computed(function(): string?
+		return (store.catalog:get() :: any).device
+	end)
 	local dictation = Dictation.bind(draft, function(): string
 		local edit = editing:get()
 		return `{chat}|{name}|{if edit then edit.item else ""}`
@@ -737,7 +748,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			return store.catalog:get().complete ~= true
 		end,
 		models = function(): { any }
-			return store.catalog:get().models
+			return Hidden.visible(store.catalog:get().models, model:get())
 		end,
 		accounts = accounts.accounts,
 		account_group = accounts.account_group,
@@ -753,6 +764,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		project = project,
 		projects = where.projects,
 		device = device,
+		model_device = catalog_model_device,
 		devices = devices,
 		checkout = checkout,
 		branch = branch,
@@ -868,6 +880,8 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		approval = asks.approval,
 		can_always = asks.can_always,
 		on_approve = asks.on_approve,
+		on_open_url = asks.on_open_url,
+		on_cancel = asks.on_cancel,
 		on_deny = asks.on_deny,
 		queue = asks.queue,
 		can_steer = function(): boolean
