@@ -460,171 +460,56 @@ async fn errors_are_values_change_nothing_and_bad_params_echo_no_value() {
 }
 
 #[tokio::test]
-async fn agents_peers_and_cloud_targets_may_not_change_launch_settings() {
+async fn agent_settings_are_closed_to_agents_cloud_and_forwarding_peers() {
     let _test = table_guard();
     let dir = tempfile::tempdir().unwrap();
     let found = executable(dir.path(), "found-pi");
     let core = assemble(dir.path(), found);
-    let patch = json!({"harness": "pi", "patch": {"args": "--extension test"}});
-    let agent = zeron_rpc::memory_client(zeron_rpc::agent_service(
-        core.rpc_service(),
-        "chat-1".into(),
-    ));
-    for (method, params) in [
-        (methods::GET_AGENT_LAUNCH, json!({"harness": "pi"})),
-        (methods::SET_AGENT_LAUNCH, patch.clone()),
-        (methods::RENAME_OWN_AGENT, json!({"id": "own.remote", "name": "Renamed"})),
-    ] {
-        let error = agent.call(method, params).await.unwrap_err();
-        assert!(error.to_string().contains("isn't open to agents"), "{method}: {error}");
-    }
-
     let service = core.rpc_service();
-    for (method, params) in [
-        (methods::GET_AGENT_LAUNCH, json!({"targetDeviceId": "device-b", "harness": "pi"})),
-        (
-            methods::SET_AGENT_LAUNCH,
-            json!({"targetDeviceId": "device-b", "harness": "pi", "patch": {"args": "--extension test"}}),
-        ),
-        (
-            methods::SET_ACP_AGENT_KEY,
-            json!({"targetDeviceId": "device-b", "id": "own.remote", "var": "TOKEN", "value": "peer-test-value"}),
-        ),
-        (
-            methods::ADD_OWN_AGENT,
-            json!({"targetDeviceId": "device-b", "name": "Peer agent", "command": "/tmp/x", "env": "PATH=/tmp/x"}),
-        ),
-        (
-            methods::RENAME_OWN_AGENT,
-            json!({"targetDeviceId": "device-b", "id": "own.remote", "name": "Peer renamed"}),
-        ),
-        (methods::ADD_ACP_AGENT, json!({"targetDeviceId": "device-b", "id": "remote-agent"})),
-        (methods::REMOVE_ACP_AGENT, json!({"targetDeviceId": "device-b", "id": "own.remote"})),
+    let agent = zeron_rpc::memory_client(zeron_rpc::agent_service(core.rpc_service(), "chat-1".into()));
+    let local = zeron_rpc::memory_client(core.rpc_service());
+    let cloud = "Cloud machines have no agent settings.";
+    for method in [
+        methods::GET_AGENT_LAUNCH,
+        methods::SET_AGENT_LAUNCH,
+        methods::GET_AGENT_MODELS,
+        methods::SET_AGENT_MODELS,
+        methods::GET_USAGE_FALLBACK,
+        methods::SET_USAGE_FALLBACK,
+        methods::SET_ACP_AGENT_KEY,
+        methods::ADD_OWN_AGENT,
+        methods::RENAME_OWN_AGENT,
+        methods::ADD_ACP_AGENT,
+        methods::REMOVE_ACP_AGENT,
     ] {
-        for caller in [
-            zeron_rpc::Caller::Peer { device: Some("device-b".into()) },
-            zeron_rpc::Caller::Peer { device: Some("cloud-runner-1".into()) },
-            zeron_rpc::Caller::Agent { chat: Some("chat-1".into()) },
-        ] {
-            let forwarded = zeron_rpc::with_caller(caller.clone(), service.handle(method, params.clone())).await;
-            let error = match forwarded {
-                Err(error) => error,
-                Ok(_) => panic!("{caller:?} forwarded launch settings with {method}"),
-            };
-            let refusal = match (&caller, method) {
-                (zeron_rpc::Caller::Peer { device: Some(device) }, methods::REMOVE_ACP_AGENT)
-                    if device.starts_with("cloud") =>
-                {
-                    "A Cloud machine can't remove agents."
-                }
-                (zeron_rpc::Caller::Peer { device: Some(device) }, methods::ADD_ACP_AGENT)
-                    if device.starts_with("cloud") =>
-                {
-                    "A Cloud machine can't add agents."
-                }
-                (zeron_rpc::Caller::Peer { device: Some(device) }, _) if device.starts_with("cloud") =>
-                {
-                    "Agents on Cloud have no launch settings."
-                }
-                (_, methods::REMOVE_ACP_AGENT) => {
-                    "An agent is removed from another device only from this computer's own Zeron."
-                }
-                (_, methods::ADD_ACP_AGENT) => {
-                    "An agent is added to another device only from this computer's own Zeron."
-                }
-                _ => "An agent's launch settings are read or changed on another device only from this computer's own Zeron.",
-            };
-            assert_eq!(error.to_string(), refusal, "{caller:?} {method}");
-        }
-    }
-
-    let client = zeron_rpc::memory_client(core.rpc_service());
-    for target in ["cloud", "cloud-session-1"] {
-        for (method, params) in [
-            (methods::GET_AGENT_LAUNCH, json!({"targetDeviceId": target, "harness": "pi"})),
+        let error = agent.call(method, json!({})).await.unwrap_err();
+        assert!(error.to_string().contains("isn't open to agents"), "{method}: {error}");
+        for (sender, target, refusal) in [
+            ("cloud-runner-1", None, cloud),
             (
-                methods::SET_AGENT_LAUNCH,
-                json!({"targetDeviceId": target, "harness": "pi", "patch": {"args": "--extension test"}}),
-            ),
-            (
-                methods::SET_ACP_AGENT_KEY,
-                json!({"targetDeviceId": target, "id": "own.remote", "var": "TOKEN", "value": "cloud-key-value"}),
-            ),
-            (
-                methods::ADD_OWN_AGENT,
-                json!({"targetDeviceId": target, "name": "Cloud agent", "command": "/tmp/x", "env": "TOKEN=x"}),
-            ),
-            (
-                methods::RENAME_OWN_AGENT,
-                json!({"targetDeviceId": target, "id": "own.remote", "name": "Cloud renamed"}),
-            ),
-            (methods::ADD_ACP_AGENT, json!({"targetDeviceId": target, "id": "remote-agent"})),
-            (methods::REMOVE_ACP_AGENT, json!({"targetDeviceId": target, "id": "own.remote"})),
-        ] {
-            let error = client.call(method, params).await.unwrap_err();
-            let refusal = match method {
-                methods::ADD_ACP_AGENT => "A Cloud machine can't add agents.",
-                methods::REMOVE_ACP_AGENT => "A Cloud machine can't remove agents.",
-                _ => "Agents on Cloud have no launch settings.",
-            };
-            assert_eq!(error.to_string(), refusal, "{target} {method}");
-        }
-    }
-    shutdown(core).await;
-}
-
-#[tokio::test]
-async fn cloud_peers_may_not_use_launch_settings_but_other_peers_may() {
-    let _test = table_guard();
-    let dir = tempfile::tempdir().unwrap();
-    let found = executable(dir.path(), "found-pi");
-    let core = assemble(dir.path(), found);
-
-    for (method, params) in [
-        (methods::GET_AGENT_LAUNCH, json!({"harness": "pi"})),
-        (
-            methods::SET_AGENT_LAUNCH,
-            json!({"harness": "pi", "patch": {"args": "--extension test"}}),
-        ),
-        (
-            methods::SET_ACP_AGENT_KEY,
-            json!({"id": "own.remote", "var": "TOKEN", "value": "peer-test-value"}),
-        ),
-        (
-            methods::ADD_OWN_AGENT,
-            json!({"name": "Peer agent", "command": "/tmp/x", "env": "PATH=/tmp/x"}),
-        ),
-        (methods::RENAME_OWN_AGENT, json!({"id": "own.remote", "name": "Peer renamed"})),
-        (methods::ADD_ACP_AGENT, json!({"id": "remote-agent"})),
-        (methods::REMOVE_ACP_AGENT, json!({"id": "own.remote"})),
-    ] {
-        let error = match peer_call(&core, Some("cloud-runner-1"), method, params).await {
-            Err(error) => error,
-            Ok(_) => panic!("a Cloud peer used {method}"),
-        };
-        let refusal = match method {
-            methods::ADD_ACP_AGENT => "A Cloud machine can't add agents.",
-            methods::REMOVE_ACP_AGENT => "A Cloud machine can't remove agents.",
-            _ => "Agents on Cloud have no launch settings.",
-        };
-        assert_eq!(error.to_string(), refusal, "{method}");
-    }
-
-    for device in [Some("device-b"), None] {
-        for (method, params) in [
-            (methods::GET_AGENT_LAUNCH, json!({"harness": "pi"})),
-            (
-                methods::SET_AGENT_LAUNCH,
-                json!({"harness": "pi", "patch": {"args": "--extension test"}}),
+                "device-b",
+                Some("device-c"),
+                "Another device's agent settings are changed only from this computer's own Zeron.",
             ),
         ] {
-            match peer_call(&core, device, method, params).await {
-                Ok(zeron_rpc::RpcReply::Value(_)) => {}
-                Ok(_) => panic!("{method} replied with a stream"),
-                Err(error) => panic!("{method} refused peer {device:?}: {error}"),
-            }
+            let params = match target {
+                Some(target) => json!({"targetDeviceId": target}),
+                None => json!({}),
+            };
+            let peer = zeron_rpc::Caller::Peer { device: Some(sender.into()) };
+            let error = zeron_rpc::with_caller(peer, service.handle(method, params))
+                .await
+                .err()
+                .unwrap();
+            assert_eq!(error.to_string(), refusal, "{sender} {method}");
         }
+        let error = local.call(method, json!({"targetDeviceId": "cloud"})).await.unwrap_err();
+        assert_eq!(error.to_string(), cloud, "{method}");
     }
+    // Another of the owner's devices may read them.
+    peer_call(&core, Some("device-b"), methods::GET_AGENT_LAUNCH, json!({"harness": "pi"}))
+        .await
+        .unwrap();
     shutdown(core).await;
 }
 

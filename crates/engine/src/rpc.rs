@@ -602,37 +602,38 @@ struct SetUsageFallbackParams {
     fallback: Option<crate::agent_models::UsageFallback>,
 }
 
-fn agent_models_method(method: &str) -> bool {
+/// What says how an agent runs or which programs and accounts it uses. Agents
+/// may call none of these (see `zeron_rpc::agent_allowed`), Cloud machines have
+/// none of them, and another device's are reached only from this computer.
+fn agent_settings_method(method: &str) -> bool {
     matches!(
         method,
-        methods::GET_AGENT_MODELS
+        methods::GET_AGENT_LAUNCH
+            | methods::SET_AGENT_LAUNCH
+            | methods::GET_AGENT_MODELS
             | methods::SET_AGENT_MODELS
             | methods::GET_USAGE_FALLBACK
             | methods::SET_USAGE_FALLBACK
+            | methods::SET_ACP_AGENT_KEY
+            | methods::ADD_OWN_AGENT
+            | methods::RENAME_OWN_AGENT
+            | methods::ADD_ACP_AGENT
+            | methods::REMOVE_ACP_AGENT
     )
 }
 
-fn no_cloud_launch_settings(method: &str) -> RpcError {
-    if method == methods::REMOVE_ACP_AGENT {
-        return RpcError::Failed("A Cloud machine can't remove agents.".into());
-    }
-    if method == methods::ADD_ACP_AGENT {
-        return RpcError::Failed("A Cloud machine can't add agents.".into());
-    }
-    if agent_models_method(method) {
-        return RpcError::Failed("Agents on Cloud have no model settings.".into());
-    }
-    RpcError::Failed("Agents on Cloud have no launch settings.".into())
+fn no_cloud_agent_settings() -> RpcError {
+    RpcError::Failed("Cloud machines have no agent settings.".into())
 }
 
-fn ensure_agent_launch_not_on_cloud(method: &str) -> Result<(), RpcError> {
-    if crate::runner::is_cloud_platform() {
-        return Err(no_cloud_launch_settings(method));
-    }
-    if let zeron_rpc::Caller::Peer { device: Some(sender) } = zeron_rpc::caller()
-        && sender.starts_with(zeron_proto::CLOUD_DEVICE_PREFIX)
-    {
-        return Err(no_cloud_launch_settings(method));
+fn ensure_agent_settings_not_on_cloud() -> Result<(), RpcError> {
+    let cloud_peer = matches!(
+        zeron_rpc::caller(),
+        zeron_rpc::Caller::Peer { device: Some(sender) }
+            if sender.starts_with(zeron_proto::CLOUD_DEVICE_PREFIX)
+    );
+    if crate::runner::is_cloud_platform() || cloud_peer {
+        return Err(no_cloud_agent_settings());
     }
     Ok(())
 }
@@ -1881,31 +1882,6 @@ impl EngineRpc {
             ));
         }
         self.forward(target, methods::APPLY_UPDATE, params).await
-    }
-
-    async fn forward_agent_launch(
-        &self,
-        target: &str,
-        method: &str,
-        params: serde_json::Value,
-    ) -> Result<RpcReply, RpcError> {
-        if !zeron_rpc::caller().is_local() {
-            if method == methods::REMOVE_ACP_AGENT {
-                return Err(RpcError::Failed(
-                    "An agent is removed from another device only from this computer's own Zeron.".into(),
-                ));
-            }
-            if method == methods::ADD_ACP_AGENT {
-                return Err(RpcError::Failed(
-                    "An agent is added to another device only from this computer's own Zeron.".into(),
-                ));
-            }
-            let settings = if agent_models_method(method) { "model" } else { "launch" };
-            return Err(RpcError::Failed(format!(
-                "An agent's {settings} settings are read or changed on another device only from this computer's own Zeron."
-            )));
-        }
-        self.forward(target, method, params).await
     }
 
     async fn forward_api_key(&self, target: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
@@ -3468,21 +3444,11 @@ impl EngineRpc {
 impl RpcService for EngineRpc {
     async fn handle(&self, method: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
         let mut params = self.agent_gate(method, params)?;
-        let agent_launch = agent_models_method(method)
-            || matches!(method, methods::GET_AGENT_LAUNCH | methods::SET_AGENT_LAUNCH);
-        let agent_settings = agent_launch
-            || matches!(
-                method,
-                methods::SET_ACP_AGENT_KEY
-                    | methods::ADD_OWN_AGENT
-                    | methods::RENAME_OWN_AGENT
-                    | methods::ADD_ACP_AGENT
-                    | methods::REMOVE_ACP_AGENT
-            );
+        let agent_settings = agent_settings_method(method);
         if agent_settings {
-            ensure_agent_launch_not_on_cloud(method)?;
+            ensure_agent_settings_not_on_cloud()?;
         }
-        if agent_launch || method == methods::ADD_AGENT_API_KEY {
+        if agent_settings || method == methods::ADD_AGENT_API_KEY {
             match params.get("targetDeviceId") {
                 None | Some(serde_json::Value::Null) => {}
                 Some(serde_json::Value::String(target)) if target.is_empty() => {
@@ -3500,7 +3466,7 @@ impl RpcService for EngineRpc {
             && (target.starts_with(zeron_proto::CLOUD_DEVICE_PREFIX)
                 || crate::cloud_accounts::is_cloud_accounts_target(target))
         {
-            return Err(no_cloud_launch_settings(method));
+            return Err(no_cloud_agent_settings());
         }
         if forwardable(method)
             && let Some(target) = params.get("targetDeviceId").and_then(|v| v.as_str())
@@ -3528,7 +3494,12 @@ impl RpcService for EngineRpc {
                 return self.forward_api_key(&target, params).await;
             }
             if agent_settings {
-                return self.forward_agent_launch(&target, method, params).await;
+                if !zeron_rpc::caller().is_local() {
+                    return Err(RpcError::Failed(
+                        "Another device's agent settings are changed only from this computer's own Zeron.".into(),
+                    ));
+                }
+                return self.forward(&target, method, params).await;
             }
             if crate::cloud_accounts::handles(method)
                 && (crate::cloud_accounts::is_cloud_accounts_target(&target)
@@ -6230,7 +6201,7 @@ impl RpcService for EngineRpc {
                     .as_deref()
                     .filter(|requester| !requester.is_empty() && *requester != own_id);
                 let keeps = p.keep_sign_in_method != Some(false)
-                    && ensure_agent_launch_not_on_cloud(methods::SET_AGENT_LAUNCH).is_ok();
+                    && ensure_agent_settings_not_on_cloud().is_ok();
                 let start = KEEPS_SIGN_IN_METHOD
                     .scope(keeps, self.agent_accounts.start_login_with(p.harness, p.provider.as_deref(), requester))
                     .await
