@@ -328,7 +328,7 @@ mod tests {
             (CREDENTIALS_ENV.to_string(), logins.to_string()),
             ("OPENAI_API_KEY".to_string(), "unrelated".to_string()),
         ]);
-        let mut server = harness
+        let (mut server, _) = harness
             .server_with_env(None, None, &[], &env, zeron_proto::AccessMode::FullAccess)
             .await
             .unwrap();
@@ -388,7 +388,7 @@ mod tests {
             {"integrationID": "xai", "value": {"type": "key", "key": "k"}},
         ]);
         let env = std::collections::BTreeMap::from([(CREDENTIALS_ENV.to_string(), logins.to_string())]);
-        let mut server = harness
+        let (mut server, _) = harness
             .server_with_env(None, None, &[], &env, zeron_proto::AccessMode::FullAccess)
             .await
             .unwrap();

@@ -40,7 +40,19 @@ local function signed_in_again(word: string?)
 	end
 end
 local photo_word = ui.state("settings_stub_photo_word", "ok")
+local launch_mode = ui.state("settings_stub_launch_mode", "ok")
+local launch_get_wait = ui.state("settings_stub_launch_get_wait", false)
+local launch_not_added = ui.state("settings_stub_launch_not_added", false)
+local launch_save_wait = ui.state("settings_stub_launch_save_wait", false)
+local pending_launch_get: any = nil
+local pending_launch_saves: { any } = {}
+local model_lists = ui.state("settings_stub_models", {} :: { [string]: any })
+local models_mode = ui.state("settings_stub_models_mode", "ok")
+local models_wait = ui.state("settings_stub_models_wait", false)
+local pending_models: any = nil
 local last_crop = ui.state("settings_stub_last_crop", {} :: any)
+local box_gemini = ui.state("settings_stub_box_gemini", false)
+local agents_both = ui.state("settings_stub_agents_both", false)
 local photo_n = 0
 
 local function log(entry: string)
@@ -104,6 +116,835 @@ local engine: { [string]: any } = {
 }
 local banners = { desktop = true, background_only = true, agent_updates = true }
 local error_reporting = { enabled = true, envDisabled = false }
+
+local launch_old = ui.state("settings_stub_launch_old", false)
+local launch_set_aside = ui.state("settings_stub_launch_set_aside", "")
+
+local function copy_launch(v: any): any
+	local out = table.clone(v)
+	if launch_set_aside:peek() ~= "" then
+		out.settingsProblem = { kind = "set_aside", path = launch_set_aside:peek() }
+	end
+	if launch_old:peek() then
+		out.fields = nil
+		out.options = nil
+	elseif type(v.options) == "table" then
+		out.options = {}
+		for i, o in v.options do
+			out.options[i] = table.clone(o)
+		end
+	end
+	if type(v.resolved) == "table" then
+		out.resolved = table.clone(v.resolved)
+	end
+	if type(v.env) == "table" then
+		out.env = {}
+		for i, row in v.env do
+			out.env[i] = if row.secret then { name = row.name, secret = true, problem = row.problem } else table.clone(row)
+		end
+	end
+	return out
+end
+
+local ALL_FIELDS = { "binary", "args", "env" }
+local CLAUDE_FIELDS = { "binary", "args", "env", "config_dir", "auto_compact_window" }
+local CODEX_FIELDS = { "binary", "args", "env", "config_dir" }
+local LAUNCH_FIELDS: { [string]: { string } } = {
+	["claude-code"] = CLAUDE_FIELDS,
+	codex = CODEX_FIELDS,
+	pi = ALL_FIELDS,
+	opencode = ALL_FIELDS,
+	fx = ALL_FIELDS,
+	hermes = ALL_FIELDS,
+	devin = ALL_FIELDS,
+	grok = ALL_FIELDS,
+	muse = ALL_FIELDS,
+}
+
+local function launch_fields(harness: string): { string }
+	if LAUNCH_FIELDS[harness] then
+		return LAUNCH_FIELDS[harness]
+	elseif string.sub(harness, 1, 8) == "acp.own." then
+		return { "binary", "args", "env", "sign_in_method" }
+	elseif string.sub(harness, 1, 4) == "acp." then
+		return { "binary", "env", "sign_in_method" }
+	end
+	return {}
+end
+
+local function automatic_launch(harness: string): any
+	local program = if harness == "claude-code" then "claude" else harness
+	local fields = launch_fields(harness)
+	return {
+		supported = #fields > 0,
+		fields = fields,
+		binary = "",
+		args = "",
+		env = {},
+		options = if table.find(fields, "config_dir")
+			then { { key = "config_dir", kind = "text", value = nil } }
+			elseif table.find(fields, "sign_in_method") then {
+				{
+					key = "sign_in_method",
+					kind = "select",
+					choices = {
+						{ value = "oauth-personal", label = "Log in with Google" },
+						{ value = "vertex-ai", label = "Vertex AI" },
+					},
+					value = nil,
+				},
+			}
+			else nil,
+		resolved = { path = `/usr/local/bin/{program}`, version = "2.1.0", source = "found" },
+	}
+end
+
+local launch_views: { [string]: any } = {
+	["|claude-code"] = {
+		supported = true,
+		fields = CLAUDE_FIELDS,
+		options = {
+			{ key = "config_dir", kind = "text", value = nil },
+			{ key = "auto_compact_window", kind = "text", min = 100000, max = 1000000, value = nil },
+		},
+		binary = "",
+		args = "",
+		env = {
+			{ name = "PLAIN", secret = false, value = "plain-old" },
+			{ name = "TOKEN", secret = true, value = "token-value" },
+		},
+		resolved = { path = "/usr/local/bin/claude", version = "2.1.0", source = "found" },
+	},
+	["|codex"] = automatic_launch("codex"),
+	["box|codex"] = {
+		supported = true,
+		fields = ALL_FIELDS,
+		binary = "/opt/codex/bin/codex",
+		args = "--remote",
+		env = {
+			{ name = "BOX_VAR", secret = false, value = "box-value" },
+		},
+		resolved = { path = "/opt/codex/bin/codex", version = "9.0.0", source = "custom" },
+	},
+	["|pi"] = {
+		supported = true,
+		fields = ALL_FIELDS,
+		binary = "",
+		args = "--no-skills",
+		env = {
+			{ name = "PI_TOKEN", secret = true, value = "pi-token-value" },
+		},
+		resolved = { path = "/usr/local/bin/pi", version = "0.4.0", source = "environment" },
+	},
+}
+
+local function launch_key(params: any): string
+	return `{params.targetDeviceId or ""}|{params.harness or ""}`
+end
+
+local function launch_view(params: any): any
+	local key = launch_key(params)
+	if not launch_views[key] then
+		launch_views[key] = automatic_launch(params.harness or "pi")
+	end
+	return launch_views[key]
+end
+
+local function encode_env_patch(patch: any): string
+	local out: { string } = {}
+	for _, p in patch.put or {} do
+		local value = if p.value == nil then "keep" else "set"
+		table.insert(out, `put:{p.was or ""}>{p.name}:{value}:{tostring(p.secret)}`)
+	end
+	for _, name in patch.remove or {} do
+		table.insert(out, `remove:{name}`)
+	end
+	return table.concat(out, "|")
+end
+
+local function log_launch(method: string, params: any)
+	local target = params.targetDeviceId or "here"
+	if method == "GetAgentLaunch" then
+		log(`settings.engine:GetAgentLaunch:{params.harness}:{target}`)
+		return
+	end
+	local patch = params.patch or {}
+	if patch.env ~= nil then
+		log(`settings.engine:SetAgentLaunch:{params.harness}:env:{encode_env_patch(patch.env)}:{target}`)
+		return
+	end
+	if patch.options ~= nil then
+		for key, value in patch.options do
+			log(`settings.engine:SetAgentLaunch:{params.harness}:option:{key}={tostring(value)}:{target}`)
+		end
+		return
+	end
+	local name = if patch.binary ~= nil then "binary" else "args"
+	log(`settings.engine:SetAgentLaunch:{params.harness}:{name}:{patch[name] or ""}:{target}`)
+end
+
+local function binary_problem(text: string): (string?, string?)
+	if text == "" then
+		return nil, nil
+	elseif string.find(text, "not_absolute", 1, true) then
+		return "not_absolute", nil
+	elseif string.find(text, "missing", 1, true) then
+		return "not_found", nil
+	elseif string.find(text, "noexec", 1, true) then
+		return "not_executable", nil
+	elseif string.find(text, "too_long", 1, true) then
+		return "too_long", nil
+	elseif string.find(text, "couldnt", 1, true) then
+		return "couldnt_save", nil
+	end
+	return nil, nil
+end
+
+local function args_problem(text: string): (string?, string?)
+	if text == "unclosed_quote" then
+		return "unclosed_quote", nil
+	elseif text == "shell_syntax" then
+		return "shell_syntax", nil
+	elseif text == "too_long" then
+		return "too_long", nil
+	elseif string.find(text, "couldnt", 1, true) then
+		return "couldnt_save", nil
+	elseif text == "not_a_flag" then
+		return "not_a_flag", text
+	elseif text == "--reserved" then
+		return "reserved_flag", text
+	end
+	return nil, nil
+end
+
+local function env_name_code(harness: string, name: string): string?
+	if (harness == "claude-code" and name == "CLAUDE_CONFIG_DIR") or (harness == "codex" and name == "CODEX_HOME") then
+		return "use_config_dir"
+	elseif name == "BAD_NAME" then
+		return "bad_name"
+	elseif name == "RESERVED_NAME" then
+		return "reserved_name"
+	elseif name == "SIGN_IN_NAME" then
+		return "use_accounts"
+	elseif name == "SIGNED_IN_NAME" then
+		return "use_sign_in"
+	end
+	return nil
+end
+
+local function env_error(name: string?, code: string): any
+	return { field = "env", name = name, code = code }
+end
+
+local function find_env(env: { any }, name: string): number?
+	for i, row in env do
+		if row.name == name then
+			return i
+		end
+	end
+	return nil
+end
+
+local function apply_env_patch(current: any, harness: string, patch: any): ({ any }?, any?)
+	local env = {}
+	for _, row in current or {} do
+		table.insert(env, table.clone(row))
+	end
+	for _, name in patch.remove or {} do
+		local at = find_env(env, name)
+		if at then
+			table.remove(env, at)
+		end
+	end
+	for _, put in patch.put or {} do
+		local code = env_name_code(harness, put.name)
+		if code then
+			return nil, env_error(put.name, code)
+		end
+		if put.name == "TOO_MANY" then
+			return nil, env_error(put.name, "too_many")
+		end
+		if put.value ~= nil and string.find(put.value, "couldnt", 1, true) then
+			return nil, env_error(put.name, "couldnt_save")
+		end
+		if put.value == "bad_value" then
+			return nil, env_error(put.name, "bad_value")
+		end
+		local at: number? = nil
+		if put.was ~= nil then
+			at = find_env(env, put.was)
+			if not at then
+				return nil, env_error(put.name, "changed")
+			end
+			if put.was ~= put.name and find_env(env, put.name) then
+				return nil, env_error(put.name, "duplicate")
+			end
+		elseif put.add then
+			if find_env(env, put.name) then
+				return nil, env_error(put.name, "duplicate")
+			end
+		else
+			at = find_env(env, put.name)
+		end
+		if at then
+			local row = table.clone(env[at])
+			if put.value ~= nil then
+				row.value = put.value
+			elseif row.secret and not put.secret then
+				return nil, env_error(put.name, "value_needed")
+			end
+			row.name = put.name
+			row.secret = put.secret
+			row.problem = nil
+			env[at] = row
+		else
+			if put.value == nil then
+				return nil, env_error(put.name, "value_needed")
+			end
+			table.insert(env, { name = put.name, value = put.value, secret = put.secret })
+		end
+	end
+	local seen: { [string]: boolean } = {}
+	for _, row in env do
+		if seen[row.name] then
+			return nil, env_error(row.name, "duplicate")
+		end
+		seen[row.name] = true
+	end
+	return env, nil
+end
+
+local function save_env_launch(params: any, view: any, patch: any): any
+	local next_env, problem = apply_env_patch(view.env, params.harness or "", patch)
+	if problem then
+		return settled({ ok = false, errors = { problem } })
+	end
+	view.env = next_env
+	return settled({ ok = true, view = copy_launch(view), warnings = {} })
+end
+
+local function answer_launch_now(params: any): any
+	local mode = launch_mode:peek()
+	if mode ~= "ok" then
+		if mode == "fail_once" then
+			launch_mode:set("ok")
+		end
+		return settled(nil, if mode == "outdated" then "outdated" else "offline")
+	end
+	local view = copy_launch(launch_view(params))
+	return settled(view)
+end
+
+local function answer_launch(params: any): any
+	if launch_get_wait:peek() then
+		launch_get_wait:set(false)
+		local answer = answer_launch_now(params)
+		local p = { done = false }
+		function p.after(_self: any, ok: ((any) -> ())?, bad: ((any) -> ())?)
+			pending_launch_get = { answer = answer, ok = ok, bad = bad }
+		end
+		return p
+	end
+	local mode = launch_mode:peek()
+	if mode ~= "ok" then
+		if mode == "fail_once" then
+			launch_mode:set("ok")
+		end
+		local word = if mode == "outdated" then "outdated" else "offline"
+		return {
+			after = function(_self: any, _ok: ((any) -> ())?, bad: ((any) -> ())?)
+				ui.after(0, function()
+					if bad then
+						bad({ message = word })
+					end
+				end)
+			end,
+		}
+	end
+	local view = copy_launch(launch_view(params))
+	return {
+		after = function(_self: any, ok: ((any) -> ())?, _bad: ((any) -> ())?)
+			ui.after(0, function()
+				if ok then
+					ok(view)
+				end
+			end)
+		end,
+	}
+end
+
+local function save_option_launch(view: any, options: any): any
+	for key, value in options do
+		local option = nil
+		for _, o in view.options or {} do
+			if o.key == key then
+				option = o
+			end
+		end
+		if not option then
+			return settled({ ok = false, errors = { { field = key, code = "unsupported" } } })
+		end
+		local text = if type(value) == "string" then string.match(value, "^%s*(.-)%s*$") else value
+		if text == "" then
+			option.value = nil
+		elseif option.kind == "text" and option.min == nil then
+			if string.sub(text, 1, 1) ~= "/" then
+				return settled({ ok = false, errors = { { field = key, code = "not_absolute_dir" } } })
+			elseif string.find(text, "missing", 1, true) then
+				return settled({ ok = false, errors = { { field = key, code = "dir_not_found" } } })
+			end
+			option.value = text
+		elseif option.kind == "text" then
+			local n = if string.match(text, "^%d+$") then tonumber(text) else nil
+			if not n then
+				return settled({ ok = false, errors = { { field = key, code = "not_a_number" } } })
+			elseif n < option.min or n > option.max then
+				return settled({ ok = false, errors = { { field = key, code = "out_of_range" } } })
+			end
+			option.value = tostring(n)
+		else
+			option.value = text
+		end
+		option.problem = nil
+	end
+	return settled({ ok = true, view = copy_launch(view), warnings = {} })
+end
+
+local function save_launch_now(params: any): any
+	local mode = launch_mode:peek()
+	if mode ~= "ok" then
+		if mode == "fail_once" then
+			launch_mode:set("ok")
+		end
+		return settled(nil, if mode == "outdated" then "outdated" else "offline")
+	end
+	local refused = change(nil)
+	if refused.error then
+		return refused
+	end
+	if launch_not_added:peek() then
+		return settled({ ok = false, errors = { { field = "agent", code = "not_added" } } })
+	end
+	local view = launch_view(params)
+	local patch = params.patch or {}
+	if patch.env ~= nil then
+		return save_env_launch(params, view, patch.env)
+	end
+	if patch.options ~= nil then
+		return save_option_launch(view, patch.options)
+	end
+	local name = if patch.binary ~= nil then "binary" else "args"
+	local text = patch[name] or ""
+	local code: string?, detail: string? = nil, nil
+	if name == "binary" then
+		code, detail = binary_problem(text)
+	else
+		code, detail = args_problem(text)
+	end
+	if code then
+		return settled({ ok = false, errors = { { field = name, code = code, detail = detail } } })
+	end
+	view[name] = text
+	local warnings = {}
+	if name == "binary" then
+		view.problem = nil
+		if text == "" then
+			view.resolved = automatic_launch(params.harness or "pi").resolved
+		else
+			view.resolved = { path = text, version = if string.find(text, "noversion", 1, true) then nil else "9.9.9", source = "custom" }
+		end
+		if string.find(text, "noversion", 1, true) then
+			table.insert(warnings, { field = "binary", code = "version_unknown" })
+		end
+	else
+		view.argsProblem = nil
+	end
+	return settled({ ok = true, view = copy_launch(view), warnings = warnings })
+end
+
+local function save_launch(params: any): any
+	if launch_save_wait:peek() then
+		launch_save_wait:set(false)
+		local answer = save_launch_now(params)
+		local p = { done = false }
+		function p.after(_self: any, ok: ((any) -> ())?, bad: ((any) -> ())?)
+			table.insert(pending_launch_saves, { answer = answer, ok = ok, bad = bad })
+		end
+		return p
+	end
+	return save_launch_now(params)
+end
+
+local function answer_pending(pending: any, answer: any)
+	if not pending then
+		return
+	end
+	if answer.error then
+		if pending.bad then
+			pending.bad(answer.error)
+		end
+	elseif pending.ok then
+		pending.ok(answer.value)
+	end
+end
+
+local function answer_launch_save_at(at: number)
+	if #pending_launch_saves == 0 then
+		return
+	end
+	local pending = table.remove(pending_launch_saves, at)
+	if pending then
+		answer_pending(pending, pending.answer)
+	end
+end
+
+local function copy_models(list: any): any
+	if type(list) == "table" and type(list.models) == "table" then
+		local out = table.clone(list)
+		local rows = {}
+		for _, m in list.models do
+			table.insert(rows, table.clone(m))
+		end
+		out.models = rows
+		return out
+	end
+	local out = {}
+	for _, m in list or {} do
+		table.insert(out, table.clone(m))
+	end
+	return out
+end
+
+local function answer_models_now(params: any): any
+	local mode = models_mode:peek()
+	if mode ~= "ok" then
+		return settled(nil, mode)
+	end
+	local key = `{params.targetDeviceId or ""}|{params.harness or ""}`
+	return settled(copy_models(model_lists:peek()[key]))
+end
+
+local function answer_models(params: any): any
+	log(`settings.engine:ListModels:{params.harness or ""}:{params.targetDeviceId or "here"}{if params.force then ":force" else ""}`)
+	if models_wait:peek() then
+		models_wait:set(false)
+		local answer = answer_models_now(params)
+		local p = { done = false }
+		function p.after(_self: any, ok: ((any) -> ())?, bad: ((any) -> ())?)
+			pending_models = { answer = answer, ok = ok, bad = bad }
+		end
+		return p
+	end
+	return answer_models_now(params)
+end
+
+local agent_models = ui.state("settings_stub_agent_models", {} :: { [string]: any })
+local agent_models_mode = ui.state("settings_stub_agent_models_mode", "ok")
+local agent_models_wait = ui.state("settings_stub_agent_models_wait", false)
+local pending_agent_models: { any } = {}
+local usage_fallbacks = ui.state("settings_stub_usage_fallbacks", {} :: { [string]: any })
+
+local CUSTOM_EFFORTS = {
+	{ id = "low", label = "Low" },
+	{ id = "medium", label = "Medium" },
+	{ id = "high", label = "High" },
+	{ id = "xhigh", label = "Extra high" },
+	{ id = "max", label = "Max" },
+}
+local CLAUDE_CUSTOM_OPTIONS = {
+	{ id = "fastMode", label = "Fast Mode", optionId = "fastMode" },
+	{ id = "thinking", label = "Thinking", optionId = "thinking" },
+	{ id = "contextWindow", label = "200K Context Window", optionId = "contextWindow" },
+	{ id = "contextWindow1m", label = "1M Context Window", optionId = "contextWindow" },
+}
+local CODEX_CUSTOM_OPTIONS = {
+	{ id = "serviceTier", label = "Service Tier", optionId = "serviceTier" },
+}
+local ALL_CUSTOM_OPTIONS = { "fastMode", "thinking", "contextWindow", "contextWindow1m", "serviceTier" }
+
+local function clone_rows(list: { any }?): { any }
+	local out = {}
+	for _, row in list or {} do
+		local copy = table.clone(row)
+		copy.efforts = table.clone(if type(row.efforts) == "table" then row.efforts else {})
+		copy.options = table.clone(if type(row.options) == "table" then row.options else {})
+		table.insert(out, copy)
+	end
+	return out
+end
+
+local function clone_presets(list: { any }?): { any }
+	local out = {}
+	for _, row in list or {} do
+		table.insert(out, table.clone(row))
+	end
+	return out
+end
+
+local function custom_options_for(harness: string): { any }
+	return if harness == "claude-code"
+		then CLAUDE_CUSTOM_OPTIONS
+		elseif harness == "codex" then CODEX_CUSTOM_OPTIONS
+		else {}
+end
+
+local function canonical_presets(names: { string }?, presets: { any }): { string }
+	local out: { string } = {}
+	local groups: { [string]: boolean } = {}
+	for _, preset in presets do
+		if table.find(names or {}, preset.id) then
+			local group = preset.optionId or preset.id
+			if not groups[group] then
+				groups[group] = true
+				table.insert(out, preset.id)
+			end
+		end
+	end
+	return out
+end
+
+local function preset_error(id: string, names: { string }, presets: { any }, kind: string): any?
+	if #names > 8 then
+		return { field = "custom", id = id, code = `too_many_{kind}` }
+	end
+	local seen: { [string]: boolean } = {}
+	local groups: { [string]: boolean } = {}
+	for _, name in names do
+		local preset = nil
+		for _, row in presets do
+			if row.id == name then
+				preset = row
+				break
+			end
+		end
+		if kind == "efforts" then
+			if not preset then
+				return { field = "custom", id = id, code = "unknown_effort" }
+			end
+		elseif not table.find(ALL_CUSTOM_OPTIONS, name) then
+			return { field = "custom", id = id, code = "unknown_option" }
+		elseif not preset then
+			return { field = "custom", id = id, code = "unsupported_option" }
+		end
+		local group = if preset then preset.optionId or preset.id else name
+		if seen[name] or (kind == "options" and groups[group]) then
+			return { field = "custom", id = id, code = `duplicate_{if kind == "efforts" then "effort" else "option"}` }
+		end
+		seen[name] = true
+		groups[group] = true
+	end
+	return nil
+end
+
+local function models_view(params: any, raw: boolean?): any
+	local key = `{params.targetDeviceId or ""}|{params.harness or ""}`
+	local v = agent_models:peek()[key]
+	local custom_ok = params.harness == "claude-code" or params.harness == "codex"
+	local custom = clone_rows(if v and v.custom then v.custom else {})
+	if not raw then
+		for _, row in custom do
+			row.efforts = canonical_presets(row.efforts, CUSTOM_EFFORTS)
+			row.options = canonical_presets(row.options, custom_options_for(params.harness or ""))
+		end
+	end
+	return {
+		customSupported = custom_ok,
+		default = if v then v.default else nil,
+		custom = custom,
+		order = table.clone(if v and v.order then v.order else {}),
+		hidden = table.clone(if v and v.hidden then v.hidden else {}),
+		favorites = table.clone(if v and v.favorites then v.favorites else {}),
+		customEfforts = if custom_ok then clone_presets(CUSTOM_EFFORTS) else nil,
+		customOptions = if custom_ok then clone_presets(custom_options_for(params.harness or "")) else nil,
+	}
+end
+
+local function answer_agent_models_now(method: string, params: any): any
+	local target = params.targetDeviceId or "here"
+	local mode = agent_models_mode:peek()
+	if mode ~= "ok" then
+		log(`settings.engine:{method}:{params.harness or ""}:{target}`)
+		return settled(nil, mode)
+	end
+	if method == "GetAgentModels" then
+		log(`settings.engine:GetAgentModels:{params.harness or ""}:{target}`)
+		return settled(models_view(params))
+	end
+	local patch = params.patch or {}
+	local v = models_view(params, true)
+	local errors = {}
+	local parts: { string } = {}
+	if patch.custom then
+		if not v.customSupported then
+			return settled({ ok = false, errors = { { field = "custom", code = "unsupported" } } })
+		end
+		for _, id in patch.custom.remove or {} do
+			table.insert(parts, `custom-remove={id}`)
+			for i, m in v.custom do
+				if m.id == id then
+					table.remove(v.custom, i)
+					break
+				end
+			end
+			local at = table.find(v.order, id)
+			if at then
+				table.remove(v.order, at)
+			end
+			local favorite_at = table.find(v.favorites, id)
+			if favorite_at then
+				table.remove(v.favorites, favorite_at)
+			end
+			if v.default == id then
+				v.default = nil
+			end
+		end
+		for _, put in patch.custom.put or {} do
+			table.insert(parts, `custom-put={put.id}`)
+			if string.sub(put.id, 1, 1) == "-" then
+				table.insert(errors, { field = "custom", id = put.id, code = "dash" })
+			else
+				local options_presets = custom_options_for(params.harness or "")
+				local effort_problem = if put.efforts then preset_error(put.id, put.efforts, CUSTOM_EFFORTS, "efforts") else nil
+				local option_problem = if put.options then preset_error(put.id, put.options, options_presets, "options") else nil
+				if effort_problem then
+					table.insert(errors, effort_problem)
+				elseif option_problem then
+					table.insert(errors, option_problem)
+				else
+					local at = nil
+					for i, m in v.custom do
+						if m.id == put.id then
+							at = i
+							break
+						end
+					end
+					local row = if at then v.custom[at] else { id = put.id, efforts = {}, options = {} }
+					row.label = put.label
+					if put.efforts then
+						row.efforts = canonical_presets(put.efforts, CUSTOM_EFFORTS)
+					end
+					if put.options then
+						row.options = canonical_presets(put.options, options_presets)
+					end
+					if not at then
+						table.insert(v.custom, row)
+					end
+				end
+			end
+		end
+	end
+	if patch.order then
+		table.insert(parts, `order={table.concat(patch.order, ",")}`)
+		v.order = table.clone(patch.order)
+		if #v.order > 500 then
+			table.insert(errors, { field = "order", code = "too_many" })
+		end
+	end
+	if patch.hidden then
+		for _, id in patch.hidden.remove or {} do
+			table.insert(parts, `hidden-remove={id}`)
+			local at = table.find(v.hidden, id)
+			if at then
+				table.remove(v.hidden, at)
+			end
+		end
+		for _, id in patch.hidden.add or {} do
+			table.insert(parts, `hidden-add={id}`)
+			local invalid = nil
+			if string.find(id, "%S") == nil then
+				invalid = "empty"
+			elseif #id > 256 then
+				invalid = "too_long"
+			elseif string.find(id, "%c") ~= nil then
+				invalid = "control"
+			end
+			if invalid then
+				table.insert(errors, { field = "hidden", id = id, code = invalid })
+			elseif not table.find(v.hidden, id) then
+				table.insert(v.hidden, id)
+			end
+		end
+	end
+	if patch.hidden and #v.hidden > 500 then
+		table.insert(errors, { field = "hidden", code = "too_many" })
+	end
+	if patch.favorite then
+		for _, change in patch.favorite do
+			table.insert(parts, `favorite-{if change.favorite then "add" else "remove"}={change.id}`)
+			local at = table.find(v.favorites, change.id)
+			if change.favorite and not at then
+				table.insert(v.favorites, change.id)
+			elseif not change.favorite and at then
+				table.remove(v.favorites, at)
+			end
+		end
+		if #v.favorites > 500 then
+			table.insert(errors, { field = "favorite", code = "too_many" })
+		end
+	end
+	if patch.default ~= nil then
+		table.insert(parts, `default={patch.default}`)
+		v.default = if patch.default == "" then nil else patch.default
+	end
+	if v.default and table.find(v.hidden, v.default) then
+		table.insert(errors, { field = "default", id = v.default, code = "hidden" })
+	end
+	log(`settings.engine:SetAgentModels:{params.harness or ""}:{table.concat(parts, "&")}:{target}`)
+	if #errors > 0 then
+		return settled({ ok = false, errors = errors })
+	end
+	agent_models:set_key({ `{params.targetDeviceId or ""}|{params.harness or ""}` }, { default = v.default, custom = v.custom, order = v.order, hidden = v.hidden, favorites = v.favorites })
+	return settled({ ok = true, view = models_view(params) })
+end
+
+local function answer_agent_models(method: string, params: any): any
+	local answer = answer_agent_models_now(method, params)
+	if not agent_models_wait:peek() then
+		return answer
+	end
+	local p = { done = false }
+	function p.after(_self: any, ok: ((any) -> ())?, bad: ((any) -> ())?)
+		table.insert(pending_agent_models, { answer = answer, ok = ok, bad = bad })
+	end
+	return p
+end
+
+local function copy_fallback(value: any): any
+	if type(value) ~= "table" then
+		return nil
+	end
+	return { harness = value.harness, model = value.model }
+end
+
+local function usage_fallback_view(params: any): any
+	local key = params.targetDeviceId or ""
+	return { usageFallback = copy_fallback(usage_fallbacks:peek()[key]) }
+end
+
+local function answer_usage_fallback(method: string, params: any): any
+	local key = params.targetDeviceId or ""
+	log(`settings.engine:{method}:{key}`)
+	if method == "GetUsageFallback" then
+		return settled(usage_fallback_view(params))
+	end
+	local fallback = params.fallback
+	if fallback == ui.null then
+		fallback = nil
+	end
+	if fallback ~= nil then
+		local good = type(fallback) == "table"
+			and type(fallback.harness) == "string"
+			and fallback.harness ~= ""
+			and not string.find(fallback.harness, "/", 1, true)
+			and type(fallback.model) == "string"
+			and fallback.model ~= ""
+		if not good then
+			return settled({ ok = false, errors = { { field = "fallback", code = "empty" } } })
+		end
+	end
+	usage_fallbacks:set_key({ key }, copy_fallback(fallback))
+	return settled({ ok = true, view = usage_fallback_view(params) })
+end
 
 local function find(list: { any }, id: string): number?
 	for i, item in list do
@@ -269,6 +1110,19 @@ local answers: { [string]: (arg: any) -> any } = {
 	end,
 	["settings.engine"] = function(arg: any)
 		local m = arg.method
+		if m == "ListModels" then
+			return answer_models(arg.params or {})
+		end
+		if m == "GetAgentModels" or m == "SetAgentModels" then
+			return answer_agent_models(m, arg.params or {})
+		end
+		if m == "GetUsageFallback" or m == "SetUsageFallback" then
+			return answer_usage_fallback(m, arg.params or {})
+		end
+		if m == "GetAgentLaunch" or m == "SetAgentLaunch" then
+			log_launch(m, arg.params or {})
+			return if m == "GetAgentLaunch" then answer_launch(arg.params or {}) else save_launch(arg.params or {})
+		end
 		if string.sub(m, 1, 3) == "Set" then
 			local r = change(nil)
 			if r.error then
@@ -344,7 +1198,9 @@ local answers: { [string]: (arg: any) -> any } = {
 			envDisabled = error_reporting.envDisabled,
 		})
 	end,
-	["agents.update"] = function()
+	["agents.update"] = function(id: any)
+		local harness = if type(id) == "table" then id.id else id
+		log(`agents.update:{harness or ""}`)
 		return settled(nil)
 	end,
 	["agents.set_update_policy"] = function()
@@ -477,23 +1333,34 @@ local function agents_of(target: string?): any
 	end
 	local name = if target then "Codex" else "Claude Code"
 	local id = if target then "codex" else "claude-code"
+	local function listed_agent(agent_id: string, agent_name: string, mark: string): any
+		return {
+			id = agent_id,
+			name = agent_name,
+			mark = mark,
+			installed = true,
+			can_install = true,
+			enabled = true,
+			version = "1.0.0",
+			installing = false,
+			login = "idle",
+			accounts = {},
+			fields = launch_fields(agent_id),
+		}
+	end
+	local list = { listed_agent(id, name, if target then "openai" else "claude") }
+	if agents_both:peek() then
+		table.insert(list, listed_agent(if target then "claude-code" else "codex", if target then "Claude Code" else "Codex", if target then "claude" else "openai"))
+	end
+	if target == "box" and box_gemini:peek() then
+		local gemini = listed_agent("acp.gemini", "Gemini CLI", "")
+		gemini.registry = true
+		table.insert(list, gemini)
+	end
 	return {
 		state = "ready",
 		target = target,
-		list = {
-			{
-				id = id,
-				name = name,
-				mark = if target then "openai" else "claude",
-				installed = true,
-				can_install = true,
-				enabled = true,
-				version = "1.0.0",
-				installing = false,
-				login = "idle",
-				accounts = {},
-			},
-		},
+		list = list,
 	}
 end
 local agent_stub = agents :: any
@@ -546,6 +1413,249 @@ agent_stub.complete = function(id: string, code: string)
 	log(`agents.complete:{id}:{code}`)
 	set_login(id, "idle", { id = "acc_1", email = "ada@example.net", plan = "Max", session = 0.2, week = 0.4, active = true })
 end
+
+local function patch_agent(id: string, change: (any) -> ())
+	local current = table.clone(agents.now:peek())
+	local list = {}
+	for _, a in current.list do
+		local one = table.clone(a)
+		if one.id == id then
+			change(one)
+		end
+		table.insert(list, one)
+	end
+	current.list = list
+	agents.now:set(current)
+end
+
+agent_stub.set_enabled = function(id: string, on: boolean)
+	log(`agents.set_enabled:{id}:{tostring(on)}`)
+	local r = change(nil)
+	if r.error then
+		return r
+	end
+	patch_agent(id, function(one: any)
+		one.enabled = on
+	end)
+	return settled(nil)
+end
+
+ui.command {
+	id = "settings_stub.answer_launch_get",
+	title = "Answer the waiting launch load",
+	run = function()
+		local pending = pending_launch_get
+		pending_launch_get = nil
+		if pending then
+			answer_pending(pending, pending.answer)
+		end
+	end,
+}
+ui.command {
+	id = "settings_stub.answer_launch_save",
+	title = "Answer the waiting launch save",
+	run = function()
+		answer_launch_save_at(1)
+	end,
+}
+ui.command {
+	id = "settings_stub.answer_last_launch_save",
+	title = "Answer the newest waiting launch save",
+	run = function()
+		answer_launch_save_at(#pending_launch_saves)
+	end,
+}
+ui.command {
+	id = "settings_stub.answer_agent_models",
+	title = "Answer the oldest waiting model choices call",
+	run = function()
+		local pending = table.remove(pending_agent_models, 1)
+		if pending then
+			answer_pending(pending, pending.answer)
+		end
+	end,
+}
+ui.command {
+	id = "settings_stub.answer_last_agent_models",
+	title = "Answer the newest waiting model choices call",
+	run = function()
+		local pending = table.remove(pending_agent_models)
+		if pending then
+			answer_pending(pending, pending.answer)
+		end
+	end,
+}
+ui.command {
+	id = "settings_stub.answer_models",
+	title = "Answer the waiting model list",
+	run = function()
+		local pending = pending_models
+		pending_models = nil
+		if pending then
+			answer_pending(pending, pending.answer)
+		end
+	end,
+}
+
+local function claude_launch(): any
+	return launch_view({ harness = "claude-code" })
+end
+
+ui.command {
+	id = "settings_stub.env_elsewhere",
+	title = "Remove Claude's token elsewhere",
+	run = function()
+		local view = claude_launch()
+		for i, row in view.env do
+			if row.name == "TOKEN" then
+				table.remove(view.env, i)
+				return
+			end
+		end
+	end,
+}
+
+ui.command {
+	id = "settings_stub.launch_elsewhere",
+	title = "Change Claude's launch elsewhere",
+	run = function()
+		local view = claude_launch()
+		view.binary = "/elsewhere/claude"
+		view.args = "--elsewhere"
+		view.argsProblem = nil
+		view.problem = nil
+		view.resolved = { path = "/elsewhere/claude", version = "3.0.0", source = "custom" }
+	end,
+}
+
+local function launch_problem(kind: string, path: string)
+	local view = claude_launch()
+	view.binary = path
+	view.problem = kind
+	view.resolved = { path = path, source = "custom" }
+end
+
+ui.command {
+	id = "settings_stub.launch_not_found",
+	title = "Claude's saved binary is missing",
+	run = function()
+		launch_problem("not_found", "/missing/claude")
+	end,
+}
+ui.command {
+	id = "settings_stub.launch_not_executable",
+	title = "Claude's saved binary cannot run",
+	run = function()
+		launch_problem("not_executable", "/noexec/claude")
+	end,
+}
+
+ui.command {
+	id = "settings_stub.launch_option_problem",
+	title = "Claude's saved auto-compact window is refused",
+	run = function()
+		local view = claude_launch()
+		view.options[2].value = "50"
+		view.options[2].problem = "out_of_range"
+	end,
+}
+
+ui.command {
+	id = "settings_stub.launch_args_problem",
+	title = "Claude's saved arguments are refused",
+	run = function()
+		local view = claude_launch()
+		view.args = "--chrome --print"
+		view.argsProblem = { code = "reserved_flag", detail = "--print" }
+	end,
+}
+
+ui.command {
+	id = "settings_stub.codex_sign_in_env",
+	title = "Codex has a stored sign-in variable",
+	run = function()
+		local view = launch_views["|codex"]
+		view.env = { { name = "OPENAI_API_KEY", secret = true, value = "sk-stored-value", problem = "use_accounts" } }
+	end,
+}
+
+ui.command {
+	id = "settings_stub.custom_binary",
+	title = "An agent's custom binary is missing",
+	run = function()
+		patch_agent("claude-code", function(one: any)
+			one.installed = false
+			one.enabled = false
+			one.problem = "custom_binary"
+			one.version = "1.0.0"
+			one.latest = "1.1.0"
+		end)
+	end,
+}
+ui.command {
+	id = "settings_stub.missing_binary",
+	title = "Claude's binary is outside PATH",
+	run = function()
+		patch_agent("claude-code", function(one: any)
+			one.installed = false
+			one.enabled = false
+			one.problem = nil
+			one.version = nil
+		end)
+	end,
+}
+ui.command {
+	id = "settings_stub.binary_found",
+	title = "Claude's chosen binary is found",
+	run = function()
+		patch_agent("claude-code", function(one: any)
+			one.installed = true
+			one.enabled = false
+			one.problem = nil
+			one.version = "1.0.0"
+		end)
+	end,
+}
+ui.command {
+	id = "settings_stub.custom_binary_on",
+	title = "An enabled agent's custom binary is missing",
+	run = function()
+		patch_agent("claude-code", function(one: any)
+			one.installed = false
+			one.enabled = true
+			one.problem = "custom_binary"
+			one.version = "1.0.0"
+		end)
+	end,
+}
+ui.command {
+	id = "settings_stub.agent_off",
+	title = "Claude is off",
+	run = function()
+		patch_agent("claude-code", function(one: any)
+			one.enabled = false
+		end)
+	end,
+}
+
+ui.command {
+	id = "settings_stub.empty_problem",
+	title = "An agent has no problem",
+	run = function()
+		patch_agent("claude-code", function(one: any)
+			one.problem = ""
+		end)
+	end,
+}
+ui.command {
+	id = "settings_stub.no_problem_field",
+	title = "An agent's record has no problem field",
+	run = function()
+		patch_agent("claude-code", function(one: any)
+			one.problem = nil
+		end)
+	end,
+}
 
 local sessions_stub = require("@account/sessions") :: any
 sessions_stub.rename_device = function(id: string, name: string): any
@@ -669,5 +1779,22 @@ ui.command {
 
 require("./cloud_stub")
 require("./registry_stub")
+
+local set_key_before = agent_stub.set_key
+agent_stub.set_key = function(id: string, var: string, value: string, done: (() -> ())?)
+	set_key_before(id, var, value)
+	local view = launch_view({ harness = id, targetDeviceId = agents.now:peek().target })
+	local env = {}
+	for _, row in view.env or {} do
+		if row.name ~= var then
+			table.insert(env, row)
+		end
+	end
+	table.insert(env, { name = var, secret = true, value = value })
+	view.env = env
+	if done then
+		done()
+	end
+end
 
 return M

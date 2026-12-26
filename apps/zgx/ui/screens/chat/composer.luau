@@ -13,7 +13,11 @@ local route = require("@app/screens/shell/route")
 local art = require("@app/screens/shell/art")
 local shared = require("@app/screens/chat/shared")
 local sessions = require("@account/sessions")
+local Agents = require("@account/agents")
+local UsageFallback = require("@account/usage_fallback")
 local cloud = require("@account/cloud")
+local Hidden = require("@account/hidden_models")
+local Favorites = require("@account/model_favorites")
 local LinkNotice = require("@app/screens/chat/link_notice")
 local CloudTray = require("@app/screens/chat/cloud_tray")
 local Held = require("@app/screens/chat/held")
@@ -53,18 +57,78 @@ local FIELDS = { "model", "effort", "fast", "options", "access", "plan" }
 local WHERE = { "checkout", "device", "project", "branch" }
 local DRAFTED: { [string]: boolean } = { model = true, effort = true, fast = true, options = true }
 local function default_of(models: { any }, harness: string?): any
-	local first = nil
+	local first, marked = nil, nil
 	for _, m in models do
 		local h = harness or m.harness
 		harness = h
 		if m.harness == h then
-			if m.default then
+			if m.user_default then
 				return m
+			end
+			if m.default then
+				marked = marked or m
 			end
 			first = first or m
 		end
 	end
-	return first
+	return marked or first
+end
+local function user_default_for(models: { any }, value: string?): any
+	if value == nil then
+		return nil
+	end
+	local harness = string.match(value, "^([^/]+)/")
+	for _, m in models do
+		if m.value == value then
+			harness = m.harness
+			break
+		end
+	end
+	for _, m in models do
+		if harness ~= nil and m.harness == harness and m.user_default then
+			return m
+		end
+	end
+	return nil
+end
+local function lists_agent_of(models: { any }, value: string?): boolean
+	if value == nil then
+		return false
+	end
+	local harness = string.match(value, "^([^/]+)/")
+	for _, m in models do
+		if m.value == value then
+			return true
+		end
+	end
+	for _, m in models do
+		if m.harness == harness then
+			return true
+		end
+	end
+	return false
+end
+local function replacement_default(models: { any }, picked: string?): any
+	local found: any = nil
+	for _, m in models do
+		if m.value == picked then
+			found = m
+			break
+		end
+	end
+	local visible = Hidden.visible(models)
+	if not found then
+		return default_of(visible)
+	end
+	if not Hidden.is(picked, models) then
+		return nil
+	end
+	for _, m in visible do
+		if m.value == picked then
+			return nil
+		end
+	end
+	return default_of(visible, found.harness)
 end
 local function equal(a: any, b: any): boolean
 	if type(a) == "table" or type(b) == "table" then
@@ -95,6 +159,17 @@ local function same_pick(a: { [string]: any }?, b: { [string]: any }?): boolean
 	end
 	return true
 end
+local function draft_has_content(): boolean
+	if Draft.has_text(shared.text:peek()) or #shared.cargo:peek() > 0 then
+		return true
+	end
+	if #ComposerAtoms.live(shared.atoms) > 0 then
+		return true
+	end
+	local quotes = shared.quotes:peek()
+	return type(quotes) == "table" and next(quotes) ~= nil
+end
+
 local TRAY = ui.state("chat_tray", nil :: ("todos" | "tasks" | "queue")?)
 
 local function Composer(): Node
@@ -136,6 +211,9 @@ local function Composer(): Node
 	local reach = ui.state("chat_reach", nil :: string?)
 	local locals: { [string]: State<any> } =
 		{ model = model, effort = effort, fast = fast, options = options, access = access, plan = plan }
+	local fallback_due = ui.state("chat_composer_usage_fallback_due", true)
+	local fallback_seed = ui.state("chat_composer_usage_fallback_for", nil :: string?)
+	local fallback_shadow = ui.state("chat_composer_usage_fallback_shadow", nil :: any)
 
 	local applied: { [string]: any } = {}
 	local was = ui.state("chat_composer_was", "?" :: string?)
@@ -219,15 +297,18 @@ local function Composer(): Node
 			return
 		end
 		plugin_default_seen:set(seq)
+		local chosen = user_default_for((store.catalog:peek() :: any).models, asked.model)
+		local want = if chosen then chosen.value else asked.model
+		local want_effort = if chosen then chosen.effort else asked.effort
 		local d = table.clone(defaults:peek()) :: any
-		d.model = asked.model
-		d.effort = asked.effort
+		d.model = want
+		d.effort = want_effort
 		defaults:set(d)
 		if session_id:peek() == nil then
 			ui.batch(function()
-				locals.model:set(asked.model)
-				if asked.effort ~= nil then
-					locals.effort:set(asked.effort)
+				locals.model:set(want)
+				if want_effort ~= nil then
+					locals.effort:set(want_effort)
 				end
 			end)
 		end
@@ -262,6 +343,11 @@ local function Composer(): Node
 		local picked: { [string]: any } = {}
 		for _, k in FIELDS do
 			picked[k] = locals[k]:get()
+		end
+		local shadow = fallback_shadow:peek()
+		if type(shadow) == "table" and picked.model == shadow.target then
+			picked.model = shadow.seed
+			picked.effort = shadow.effort
 		end
 		local where: { [string]: any } = {
 			checkout = checkout:get(),
@@ -346,6 +432,9 @@ local function Composer(): Node
 	end)
 
 	local catalog_device = ui.state("chat_catalog_device", nil :: string?)
+	local catalog_model_device = ui.computed(function(): string?
+		return (store.catalog:get() :: any).device
+	end)
 	local function run_device(): string?
 		local d = device:get()
 		if d == nil and session_id:get() == nil then
@@ -379,12 +468,7 @@ local function Composer(): Node
 			return
 		end
 		local picked = model:peek()
-		for _, m in cat.models do
-			if m.value == picked then
-				return
-			end
-		end
-		local first = default_of(cat.models)
+		local first = replacement_default(cat.models, picked)
 		if first then
 			model:set(first.value)
 			if first.effort then
@@ -626,7 +710,7 @@ local function Composer(): Node
 		if mine then
 			if mine.key then
 				local said = table.clone(mine)
-				said.text = ui.t(mine.key):get()
+				said.text = ui.t(mine.key, mine.params or {}):get()
 				return said
 			end
 			return mine
@@ -668,10 +752,180 @@ local function Composer(): Node
 	ui.effect(function()
 		local c = store.catalog:get()
 		if session_id:get() == nil and c.state == "ready" and model:get() == nil and #c.models > 0 then
-			local first = default_of(c.models)
+			local first = default_of(Hidden.visible(c.models))
 			model:set(first.value)
 			effort:set(first.effort)
 		end
+	end)
+	local default_due = ui.state("chat_composer_default_due", true)
+	local default_for = ui.state("chat_composer_default_for", nil :: string?)
+	ui.effect(function()
+		if session_id:get() ~= nil or was:get() ~= nil then
+			default_due:set(true)
+			default_for:set(nil)
+			fallback_due:set(true)
+			fallback_seed:set(nil)
+			fallback_shadow:set(nil)
+			return
+		end
+		local c = store.catalog:get()
+		if not default_due:get() or c.state ~= "ready" then
+			return
+		end
+		local picked = model:peek()
+		if picked == nil then
+			return
+		end
+		if default_for:peek() == nil then
+			default_for:set(picked or "")
+		elseif default_for:peek() ~= (picked or "") then
+			default_due:set(false)
+			return
+		end
+		local d = run_device()
+		local here = if d == Where.CLOUD then (c :: any).device == Where.CLOUD else shows_catalog_of(d)
+		if not here then
+			return
+		end
+		if (c :: any).complete ~= true and not lists_agent_of(c.models, picked) then
+			return
+		end
+		default_due:set(false)
+		local chosen = user_default_for(c.models, model:peek())
+		if chosen and chosen.value ~= model:peek() then
+			ui.batch(function()
+				model:set(chosen.value)
+				effort:set(chosen.effort)
+			end)
+		end
+		fallback_seed:set(if chosen then chosen.value else model:peek())
+	end)
+
+	local function finish_fallback()
+		fallback_due:set(false)
+	end
+	local function clear_usage_notice()
+		local mine = own_notice:peek()
+		local usage_notice = type(mine) == "table"
+			and (mine.key == "chat.composer.usage_offer_account" or mine.key == "chat.composer.usage_fallback_applied")
+		if usage_notice then
+			own_notice:set(nil)
+		end
+	end
+	ui.effect(function()
+		local c = store.catalog:get()
+		local account_maps = Agents.on_device:get()
+		shared.text:get()
+		shared.cargo:get()
+		shared.atoms:get()
+		shared.quotes:get()
+		if session_id:get() ~= nil or was:get() ~= nil then
+			return
+		end
+		if not fallback_due:get() then
+			return
+		end
+		local seed = fallback_seed:get()
+		if seed == nil or seed == "" then
+			return
+		end
+		if model:get() ~= seed or draft_has_content() then
+			finish_fallback()
+			return
+		end
+		local d = run_device()
+		if d == Where.CLOUD or cloud.on_device(d) then
+			finish_fallback()
+			return
+		end
+		if c.state ~= "ready" or (c :: any).complete ~= true or not shows_catalog_of(d) then
+			return
+		end
+		local fallback = (c :: any).usage_fallback
+		if UsageFallback.fallback_value(fallback) == nil then
+			return
+		end
+		local current = UsageFallback.row_for_value(c.models, seed)
+		if current == nil then
+			finish_fallback()
+			return
+		end
+		local key = UsageFallback.account_key(d)
+		local account_map = account_maps[key]
+		if account_map == nil then
+			return
+		end
+		local provider = if type(current.provider) == "table" then current.provider.id else nil
+		local rows = UsageFallback.accounts_on(account_map, current.harness, provider)
+		if rows == nil or #rows == 0 then
+			finish_fallback()
+			return
+		end
+		local now = ui.now() / 1000
+		local active = nil
+		for _, account in rows do
+			if account.active then
+				active = account
+				break
+			end
+		end
+		if active ~= nil and UsageFallback.account_state(active, now) == "unknown" and UsageFallback.account_pending(active) then
+			return
+		end
+		local verdict = UsageFallback.evaluate(rows, now)
+		if verdict.kind == "unknown" then
+			if UsageFallback.pending(rows) then
+				return
+			end
+			finish_fallback()
+			return
+		end
+		if verdict.kind == "none" then
+			finish_fallback()
+			return
+		end
+		finish_fallback()
+		local agent_label = current.harness
+		for _, h in c.harnesses or {} do
+			if h.id == current.harness then
+				agent_label = h.label or h.id
+				break
+			end
+		end
+		if verdict.kind == "offer" then
+			own_notice:set {
+				tone = "warning",
+				key = "chat.composer.usage_offer_account",
+				params = { agent = agent_label, account = verdict.account.email or verdict.account.id },
+				action = ui.t("chat.composer.usage_choose_account"):get(),
+				action_id = "usage_accounts",
+				dismissable = true,
+			}
+			return
+		end
+		if verdict.kind ~= "exhausted" then
+			return
+		end
+		local visible = Hidden.visible(c.models)
+		local target = UsageFallback.find_model(visible, fallback.harness, fallback.model)
+		if target == nil or target.value == seed then
+			return
+		end
+		local from = current.label or seed
+		fallback_shadow:set({ seed = seed, effort = effort:peek(), target = target.value })
+		ui.batch(function()
+			model:set(target.value)
+			effort:set(target.effort)
+		end)
+		own_notice:set {
+			tone = "info",
+			key = "chat.composer.usage_fallback_applied",
+			params = { from = from, to = target.label or target.value },
+			dismissable = true,
+		}
+	end)
+	ui.effect(function()
+		Favorites.move(store.catalog:get())
 	end)
 
 	local function agent(): string?
@@ -1085,6 +1339,15 @@ local function Composer(): Node
 		return asks.question:get() ~= nil or asks.approval:get() ~= nil or route.current:get().name == "settings" or route.current:get().name == "plugin"
 	end, "main")
 
+	local function implied_model(): string?
+		local s = open()
+		if not s or s.model ~= nil or s.harness == nil then
+			return nil
+		end
+		local m = default_of(store.catalog:get().models, s.harness)
+		return m and m.value
+	end
+
 	local composer_sizes = ui.state("chat_composer_sizes", nil :: ds.ComposerSizes?)
 	local function composer(): Node
 		return ds.Composer {
@@ -1123,6 +1386,14 @@ local function Composer(): Node
 			end,
 			plan = plan,
 			model = model,
+			on_model = function(_value: string)
+				if session_id:peek() == nil then
+					default_due:set(false)
+					fallback_due:set(false)
+				end
+				fallback_shadow:set(nil)
+				clear_usage_notice()
+			end,
 			effort = effort,
 			fast = fast,
 			options = options,
@@ -1139,20 +1410,23 @@ local function Composer(): Node
 				end
 				return nil
 			end,
-			default_model = function(): string?
-				local s = open()
-				if not s or s.model ~= nil or s.harness == nil then
-					return nil
-				end
-				local m = default_of(store.catalog:get().models, s.harness)
-				return m and m.value
-			end,
+			default_model = implied_model,
 			models = function(): { ds.Model }
-				return store.catalog:get().models
+				return Hidden.visible(store.catalog:get().models, model:get() or implied_model())
+			end,
+			update_required = function(): { ds.UpdateRequired }
+				return (store.catalog:get() :: any).update_required or {}
+			end,
+			on_update_required = function(harness: string)
+				ui.call("agents.update", { id = harness, device = (store.catalog:get() :: any).device }):after(function() end, function() end)
 			end,
 			accounts = accounts.accounts,
 			account_group = accounts.account_group,
-			on_account = accounts.on_account,
+			favorite_store = Favorites,
+			on_account = function(harness: string, id: string)
+				clear_usage_notice()
+				accounts.on_account(harness, id)
+			end,
 			on_accounts_open = accounts.on_accounts_open,
 			usage = function(): ds.ComposerUsage?
 				local s = open()
@@ -1173,6 +1447,7 @@ local function Composer(): Node
 				end
 			end,
 			device = device,
+			model_device = catalog_model_device,
 			devices = where.devices,
 			checkout = checkout,
 			branch = branch,
@@ -1329,12 +1604,21 @@ local function Composer(): Node
 			approval = asks.approval,
 			can_always = asks.can_always,
 			on_approve = asks.on_approve,
+			on_open_url = asks.on_open_url,
+			on_cancel = asks.on_cancel,
 			on_deny = asks.on_deny,
 			notice = notice,
 			on_dismiss_notice = function()
 				own_notice:set(nil)
 			end,
-			on_notice_action = machine.wake,
+			on_notice_action = function()
+				local mine = own_notice:peek()
+				if type(mine) == "table" and mine.action_id == "usage_accounts" then
+					shared.open_model_picker()
+				else
+					machine.wake()
+				end
+			end,
 			alerts = machine.alerts,
 			on_alert_action = machine.on_alert,
 			on_dismiss_alert = machine.dismiss,

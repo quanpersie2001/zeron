@@ -37,12 +37,11 @@ pub mod methods {
     pub const LIST_ACP_REGISTRY: &str = "ListAcpRegistry";
     pub const ADD_ACP_AGENT: &str = "AddAcpAgent";
     pub const REMOVE_ACP_AGENT: &str = "RemoveAcpAgent";
-    pub const GET_ACP_AGENT_ENV: &str = "GetAcpAgentEnv";
-    pub const SET_ACP_AGENT_ENV: &str = "SetAcpAgentEnv";
     pub const GET_ACP_AGENT_SIGN_IN: &str = "GetAcpAgentSignIn";
     pub const SIGN_OUT_ACP_AGENT: &str = "SignOutAcpAgent";
     pub const SET_ACP_AGENT_KEY: &str = "SetAcpAgentKey";
     pub const ADD_OWN_AGENT: &str = "AddOwnAgent";
+    pub const RENAME_OWN_AGENT: &str = "RenameOwnAgent";
     pub const GET_TITLE_SETTINGS: &str = "GetTitleSettings";
     pub const SET_TITLE_SETTINGS: &str = "SetTitleSettings";
     pub const GET_COMMIT_CREDIT: &str = "GetCommitCredit";
@@ -53,11 +52,18 @@ pub mod methods {
     pub const SET_CODE_MODE: &str = "SetCodeMode";
     pub const GET_ZERON_MCP_ONLY: &str = "GetZeronMcpOnly";
     pub const SET_ZERON_MCP_ONLY: &str = "SetZeronMcpOnly";
+    pub const GET_AGENT_LAUNCH: &str = "GetAgentLaunch";
+    pub const SET_AGENT_LAUNCH: &str = "SetAgentLaunch";
+    pub const GET_AGENT_MODELS: &str = "GetAgentModels";
+    pub const SET_AGENT_MODELS: &str = "SetAgentModels";
+    pub const GET_USAGE_FALLBACK: &str = "GetUsageFallback";
+    pub const SET_USAGE_FALLBACK: &str = "SetUsageFallback";
     pub const SET_HARNESS_ENABLED: &str = "SetHarnessEnabled";
     pub const LIST_MODELS: &str = "ListModels";
     pub const LIST_SKILLS: &str = "ListSkills";
     pub const LIST_COMMANDS: &str = "ListCommands";
     pub const QUEUE_COMMAND: &str = "QueueCommand";
+    pub const INPUT_URL: &str = "InputUrl";
     pub const WARM_START: &str = "WarmStart";
     pub const WARM_STOP: &str = "WarmStop";
     pub const TAKE_PROJECT_ACTION_SETUP: &str = "TakeProjectActionSetup";
@@ -1051,6 +1057,13 @@ mod tests {
             methods::WRITE_WORKSPACE_FILE,
             methods::WATCH_THEMES,
             methods::READ_TOOL_OUTPUT,
+            methods::GET_AGENT_LAUNCH,
+            methods::SET_AGENT_LAUNCH,
+            methods::RENAME_OWN_AGENT,
+            methods::GET_AGENT_MODELS,
+            methods::SET_AGENT_MODELS,
+            methods::GET_USAGE_FALLBACK,
+            methods::SET_USAGE_FALLBACK,
         ] {
             assert!(!agent_allowed(method), "{method}");
             match agent.call(method, serde_json::json!({})).await {

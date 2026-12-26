@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -84,32 +84,53 @@ struct Member {
     fast: bool,
 }
 
+type Key = (PathBuf, [u8; 32]);
+
 #[derive(Default)]
 pub(super) struct Catalog {
-    latest: Mutex<Option<(Instant, Vec<Model>, Vec<Group>)>>,
+    latest: Mutex<Option<(Key, Instant, Vec<Model>, Vec<Group>)>>,
+}
+
+fn key(exe: &Path, launch: &crate::agent_launch::AgentLaunch) -> Key {
+    (exe.to_path_buf(), launch.fingerprint())
 }
 
 impl Catalog {
     pub(super) async fn refresh(
         &self,
         exe: &Path,
+        launch: &crate::agent_launch::AgentLaunch,
         timeout: Duration,
     ) -> Result<Vec<Model>, HarnessError> {
-        let requested_at = Instant::now();
+        self.load(exe, launch, timeout, Some(Instant::now()))
+            .await
+            .map(|(models, _)| models)
+    }
+
+    async fn load(
+        &self,
+        exe: &Path,
+        launch: &crate::agent_launch::AgentLaunch,
+        timeout: Duration,
+        requested_at: Option<Instant>,
+    ) -> Result<(Vec<Model>, Vec<Group>), HarnessError> {
+        let wanted = key(exe, launch);
         let mut latest = self.latest.lock().await;
-        if let Some((completed_at, models, _)) = &*latest
-            && *completed_at >= requested_at
+        if let Some((done_for, completed_at, models, groups)) = &*latest
+            && *done_for == wanted
+            && requested_at.is_none_or(|at| *completed_at >= at)
         {
-            return Ok(models.clone());
+            return Ok((models.clone(), groups.clone()));
         }
         let mut cmd = Command::new(exe);
         cmd.args(["models", "list", "--format", "json"]);
         crate::compose_child_path(&mut cmd, exe);
+        launch.apply_env(&mut cmd);
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        let mut child = crate::process::spawn_agent(&mut cmd)?;
+        let mut child = crate::process::spawn_agent(&mut cmd).map_err(|e| crate::redacted_error(e.into()))?;
         let mut stdout = child.stdout.take().expect("piped stdout");
         let mut stderr = child.stderr.take().expect("piped stderr");
         let mut out = Vec::new();
@@ -130,27 +151,23 @@ impl Catalog {
             return Err(HarnessError::Protocol(format!(
                 "Devin models list failed ({}): {}",
                 status,
-                String::from_utf8_lossy(&err).trim()
+                crate::redacted_log_text(String::from_utf8_lossy(&err).trim())
             )));
         }
         let (models, groups) = parse_catalog(&out)?;
-        *latest = Some((Instant::now(), models.clone(), groups));
-        Ok(models)
+        *latest = Some((wanted, Instant::now(), models.clone(), groups.clone()));
+        Ok((models, groups))
     }
 
     pub(super) async fn selection(
         &self,
         exe: &Path,
+        launch: &crate::agent_launch::AgentLaunch,
         timeout: Duration,
         model: &str,
         options: &serde_json::Map<String, serde_json::Value>,
     ) -> Option<Selection> {
-        let known = self.latest.lock().await.is_some();
-        if !known {
-            self.refresh(exe, timeout).await.ok()?;
-        }
-        let latest = self.latest.lock().await;
-        let (_, _, groups) = latest.as_ref()?;
+        let (_, groups) = self.load(exe, launch, timeout, None).await.ok()?;
         if model == FUSION {
             let (default_lead, default_sidekick) = groups.iter().find_map(|g| g.pair.clone())?;
             let pick = |key: &str, default: String| {
@@ -595,8 +612,13 @@ mod tests {
     async fn fusion_resolves_the_chosen_lead_and_sidekick_pair() {
         let catalog = Catalog::default();
         let (models, groups) = parse_catalog(LIVE_SHAPES.as_bytes()).unwrap();
-        *catalog.latest.lock().await = Some((Instant::now(), models, groups));
         let exe = Path::new("/nonexistent/devin");
+        *catalog.latest.lock().await = Some((
+            key(exe, &crate::agent_launch::AgentLaunch::default()),
+            Instant::now(),
+            models,
+            groups,
+        ));
         let options = |lead: &str, sidekick: &str| {
             let mut map = serde_json::Map::new();
             map.insert("lead".into(), lead.into());
@@ -607,7 +629,7 @@ mod tests {
             let catalog = &catalog;
             async move {
                 catalog
-                    .selection(exe, Duration::from_secs(1), FUSION, &opts)
+                    .selection(exe, &crate::agent_launch::AgentLaunch::default(), Duration::from_secs(1), FUSION, &opts)
                     .await
             }
         };
@@ -631,11 +653,17 @@ mod tests {
     async fn saved_variant_ids_resolve_to_their_group_with_effort_and_speed() {
         let catalog = Catalog::default();
         let (models, groups) = parse_catalog(LIVE_SHAPES.as_bytes()).unwrap();
-        *catalog.latest.lock().await = Some((Instant::now(), models, groups));
         let exe = Path::new("/nonexistent/devin");
+        *catalog.latest.lock().await = Some((
+            key(exe, &crate::agent_launch::AgentLaunch::default()),
+            Instant::now(),
+            models,
+            groups,
+        ));
         let swe = catalog
             .selection(
                 exe,
+                &crate::agent_launch::AgentLaunch::default(),
                 Duration::from_secs(1),
                 "swe-2-medium",
                 &Default::default(),
@@ -650,6 +678,7 @@ mod tests {
         let fast = catalog
             .selection(
                 exe,
+                &crate::agent_launch::AgentLaunch::default(),
                 Duration::from_secs(1),
                 "gpt-6-sol-high-priority",
                 &Default::default(),
@@ -659,10 +688,51 @@ mod tests {
         assert_eq!((fast.effort, fast.fast), (Some(ReasoningLevel::High), true));
         assert!(
             catalog
-                .selection(exe, Duration::from_secs(1), "unknown", &Default::default())
+                .selection(exe, &crate::agent_launch::AgentLaunch::default(), Duration::from_secs(1), "unknown", &Default::default())
                 .await
                 .is_none()
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_selection_keeps_its_catalog_when_another_refresh_follows_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        std::fs::write(dir.join("catalog.json"), LIVE_SHAPES).unwrap();
+        let exe = dir.join("devin");
+        std::fs::write(
+            &exe,
+            "#!/bin/sh\nd=\"$(dirname \"$0\")\"\ntouch \"$d/started\"\nwhile [ ! -f \"$d/go\" ]; do sleep 0.05; done\ncat \"$d/catalog.json\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let catalog = Catalog::default();
+        let first = crate::agent_launch::AgentLaunch::default();
+        let second = crate::agent_launch::AgentLaunch {
+            env: [("DEVIN_CATALOG_TEST".to_owned(), "other".to_owned())]
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        };
+        let timeout = Duration::from_secs(10);
+        let options = serde_json::Map::new();
+        let (selection, refreshed) = tokio::join!(
+            catalog.selection(&exe, &first, timeout, FUSION, &options),
+            async {
+                while !dir.join("started").exists() {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                let (refreshed, _) = tokio::join!(catalog.refresh(&exe, &second, timeout), async {
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    std::fs::write(dir.join("go"), "").unwrap();
+                });
+                refreshed
+            }
+        );
+        refreshed.unwrap();
+        assert!(selection.is_some());
     }
 
     #[test]
@@ -691,7 +761,11 @@ mod tests {
         .unwrap();
         std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
         let result = super::Catalog::default()
-            .refresh(&executable, std::time::Duration::from_millis(500))
+            .refresh(
+                &executable,
+                &crate::agent_launch::AgentLaunch::default(),
+                std::time::Duration::from_millis(500),
+            )
             .await;
         assert!(result.unwrap_err().to_string().contains("timed out"));
         let pid: i32 = std::fs::read_to_string(temp.path().join("pid"))

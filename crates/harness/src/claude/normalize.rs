@@ -89,7 +89,7 @@ fn api_failure(f: &ResultFrame) -> Option<String> {
         .map(str::trim)
         .filter(|r| !r.is_empty())
         .map(|r| {
-            let mut r = r.to_owned();
+            let mut r = crate::agent_launch::redact(r).into_owned();
             if r.len() > 500 {
                 let mut end = 500;
                 while !r.is_char_boundary(end) {
@@ -1880,6 +1880,13 @@ mod tests {
         events.into_iter().nth(1).expect("done event")
     }
 
+    fn mark_secret(id: HarnessId, value: &str) {
+        let mut launch = crate::agent_launch::AgentLaunch::default();
+        launch.env.insert("SECRET".into(), value.into());
+        launch.secrets.insert("SECRET".into());
+        crate::agent_launch::set(id, launch);
+    }
+
     #[test]
     fn stream_deltas_map_to_text_reasoning_and_heartbeats() {
         let ev = normalize_one(
@@ -3123,6 +3130,30 @@ mod tests {
             assert_eq!(status, DoneStatus::Errored);
             assert!(error.unwrap().contains("/compact"), "{full}");
         }
+    }
+
+    #[test]
+    fn api_error_details_are_masked_before_truncation() {
+        let id = HarnessId::Registry(
+            zeron_proto::RegistryAgent::new("truncated-api-error").unwrap(),
+        );
+        let secret = "cut-secret-123456789";
+        mark_secret(id, secret);
+        let detail = format!("{}{}", "x".repeat(481), secret);
+        let raw = json!({
+            "type": "result",
+            "subtype": "success",
+            "is_error": true,
+            "result": detail,
+            "terminal_reason": "api_error"
+        })
+        .to_string();
+        let (_, error) = done_of(&normalize_one(&raw));
+        crate::agent_launch::set(id, Default::default());
+        let error = error.expect("api error text");
+        assert!(!error.contains(secret), "{error}");
+        assert!(!error.contains(&secret[..19]), "{error}");
+        assert!(error.contains("[redacted]"), "{error}");
     }
 
     #[test]

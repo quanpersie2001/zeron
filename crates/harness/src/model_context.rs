@@ -53,9 +53,7 @@ fn context_with(
     salt: &[u8],
 ) -> Result<Option<ModelContext>, HarnessError> {
     let home = crate::executable::home_or_current_dir();
-    let claude_env_dir = std::env::var_os("CLAUDE_CONFIG_DIR")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from);
+    let claude_env_dir = crate::agent_launch::config_dir(HarnessId::ClaudeCode);
     let claude_root = claude_env_dir
         .clone()
         .unwrap_or_else(|| home.join(".claude"));
@@ -64,7 +62,11 @@ fn context_with(
         .map(|dir| dir.join(".claude.json"))
         .unwrap_or_else(|| home.join(".claude.json"));
     let files = match id {
-        HarnessId::Codex => vec![root("CODEX_HOME", home.join(".codex")).join("auth.json")],
+        HarnessId::Codex => vec![
+            crate::agent_launch::config_dir(HarnessId::Codex)
+                .unwrap_or_else(|| home.join(".codex"))
+                .join("auth.json"),
+        ],
         HarnessId::ClaudeCode => vec![claude_root.join("settings.json")],
         HarnessId::Cursor => vec![home.join(".cursor/sdk/auth.json")],
         HarnessId::Fx => vec![
@@ -141,7 +143,7 @@ fn context_with(
     let binary = binary
         .canonicalize()
         .unwrap_or_else(|_| binary.to_path_buf());
-    let version = crate::executable::binary_version(&binary).map(|v| v.to_string());
+    let version = crate::executable::binary_version_for(id, &binary).map(|v| v.to_string());
     let mut hash = Sha256::new();
     field(&mut hash, binary.as_os_str().as_encoded_bytes());
     field(
@@ -221,8 +223,10 @@ fn context_with(
         }
     }
     crate::catalog_env::hash_into(&mut hash, id);
+    crate::agent_launch::hash_into(&mut hash, id);
     if let Some(sample) = sample_hash.as_mut() {
         crate::catalog_env::hash_into(sample, id);
+        crate::agent_launch::hash_into(sample, id);
     }
     Ok(Some(ModelContext {
         hash: format!("{:x}", hash.finalize()),

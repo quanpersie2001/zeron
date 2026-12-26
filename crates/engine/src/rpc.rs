@@ -50,6 +50,8 @@ struct ListModelsParams {
     harness: HarnessId,
     #[serde(default)]
     force: bool,
+    #[serde(default)]
+    with_prefs: bool,
 }
 
 fn is_context_changed_error(error: &zeron_harness::HarnessError) -> bool {
@@ -57,13 +59,43 @@ fn is_context_changed_error(error: &zeron_harness::HarnessError) -> bool {
     text.contains("context changed") || text.contains("credentials changed")
 }
 
+fn list_models_prefs_reply(
+    stored: &crate::agent_models::StoredModels,
+    usage_fallback: Option<&crate::agent_models::UsageFallback>,
+    harness: HarnessId,
+    listed: &crate::model_catalogs::ListedModels,
+) -> Result<serde_json::Value, serde_json::Error> {
+    let mut reply = serde_json::json!({
+        "default": crate::agent_models::listed_default(stored, &listed.models),
+        "custom": crate::agent_models::listed_custom(harness, stored, &listed.models),
+        "hidden": crate::agent_models::listed_hidden(harness, stored, &listed.models),
+        "favorites": crate::agent_models::listed_favorites(stored, &listed.models),
+        "models": &listed.models,
+    });
+    if let Some(object) = reply.as_object_mut() {
+        if !listed.lifecycle.is_empty() {
+            object.insert("lifecycle".into(), serde_json::to_value(&listed.lifecycle)?);
+        }
+        if !listed.update_required.is_empty() {
+            object.insert(
+                "updateRequired".into(),
+                serde_json::to_value(&listed.update_required)?,
+            );
+        }
+        if let Some(fallback) = usage_fallback {
+            object.insert("usageFallback".into(), serde_json::to_value(fallback)?);
+        }
+    }
+    Ok(reply)
+}
+
 async fn list_models_retrying_context_change(
     data_dir: &std::path::Path,
     harness: std::sync::Arc<dyn zeron_harness::Harness>,
     force: bool,
     lease: Option<std::sync::Arc<tokio::sync::OwnedRwLockReadGuard<()>>>,
-) -> Result<Vec<zeron_proto::Model>, zeron_harness::HarnessError> {
-    let first = crate::model_catalogs::list_with_lease(
+) -> Result<crate::model_catalogs::ListedModels, zeron_harness::HarnessError> {
+    let first = crate::model_catalogs::list_details_with_lease(
         data_dir,
         harness.clone(),
         force,
@@ -72,7 +104,7 @@ async fn list_models_retrying_context_change(
     .await;
     match first {
         Err(error) if is_context_changed_error(&error) => {
-            crate::model_catalogs::list_with_lease(data_dir, harness, force, lease).await
+            crate::model_catalogs::list_details_with_lease(data_dir, harness, force, lease).await
         }
         other => other,
     }
@@ -522,6 +554,98 @@ struct AgentAccountParams {
     account_id: String,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GetAgentLaunchParams {
+    harness: HarnessId,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetAgentLaunchParams {
+    harness: HarnessId,
+    patch: crate::agent_launch::LaunchPatch,
+}
+
+fn agent_launch_view(
+    launches: &crate::agent_launch::AgentLaunches,
+    registry: &HarnessRegistry,
+    harness: HarnessId,
+) -> crate::agent_launch::LaunchView {
+    let found = zeron_harness::agent_launch::supports(harness)
+        .then(|| registry.resolve(harness).ok())
+        .flatten()
+        .and_then(|harness| harness.executable_path());
+    let mut view = launches.view(harness, found);
+    if let HarnessId::Registry(agent) = harness
+        && let Some(offered) = crate::acp_registry::offered_sign_in_methods(agent)
+    {
+        view.offer(zeron_harness::agent_launch::SIGN_IN_METHOD.key, &offered);
+    }
+    view
+}
+
+fn bad_agent_launch_params<T>(result: Result<T, serde_json::Error>) -> Result<T, RpcError> {
+    result.map_err(|_| RpcError::BadParams("expected {harness, patch}".into()))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetAgentModelsParams {
+    harness: HarnessId,
+    patch: crate::agent_models::ModelsPatch,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetUsageFallbackParams {
+    fallback: Option<crate::agent_models::UsageFallback>,
+}
+
+/// What says how an agent runs or which programs and accounts it uses. Agents
+/// may call none of these (see `zeron_rpc::agent_allowed`), Cloud machines have
+/// none of them, and another device's are reached only from this computer.
+fn agent_settings_method(method: &str) -> bool {
+    matches!(
+        method,
+        methods::GET_AGENT_LAUNCH
+            | methods::SET_AGENT_LAUNCH
+            | methods::GET_AGENT_MODELS
+            | methods::SET_AGENT_MODELS
+            | methods::GET_USAGE_FALLBACK
+            | methods::SET_USAGE_FALLBACK
+            | methods::SET_ACP_AGENT_KEY
+            | methods::ADD_OWN_AGENT
+            | methods::RENAME_OWN_AGENT
+            | methods::ADD_ACP_AGENT
+            | methods::REMOVE_ACP_AGENT
+    )
+}
+
+fn no_cloud_agent_settings() -> RpcError {
+    RpcError::Failed("Cloud machines have no agent settings.".into())
+}
+
+fn ensure_agent_settings_not_on_cloud() -> Result<(), RpcError> {
+    let cloud_peer = matches!(
+        zeron_rpc::caller(),
+        zeron_rpc::Caller::Peer { device: Some(sender) }
+            if sender.starts_with(zeron_proto::CLOUD_DEVICE_PREFIX)
+    );
+    if crate::runner::is_cloud_platform() || cloud_peer {
+        return Err(no_cloud_agent_settings());
+    }
+    Ok(())
+}
+
+tokio::task_local! {
+    static KEEPS_SIGN_IN_METHOD: bool;
+}
+
+pub(crate) fn keeps_sign_in_method() -> bool {
+    KEEPS_SIGN_IN_METHOD.try_with(|keeps| *keeps).unwrap_or(true)
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct AddAgentApiKeyParams {
@@ -558,6 +682,8 @@ struct StartAgentLoginParams {
     requester_device_id: Option<String>,
     #[serde(default)]
     provider: Option<String>,
+    #[serde(default)]
+    keep_sign_in_method: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -831,6 +957,7 @@ pub struct EngineRpc {
     diff_sync: CheckoutDiffSync,
     uploads: Uploads,
     agent_accounts: AgentAccounts,
+    agent_launches: std::sync::Arc<crate::agent_launch::AgentLaunches>,
     auth: Option<Auth>,
     links: Option<std::sync::Arc<LinkCache>>,
     updater: Option<zeron_update::Updater>,
@@ -858,6 +985,7 @@ impl EngineRpc {
         diff_sync: CheckoutDiffSync,
         uploads: Uploads,
         agent_accounts: AgentAccounts,
+        agent_launches: std::sync::Arc<crate::agent_launch::AgentLaunches>,
         workspace_scope: WorkspaceScope,
     ) -> Self {
         sessions.track_terminal_activity(terminals.clone(), workspace.clone());
@@ -894,6 +1022,7 @@ impl EngineRpc {
             diff_sync,
             uploads,
             agent_accounts,
+            agent_launches,
             auth: None,
             links: None,
             updater: None,
@@ -1598,6 +1727,9 @@ impl EngineRpc {
                 "requesterDeviceId".into(),
                 serde_json::json!(self.doc_host.device_id()),
             );
+            if !zeron_rpc::caller().is_local() {
+                object.insert("keepSignInMethod".into(), serde_json::json!(false));
+            }
         }
         let reply = self.forward(target, method, params).await;
         let Some(previews) = &self.previews else {
@@ -2428,6 +2560,11 @@ where
             "{harness:?} is not available on this device"
         )));
     }
+    if zeron_harness::agent_launch::supports(harness)
+        && zeron_harness::agent_launch::get(harness).binary.is_some()
+    {
+        return Err(RpcError::Failed("custom_binary".into()));
+    }
     if !zeron_harness::install::can_install(harness) {
         return Err(RpcError::Failed(
             "No supported installer or required tools available on this device".into(),
@@ -2535,12 +2672,11 @@ fn forwardable(method: &str) -> bool {
             | methods::LIST_ACP_REGISTRY
             | methods::ADD_ACP_AGENT
             | methods::REMOVE_ACP_AGENT
-            | methods::GET_ACP_AGENT_ENV
-            | methods::SET_ACP_AGENT_ENV
             | methods::GET_ACP_AGENT_SIGN_IN
             | methods::SIGN_OUT_ACP_AGENT
             | methods::SET_ACP_AGENT_KEY
             | methods::ADD_OWN_AGENT
+            | methods::RENAME_OWN_AGENT
             | methods::INSTALL_HARNESS
             | methods::CANCEL_INSTALL
             | methods::GET_TITLE_SETTINGS
@@ -2555,11 +2691,18 @@ fn forwardable(method: &str) -> bool {
             | methods::SET_CODE_MODE
             | methods::GET_ZERON_MCP_ONLY
             | methods::SET_ZERON_MCP_ONLY
+            | methods::GET_AGENT_LAUNCH
+            | methods::SET_AGENT_LAUNCH
+            | methods::GET_AGENT_MODELS
+            | methods::SET_AGENT_MODELS
+            | methods::GET_USAGE_FALLBACK
+            | methods::SET_USAGE_FALLBACK
             | methods::SET_HARNESS_ENABLED
             | methods::LIST_MODELS
             | methods::LIST_SKILLS
             | methods::LIST_COMMANDS
             | methods::QUEUE_COMMAND
+            | methods::INPUT_URL
             | methods::TAKE_PROJECT_ACTION_SETUP
             | methods::WATCH_DOC_MESSAGES
             | methods::WATCH_QUEUE
@@ -3301,7 +3444,11 @@ impl EngineRpc {
 impl RpcService for EngineRpc {
     async fn handle(&self, method: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
         let mut params = self.agent_gate(method, params)?;
-        if method == methods::ADD_AGENT_API_KEY {
+        let agent_settings = agent_settings_method(method);
+        if agent_settings {
+            ensure_agent_settings_not_on_cloud()?;
+        }
+        if agent_settings || method == methods::ADD_AGENT_API_KEY {
             match params.get("targetDeviceId") {
                 None | Some(serde_json::Value::Null) => {}
                 Some(serde_json::Value::String(target)) if target.is_empty() => {
@@ -3313,6 +3460,13 @@ impl RpcService for EngineRpc {
         }
         if method == methods::DEVICE_STATS {
             return self.device_stats(params).await;
+        }
+        if agent_settings
+            && let Some(target) = params.get("targetDeviceId").and_then(|v| v.as_str())
+            && (target.starts_with(zeron_proto::CLOUD_DEVICE_PREFIX)
+                || crate::cloud_accounts::is_cloud_accounts_target(target))
+        {
+            return Err(no_cloud_agent_settings());
         }
         if forwardable(method)
             && let Some(target) = params.get("targetDeviceId").and_then(|v| v.as_str())
@@ -3338,6 +3492,14 @@ impl RpcService for EngineRpc {
             }
             if method == methods::ADD_AGENT_API_KEY {
                 return self.forward_api_key(&target, params).await;
+            }
+            if agent_settings {
+                if !zeron_rpc::caller().is_local() {
+                    return Err(RpcError::Failed(
+                        "Another device's agent settings are changed only from this computer's own Zeron.".into(),
+                    ));
+                }
+                return self.forward(&target, method, params).await;
             }
             if crate::cloud_accounts::handles(method)
                 && (crate::cloud_accounts::is_cloud_accounts_target(&target)
@@ -3435,6 +3597,7 @@ impl RpcService for EngineRpc {
         if crate::acp_registry::handles(method) {
             return Box::pin(crate::acp_registry::dispatch(
                 &self.registry,
+                &self.agent_launches,
                 self.harness_updates.as_ref(),
                 method,
                 params,
@@ -3535,6 +3698,97 @@ impl RpcService for EngineRpc {
                     .map_err(RpcError::Failed)?;
                 RpcReply::value(&self.registry.zeron_mcp_only_settings())
             }
+            methods::GET_AGENT_LAUNCH => {
+                let p: GetAgentLaunchParams = bad_agent_launch_params(serde_json::from_value(params))?;
+                let launches = self.agent_launches.clone();
+                let registry = self.registry.clone();
+                let harness = p.harness;
+                let view = tokio::task::spawn_blocking(move || {
+                    agent_launch_view(&launches, &registry, harness)
+                })
+                .await
+                .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&view)
+            }
+            methods::SET_AGENT_LAUNCH => {
+                let p: SetAgentLaunchParams = bad_agent_launch_params(serde_json::from_value(params))?;
+                if let Some(agent) = p.harness.registry()
+                    && zeron_harness::acp_registry::record(agent).is_none()
+                {
+                    return RpcReply::value(&serde_json::json!({
+                        "ok": false,
+                        "errors": [{"field": "agent", "code": "not_added"}],
+                    }));
+                }
+                let launches = self.agent_launches.clone();
+                let registry = self.registry.clone();
+                let harness = p.harness;
+                let (result, view) = tokio::task::spawn_blocking(move || {
+                    let result = launches.set(harness, &p.patch);
+                    let view = agent_launch_view(&launches, &registry, harness);
+                    (result, view)
+                })
+                .await
+                .map_err(|e| RpcError::Failed(e.to_string()))?;
+                match result {
+                    Ok(warnings) => {
+                        if let Some(coordinator) = &self.harness_updates {
+                            coordinator.recheck_binary_soon(harness);
+                        }
+                        RpcReply::value(&serde_json::json!({
+                            "ok": true,
+                            "view": view,
+                            "warnings": warnings,
+                        }))
+                    }
+                    Err(errors) => RpcReply::value(&serde_json::json!({
+                        "ok": false,
+                        "errors": errors,
+                    })),
+                }
+            }
+            methods::GET_AGENT_MODELS => {
+                let p: GetAgentLaunchParams = parse_params(params)?;
+                let store = crate::agent_models::AgentModels::shared(self.repos.data_dir());
+                RpcReply::value(&store.view(p.harness))
+            }
+            methods::SET_AGENT_MODELS => {
+                let p: SetAgentModelsParams = bad_agent_launch_params(serde_json::from_value(params))?;
+                let store = crate::agent_models::AgentModels::shared(self.repos.data_dir());
+                let harness = p.harness;
+                let (result, view) = tokio::task::spawn_blocking(move || {
+                    let result = store.set(harness, &p.patch);
+                    (result, store.view(harness))
+                })
+                .await
+                .map_err(|e| RpcError::Failed(e.to_string()))?;
+                match result {
+                    Ok(()) => RpcReply::value(&serde_json::json!({"ok": true, "view": view})),
+                    Err(errors) => RpcReply::value(&serde_json::json!({"ok": false, "errors": errors})),
+                }
+            }
+            methods::GET_USAGE_FALLBACK => {
+                let store = crate::agent_models::AgentModels::shared(self.repos.data_dir());
+                RpcReply::value(&store.usage_fallback_view())
+            }
+            methods::SET_USAGE_FALLBACK => {
+                if params.get("fallback").is_none() {
+                    return Err(RpcError::BadParams("expected {fallback}".into()));
+                }
+                let p: SetUsageFallbackParams = serde_json::from_value(params)
+                    .map_err(|_| RpcError::BadParams("expected {fallback}".into()))?;
+                let store = crate::agent_models::AgentModels::shared(self.repos.data_dir());
+                let (result, view) = tokio::task::spawn_blocking(move || {
+                    let result = store.set_usage_fallback(p.fallback);
+                    (result, store.usage_fallback_view())
+                })
+                .await
+                .map_err(|e| RpcError::Failed(e.to_string()))?;
+                match result {
+                    Ok(()) => RpcReply::value(&serde_json::json!({"ok": true, "view": view})),
+                    Err(errors) => RpcReply::value(&serde_json::json!({"ok": false, "errors": errors})),
+                }
+            }
             methods::SET_CODE_MODE => {
                 let p: SetHarnessEnabledParams = parse_params(params)?;
                 self.registry
@@ -3569,18 +3823,28 @@ impl RpcService for EngineRpc {
                     .registry
                     .resolve(p.harness)
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
-                let models = list_models_retrying_context_change(
+                let listed = list_models_retrying_context_change(
                     self.repos.data_dir(),
                     harness,
                     p.force,
                     Some(lease),
                 )
                 .await
-                .map_err(|e| RpcError::Failed(e.to_string()))?;
+                .map_err(|e| {
+                    RpcError::Failed(crate::sessions::redact_error_text(&e.to_string()))
+                })?;
                 if let Some(plugins) = &self.plugins {
-                    plugins.agents().observe_models(p.harness, &models);
+                    plugins.agents().observe_models(p.harness, &listed.models);
                 }
-                RpcReply::value(&models)
+                if p.with_prefs {
+                    let store = crate::agent_models::AgentModels::shared(self.repos.data_dir());
+                    let stored = store.get(p.harness);
+                    let usage_fallback = store.usage_fallback();
+                    let reply = list_models_prefs_reply(&stored, usage_fallback.as_ref(), p.harness, &listed)
+                        .map_err(|e| RpcError::Failed(e.to_string()))?;
+                    return RpcReply::value(&reply);
+                }
+                RpcReply::value(&listed.models)
             }
             methods::LIST_SKILLS => {
                 #[derive(Deserialize)]
@@ -3607,7 +3871,9 @@ impl RpcService for EngineRpc {
                     .registry
                     .discover_skills(p.harness, &root)
                     .await
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                    .map_err(|e| {
+                        RpcError::Failed(crate::sessions::redact_error_text(&e.to_string()))
+                    })?;
                 RpcReply::value(&skills)
             }
             methods::LIST_COMMANDS => {
@@ -3635,7 +3901,9 @@ impl RpcService for EngineRpc {
                     .registry
                     .discover_commands(p.harness, &root)
                     .await
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                    .map_err(|e| {
+                        RpcError::Failed(crate::sessions::redact_error_text(&e.to_string()))
+                    })?;
                 RpcReply::value(&commands)
             }
             methods::QUEUE_COMMAND => {
@@ -3645,6 +3913,17 @@ impl RpcService for EngineRpc {
                     .queue_command_with_transfers(&p.chat_id, p.command, p.transfers)
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&serde_json::json!({ "commandId": command_id }))
+            }
+            methods::INPUT_URL => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct InputUrlParams {
+                    chat_id: String,
+                    request_id: String,
+                }
+                let p: InputUrlParams = parse_params(params)?;
+                let url = self.sessions.input_url(&p.chat_id, &p.request_id);
+                RpcReply::value(&serde_json::json!({ "url": url }))
             }
             methods::WARM_START => {
                 #[derive(Deserialize)]
@@ -5921,9 +6200,10 @@ impl RpcService for EngineRpc {
                     .requester_device_id
                     .as_deref()
                     .filter(|requester| !requester.is_empty() && *requester != own_id);
-                let start = self
-                    .agent_accounts
-                    .start_login_with(p.harness, p.provider.as_deref(), requester)
+                let keeps = p.keep_sign_in_method != Some(false)
+                    && ensure_agent_settings_not_on_cloud().is_ok();
+                let start = KEEPS_SIGN_IN_METHOD
+                    .scope(keeps, self.agent_accounts.start_login_with(p.harness, p.provider.as_deref(), requester))
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&start)
@@ -6390,6 +6670,37 @@ mod tests {
         core.sessions.shutdown().await;
     }
 
+
+    #[tokio::test]
+    async fn install_with_custom_binary_is_refused_without_running_the_installer() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        let _launch = crate::agent_launch::test_table();
+        zeron_harness::agent_launch::set(
+            HarnessId::Pi,
+            zeron_harness::agent_launch::AgentLaunch {
+                binary: Some(std::path::PathBuf::from("/configured/pi")),
+                ..Default::default()
+            },
+        );
+        let registry = HarnessRegistry::new();
+        registry.register(Arc::new(zeron_harness::PiHarness::new()));
+        let ran = Arc::new(AtomicBool::new(false));
+        let install = {
+            let ran = ran.clone();
+            move || async move {
+                ran.store(true, Ordering::SeqCst);
+                Ok(())
+            }
+        };
+        let result = install_harness_with(&registry, HarnessId::Pi, install).await;
+        assert!(
+            matches!(result, Err(RpcError::Failed(ref message)) if message == "custom_binary"),
+            "{result:?}"
+        );
+        assert!(!ran.load(Ordering::SeqCst));
+    }
+
     #[cfg(unix)]
     async fn installer_rpc_fixture(mode: &str) {
         use std::{os::unix::fs::PermissionsExt, sync::Arc};
@@ -6802,9 +7113,70 @@ mod tests {
         let old: ListModelsParams =
             serde_json::from_value(serde_json::json!({"harness":"codex"})).unwrap();
         assert!(!old.force);
+        assert!(!old.with_prefs);
         let forced: ListModelsParams =
             serde_json::from_value(serde_json::json!({"harness":"codex","force":true})).unwrap();
         assert!(forced.force);
+    }
+
+    #[test]
+    fn list_models_with_prefs_envelope_adds_lifecycle_and_update_required_side_tables() {
+        use std::collections::BTreeMap;
+        let model = |id: &str| zeron_proto::Model {
+            default: false,
+            id: id.into(),
+            label: id.into(),
+            provider: None,
+            description: None,
+            reasoning_levels: vec![],
+            options: vec![],
+        };
+        let mut lifecycle = BTreeMap::new();
+        lifecycle.insert(
+            "old".to_owned(),
+            crate::hosted_models::ModelLifecycle {
+                legacy: true,
+                badge: None,
+            },
+        );
+        lifecycle.insert(
+            "new".to_owned(),
+            crate::hosted_models::ModelLifecycle {
+                legacy: false,
+                badge: Some("new".into()),
+            },
+        );
+        let listed = crate::model_catalogs::ListedModels {
+            models: vec![model("old"), model("new")],
+            lifecycle,
+            update_required: vec![crate::hosted_models::UpdateRequiredModel {
+                id: "next".into(),
+                label: "Next".into(),
+                min_cli: "2.1.330".into(),
+            }],
+        };
+        let stored = crate::agent_models::StoredModels::default();
+        let reply = list_models_prefs_reply(&stored, None, HarnessId::Codex, &listed).unwrap();
+        let selectable: Vec<&str> = reply["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|m| m["id"].as_str())
+            .collect();
+        assert_eq!(selectable, ["old", "new"]);
+        assert_eq!(reply["lifecycle"]["old"]["legacy"], serde_json::json!(true));
+        assert_eq!(reply["lifecycle"]["new"]["badge"], serde_json::json!("new"));
+        assert_eq!(reply["updateRequired"][0]["id"], serde_json::json!("next"));
+        assert_eq!(reply["updateRequired"][0]["minCli"], serde_json::json!("2.1.330"));
+        assert!(!selectable.contains(&"next"));
+
+        let plain = crate::model_catalogs::ListedModels {
+            models: vec![model("plain")],
+            ..Default::default()
+        };
+        let reply = list_models_prefs_reply(&stored, None, HarnessId::Codex, &plain).unwrap();
+        assert!(reply.get("lifecycle").is_none());
+        assert!(reply.get("updateRequired").is_none());
     }
 
     #[tokio::test]
@@ -6889,8 +7261,120 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(harness.calls.load(SeqCst), 2);
-        assert_eq!(models.len(), 1);
-        assert_eq!(models[0].id, "claude-attempt-1");
+        assert_eq!(models.models.len(), 1);
+        assert_eq!(models.models[0].id, "claude-attempt-1");
+    }
+
+    #[tokio::test]
+    async fn list_models_reply_redacts_a_secret_leaked_by_discovery() {
+        struct SecretHarness {
+            secret: String,
+        }
+        #[async_trait::async_trait]
+        impl zeron_harness::Harness for SecretHarness {
+            fn id(&self) -> HarnessId {
+                HarnessId::Mock
+            }
+            fn display_name(&self) -> &str {
+                "Mock"
+            }
+            fn supports_steering(&self) -> bool {
+                false
+            }
+            fn steering_mode(&self) -> zeron_proto::SteeringMode {
+                zeron_proto::SteeringMode::TurnBoundary
+            }
+            fn reasoning_levels(&self) -> &[zeron_proto::ReasoningLevel] {
+                &[]
+            }
+            async fn models(&self) -> Result<Vec<zeron_proto::Model>, zeron_harness::HarnessError> {
+                unreachable!("model_catalog is overridden")
+            }
+            async fn model_catalog(
+                &self,
+                _force: bool,
+            ) -> Result<zeron_harness::ModelCatalog, zeron_harness::HarnessError> {
+                Err(zeron_harness::HarnessError::Protocol(format!(
+                    "authentication failed while using {}",
+                    self.secret
+                )))
+            }
+            async fn skills(
+                &self,
+                _cwd: &std::path::Path,
+            ) -> Result<Option<Vec<zeron_proto::invocation::Skill>>, zeron_harness::HarnessError>
+            {
+                Err(zeron_harness::HarnessError::Protocol(format!(
+                    "skill discovery failed while using {}",
+                    self.secret
+                )))
+            }
+            async fn run(
+                &self,
+                _: zeron_proto::RunRequest,
+                _: zeron_harness::RunControls,
+            ) -> Result<
+                futures::stream::BoxStream<
+                    'static,
+                    Result<zeron_proto::AgentEvent, zeron_harness::HarnessError>,
+                >,
+                zeron_harness::HarnessError,
+            > {
+                unreachable!()
+            }
+        }
+
+        let _launch = crate::agent_launch::test_table();
+        let secret = "list-models-secret-f4a91823";
+        zeron_harness::agent_launch::set(
+            HarnessId::Pi,
+            zeron_harness::agent_launch::AgentLaunch {
+                env: std::collections::BTreeMap::from([(
+                    "LIST_MODELS_TEST_SECRET".into(),
+                    secret.into(),
+                )]),
+                secrets: std::collections::BTreeSet::from(["LIST_MODELS_TEST_SECRET".into()]),
+                ..Default::default()
+            },
+        );
+        let temp = tempfile::tempdir().unwrap();
+        let registry = std::sync::Arc::new(HarnessRegistry::new());
+        registry.register(std::sync::Arc::new(SecretHarness {
+            secret: secret.into(),
+        }));
+        let core = crate::EngineCore::assemble_with_profile(
+            crate::EngineProfile::local(temp.path()).unwrap(),
+            registry,
+            HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let rpc = core.rpc_service();
+        let result = rpc
+            .handle(
+                methods::LIST_MODELS,
+                serde_json::json!({"harness": "mock", "force": true}),
+            )
+            .await;
+        let skills_result = rpc
+            .handle(
+                methods::LIST_SKILLS,
+                serde_json::json!({"harness": "mock"}),
+            )
+            .await;
+        core.shutdown().await;
+        let Err(RpcError::Failed(message)) = result else {
+            panic!("the discovery failure reaches the RPC caller")
+        };
+        assert!(message.contains("authentication failed"), "{message}");
+        assert!(message.contains("[redacted]"), "{message}");
+        assert!(!message.contains(secret), "{message}");
+        let Err(RpcError::Failed(message)) = skills_result else {
+            panic!("the skill discovery failure reaches the RPC caller")
+        };
+        assert!(message.contains("skill discovery failed"), "{message}");
+        assert!(message.contains("[redacted]"), "{message}");
+        assert!(!message.contains(secret), "{message}");
     }
 
     #[test]
@@ -7229,6 +7713,9 @@ mod tests {
         assert!(forwardable(methods::RENAME_AGENT_ACCOUNT));
         assert!(!zeron_rpc::local_only(methods::RENAME_AGENT_ACCOUNT));
         assert!(forwardable(methods::QUEUE_COMMAND));
+        assert!(forwardable(methods::INPUT_URL));
+        assert!(!zeron_rpc::local_only(methods::INPUT_URL));
+        assert!(!zeron_rpc::agent_allowed(methods::INPUT_URL));
         assert!(forwardable(methods::SEARCH_FILES));
         assert!(forwardable(methods::SEARCH_GIT_HISTORY));
         assert!(forwardable(methods::FETCH_ALL));

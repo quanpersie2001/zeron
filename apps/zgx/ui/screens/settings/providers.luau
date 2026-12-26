@@ -8,11 +8,14 @@ local search = require("@app/screens/settings/search")
 local devices_page = require("@app/screens/settings/devices")
 local sessions = require("@account/sessions")
 local visits = require("@app/screens/settings/visits")
-local prefs = require("@app/screens/settings/prefs")
 local registry = require("@account/registry")
 local add_agent = require("@app/screens/settings/add_agent")
+local agent_settings = require("@app/screens/settings/agent_settings")
+local agent_fields = require("@app/screens/settings/agent_fields")
+local agent_runtime = require("@app/screens/settings/agent_runtime")
 local sign_in_terminal = require("@app/screens/settings/sign_in_terminal")
 local cloud = require("@account/cloud")
+local usage_fallback = require("@app/screens/settings/usage_fallback")
 
 local M = {}
 
@@ -30,15 +33,16 @@ local function settings_rule(): Node
 	}
 end
 
-local later = ds.Settings.Later or function(on: () -> boolean, row: Node): Node
-	return ui.show(on, ui.column { w_full = true, settings_rule(), row })
-end
-
 M.ID = "providers"
 M.TITLE = "Providers"
 
-search.index(M.ID, ui.t("settings.providers.title"), ui.t("settings.providers.terms"), {
+local SEARCH_ROWS = {
 	{ key = "agents", title = ui.t("settings.providers.agents.label"), terms = ui.t("settings.providers.agents.terms") },
+	{
+		key = "usage_fallback",
+		title = ui.t("settings.providers.usage_fallback.label"),
+		terms = ui.t("settings.providers.usage_fallback.terms"),
+	},
 	{
 		key = "native_subagents",
 		title = ui.t("settings.providers.native_subagents.label"),
@@ -75,8 +79,25 @@ search.index(M.ID, ui.t("settings.providers.title"), ui.t("settings.providers.te
 		section = ui.t("settings.providers.agent_settings"),
 		terms = ui.t("settings.providers.skills_separate.terms"),
 	},
-	{ key = "more", title = ui.t("settings.providers.more.label"), terms = ui.t("settings.providers.more.terms") },
+}
+table.insert(SEARCH_ROWS, {
+	key = "agent_rename",
+	title = ui.t("settings.providers.rename.label"),
+	section = ui.t("settings.providers.agent_settings"),
+	terms = ui.t("settings.providers.rename.terms"),
 })
+for _, row in agent_fields.search_rows(ui.t("settings.providers.agent_settings")) do
+	table.insert(SEARCH_ROWS, row)
+end
+table.insert(SEARCH_ROWS, {
+	key = "models",
+	title = ui.t("settings.providers.models.tab"),
+	section = ui.t("settings.providers.agent_settings"),
+	terms = ui.t("settings.providers.models.terms"),
+})
+table.insert(SEARCH_ROWS, { key = "more", title = ui.t("settings.providers.more.label"), terms = ui.t("settings.providers.more.terms") })
+table.insert(SEARCH_ROWS, { key = "add_agent", title = ui.t("settings.providers.add.title"), terms = ui.t("settings.providers.add.terms") })
+table.insert(SEARCH_ROWS, { key = "add_own", title = ui.t("settings.providers.add.own.title"), terms = ui.t("settings.providers.add.own.terms") })
 
 local function now(): agents.Now
 	return agents.now:get() :: agents.Now
@@ -92,10 +113,49 @@ local function shown(): { agents.Agent }
 	return out
 end
 
+local function custom_binary(a: agents.Agent): boolean
+	return a.problem == "custom_binary"
+end
+
+local CLOUD = "cloud"
+local function on_cloud(): boolean
+	return now().target == CLOUD
+end
+
+local function registry_problem(a: agents.Agent): boolean
+	return a.problem == "registry_missing" or a.problem == "registry_no_build"
+end
+
+local function binary_set(a: agents.Agent): boolean
+	return a.custom_binary == true or custom_binary(a)
+end
+
+local function registry_entry(a: agents.Agent): registry.Agent?
+	if (a :: any).registry ~= true then
+		return nil
+	end
+	return registry.of_harness(a.id)
+end
+
+local function repairable(a: agents.Agent): boolean
+	if on_cloud() then
+		return false
+	end
+	local entry = registry_entry(a)
+	if a.problem ~= "registry_missing" or entry == nil then
+		return false
+	end
+	return entry.added ~= nil and not entry.delisted and entry.own ~= true and entry.readiness ~= "no-build"
+end
+
+local function listed(a: agents.Agent): boolean
+	return a.installed or custom_binary(a) or registry_problem(a)
+end
+
 local function installed(): { agents.Agent }
 	local out = {}
 	for _, a in shown() do
-		if a.installed then
+		if listed(a) then
 			table.insert(out, a)
 		end
 	end
@@ -105,7 +165,7 @@ end
 local function missing(): { agents.Agent }
 	local out = {}
 	for _, a in shown() do
-		if not a.installed then
+		if not listed(a) then
 			table.insert(out, a)
 		end
 	end
@@ -123,10 +183,134 @@ local function here(): string?
 	end
 	return nil
 end
-local CLOUD = "cloud"
-local function on_cloud(): boolean
-	return now().target == CLOUD
+local SEARCH_AGENTS: { [string]: { string } } = {
+	native_subagents = { "claude-code" },
+	code_mode = { "codex", "muse" },
+	update_policy = {},
+	skills_dollar = {},
+	skills_separate = {},
+}
+
+local ZERON_MCP_ONLY = { "claude-code", "codex", "pi" }
+
+local function runtime_ids(list: { agents.Agent }, field: string): { string }
+	local out = {}
+	for _, a in list do
+		if table.find(agents.runtime_fields(a.id), field) then
+			table.insert(out, a.id)
+		end
+	end
+	return out
 end
+
+local search_skips = ui.computed(function(): string
+	local out = {}
+	if on_cloud() then
+		table.insert(out, "usage_fallback")
+	end
+	if now().state ~= "looking" then
+		local renameable = false
+		for _, a in shown() do
+			if string.sub(a.id, 1, 8) == "acp.own." and a.can_rename == true then
+				renameable = true
+				break
+			end
+		end
+		if on_cloud() or not renameable then
+			table.insert(out, "agent_rename")
+		end
+		for _, f in agent_fields.LIST do
+			if on_cloud() or #runtime_ids(shown(), f.name) == 0 then
+				table.insert(out, f.key)
+			end
+		end
+	end
+	return table.concat(out, ",")
+end)
+ui.effect(function()
+	local skips = string.split(search_skips:get(), ",")
+	local rows = {}
+	for _, row in SEARCH_ROWS do
+		if not table.find(skips, row.key) then
+			table.insert(rows, row)
+		end
+	end
+	search.index(M.ID, ui.t("settings.providers.title"), ui.t("settings.providers.terms"), rows)
+end)
+
+local function runtime_search(key: string?): boolean
+	return agent_fields.keyed(key) ~= nil
+end
+
+local function search_agent(key: string): string?
+	if key == "models" then
+		local first = installed()[1]
+		return if first and not on_cloud() then first.id else nil
+	end
+	if runtime_search(key) and on_cloud() then
+		return nil
+	end
+	local list = installed()
+	if key == "agent_rename" then
+		if on_cloud() then
+			return nil
+		end
+		for _, a in shown() do
+			if string.sub(a.id, 1, 8) == "acp.own." and a.can_rename == true then
+				return a.id
+			end
+		end
+		return nil
+	end
+	local preferred = SEARCH_AGENTS[key]
+	local field = agent_fields.keyed(key)
+	if key == "zeron_mcp_only" then
+		preferred = {}
+		for _, a in list do
+			if table.find(ZERON_MCP_ONLY, a.id) then
+				table.insert(preferred, a.id)
+			end
+		end
+	elseif field then
+		preferred = runtime_ids(list, field.name)
+		if #preferred == 0 then
+			list = shown()
+			preferred = runtime_ids(list, field.name)
+		end
+		if #preferred == 0 then
+			return nil
+		end
+	end
+	if not preferred or (key == "update_policy" and on_cloud()) then
+		return nil
+	end
+	if #preferred == 0 then
+		for _, a in list do
+			if key ~= "update_policy" or string.sub(a.id, 1, 8) ~= "acp.own." then
+				return a.id
+			end
+		end
+		return nil
+	end
+	for _, id in preferred do
+		for _, a in list do
+			if a.id == id then
+				return id
+			end
+		end
+	end
+	return nil
+end
+
+local function search_tab(key: string): string?
+	if runtime_search(key) then
+		return "runtime"
+	elseif key == "models" then
+		return "models"
+	end
+	return nil
+end
+
 local function cloud_choice(): { any }
 	if cloud.on() or on_cloud() then
 		return { { value = CLOUD, label = ui.t("settings.providers.cloud"):get(), icon = "cloud" } }
@@ -158,6 +342,7 @@ local function remote_name(): string
 	return ui.t("settings.providers.that_device"):get()
 end
 local function choose_device(id: string)
+	search.opened:set(nil)
 	agents.target(if id == here() then nil else id)
 	if id ~= CLOUD then
 		registry.load()
@@ -165,10 +350,14 @@ local function choose_device(id: string)
 end
 
 local view = ui.state("settings_providers_view", "agents")
-local function go(v: string)
+local function go(v: string, open_tab: string?)
 	local id = string.match(v, "^agent:(.+)$")
 	if id then
 		add_agent.visit(id)
+	end
+	local settings_id = string.match(v, "^settings:(.+)$")
+	if settings_id then
+		agent_settings.visit(settings_id, open_tab)
 	end
 	view:set(v)
 	if v ~= "agents" then
@@ -189,10 +378,6 @@ local function kind(): string
 	return if now().target == "cloud" then "cloud" else "found"
 end
 
-local open_settings = ui.state("settings_agent_open", "")
-local shown_settings = ui.state("settings_agent_shown", "")
-local subagents = ui.state("settings_subagents", nil :: { switchable: { string }, off: { string } }?)
-
 local function engine_params(params: { [string]: any }): { [string]: any }
 	local target = now().target
 	if target then
@@ -201,55 +386,21 @@ local function engine_params(params: { [string]: any }): { [string]: any }
 	return params
 end
 
-local function load_subagents()
-	host.call("settings.engine", { method = "GetNativeSubagents", params = engine_params({}) }):after(function(v: any)
-		subagents:set({ switchable = v.switchable or {}, off = v.off or {} })
-	end, function() end)
-end
-
-local code_modes = ui.state("settings_code_modes", nil :: { supported: { string }, enabled: { string } }?)
-local code_modes_device: string? = nil
-
-local function load_code_modes()
-	local requested = shown_device()
-	if requested ~= code_modes_device then
-		code_modes:set(nil)
-	end
-	host.call("settings.engine", { method = "GetCodeMode", params = engine_params({}) }):after(function(v: any)
-		if shown_device() ~= requested then
-			return
-		end
-		code_modes_device = requested
-		code_modes:set({ supported = v.supported or {}, enabled = v.enabled or {} })
-	end, function()
-		if shown_device() == requested then
-			code_modes_device = nil
-			code_modes:set(nil)
-		end
-	end)
-end
-
-local zeron_only = ui.state("settings_zeron_mcp_only", nil :: { supported: { string }, on: { string } }?)
-local zeron_only_device: string? = nil
-
-local function load_zeron_only()
-	local requested = shown_device()
-	if requested ~= zeron_only_device then
-		zeron_only:set(nil)
-	end
-	host.call("settings.engine", { method = "GetZeronMcpOnly", params = engine_params({}) }):after(function(v: any)
-		if shown_device() ~= requested then
-			return
-		end
-		zeron_only_device = requested
-		zeron_only:set({ supported = v.supported or {}, on = v.on or {} })
-	end, function()
-		if shown_device() == requested then
-			zeron_only_device = nil
-			zeron_only:set(nil)
-		end
-	end)
-end
+agent_settings.setup {
+	shown_device = shown_device,
+	device_name = device_name,
+	on_cloud = on_cloud,
+	engine_params = engine_params,
+	remote = function(): boolean
+		return now().target ~= nil and now().target ~= CLOUD
+	end,
+	picker = function(): Node
+		return devices_page.picker(shown_device, choose_device, cloud_choice)
+	end,
+	current = function(id: string): boolean
+		return view:peek() == `settings:{id}`
+	end,
+}
 
 local reset_open = ui.state("settings_reset_open", false)
 local reset_for = ui.state("settings_reset_for", "")
@@ -310,7 +461,14 @@ local function card(row: State<agents.Agent>): Node
 				on:set(said)
 			end
 		elseif flipped ~= said and not cloud_card then
-			agents.set_enabled(id, flipped)
+			local answer = agents.set_enabled(id, flipped)
+			if answer then
+				answer:after(function() end, function()
+					if on:peek() == flipped and row:peek().enabled == said then
+						on:set(said)
+					end
+				end)
+			end
 		end
 	end)
 	return ds.ProviderCard.Card {
@@ -363,7 +521,9 @@ local function card(row: State<agents.Agent>): Node
 			agents.sign_in_with(id, method)
 		end,
 		on_key = function(var: string, value: string)
-			agents.set_key(id, var, value)
+			agents.set_key(id, var, value, function()
+				agent_runtime.reload(id)
+			end)
 		end,
 		on_terminal = function()
 			local command = (row:peek() :: any).login_command
@@ -405,11 +565,7 @@ local function card(row: State<agents.Agent>): Node
 		end,
 		settings = true,
 		on_settings = function()
-			load_subagents()
-			load_code_modes()
-			load_zeron_only()
-			shown_settings:set(id)
-			open_settings:set(id)
+			go("settings:" .. id)
 		end,
 		on_add = function()
 			agents.sign_in(id)
@@ -419,6 +575,48 @@ local function card(row: State<agents.Agent>): Node
 		end,
 		note = function(): string?
 			return (row:get() :: any).cloud_note
+		end,
+		problem = function(): string?
+			local a = row:get()
+			if custom_binary(a) then
+				return ui.t("settings.providers.custom_binary.message"):get()
+			elseif a.problem == "registry_missing" then
+				return ui.t("settings.providers.problem.registry_missing.message"):get()
+			elseif a.problem == "registry_no_build" then
+				return ui.t("settings.providers.problem.registry_no_build.message"):get()
+			end
+			return nil
+		end,
+		problem_locks_switch = function(): boolean
+			local a = row:get()
+			return a.problem ~= "registry_no_build" or not a.installed
+		end,
+		problem_action = function(): string?
+			local a = row:get()
+			if custom_binary(a) then
+				return ui.t("settings.providers.custom_binary.action"):get()
+			elseif repairable(a) then
+				return ui.t("settings.providers.problem.registry_missing.action"):get()
+			end
+			return nil
+		end,
+		on_problem_action = function()
+			local a = row:get()
+			if custom_binary(a) then
+				go("settings:" .. id, "runtime")
+			elseif repairable(a) then
+				local entry = registry_entry(a)
+				if entry then
+					registry.add(entry.id):after(function() end, function(err: any)
+						local message = if type(err) == "table" then err.message else tostring(err)
+						toast.show {
+							title = ui.t("settings.providers.problem.registry_missing.failed", { name = a.name }),
+							body = message,
+							tone = "danger",
+						}
+					end)
+				end
+			end
 		end,
 		groups = if first.groups
 			then function()
@@ -542,7 +740,25 @@ local function more(): Node
 							ui.show(function()
 								return top() ~= a.id
 							end, settings_rule()),
-							ds.ProviderCard.InstallRow({ id = a.id, name = a.name, mark = a.mark, icon = a.icon, manual = not a.can_install }, function()
+							ds.ProviderCard.InstallRow({
+								id = a.id,
+								name = a.name,
+								mark = a.mark,
+								icon = a.icon,
+								manual = not a.can_install or binary_set(a),
+								action = ui.show(function()
+									return not on_cloud() and table.find(agents.runtime_fields(a.id), "binary") ~= nil
+								end, function(): Node
+									return ds.Button {
+										ui.t("settings.providers.choose_binary"),
+										tone = "ghost",
+										size = "sm",
+										on_click = function()
+											go(`settings:{a.id}`, "runtime")
+										end,
+									}
+								end),
+							}, function()
 								return row:get().installing
 							end, function()
 								agents.install(a.id)
@@ -582,337 +798,17 @@ local function body(k: string): Node
 	if k == "cloud" then
 		return ui.column { w_full = true, gap = "$space.6", cards() }
 	end
-	return ui.column { w_full = true, gap = "$space.6", cards(), more() }
-end
-
-local function POLICIES(): { any }
-	return {
-		{ value = "notify", label = ui.t("settings.providers.policy.notify"):get() },
-		{ value = "auto-when-idle", label = ui.t("settings.providers.policy.auto"):get() },
-		{ value = "off", label = ui.t("settings.providers.policy.off"):get() },
-	}
-end
-local POLICY_NOTE: { [string]: string } = {
-	notify = "settings.providers.policy.notify_note",
-	["auto-when-idle"] = "settings.providers.policy.auto_note",
-	off = "settings.providers.policy.off_note",
-}
-
-local dialog_open = ui.computed(function(): boolean
-	return open_settings:get() ~= ""
-end)
-local function agent(): agents.Agent?
-	local id = shown_settings:get()
-	for _, a in now().list do
-		if a.id == id then
-			return a
-		end
-	end
-	return nil
-end
-local function settings_dialog(): Node
-	local open = ui.state("settings_agent_dialog", false)
-	ui.effect(function()
-		local want = dialog_open:get()
-		if want ~= open:peek() then
-			open:set(want)
-		end
-	end)
-	ui.effect(function()
-		if not open:get() and open_settings:peek() ~= "" then
-			open_settings:set("")
-		end
-	end)
-	local native = ui.state("settings_agent_native", true)
-	local code_mode = ui.state("settings_agent_code_mode", false)
-	local policy = ui.state("settings_agent_policy", "notify")
-	ui.effect(function()
-		local a = agent()
-		local s = subagents:get()
-		local c = code_modes:get()
-		if a then
-			native:set(not (s ~= nil and table.find(s.off, a.id) ~= nil))
-			code_mode:set(c ~= nil and table.find(c.enabled, a.id) ~= nil)
-			policy:set((a :: any).update_policy or "notify")
-		end
-	end)
-	local dollar = ui.state("settings_agent_dollar", true)
-	local separate = ui.state("settings_agent_separate", true)
-	ui.effect(function()
-		local a = agent()
-		if a then
-			local c = prefs.completion(a.id)
-			dollar:set(c.dollar)
-			separate:set(c.separate)
-		end
-	end)
-	local function completion(key: "dollar" | "separate"): (on: boolean) -> ()
-		return function(on: boolean)
-			local a = agent()
-			if a then
-				prefs.set_completion(a.id, key, on)
-			end
-		end
-	end
-	local function switchable(): boolean
-		local a, s = agent(), subagents:get()
-		return a ~= nil and s ~= nil and table.find(s.switchable, a.id) ~= nil
-	end
-	local mcp_only = ui.state("settings_agent_mcp_only", false)
-	ui.effect(function()
-		local a = agent()
-		local z = zeron_only:get()
-		if a then
-			mcp_only:set(z ~= nil and table.find(z.on, a.id) ~= nil)
-		end
-	end)
-	local function supports_mcp_only(): boolean
-		local a, z = agent(), zeron_only:get()
-		return a ~= nil and z ~= nil and table.find(z.supported, a.id) ~= nil
-	end
-	local function supports_code_mode(): boolean
-		local a, c = agent(), code_modes:get()
-		return a ~= nil and c ~= nil and table.find(c.supported, a.id) ~= nil
-	end
-	local function from_registry(): boolean
-		local a = agent()
-		return a ~= nil and (a :: any).registry == true
-	end
-	local function own(): boolean
-		local a = agent()
-		return a ~= nil and string.sub(a.id, 1, 8) == "acp.own."
-	end
-	local function remove()
-		local a = agent()
-		local l = if a then registry.of_harness(a.id) else nil
-		if not (a and l) then
-			return
-		end
-		local name = a.name
-		open:set(false)
-		registry.remove(l.id):after(function() end, function()
-			toast.show { title = ui.t("settings.providers.add.couldnt_remove", { name = name }):get(), tone = "danger" }
-		end)
-	end
-	local env = ui.state("settings_agent_env", "")
-	local env_error = ui.state("settings_agent_env_error", "")
-	local kept = ""
-	local typed = 0
-	local function registry_id(): string?
-		local a = agent()
-		local l = if a and (a :: any).registry then registry.of_harness(a.id) else nil
-		return if l then l.id else nil
-	end
-	ui.effect(function()
-		local id = registry_id()
-		if not id or not dialog_open:get() then
-			return
-		end
-		kept = ""
-		env:set("")
-		env_error:set("")
-		registry.env_get(id):after(function(text: string)
-			kept = text
-			env:set(text)
-		end, function() end)
-	end)
-	ui.effect(function()
-		local text = env:get()
-		local id = registry_id()
-		if not id or text == kept then
-			return
-		end
-		typed += 1
-		local mine = typed
-		ui.after(700, function()
-			if mine ~= typed or env:peek() ~= text then
-				return
-			end
-			registry.env_set(id, text):after(function(saved: string)
-				kept = text
-				env_error:set("")
-				local _ = saved
-			end, function(err: any)
-				env_error:set(if type(err) == "table" and err.message ~= "offline" then err.message else ui.t("settings.engine.couldnt_save"):get())
-			end)
-		end)
-	end)
-	return ds.Dialog {
-		open = open,
-		title = ui.t("settings.providers.agent_settings"),
-		body = (function(): string
-			return if on_cloud()
-				then ui.t("settings.providers.dialog_body_cloud"):get()
-				else ui.t("settings.providers.dialog_body", { device = device_name() }):get()
-		end) :: any,
-		size = "md",
-		cancel = false,
-		confirm = { label = ui.t("settings.providers.done") :: any },
-		ds.Settings.Group {
-			ui.column {
-				w_full = true,
-				ui.div {
-					w_full = true,
-					opacity = function()
-						return if switchable() then 1 else "$zeron.disabled"
-					end,
-					disabled = function()
-						return not switchable()
-					end,
-					ds.Settings.Row {
-						label = ui.t("settings.providers.native_subagents.label"),
-						description = ui.t("settings.providers.native_subagents.description"),
-						control = ds.Switch {
-							value = native,
-							label = ui.t("settings.providers.native_subagents.label"),
-							on_change = function(on: boolean)
-								local a = agent()
-								if not a then
-									return
-								end
-								host.call("settings.engine", { method = "SetNativeSubagents", params = engine_params({ harness = a.id, enabled = on }) }):after(function(v: any)
-									if v and v.switchable then
-										subagents:set({ switchable = v.switchable, off = v.off or {} })
-									end
-								end, function()
-									native:set(not on)
-									toast.show { title = ui.t("settings.engine.couldnt_save"):get(), tone = "danger" }
-								end)
-							end,
-						},
-					},
-				},
-				later(supports_code_mode, ds.Settings.Row {
-					label = ui.t("settings.providers.code_mode.label"),
-					description = ui.t("settings.providers.code_mode.description"),
-					control = ds.Switch {
-						value = code_mode,
-						label = ui.t("settings.providers.code_mode.label"),
-						on_change = function(on: boolean)
-							local a = agent()
-							if not a then
-								return
-							end
-							host.call("settings.engine", { method = "SetCodeMode", params = engine_params({ harness = a.id, enabled = on }) }):after(function(v: any)
-								if v and v.supported then
-									code_modes:set({ supported = v.supported, enabled = v.enabled or {} })
-								end
-							end, function()
-								code_mode:set(not on)
-								toast.show { title = ui.t("settings.engine.couldnt_save"):get(), tone = "danger" }
-							end)
-						end,
-					},
-				}),
-			},
-			ui.div {
-				w_full = true,
-				opacity = function()
-					return if supports_mcp_only() then 1 else "$zeron.disabled"
-				end,
-				disabled = function()
-					return not supports_mcp_only()
-				end,
-				ds.Settings.Row {
-					label = ui.t("settings.providers.zeron_mcp_only.label"),
-					description = function(): string
-						local a = agent()
-						local name = if a then a.name else ""
-						return if supports_mcp_only()
-							then ui.t("settings.providers.zeron_mcp_only.description", { name = name }):get()
-							else ui.t("settings.providers.zeron_mcp_only.unavailable", { name = name }):get()
-					end,
-					control = ds.Switch {
-						value = mcp_only,
-						label = ui.t("settings.providers.zeron_mcp_only.label"),
-						on_change = function(on: boolean)
-							local a = agent()
-							if not a then
-								return
-							end
-							host.call("settings.engine", { method = "SetZeronMcpOnly", params = engine_params({ harness = a.id, enabled = on }) }):after(function(v: any)
-								if v and v.supported then
-									zeron_only:set({ supported = v.supported, on = v.on or {} })
-								end
-							end, function()
-								mcp_only:set(not on)
-								toast.show { title = ui.t("settings.engine.couldnt_save"):get(), tone = "danger" }
-							end)
-						end,
-					},
-				},
-			},
-			ds.Settings.Row {
-				label = ui.t("settings.providers.skills_dollar.label"),
-				description = ui.t("settings.providers.skills_dollar.description"),
-				control = ds.Switch { value = dollar, label = ui.t("settings.providers.skills_dollar.label"), on_change = completion("dollar") },
-			},
-			ui.column {
-				w_full = true,
-				ds.Settings.Row {
-					label = ui.t("settings.providers.skills_separate.label"),
-					description = ui.t("settings.providers.skills_separate.description"),
-					control = ds.Switch { value = separate, label = ui.t("settings.providers.skills_separate.label"), on_change = completion("separate") },
-				},
-				later(function()
-					return not own() and not on_cloud()
-				end, ds.Settings.Row {
-					label = ui.t("settings.providers.updates"),
-					description = function()
-						local note = POLICY_NOTE[policy:get()]
-						return if note then ui.t(note):get() else ""
-					end,
-					control = ds.Select {
-						value = policy,
-						name = ui.t("settings.providers.update_policy.label"),
-						size = "sm",
-						w = 148,
-						options = POLICIES,
-						on_change = function(v: string)
-							local a = agent()
-							if a then
-								host.call("agents.set_update_policy", { id = a.id, policy = v }):after(function() end, function()
-									toast.show { title = ui.t("settings.engine.couldnt_save"):get(), tone = "danger" }
-								end)
-							end
-						end,
-					},
-				}),
-				later(from_registry, ds.Settings.Row {
-					label = ui.t("settings.providers.add.env.label"),
-					description = function(): string
-						return ui.t("settings.providers.add.env.description", { device = device_name() }):get()
-					end,
-					stacked = true,
-					control = ds.TextArea {
-						value = env,
-						name = ui.t("settings.providers.add.env.label"),
-						placeholder = "OPENAI_API_KEY=sk-…",
-						mono = true,
-						rows = 2,
-						max_rows = 6,
-						w_full = true,
-						error = function(): string?
-							local e = env_error:get()
-							return if e == "" then nil else e
-						end,
-					},
-				}),
-				later(from_registry, ds.Settings.Row {
-					label = function(): string
-						return ui.t("settings.providers.add.remove_row", { device = device_name() }):get()
-					end,
-					description = ui.t("settings.providers.add.remove_row_description"),
-					danger = true,
-					control = ds.Button {
-						ui.t("settings.providers.add.remove"),
-						tone = "danger",
-						size = "sm",
-						on_click = remove,
-					},
-				}),
-			},
+	return ui.column {
+		w_full = true,
+		gap = "$space.6",
+		cards(),
+		usage_fallback.view {
+			shown_device = shown_device,
+			device_name = device_name,
+			engine_params = engine_params,
+			agents = installed,
 		},
+		more(),
 	}
 end
 
@@ -936,10 +832,17 @@ local function page_for(v: string): Node
 	if id then
 		return add_agent.agent_page(id, nav)
 	end
+	local settings_id = string.match(v, "^settings:(.+)$")
+	if settings_id then
+		return agent_settings.page(settings_id, nav)
+	end
 	return agents_page()
 end
 
 function M.view(): Node
+	ui.on_cleanup(function()
+		search.opened:set(nil)
+	end)
 	visits.once("providers", function()
 		if cloud.now:peek().phase == "unknown" then
 			cloud.load()
@@ -950,6 +853,29 @@ function M.view(): Node
 			view:set("agents")
 		end
 	end)
+	ui.effect(function()
+		local opened = search.opened:get()
+		if opened == nil then
+			return
+		end
+		if opened.page == M.ID and (opened.key == "add_agent" or opened.key == "add_own") then
+			search.opened:set(nil)
+			if not on_cloud() then
+				go(if opened.key == "add_agent" then "add" else "own")
+			end
+			return
+		end
+		local id: string? = nil
+		if opened.page == M.ID and opened.key then
+			id = search_agent(opened.key)
+		end
+		if id then
+			search.opened:set(nil)
+			go("settings:" .. id, search_tab(opened.key))
+		elseif now().state ~= "looking" then
+			search.opened:set(nil)
+		end
+	end)
 	return ui.column {
 		w_full = true,
 		items = "center",
@@ -958,7 +884,6 @@ function M.view(): Node
 		end, function(v: string): Node
 			return ui.column { w_full = true, items = "center", page_for(v) }
 		end, { w_full = true, enter = { opacity = { 0, 1 }, y = { 6, 0 }, duration = 160 }, exit = { opacity = 0, duration = 80 }, mode = "wait" }),
-		settings_dialog(),
 		resets_dialog(),
 		sign_in_terminal.Dialog(function(id: string)
 			agents.dismiss(id)

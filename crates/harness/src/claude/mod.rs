@@ -24,6 +24,7 @@ use zeron_proto::{
     SlashCommand, SteeringMode, UserInputAnswer, UserInputQuestion,
 };
 
+use crate::agent_launch::AgentLaunch;
 use crate::approval::{self, Action};
 use crate::process::owned::Child;
 use crate::process::{ChildStdin, Command, Stdio};
@@ -72,8 +73,21 @@ fn native_beside_npm_shim(shim: &std::path::Path) -> Option<PathBuf> {
 }
 
 fn config_root(env: &std::collections::BTreeMap<String, String>) -> PathBuf {
+    config_root_with(
+        env,
+        crate::agent_launch::get(HarnessId::ClaudeCode).config_dir(),
+    )
+}
+
+fn config_root_with(
+    env: &std::collections::BTreeMap<String, String>,
+    configured: Option<PathBuf>,
+) -> PathBuf {
     if let Some(dir) = env.get("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()) {
         return PathBuf::from(dir);
+    }
+    if let Some(dir) = configured {
+        return dir;
     }
     if let Some(home) = env.get("HOME").filter(|h| !h.is_empty()) {
         return PathBuf::from(home).join(".claude");
@@ -253,6 +267,13 @@ fn caps_context_at_200k(request: &RunRequest) -> bool {
         .is_some_and(|window| window.eq_ignore_ascii_case("200k"))
 }
 
+fn auto_compact_window(launch: &AgentLaunch) -> Option<u64> {
+    launch
+        .option(&crate::agent_launch::AUTO_COMPACT_WINDOW)
+        .and_then(Value::as_str)
+        .and_then(|window| window.parse().ok())
+}
+
 fn flag_settings(request: &RunRequest) -> Value {
     let on = |set: bool| if set { Value::Bool(true) } else { Value::Null };
     serde_json::json!({
@@ -396,12 +417,26 @@ impl ClaudeHarness {
     }
 
     fn resolve_executable(&self) -> Result<PathBuf, HarnessError> {
-        Self::resolve_executable_for(self.executable.as_deref())
+        let launch = crate::agent_launch::get(HarnessId::ClaudeCode);
+        self.resolve_executable_with_launch(&launch)
     }
 
-    fn resolve_executable_for(override_path: Option<&std::path::Path>) -> Result<PathBuf, HarnessError> {
+    fn resolve_executable_with_launch(
+        &self,
+        launch: &AgentLaunch,
+    ) -> Result<PathBuf, HarnessError> {
+        Self::resolve_executable_for(self.executable.as_deref(), launch)
+    }
+
+    fn resolve_executable_for(
+        override_path: Option<&std::path::Path>,
+        launch: &AgentLaunch,
+    ) -> Result<PathBuf, HarnessError> {
         if let Some(p) = override_path {
             return crate::executable::validate_native_override(p);
+        }
+        if let Some(path) = &launch.binary {
+            return crate::agent_launch::validate_configured_binary(HarnessId::ClaudeCode, path);
         }
         if let Some(p) = std::env::var_os("CLAUDE_CODE_EXECUTABLE")
             && !p.is_empty()
@@ -421,6 +456,10 @@ impl ClaudeHarness {
     }
 
     fn launch_args(request: &RunRequest) -> Vec<String> {
+        Self::launch_args_with(request, None)
+    }
+
+    fn launch_args_with(request: &RunRequest, auto_compact_window: Option<u64>) -> Vec<String> {
         let mut args: Vec<String> = [
             "--print",
             "--input-format",
@@ -462,6 +501,9 @@ impl ClaudeHarness {
         if request.reasoning == Some(ReasoningLevel::Ultracode) {
             settings.insert("ultracode".into(), Value::Bool(true));
         }
+        if let Some(window) = auto_compact_window {
+            settings.insert("autoCompactWindow".into(), window.into());
+        }
         if !settings.is_empty() {
             args.push("--settings".into());
             args.push(Value::Object(settings).to_string());
@@ -471,29 +513,38 @@ impl ClaudeHarness {
 
     #[cfg(test)]
     fn build_command(exe: &std::path::Path, request: &RunRequest, title_only: bool) -> Command {
-        Self::build_command_with_config(exe, request, title_only).0
+        Self::build_command_with_config(exe, request, title_only, &AgentLaunch::default())
+            .unwrap()
+            .0
     }
 
     fn build_command_with_config(
         exe: &std::path::Path,
         request: &RunRequest,
         title_only: bool,
-    ) -> (Command, Option<crate::scratch::ScratchDir>) {
+        launch: &AgentLaunch,
+    ) -> Result<(Command, Option<crate::scratch::ScratchDir>), HarnessError> {
         let mut mcp_config_dir = None;
         let mut cmd = Command::new(exe);
         crate::process::owned::configure(&mut cmd);
         crate::compose_child_path(&mut cmd, exe);
+        launch.apply_env(&mut cmd);
+        launch.apply_config_dir(HarnessId::ClaudeCode, &mut cmd)?;
         cmd.env("CLAUDE_CODE_FORWARD_SUBAGENT_TEXT", "1");
         cmd.env("CLAUDE_CODE_DISABLE_TERMINAL_TITLE", "1");
         if caps_context_at_200k(request) {
             cmd.env("CLAUDE_CODE_DISABLE_1M_CONTEXT", "1");
+        }
+        let auto_compact_window = auto_compact_window(launch);
+        if let Some(window) = auto_compact_window {
+            cmd.env("CLAUDE_CODE_AUTO_COMPACT_WINDOW", window.to_string());
         }
         crate::apply_run_env(&mut cmd, &request.env);
         if request.env.contains_key("ANTHROPIC_API_KEY") && request.env.contains_key("ANTHROPIC_BASE_URL") {
             cmd.env_remove("ANTHROPIC_AUTH_TOKEN");
             cmd.env_remove("CLAUDE_CODE_OAUTH_TOKEN");
         }
-        cmd.args(Self::launch_args(request));
+        cmd.args(Self::launch_args_with(request, auto_compact_window));
         if let Some(resume) = &request.resume {
             cmd.arg(format!("--resume={resume}"));
         }
@@ -548,6 +599,7 @@ impl ClaudeHarness {
             {
                 cmd.arg("--disallowedTools=Agent,Task,Workflow");
             }
+            cmd.args(&launch.args);
         }
         if !request.cwd.is_empty() {
             cmd.current_dir(&request.cwd);
@@ -556,15 +608,17 @@ impl ClaudeHarness {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        (cmd, mcp_config_dir)
+        Ok((cmd, mcp_config_dir))
     }
 
     fn launch(
         exe: &std::path::Path,
         request: &RunRequest,
         title_only: bool,
+        launch: &Arc<AgentLaunch>,
     ) -> Result<Runtime, HarnessError> {
-        let (mut command, mcp_config) = Self::build_command_with_config(exe, request, title_only);
+        let (mut command, mcp_config) =
+            Self::build_command_with_config(exe, request, title_only, launch)?;
         tracing::debug!(target: "first_word", title_only, "claude spawning");
         let mut child = crate::process::spawn_agent(&mut command).map_err(|e| {
             let cwd = (!request.cwd.is_empty()).then(|| std::path::Path::new(&request.cwd));
@@ -584,6 +638,8 @@ impl ClaudeHarness {
             tokio::spawn(read_stderr(stderr, stderr_tail.clone()));
         }
         Ok(Runtime {
+            exe: exe.to_path_buf(),
+            launch: launch.clone(),
             child,
             stdout_lines: crate::lossy_lines::lossy_lines(stdout),
             stdin: Stdin::new(
@@ -617,9 +673,11 @@ impl ClaudeHarness {
             None => {
                 let executable = self.executable.clone();
                 tokio::task::spawn_blocking(move || {
-                    let exe = Self::resolve_executable_for(executable.as_deref())?;
+                    let launch = crate::agent_launch::get(HarnessId::ClaudeCode);
+                    let exe = Self::resolve_executable_for(executable.as_deref(), &launch)?;
                     Ok::<Option<String>, HarnessError>(
-                        crate::executable::binary_version(&exe).map(|v| v.to_string()),
+                        crate::executable::binary_version_for(HarnessId::ClaudeCode, &exe)
+                            .map(|v| v.to_string()),
                     )
                 })
                 .await
@@ -674,21 +732,41 @@ impl ClaudeHarness {
         &self,
         cwd: Option<&std::path::Path>,
     ) -> Result<Vec<SlashCommand>, HarnessError> {
+        let launch = crate::agent_launch::get(HarnessId::ClaudeCode);
+        self.discover_commands_with_launch(cwd, &launch).await
+    }
+
+    async fn discover_commands_with_launch(
+        &self,
+        cwd: Option<&std::path::Path>,
+        launch: &AgentLaunch,
+    ) -> Result<Vec<SlashCommand>, HarnessError> {
         let response = match cwd {
-            Some(cwd) => self.probe_initialize(Some(cwd)).await?,
+            Some(cwd) => self.probe_initialize_with_launch(Some(cwd), launch).await?,
             None => self.initialize().await?,
         };
         Ok(parse_initialize_commands(&response))
     }
 
     async fn probe_initialize(&self, cwd: Option<&std::path::Path>) -> Result<Value, HarnessError> {
-        let exe = self.resolve_executable()?;
+        let launch = crate::agent_launch::get(HarnessId::ClaudeCode);
+        self.probe_initialize_with_launch(cwd, &launch).await
+    }
+
+    async fn probe_initialize_with_launch(
+        &self,
+        cwd: Option<&std::path::Path>,
+        launch: &AgentLaunch,
+    ) -> Result<Value, HarnessError> {
+        let exe = self.resolve_executable_with_launch(launch)?;
         let mut cmd = Command::new(&exe);
         if let Some(cwd) = cwd {
             cmd.current_dir(cwd);
         }
         crate::process::owned::configure(&mut cmd);
         crate::compose_child_path(&mut cmd, &exe);
+        launch.apply_env(&mut cmd);
+        launch.apply_config_dir(HarnessId::ClaudeCode, &mut cmd)?;
         cmd.args([
             "--print",
             "--input-format",
@@ -786,7 +864,7 @@ impl ClaudeHarness {
             drop(stdin);
             child.shutdown(kill_grace).await;
         });
-        result
+        result.map_err(crate::redacted_error)
     }
 }
 
@@ -801,6 +879,10 @@ fn probe_timeout_message(stderr: Option<String>) -> String {
         Some(tail) => format!("{timed_out}: {}", crate::redact_secrets(&tail)),
         None => timed_out,
     }
+}
+
+fn stdout_log_prefix(line: &str) -> String {
+    line.chars().take(60).collect()
 }
 
 fn parse_initialize_commands(response: &Value) -> Vec<SlashCommand> {
@@ -856,7 +938,9 @@ impl Harness for ClaudeHarness {
     fn stops_when_idle(&self) -> bool {
         reports_background(
             self.executable_path()
-                .and_then(|path| crate::executable::binary_version(&path))
+                .and_then(|path| {
+                    crate::executable::binary_version_for(HarnessId::ClaudeCode, &path)
+                })
                 .as_ref(),
         )
     }
@@ -924,7 +1008,8 @@ impl Harness for ClaudeHarness {
         let id = self.id();
         let executable = self.executable.clone();
         tokio::task::spawn_blocking(move || {
-            let exe = Self::resolve_executable_for(executable.as_deref())?;
+            let launch = crate::agent_launch::get(HarnessId::ClaudeCode);
+            let exe = Self::resolve_executable_for(executable.as_deref(), &launch)?;
             crate::model_context::context_opt_with_budget(id, &exe, &[], budget)
         })
         .await
@@ -934,7 +1019,10 @@ impl Harness for ClaudeHarness {
         let cli = self
             .resolve_executable()
             .ok()
-            .and_then(|p| crate::executable::binary_version(&p).map(|v| v.to_string()));
+            .and_then(|p| {
+                crate::executable::binary_version_for(HarnessId::ClaudeCode, &p)
+                    .map(|v| v.to_string())
+            });
         catalog::fallback_models(cli.as_deref())
     }
     async fn model_catalog(&self, force: bool) -> Result<crate::ModelCatalog, HarnessError> {
@@ -985,6 +1073,7 @@ impl Harness for ClaudeHarness {
         match self.model_catalog(false).await {
             Ok(catalog) => Ok(catalog.models),
             Err(error) => {
+                let error = crate::redacted_error(error);
                 tracing::warn!(%error, source = "static", "Claude model discovery failed");
                 Ok(self.fallback_models())
             }
@@ -995,10 +1084,14 @@ impl Harness for ClaudeHarness {
         &self,
         cwd: &std::path::Path,
     ) -> Result<Option<Vec<zeron_proto::invocation::Skill>>, HarnessError> {
+        let launch = crate::agent_launch::get(HarnessId::ClaudeCode);
         let (skills, commands) = tokio::try_join!(
             crate::skills::discover(self.id(), cwd),
-            self.workspace_commands
-                .get(cwd, self.discover_commands(Some(cwd)))
+            self.workspace_commands.get_with_fingerprint(
+                cwd,
+                launch.fingerprint(),
+                self.discover_commands_with_launch(Some(cwd), &launch)
+            )
         )?;
         Ok(Some(
             skills
@@ -1027,8 +1120,13 @@ impl Harness for ClaudeHarness {
     }
 
     async fn commands_for(&self, cwd: &std::path::Path) -> Result<Vec<SlashCommand>, HarnessError> {
+        let launch = crate::agent_launch::get(HarnessId::ClaudeCode);
         self.workspace_commands
-            .get(cwd, self.discover_commands(Some(cwd)))
+            .get_with_fingerprint(
+                cwd,
+                launch.fingerprint(),
+                self.discover_commands_with_launch(Some(cwd), &launch),
+            )
             .await
     }
 
@@ -1046,9 +1144,10 @@ impl Harness for ClaudeHarness {
 
     async fn prewarm(&self, key: &str, request: RunRequest) -> Result<(), HarnessError> {
         self.discard_warm(key).await;
-        let exe = self.resolve_executable()?;
+        let launch = crate::agent_launch::get(HarnessId::ClaudeCode);
+        let exe = self.resolve_executable_with_launch(&launch)?;
         let release = std::fs::canonicalize(&exe).ok();
-        let mut runtime = Self::launch(&exe, &request, false)?;
+        let mut runtime = Self::launch(&exe, &request, false, &launch)?;
         crate::process::warm_in_background(runtime.child.id());
         runtime
             .stdin
@@ -1076,14 +1175,17 @@ impl Harness for ClaudeHarness {
         let runtime = match warm {
             Some(mut warm) => {
                 let alive = matches!(warm.runtime.child.try_wait(), Ok(None));
+                let launch = crate::agent_launch::get(HarnessId::ClaudeCode);
                 let release = self
-                    .resolve_executable()
+                    .resolve_executable_with_launch(&launch)
                     .ok()
                     .and_then(|exe| std::fs::canonicalize(exe).ok());
                 let why_not = if !alive {
                     Some("its process exited")
                 } else if release.is_none() || release != warm.exe {
                     Some("the CLI changed since")
+                } else if warm.runtime.launch.fingerprint() != launch.fingerprint() {
+                    Some("the launch settings changed")
                 } else if !launches_alike(&warm.request, &request) {
                     Some("launched otherwise")
                 } else {
@@ -1193,7 +1295,6 @@ impl ClaudeHarness {
         title_only: bool,
         warm: Option<Runtime>,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
-        let exe = self.resolve_executable()?;
         let mut notice = None;
         let normalizer = match request.resume.clone() {
             Some(session_id) => {
@@ -1214,6 +1315,8 @@ impl ClaudeHarness {
         };
         let warmed = warm.is_some();
         let Runtime {
+            exe,
+            launch,
             child,
             stdout_lines,
             mut stdin,
@@ -1221,7 +1324,11 @@ impl ClaudeHarness {
             mcp_config,
         } = match warm {
             Some(runtime) => runtime,
-            None => Self::launch(&exe, &request, title_only)?,
+            None => {
+                let launch = crate::agent_launch::get(HarnessId::ClaudeCode);
+                let exe = self.resolve_executable_with_launch(&launch)?;
+                Self::launch(&exe, &request, title_only, &launch)?
+            }
         };
         controls.turn.set_agent_pid(child.id());
 
@@ -1247,6 +1354,7 @@ impl ClaudeHarness {
             normalizer,
             title_only,
             exe,
+            launch,
             launched: request.clone(),
             child,
             stdout_lines,
@@ -1273,12 +1381,14 @@ async fn read_stderr(stderr: impl tokio::io::AsyncRead + Unpin, tail: crate::Std
     let mut lines = crate::lossy_lines::lossy_lines(stderr);
     while let Ok(Some(line)) = lines.next_line().await {
         tracing::debug!(target: "zeron_harness::claude", "stderr: {line}");
-        tail.push(&line);
+        tail.push(line.as_ref());
     }
     tail.close();
 }
 
 struct Runtime {
+    exe: PathBuf,
+    launch: Arc<AgentLaunch>,
     child: Child,
     stdout_lines: crate::lossy_lines::LossyLines<crate::process::ChildStdout>,
     stdin: Stdin,
@@ -1432,6 +1542,7 @@ struct Session {
     normalizer: Normalizer,
     title_only: bool,
     exe: PathBuf,
+    launch: Arc<AgentLaunch>,
     launched: RunRequest,
     child: Child,
     stdout_lines: crate::lossy_lines::LossyLines<crate::process::ChildStdout>,
@@ -1452,6 +1563,7 @@ async fn run_session(session: Session) {
         normalizer: mut norm,
         title_only,
         exe,
+        launch,
         launched,
         mut child,
         mut stdout_lines,
@@ -1531,7 +1643,7 @@ async fn run_session(session: Session) {
             turn.set_wake_pending(None);
             let mut fresh = launched.clone();
             fresh.resume = None;
-            match ClaudeHarness::launch(&exe, &fresh, title_only) {
+            match ClaudeHarness::launch(&exe, &fresh, title_only, &launch) {
                 Ok(runtime) => {
                     child = runtime.child;
                     stdout_lines = runtime.stdout_lines;
@@ -1579,7 +1691,7 @@ async fn run_session(session: Session) {
                     last_frame_at = tokio::time::Instant::now();
                     if first_lines < 16 {
                         first_lines += 1;
-                        tracing::debug!(target: "first_word", title_only, frame = %line.chars().take(60).collect::<String>(), "claude stdout");
+                        tracing::debug!(target: "first_word", title_only, frame = %stdout_log_prefix(line), "claude stdout");
                     }
                     let frame = match wire::parse_frame(line) {
                         Ok(frame) => frame,
@@ -2665,6 +2777,8 @@ mod access_tests {
         let one_m = with_options("claude-opus-5-5", json!({"contextWindow": "1m"}));
         assert!(!caps_context_at_200k(&one_m));
         assert_eq!(model_arg(&one_m).as_deref(), Some("claude-opus-5-5[1m]"));
+        let custom_one_m = with_options("gateway/custom", json!({"contextWindow": "1m"}));
+        assert_eq!(model_arg(&custom_one_m).as_deref(), Some("gateway/custom[1m]"));
         assert!(!caps_context_at_200k(&with_options(
             "claude-haiku-4-5",
             json!({})
@@ -2760,9 +2874,18 @@ mod resolution_tests {
     fn a_runs_own_config_dir_wins() {
         let mut env = std::collections::BTreeMap::new();
         env.insert("HOME".to_owned(), "/home/cloud".to_owned());
-        assert_eq!(config_root(&env), PathBuf::from("/home/cloud/.claude"));
+        assert_eq!(
+            config_root_with(&env, None),
+            PathBuf::from("/home/cloud/.claude")
+        );
+        let configured = || Some(PathBuf::from("/settings"));
+        assert_eq!(
+            config_root_with(&env, configured()),
+            PathBuf::from("/settings")
+        );
         env.insert("CLAUDE_CONFIG_DIR".to_owned(), "/cfg".to_owned());
-        assert_eq!(config_root(&env), PathBuf::from("/cfg"));
+        assert_eq!(config_root_with(&env, None), PathBuf::from("/cfg"));
+        assert_eq!(config_root_with(&env, configured()), PathBuf::from("/cfg"));
     }
 }
 
@@ -2801,6 +2924,53 @@ mod mcp_injection_tests {
     }
 
     #[test]
+    fn the_auto_compact_window_goes_into_the_one_settings_flag_and_the_env() {
+        let mut request = access_tests_request();
+        request
+            .model_options
+            .insert("fastMode".into(), Value::Bool(true));
+        let launch = AgentLaunch {
+            options: std::collections::BTreeMap::from([(
+                crate::agent_launch::AUTO_COMPACT_WINDOW.key,
+                serde_json::json!("300000"),
+            )]),
+            ..Default::default()
+        };
+        let parts = |launch: &AgentLaunch| {
+            let (cmd, _dir) = ClaudeHarness::build_command_with_config(
+                std::path::Path::new("claude"),
+                &request,
+                false,
+                launch,
+            )
+            .unwrap();
+            let args: Vec<String> = cmd
+                .as_std()
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect();
+            let window = cmd
+                .as_std()
+                .get_envs()
+                .find(|(key, _)| *key == "CLAUDE_CODE_AUTO_COMPACT_WINDOW")
+                .and_then(|(_, value)| value.map(|value| value.to_string_lossy().into_owned()));
+            (args, window)
+        };
+        let (args, window) = parts(&launch);
+        assert_eq!(args.iter().filter(|arg| *arg == "--settings").count(), 1);
+        let at = args.iter().position(|arg| arg == "--settings").unwrap();
+        let settings: Value = serde_json::from_str(&args[at + 1]).unwrap();
+        assert_eq!(settings, serde_json::json!({"fastMode": true, "autoCompactWindow": 300000}));
+        assert_eq!(window.as_deref(), Some("300000"));
+
+        let (args, window) = parts(&AgentLaunch::default());
+        let at = args.iter().position(|arg| arg == "--settings").unwrap();
+        let settings: Value = serde_json::from_str(&args[at + 1]).unwrap();
+        assert_eq!(settings, serde_json::json!({"fastMode": true}));
+        assert_eq!(window, None);
+    }
+
+    #[test]
     fn an_engine_served_server_is_http_in_a_private_file() {
         let (config, secret) = mcp_servers_config(Some(&engine_served()), &[]).unwrap();
         assert!(secret);
@@ -2819,7 +2989,9 @@ mod mcp_injection_tests {
             std::path::Path::new("claude"),
             &request,
             false,
-        );
+            &AgentLaunch::default(),
+        )
+        .unwrap();
         let args: Vec<String> = cmd
             .as_std()
             .get_args()

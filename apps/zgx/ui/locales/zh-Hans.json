@@ -839,6 +839,12 @@
     "composer_ask": {
       "question": "问题",
       "approval": "批准",
+      "sign_in": "登录",
+      "open_sign_in": "打开登录页面？",
+      "destination": "目标：{host}",
+      "open": "打开",
+      "decline": "拒绝",
+      "cancel": "取消",
       "close": "关闭而不回答",
       "close_esc": "关闭而不回答 · Esc",
       "multi": "选择一个或多个选项。"
@@ -912,6 +918,9 @@
       "none_matching": "没有匹配的{what}"
     },
     "model_picker": {
+      "custom": "自定义",
+      "new": "新",
+      "older": "旧版",
       "starred": "已加星标",
       "star": "加星标",
       "unstar": "移除星标",
@@ -933,7 +942,13 @@
       "not_found_hint": "{where}中没有与“{q}”匹配的内容",
       "where_starred": "已加星标的模型",
       "where_models": "模型",
-      "add_key": "添加 {name} API 密钥"
+      "add_key": "添加 {name} API 密钥",
+      "older_models_label": "旧版模型",
+      "older_count": "旧版模型（{n}）",
+      "hide_older": "隐藏旧版模型",
+      "update_required": "需要更新",
+      "update_needed": "需要 CLI {version} 或更高版本。",
+      "update_row": "更新 CLI 以使用 {name}"
     },
     "effort_slider": {
       "reasoning": "推理强度"
@@ -1572,6 +1587,77 @@
       "title": "提供方",
       "terms": "提供方 智能体 命令行 安装 启用 停用 账户 登录 harnesses agents cli claude code codex cursor devin grok hermes pi opencode antigravity muse omp oh my pi install enable disable accounts sign in login",
       "agent_settings": "智能体设置",
+      "runtime": {
+        "tabs": "智能体设置分区",
+        "general": "常规",
+        "tab": "运行时",
+        "binary": "二进制文件路径",
+        "binary_terms": "命令行 可执行文件 路径 cli executable path",
+        "binary_placeholder": "自动",
+        "using": "正在使用 {what}",
+        "args": "启动参数",
+        "args_terms": "参数 选项 flags options arguments chrome",
+        "args_placeholder_claude": "例如 --chrome",
+        "args_placeholder_codex": "例如 --enable <feature>",
+        "args_placeholder_pi": "例如 --no-skills",
+        "args_placeholder_devin": "例如 --process-model in-process",
+        "args_placeholder_other": "例如 --flag value",
+        "args_after": "添加在 Zeron 自己的参数之后。",
+        "args_placeholder_opencode": "例如 --log-level DEBUG",
+        "binary_registry": "运行此文件来代替注册表中的程序。保留注册表的参数和环境变量。",
+        "binary_own": "运行此文件来代替你命令中的程序。保留它的参数。",
+        "args_own": "添加在你添加此智能体时使用的命令之后。",
+        "applies": "从每个对话的下一条消息开始生效，并等待其后台任务完成。",
+        "settings_set_aside": "某个设置文件无法使用，已另存为 {path}。请检查二进制路径、参数、环境变量、配置目录和模型。",
+        "settings_unreadable": "无法读取 {path}，因此不会覆盖它。请在该设备上重启 Zeron。",
+        "claude_settings": "Claude 自己的 settings.json 中的值优先于此处设置的环境变量。",
+        "precedence": "账户和 Zeron 自己的变量优先于此处设置的变量。",
+        "sent": "通过 Zeron 的服务器发送到 {device}。",
+        "outdated": "更新 {device} 上的 Zeron 后才能更改此项。",
+        "saved_version_unknown": "已保存。Zeron 无法读取其版本。",
+        "save_refused": "{field}：{error}",
+        "errors": {
+          "not_absolute": "使用完整路径，例如 /usr/local/bin/claude。",
+          "not_found": "那里没有文件。",
+          "not_executable": "该文件无法运行。",
+          "unclosed_quote": "有引号未闭合。",
+          "shell_syntax": "不能使用管道、重定向或变量：这里是参数，不是脚本。",
+          "not_a_flag": "“{detail}”不是有效选项。",
+          "reserved_flag": "{detail} 由 Zeron 自行设置。",
+          "bad_value": "无法使用该值。",
+          "too_long": "内容太长。",
+          "couldnt_save": "无法保存。",
+          "not_a_number": "请使用整数，例如 300000。",
+          "out_of_range": "请使用 {min} 到 {max} 之间的数字。",
+          "not_a_choice": "该选项不可用。",
+          "unsupported": "此智能体没有该设置。",
+          "not_added": "此设备上还没有添加这个智能体。",
+          "not_absolute_dir": "请使用文件夹的完整路径。",
+          "dir_not_found": "那里没有文件夹。",
+          "not_a_dir": "那是文件，不是文件夹。",
+          "not_offered": "智能体现在不提供这种登录方式。"
+        },
+        "options": {
+          "config_dir": {
+            "label": "配置目录",
+            "terms": "config directory folder home profile claude_config_dir codex_home 配置 目录 文件夹 主目录",
+            "placeholder": "智能体的默认目录",
+            "description": "智能体在这里保存登录、设置和对话。账户和技能也会使用这个文件夹。留空则使用智能体的默认目录。"
+          },
+          "auto_compact_window": {
+            "label": "自动压缩窗口",
+            "terms": "compact compaction context tokens window autocompact 压缩 上下文 令牌 窗口",
+            "placeholder": "Claude 默认值",
+            "description": "对话达到这么多 tokens 时，Claude 会压缩对话。请使用 100000 到 1000000，或留空以使用 Claude 默认值。"
+          },
+          "sign_in_method": {
+            "label": "登录方式",
+            "terms": "sign in login auth authenticate method 登录 认证 方式",
+            "placeholder": "自动",
+            "description": "用于登录，以及对话需要重新登录时。Zeron 会记住上次成功的方式。"
+          }
+        }
+      },
       "agents": {
         "label": "你的智能体",
         "terms": "账户 登录 用量 套餐 切换 移除 accounts sign in usage plan switch remove"
@@ -1605,6 +1691,11 @@
         "terms": "安装 添加 新建 install add new",
         "description": "安装后会显示在上方，可随时登录。"
       },
+      "custom_binary": {
+        "message": "它的自定义二进制文件缺失或无法运行。",
+        "action": "运行时设置"
+      },
+      "choose_binary": "选择现有二进制文件",
       "this_mac": "此电脑",
       "couldnt_update": "无法更新 {name}",
       "cant_reach": "Zeron 无法连接到 {device}。",
@@ -1619,8 +1710,20 @@
       },
       "dialog_body": "位于 {device}。更改立即生效。",
       "dialog_body_cloud": "适用于所有云端对话，无论由哪台机器运行。更改立即生效。",
+      "rename": {
+        "label": "名称",
+        "terms": "重命名 显示名称 智能体 rename display name agent",
+        "description": "仅更改显示名称。它的 id 保持不变，因此聊天、模型选择和启动设置仍属于它。",
+        "action": "重命名",
+        "title": "重命名 {name}",
+        "body": "仅更改 Zeron 中显示的名称。它的命令、设置、账户和聊天仍属于同一个智能体。",
+        "field": "名称",
+        "placeholder": "Halcyon 智能体"
+      },
       "done": "完成",
       "updates": "更新",
+      "settings_gone_title": "{device}上没有该智能体",
+      "settings_gone_body": "它可能已被移除。返回查看那里的智能体。",
       "description": "设备上的编码智能体及其登录账户。",
       "device": "设备",
       "add": {
@@ -1629,10 +1732,10 @@
         "row_description_none": "ACP 注册表中的所有智能体。",
         "back": "返回{page}",
         "title": "添加智能体",
+        "terms": "注册表 安装 新智能体 registry acp install new agent",
         "description": "{n, plural, other {所有支持 Agent Client Protocol 的智能体：目前共 # 个}}。",
         "description_none": "所有支持 Agent Client Protocol 的智能体。",
         "search": "搜索智能体",
-        "built_in": "内置",
         "added": "已添加",
         "update_badge": "可更新",
         "no_match_title": "没有名为“{q}”的智能体",
@@ -1692,6 +1795,7 @@
         "own_row_description": "你自己构建的，或尚未收录在注册表中的智能体。",
         "own": {
           "title": "运行你自己的智能体",
+          "terms": "自定义 本地 命令 custom local command own agent",
           "description": "你自己构建的，或尚未收录在注册表中的智能体。它在 {device} 上运行，使用 Agent Client Protocol。",
           "name": "名称",
           "name_hint": "在提供方和输入框中显示的名称。",
@@ -1702,16 +1806,43 @@
           "env_hint": "每行一个。保存在 {device} 上，不会同步。",
           "failed": "无法添加你的智能体"
         },
-        "env": {
-          "label": "环境变量",
-          "description": "启动时使用的变量，每行一个。保存在 {device} 上，不会同步。"
-        },
         "terminal": {
           "title": "登录 {name}",
           "body": "它的登录在 {device} 上运行。回答它的提问，然后选择完成。",
           "label": "{name} 的登录"
         },
         "remove_row_description": "使用过它的对话会保留。"
+      },
+      "env_vars": {
+        "label": "环境变量",
+        "terms": "环境变量 密钥 env api key variables secret",
+        "add": "添加变量",
+        "add_title": "添加变量",
+        "edit_title": "编辑变量",
+        "name": "名称",
+        "value": "值",
+        "secret": "保密",
+        "secret_hint": "保存在此设备上，且不会再次显示。",
+        "keep_placeholder": "留空则保留原值",
+        "error_name": "请输入名称。",
+        "error_secret_value": "请再次输入该值以显示它。",
+        "edit": "编辑 {name}",
+        "remove": "移除 {name}",
+        "remove_title": "要移除 {name} 吗？",
+        "remove_body": "新启动的进程不会看到它。已在运行的进程会保留其环境。",
+        "masked": "••••••••",
+        "errors": {
+          "bad_name": "“{name}”不是有效的变量名。",
+          "reserved_name": "{name} 由 Zeron 自行设置。",
+          "use_accounts": "请改为在账户中添加 {name}。",
+          "use_sign_in": "此智能体通过账户登录。无法在这里设置 {name}。",
+          "use_config_dir": "请改用“配置目录”设置 {name}，让账户和技能使用同一个文件夹。",
+          "duplicate": "已经存在 {name}。",
+          "changed": "这个变量已在其他地方更改。重新加载即可查看。",
+          "bad_value": "无法使用该值。",
+          "value_needed": "请再次输入该值以显示它。",
+          "too_many": "已达到一个智能体可使用的数量上限。"
+        }
       },
       "couldnt_switch": "无法切换账户",
       "cloud": "云端",
@@ -1723,6 +1854,103 @@
         "description": "隐藏 {name} 自带的 MCP 服务器和连接器，让它只使用「设置 → MCP」中的服务器，避免重复和多余的 token。",
         "unavailable": "{name} 无法隐藏自带的 MCP 服务器，会与 Zeron 的一起使用。",
         "terms": "mcp 服务器 连接器 内置 重复 token chatgpt 应用 claude.ai 自带 隐藏"
+      },
+      "usage_fallback": {
+        "loading": "正在加载模型…",
+        "label": "用量回退",
+        "row_label": "回退模型",
+        "description": "当默认模型的用量耗尽时，选择全新聊天要使用的模型。",
+        "row_description": "除非你选择模型，否则保持关闭。仅此设备上的新草稿会使用；Zeron 会先提供可切换的其他账户。",
+        "off": "关闭",
+        "terms": "用量 回退 配额 限制 耗尽 默认 模型 账户 新聊天 usage fallback quota limit exhausted default model account new chat",
+        "outdated": "请更新 {device} 上的 Zeron 以选择回退模型。",
+        "couldnt_load": "无法加载回退模型选择。",
+        "couldnt_save": "无法保存回退模型",
+        "unavailable_group": "不可用",
+        "unavailable": "此模型当前不可见。"
+      },
+      "models": {
+        "tab": "模型",
+        "terms": "models picker show hide opus sonnet default custom order refresh 模型 选择器 显示 隐藏 默认 自定义 顺序 刷新",
+        "search": "搜索模型",
+        "show_in_picker": "在模型选择器中显示 {name}",
+        "count_summary": "{total} 个模型 · {favorites} 个收藏 · {hidden} 个隐藏",
+        "fast_mode": "快速模式",
+        "group_all": "全部",
+        "group_favorites": "收藏",
+        "group_hidden": "已隐藏",
+        "hidden_count": "已隐藏 {n} 个",
+        "no_reasoning": "不支持推理",
+        "star": "收藏 {name}",
+        "unstar": "取消收藏 {name}",
+        "show_all": "全部显示",
+        "hide_all": "全部隐藏",
+        "no_match": "没有匹配的模型。",
+        "last_stays": "选择器中至少保留一个模型。",
+        "note": "保存在此设备上。已在使用某个模型的对话会保留该模型。",
+        "empty": "此智能体未列出任何模型。",
+        "couldnt_load": "无法载入模型。",
+        "prefs_couldnt_load": "无法载入已保存的模型选择。",
+        "refresh": "刷新模型",
+        "default_label": "默认模型",
+        "default_description": "使用此智能体的新对话从这个模型开始。",
+        "default_agent": "智能体自己的默认模型",
+        "default_stays": "默认模型会保留在选择器中。",
+        "add_custom": "自定义模型",
+        "custom_note": "任何此智能体接受的模型 ID。网关请在账户中设置。",
+        "custom_id": "模型 ID",
+        "add": "添加",
+        "custom": "自定义",
+        "new": "新",
+        "older": "旧版",
+        "custom_display_name": "显示名称",
+        "save_display_name": "保存显示名称",
+        "edit_custom": "编辑 {name}",
+        "close_custom_editor": "关闭 {name} 的编辑器",
+        "custom_efforts": "推理强度",
+        "custom_options": "选项",
+        "custom_presets_note": "若推理强度或选项全部未选，对应设置将复制第一个发现的模型。请只选择此模型实际支持的能力。",
+        "remove_custom": "移除 {name}",
+        "move_up": "上移 {name}",
+        "move_down": "下移 {name}",
+        "update_required": "需要更新",
+        "update_needed": "需要 CLI {version} 或更高版本。",
+        "update_agent": "更新",
+        "update_required_title": "模型需要更新 CLI",
+        "update_required_note": "更新此代理的 CLI 后，才能选择这些模型。",
+        "errors": {
+          "empty": "请输入模型 ID。",
+          "too_long": "这个 ID 太长了。",
+          "control": "只能使用可打印字符。",
+          "dash": "模型 ID 不能以短横线开头。",
+          "spaces": "请去掉 ID 前后的空格。",
+          "duplicate": "这个模型已经添加过了。",
+          "too_many": "此智能体的自定义模型已达上限。",
+          "order_too_many": "只能为前 500 个模型排序。",
+          "hidden_too_many": "最多可以隐藏 500 个模型。",
+          "favorite_too_many": "最多可以收藏 500 个模型。",
+          "listed": "此智能体已经列出了这个模型。",
+          "label_control": "显示名称只能使用可打印字符。",
+          "label_too_long": "这个显示名称太长了。",
+          "unknown_effort": "请选择已知的推理强度。",
+          "duplicate_effort": "这个推理强度已经选择过了。",
+          "too_many_efforts": "最多选择 8 个推理强度。",
+          "unknown_option": "请选择已知选项。",
+          "unsupported_option": "此智能体不支持该选项。",
+          "duplicate_option": "这个选项已经选择过了。",
+          "too_many_options": "最多选择 8 个选项。",
+          "couldnt_save": "无法保存更改。"
+        }
+      },
+      "problem": {
+        "registry_missing": {
+          "message": "它的安装文件缺失。",
+          "action": "重新安装",
+          "failed": "无法重新安装 {name}"
+        },
+        "registry_no_build": {
+          "message": "注册表没有适用于此设备的构建。"
+        }
       }
     },
     "devices": {
@@ -3319,6 +3547,9 @@
     },
     "composer": {
       "account_not_switched": "无法切换账号",
+      "usage_offer_account": "{agent} 在当前账户的用量已耗尽。{account} 可用——请自行选择它以切换。",
+      "usage_choose_account": "选择账户",
+      "usage_fallback_applied": "{from} 的用量已耗尽。此新草稿将使用 {to}。",
       "placeholder": "随便问，用 @ 提及…",
       "comments": "{n, plural, other {# 条评论}}",
       "edit_conflict": "队列中的消息已更改：你的编辑未保存",

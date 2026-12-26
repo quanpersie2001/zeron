@@ -35,6 +35,7 @@ pub const BLOCKED: &[&str] = &[
     "chat.send",
     "chat.respond",
     "chat.respond_child",
+    "chat.open_url",
     "chat.queue",
     "chat.queue_edit",
     "chat.queue_finish",
@@ -50,7 +51,8 @@ pub const BLOCKED: &[&str] = &[
     "agents.remove",
     "acp_registry.add",
     "acp_registry.add_own",
-    "acp_registry.env_set",
+    "acp_registry.rename_own",
+    "acp_registry.remove",
     "home.run_action",
     "home.save_action",
     "sessions.delete",
@@ -60,6 +62,8 @@ pub const BLOCKED: &[&str] = &[
     "github.disconnect",
     "github.forget",
     "engine.restart",
+    "settings.agent_launch",
+    "settings.agent_models",
     "billing.checkout",
     "cloud.wake",
     "cloud.sleep",
@@ -1485,9 +1489,11 @@ return ui.column { P {} }"#;
     #[test]
     fn preview_refuses_the_dangerous_actions_only() {
         set(None);
-        assert!(refuse("terminal.start").is_ok(), "nothing in preview: all allowed");
+        for action in ["terminal.start", "settings.agent_launch", "acp_registry.rename_own"] {
+            assert!(refuse(action).is_ok(), "nothing in preview: {action} allowed");
+        }
         set(Some(Preview { id: "agent".into(), name: "Agent's".into() }));
-        for action in ["terminal.start", "terminal.write", "account.sign_out", "account.delete", "plugins.install", "templates.use", "files.write", "chat.send", "chat.respond", "chat.retry", "chat.queue_edit", "chat.queue_finish", "chat.configure", "files.open_external", "github.forget", "github.disconnect"] {
+        for action in ["terminal.start", "terminal.write", "account.sign_out", "account.delete", "plugins.install", "templates.use", "files.write", "chat.send", "chat.respond", "chat.open_url", "chat.retry", "chat.queue_edit", "chat.queue_finish", "chat.configure", "files.open_external", "github.forget", "github.disconnect", "settings.agent_launch", "acp_registry.rename_own"] {
             assert!(refuse(action).is_err(), "{action}");
         }
         for action in ["files.read", "files.list", "chat.open", "appearance", "templates.review", "sessions.seen"] {
@@ -1669,6 +1675,8 @@ return ui.column {{ ui.text {{ id = "out", function() return out:get() end }} }}
             crate::agents::install(host);
             crate::sessions::delete_action_for_tests(host);
             super::super::set_off_action_for_tests(host);
+            crate::acp_registry::actions_for_tests(host);
+            crate::settings::engine_action_for_tests(host);
         };
         for (action, arg) in [
             ("sessions.delete", r#""s1""#),
@@ -1676,6 +1684,11 @@ return ui.column {{ ui.text {{ id = "out", function() return out:get() end }} }}
             ("agents.remove", r#"{ id = "claude", account = "a1" }"#),
             ("agents.sign_out", r#""acp.tool""#),
             ("plugins.set_off", r#"{ id = "focus", off = true }"#),
+            ("acp_registry.remove", r#""own.helper""#),
+            ("acp_registry.rename_own", r#"{ id = "own.helper", name = "Helper" }"#),
+            ("settings.engine", r#"{ method = "GetAgentModels", params = { harness = "codex" } }"#),
+            ("settings.engine", r#"{ method = "SetAgentModels", params = { harness = "codex", patch = {} } }"#),
+            ("settings.engine", r#"{ method = "GetAgentLaunch", params = { harness = "codex" } }"#),
         ] {
             let body = format!(r#"ui.call("{action}", {arg}):after(function() say("ok") end, function(e) say(`rejected {{e}}`) end)"#);
             set(Some(sleek()));

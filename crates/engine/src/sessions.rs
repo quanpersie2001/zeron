@@ -12,7 +12,7 @@ use zeron_doc::{
 use zeron_harness::{CancellationToken, Harness, RunControls, SteerMessage, TurnControl};
 use zeron_proto::{
     AgentEvent, DoneStatus, HarnessId, RunRequest, Session, SessionStatus, UserInputAnswer,
-    UserInputQuestion,
+    UserInputQuestion, is_acp_url_elicitation, valid_acp_url_elicitation,
 };
 
 use crate::doc_host::{ChatDocHandle, DocHost};
@@ -39,6 +39,14 @@ pub enum SteerOutcome {
 struct PendingInput {
     turn_gen: u64,
     tx: oneshot::Sender<Vec<UserInputAnswer>>,
+    url: Option<String>,
+}
+
+fn strip_sensitive_input_prefills(mut questions: Vec<UserInputQuestion>) -> Vec<UserInputQuestion> {
+    if is_acp_url_elicitation(&questions) {
+        questions[0].prefill = None;
+    }
+    questions
 }
 
 type PendingInputs = Arc<Mutex<HashMap<String, PendingInput>>>;
@@ -233,6 +241,7 @@ struct RunHandle {
     binary: Option<String>,
     side_chats_only: bool,
     code_mode: bool,
+    launch_key: Option<[u8; 32]>,
     zeron_mcp_only: bool,
     delegation: zeron_mcp::Delegation,
     extra_mcp_key: [u8; 32],
@@ -381,7 +390,7 @@ struct Inner {
     fresh_start_notices: Mutex<std::collections::HashSet<String>>,
     legacy_mcp_notice_sent: Mutex<std::collections::HashSet<String>>,
     titles: OnceLock<crate::titles::TitleGenerator>,
-    generated_images: OnceLock<(crate::uploads::Uploads, std::path::PathBuf)>,
+    generated_images: OnceLock<(crate::uploads::Uploads, GeneratedRoot)>,
     scratch_root: OnceLock<std::path::PathBuf>,
     turn_listener: OnceLock<TurnListener>,
     plugins: OnceLock<crate::plugins::Plugins>,
@@ -526,6 +535,8 @@ static IPC_EXPECTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 pub fn expect_ipc_port(expected: bool) {
     IPC_EXPECTED.store(expected, std::sync::atomic::Ordering::Release);
 }
+
+type GeneratedRoot = Arc<dyn Fn() -> std::path::PathBuf + Send + Sync>;
 
 #[derive(Clone)]
 pub struct SessionsEngine {
@@ -801,7 +812,18 @@ impl SessionsEngine {
         uploads: crate::uploads::Uploads,
         allowed_root: std::path::PathBuf,
     ) {
-        let _ = self.inner.generated_images.set((uploads, allowed_root));
+        self.set_generated_images_with(uploads, move || allowed_root.clone());
+    }
+
+    pub fn set_generated_images_with(
+        &self,
+        uploads: crate::uploads::Uploads,
+        allowed_root: impl Fn() -> std::path::PathBuf + Send + Sync + 'static,
+    ) {
+        let _ = self
+            .inner
+            .generated_images
+            .set((uploads, Arc::new(allowed_root)));
     }
 
     pub fn set_titles(&self, titles: crate::titles::TitleGenerator) {
@@ -1390,6 +1412,7 @@ impl SessionsEngine {
                 h.runtime_config.harness.clone(),
                 h.side_chats_only,
                 h.code_mode,
+                h.launch_key,
                 h.zeron_mcp_only,
                 h.delegation,
                 h.extra_mcp_key.clone(),
@@ -1411,6 +1434,7 @@ impl SessionsEngine {
             live_harness,
             side_chats_only,
             code_mode,
+            launch_key,
             zeron_mcp_only,
             delegation,
             extra_mcp_key,
@@ -1432,6 +1456,7 @@ impl SessionsEngine {
                     .await
                 || self.native_subagents_changed(chat_id, harness_id, side_chats_only)
                 || self.code_mode_changed(chat_id, harness_id, code_mode)
+                || self.launch_changed(chat_id, harness_id, launch_key)
                 || self.zeron_mcp_only_changed(chat_id, harness_id, zeron_mcp_only)
                 || self.delegation_changed(chat_id, delegation)
                 || self.extra_mcp_changed(chat_id, harness_id, &request, &extra_mcp_key)
@@ -1572,6 +1597,7 @@ impl SessionsEngine {
         };
         let side_chats_only = self.inner.side_chats_only(chat_id, harness_id);
         let code_mode = self.inner.registry.code_mode(harness_id);
+        let launch_key = zeron_harness::agent_launch::fingerprint(harness_id);
         let zeron_mcp_only = self.inner.zeron_mcp_only(harness_id);
         let delegation = self.inner.delegation(chat_id);
 
@@ -1617,6 +1643,16 @@ impl SessionsEngine {
             let turn_state = turn_state.clone();
             let turn_for_input = turn.clone();
             Box::new(move |questions: Vec<UserInputQuestion>| {
+                let input_url = if is_acp_url_elicitation(&questions) {
+                    questions[0]
+                        .prefill
+                        .as_deref()
+                        .filter(|url| valid_acp_url_elicitation(*url))
+                        .map(str::to_owned)
+                } else {
+                    None
+                };
+                let questions = strip_sensitive_input_prefills(questions);
                 let (mut tx, rx) = oneshot::channel();
                 let (answer_tx, answer_rx) = oneshot::channel();
                 let request_id = new_id();
@@ -1636,6 +1672,7 @@ impl SessionsEngine {
                         PendingInput {
                             turn_gen,
                             tx: answer_tx,
+                            url: input_url,
                         },
                     );
                 }
@@ -1649,11 +1686,12 @@ impl SessionsEngine {
                     tokio::select! {
                         answer = answer_rx => if let Ok(answer) = answer { let _ = tx.send(answer); },
                         _ = tx.closed() => {
-                            lock(&pending).remove(&request_id);
-                            let _ = engine_tx.send(AgentEvent::InputResolved {
-                                request_id,
-                                answers: Some(Vec::new()),
-                            });
+                            if lock(&pending).remove(&request_id).is_some() {
+                                let _ = engine_tx.send(AgentEvent::InputResolved {
+                                    request_id,
+                                    answers: Some(Vec::new()),
+                                });
+                            }
                         }
                     }
                 });
@@ -1741,6 +1779,7 @@ impl SessionsEngine {
                 binary,
                 side_chats_only,
                 code_mode,
+                launch_key: Some(launch_key),
                 zeron_mcp_only,
                 delegation,
                 extra_mcp_key: self.inner.expected_extra_mcp_key(harness_id, &request),
@@ -1799,6 +1838,7 @@ impl SessionsEngine {
             turn,
             side_chats_only,
             code_mode,
+            launch_key,
             zeron_mcp_only,
             title,
         ));
@@ -1895,6 +1935,24 @@ impl SessionsEngine {
         }
         tracing::info!(chat = %chat_id, harness = ?harness_id,
             "code mode switched; replacing the parked session");
+        true
+    }
+
+    fn launch_changed(
+        &self,
+        chat_id: &str,
+        harness_id: HarnessId,
+        started: Option<[u8; 32]>,
+    ) -> bool {
+        let current = zeron_harness::agent_launch::fingerprint(harness_id);
+        if started == Some(current)
+            || self.turn_in_flight(chat_id)
+            || self.holds_background_work(chat_id)
+        {
+            return false;
+        }
+        tracing::info!(chat = %chat_id, harness = ?harness_id,
+            "agent launch settings changed; replacing the parked session");
         true
     }
 
@@ -2047,13 +2105,26 @@ impl SessionsEngine {
                     h.routed_steers.clone(),
                     h.fork_history_sent.clone(),
                     h.retiring.clone(),
+                    h.launch_key,
                 )
             });
-        let Some((run_id, harness_id, steer_tx, turn, turn_state, ledger, history_sent, retiring)) =
-            target
+        let Some((
+            run_id,
+            harness_id,
+            steer_tx,
+            turn,
+            turn_state,
+            ledger,
+            history_sent,
+            retiring,
+            launch_key,
+        )) = target
         else {
             return Ok(SteerOutcome::NotSteerable);
         };
+        if self.launch_changed(chat_id, harness_id, launch_key) {
+            return Ok(SteerOutcome::NotSteerable);
+        }
         zeron_proto::invocation::validate_harness_invocations(prompt, harness_id)
             .map_err(EngineError::Other)?;
         let user_id = message_id.unwrap_or_else(new_id);
@@ -2417,6 +2488,15 @@ impl SessionsEngine {
             answers: Some(answers),
         });
         Ok(true)
+    }
+
+    pub fn input_url(&self, chat_id: &str, request_id: &str) -> Option<String> {
+        let pending = lock(&self.inner.runs)
+            .get(chat_id)
+            .map(|h| h.pending_inputs.clone())?;
+        lock(&pending)
+            .get(request_id)
+            .and_then(|entry| entry.url.clone())
     }
 
     pub(crate) fn reviving(&self, chat_id: &str) -> bool {
@@ -2814,6 +2894,7 @@ impl Inner {
         chat_id: &str,
         event: AgentEvent,
         seen: &mut std::collections::HashSet<String>,
+        started_root: Option<&std::path::Path>,
     ) -> Vec<AgentEvent> {
         let mut parents = Vec::new();
         let mut leaf = event;
@@ -2837,14 +2918,20 @@ impl Inner {
                 }
                 let result = if let Some((uploads, allowed_root)) = self.generated_images.get() {
                     let uploads = uploads.clone();
-                    let root = allowed_root.clone();
+                    let root = allowed_root();
                     let stable_key = key.clone();
+                    // The agent keeps writing where it started if the setting moved.
+                    let started_root = started_root.map(std::path::Path::to_path_buf);
                     tokio::task::spawn_blocking(move || {
-                        uploads.import_generated_image(
-                            std::path::Path::new(&path),
-                            &root,
-                            &stable_key,
-                        )
+                        let path = std::path::Path::new(&path);
+                        uploads
+                            .import_generated_image(path, &root, &stable_key)
+                            .or_else(|error| match started_root {
+                                Some(started) if started != root => {
+                                    uploads.import_generated_image(path, &started, &stable_key)
+                                }
+                                _ => Err(error),
+                            })
                     })
                     .await
                     .unwrap_or_else(|err| Err(EngineError::Other(err.to_string())))
@@ -5935,6 +6022,37 @@ async fn next_wake(
     rx.wait_for(|&seq| seq > seen).await.map(|_| ())
 }
 
+pub(crate) fn redact_error_text(text: &str) -> String {
+    zeron_harness::agent_launch::redact(text).into_owned()
+}
+
+fn redact_agent_event_errors(event: AgentEvent) -> AgentEvent {
+    match event {
+        AgentEvent::Error { message } => AgentEvent::Error {
+            message: redact_error_text(&message),
+        },
+        AgentEvent::Done {
+            status,
+            result,
+            error,
+            session_id,
+        } => AgentEvent::Done {
+            status,
+            result,
+            error: error.map(|error| redact_error_text(&error)),
+            session_id,
+        },
+        AgentEvent::Subagent {
+            parent_tool_use_id,
+            event,
+        } => AgentEvent::Subagent {
+            parent_tool_use_id,
+            event: Box::new(redact_agent_event_errors(*event)),
+        },
+        other => other,
+    }
+}
+
 async fn drive_run(
     inner: Arc<Inner>,
     chat_id: String,
@@ -5949,11 +6067,13 @@ async fn drive_run(
     turn: TurnControl,
     side_chats_only: bool,
     code_mode: bool,
+    launch_key: [u8; 32],
     zeron_mcp_only: bool,
     mut title: Option<crate::titles::TitleAfterFirstOutput>,
 ) {
     let device_id = inner.device_id.clone();
     let harness_id = harness.id();
+    let started_image_root = inner.generated_images.get().map(|(_, root)| root());
     let user_prompt = request.prompt.clone();
     let run_cwd = request.cwd.clone();
     let resumed_session = request.resume.clone();
@@ -5996,6 +6116,8 @@ async fn drive_run(
             Some("background delegation switched")
         } else if taken.parked.code_mode != code_mode {
             Some("code mode switched")
+        } else if taken.parked.launch_key != launch_key {
+            Some("agent launch settings changed")
         } else if taken.parked.zeron_mcp_only != zeron_mcp_only {
             Some("MCP servers switched")
         } else if taken.parked.extra_mcp_key != expected_extra_mcp_key {
@@ -6350,7 +6472,9 @@ async fn drive_run(
                     }
                 }
                 tracing::debug!(target: "first_word", chat = %chat_id, "drive_run: prepared");
-                match prepared {
+                // Read before the start: a save made meanwhile replaces the session next turn.
+                let launch_key = zeron_harness::agent_launch::fingerprint(harness_id);
+                let started = match prepared {
                     Ok(()) if resume_state.idle => harness.start_idle(wire_request, controls).await,
                     Ok(()) => {
                         crate::wake_trace::mark(crate::wake_trace::Stage::AgentSpawn);
@@ -6368,7 +6492,14 @@ async fn drive_run(
                         res
                     }
                     Err(message) => Err(zeron_harness::HarnessError::NotSignedIn(message)),
+                };
+                if let Some(handle) = lock(&inner.runs)
+                    .get_mut(&chat_id)
+                    .filter(|h| h.run_id == run_id)
+                {
+                    handle.launch_key = Some(launch_key);
                 }
+                started
             } else {
                 Ok(futures::stream::once(async {
                     Ok(AgentEvent::Done {
@@ -6412,10 +6543,11 @@ async fn drive_run(
                 && transient_start_failure(&err, cli_just_replaced) =>
         {
             let delay = SPAWN_RETRY_DELAYS[usize::from(resume_state.spawn_attempt)];
+            let error = redact_error_text(&err.to_string());
             tracing::warn!(
                 chat = %chat_id,
                 harness = ?harness_id,
-                error = %err,
+                error = %error,
                 attempt = resume_state.spawn_attempt + 1,
                 delay_ms = delay.as_millis() as u64,
                 "run failed to start; retrying (transient)"
@@ -6508,7 +6640,7 @@ async fn drive_run(
             return;
         }
         Err(err) => {
-            let message = err.to_string();
+            let message = redact_error_text(&err.to_string());
             tracing::warn!(chat = %chat_id, harness = ?harness_id, error = %message, "run failed to start");
             let mut parts = std::mem::take(&mut folded);
             parts.push(MessagePart::Error {
@@ -6877,7 +7009,8 @@ async fn drive_run(
                         event
                     }
                     Some(Err(err)) if idle_since.is_some() => {
-                        tracing::warn!(chat = %chat_id, error = %err, "parked session child died; ending clean");
+                        let error = redact_error_text(&err.to_string());
+                        tracing::warn!(chat = %chat_id, error = %error, "parked session child died; ending clean");
                         break SessionStatus::Idle;
                     }
                     Some(Err(err)) => AgentEvent::Done {
@@ -7102,7 +7235,12 @@ async fn drive_run(
 
             prepared_events.extend(
                 inner
-                    .prepare_generated_image(&chat_id, raw_event, &mut seen_images)
+                    .prepare_generated_image(
+                        &chat_id,
+                        raw_event,
+                        &mut seen_images,
+                        started_image_root.as_deref(),
+                    )
                     .await,
             );
             let Some(event) = prepared_events.pop_front() else {
@@ -7110,6 +7248,7 @@ async fn drive_run(
             };
             event
         };
+        let event = redact_agent_event_errors(event);
         self_scheduled.observe(&event, tokio::time::Instant::now());
 
         if let AgentEvent::Subagent {
@@ -8703,7 +8842,7 @@ mod tests {
         };
         let events = sessions
             .inner
-            .prepare_generated_image("chat", event, &mut std::collections::HashSet::new())
+            .prepare_generated_image("chat", event, &mut std::collections::HashSet::new(), None)
             .await;
         assert_eq!(events.len(), 2);
         let mut parts = vec![];
@@ -8742,6 +8881,78 @@ mod tests {
             serde_json::to_string(&sessions.inner.journal.replay("chat", 0).unwrap()).unwrap();
         assert!(!journal.contains(source));
         assert!(!journal.contains("secret"));
+    }
+
+    #[tokio::test]
+    async fn generated_images_are_taken_from_the_root_as_it_is_now() {
+        use super::*;
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = SessionsEngine::new(
+            "host".into(),
+            Arc::new(RunJournal::open(dir.path().join("journals")).unwrap()),
+            Arc::new(HarnessRegistry::new()),
+        );
+        let uploads = crate::uploads::Uploads::from_root(&dir.path().join("uploads"));
+        let root = Arc::new(Mutex::new(dir.path().join("first")));
+        let current = root.clone();
+        sessions.set_generated_images_with(uploads, move || lock(&current).clone());
+        let moved = dir.path().join("moved");
+        std::fs::create_dir_all(&moved).unwrap();
+        let image = moved.join("image.png");
+        std::fs::write(&image, b"\x89PNG\r\n\x1a\n0000").unwrap();
+        *lock(&root) = moved;
+        let event = AgentEvent::GeneratedImage {
+            id: "i:image".into(),
+            path: image.to_string_lossy().into_owned(),
+            name: "image".into(),
+            mime_type: "image/png".into(),
+        };
+        let events = sessions
+            .inner
+            .prepare_generated_image("chat", event, &mut std::collections::HashSet::new(), None)
+            .await;
+        assert!(
+            matches!(events.as_slice(), [AgentEvent::GeneratedImage { .. }]),
+            "{events:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_image_from_the_folder_the_run_started_with_is_kept_after_it_moves() {
+        use super::*;
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = SessionsEngine::new(
+            "host".into(),
+            Arc::new(RunJournal::open(dir.path().join("journals")).unwrap()),
+            Arc::new(HarnessRegistry::new()),
+        );
+        let uploads = crate::uploads::Uploads::from_root(&dir.path().join("uploads"));
+        let now = dir.path().join("now");
+        let started = dir.path().join("started");
+        std::fs::create_dir_all(&now).unwrap();
+        std::fs::create_dir_all(&started).unwrap();
+        sessions.set_generated_images(uploads, now);
+        let image = started.join("image.png");
+        std::fs::write(&image, b"\x89PNG\r\n\x1a\n0000").unwrap();
+        let event = AgentEvent::GeneratedImage {
+            id: "i:image".into(),
+            path: image.to_string_lossy().into_owned(),
+            name: "image".into(),
+            mime_type: "image/png".into(),
+        };
+        let events = sessions
+            .inner
+            .prepare_generated_image(
+                "chat",
+                event,
+                &mut std::collections::HashSet::new(),
+                Some(&started),
+            )
+            .await;
+        assert!(
+            matches!(events.as_slice(), [AgentEvent::GeneratedImage { .. }]),
+            "{events:?}"
+        );
     }
 
     #[test]
@@ -8792,7 +9003,7 @@ mod tests {
         };
         let events = sessions
             .inner
-            .prepare_generated_image("chat", payload(), &mut std::collections::HashSet::new())
+            .prepare_generated_image("chat", payload(), &mut std::collections::HashSet::new(), None)
             .await;
         assert_eq!(events.len(), 1);
         let AgentEvent::Subagent {
@@ -8832,7 +9043,7 @@ mod tests {
         );
         let again = sessions
             .inner
-            .prepare_generated_image("chat", payload(), &mut std::collections::HashSet::new())
+            .prepare_generated_image("chat", payload(), &mut std::collections::HashSet::new(), None)
             .await;
         let AgentEvent::Subagent {
             event: again_event, ..
@@ -8871,7 +9082,7 @@ mod tests {
         };
         let rejected = sessions
             .inner
-            .prepare_generated_image("chat", bad, &mut std::collections::HashSet::new())
+            .prepare_generated_image("chat", bad, &mut std::collections::HashSet::new(), None)
             .await;
         assert!(matches!(
             &rejected[..],
@@ -8902,7 +9113,7 @@ mod tests {
             };
             let out = sessions
                 .inner
-                .prepare_generated_image("chat", named, &mut std::collections::HashSet::new())
+                .prepare_generated_image("chat", named, &mut std::collections::HashSet::new(), None)
                 .await;
             let [AgentEvent::ToolResult { preview_paths, .. }] = &out[..] else {
                 panic!("expected one tool result, got {out:?}");
@@ -8927,7 +9138,7 @@ mod tests {
         );
         let dropped = bare
             .inner
-            .prepare_generated_image("chat", payload(), &mut std::collections::HashSet::new())
+            .prepare_generated_image("chat", payload(), &mut std::collections::HashSet::new(), None)
             .await;
         let AgentEvent::Subagent { event, .. } = &dropped[0] else {
             panic!("lost owner");
@@ -9449,6 +9660,83 @@ mod tests {
                 .expect("FeedHarness serves one run per test");
             Ok(futures::stream::poll_fn(move |cx| feed.poll_recv(cx).map(|e| e.map(Ok))).boxed())
         }
+    }
+
+    #[tokio::test]
+    async fn harness_done_errors_redact_configured_launch_values_before_journaling() {
+        use super::*;
+        let _launch = crate::agent_launch::test_table();
+        let secret = "session-secret-9c4d27f1";
+        zeron_harness::agent_launch::set(
+            HarnessId::Codex,
+            zeron_harness::agent_launch::AgentLaunch {
+                env: std::collections::BTreeMap::from([(
+                    "ZERON_TEST_SESSION_SECRET".into(),
+                    secret.into(),
+                )]),
+                secrets: std::collections::BTreeSet::from(["ZERON_TEST_SESSION_SECRET".into()]),
+                ..Default::default()
+            },
+        );
+        let (feed, rx) = mpsc::unbounded_channel();
+        let registry = HarnessRegistry::new();
+        registry.register(Arc::new(FeedHarness {
+            feed: Mutex::new(Some(rx)),
+        }));
+        let dir = tempfile::tempdir().unwrap();
+        let core =
+            crate::EngineCore::assemble(dir.path(), Arc::new(registry), HarnessId::Mock, None)
+                .unwrap();
+        let chat = "chat-redact-harness-error";
+        core.sessions
+            .dispatch(chat, HarnessId::Mock, request(), None)
+            .await
+            .unwrap();
+        feed.send(started()).unwrap();
+        feed.send(AgentEvent::Done {
+            status: DoneStatus::Errored,
+            result: None,
+            error: Some(format!("provider failed with {secret}")),
+            session_id: None,
+        })
+        .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if core
+                    .sessions
+                    .session_status(chat)
+                    .is_some_and(|s| s.status == SessionStatus::Errored)
+                {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+
+        let events = core.sessions.inner.journal.replay(chat, 0).unwrap();
+        let journaled = events.iter().find_map(|(_, event)| match event {
+            AgentEvent::Done { error: Some(error), .. } => Some(error.as_str()),
+            _ => None,
+        });
+        assert_eq!(journaled, Some("provider failed with [redacted]"));
+        let entries = core
+            .doc_host
+            .open(chat)
+            .unwrap()
+            .doc()
+            .read_entries()
+            .unwrap();
+        let documented = entries
+            .iter()
+            .flat_map(|entry| &entry.parts)
+            .find_map(|part| match part {
+                MessagePart::Error { message, .. } => Some(message.as_str()),
+                _ => None,
+            });
+        assert_eq!(documented, Some("provider failed with [redacted]"));
+        core.sessions.shutdown().await;
     }
 
     #[tokio::test]
@@ -10971,6 +11259,7 @@ mod tests {
                 binary: None,
                 side_chats_only: false,
                 code_mode: false,
+                launch_key: Some(zeron_harness::agent_launch::fingerprint(HarnessId::Mock)),
                 zeron_mcp_only: false,
                 delegation: zeron_mcp::Delegation::Off,
                 extra_mcp_key: [0u8; 32],
@@ -11046,6 +11335,7 @@ mod tests {
                 PendingInput {
                     turn_gen: 1,
                     tx: tx1,
+                    url: None,
                 },
             );
             map.insert(
@@ -11053,6 +11343,7 @@ mod tests {
                 PendingInput {
                     turn_gen: 2,
                     tx: tx2,
+                    url: None,
                 },
             );
         }
@@ -11710,5 +12001,29 @@ mod tests {
             &[normalized_entry],
             Some((&journal, "chat-norm-cli")),
         ));
+    }
+
+    #[test]
+    fn acp_url_elicitation_prefill_is_stripped_before_events_and_transcripts() {
+        let secret = "https://auth.example.com/approve?device=fake&secret=query";
+        let questions = vec![UserInputQuestion {
+            id: zeron_proto::ACP_URL_ELICITATION_QUESTION_ID.into(),
+            header: "Sign in".into(),
+            question: "Fake wants to open a sign-in page on auth.example.com.".into(),
+            options: vec![
+                zeron_proto::ACP_URL_ELICITATION_OPEN_LABEL.into(),
+                zeron_proto::ACP_URL_ELICITATION_DECLINE_LABEL.into(),
+            ],
+            multi_select: false,
+            prefill: Some(secret.into()),
+            multiline: false,
+            note: Some("auth.example.com".into()),
+        }];
+        let stripped = strip_sensitive_input_prefills(questions);
+        assert_eq!(stripped[0].prefill, None);
+        assert_eq!(stripped[0].note.as_deref(), Some("auth.example.com"));
+        assert!(!stripped[0].question.contains("secret=query"));
+        let serialized = serde_json::to_string(&stripped).expect("questions serialize");
+        assert!(!serialized.contains("secret=query"), "{serialized}");
     }
 }

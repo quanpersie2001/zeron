@@ -30,6 +30,7 @@ pub(super) async fn models(process: &mut Process) -> Result<Vec<Model>, HarnessE
             )
             .await?
         {
+            let error = crate::redacted_error(error);
             tracing::warn!(model = %format!("{provider}/{id}"), %error, "Pi refused a listed model; skipping it");
             refused.get_or_insert(error);
             backlog.clear();

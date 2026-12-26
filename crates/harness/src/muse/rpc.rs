@@ -213,7 +213,9 @@ fn decode(frame: Value) -> Result<Inbound, HarnessError> {
         (Some(result), None) => Ok(result.clone()),
         (None, Some(error)) => Err(Failure {
             kind: error["data"]["kind"].as_str().unwrap_or("unknown").into(),
-            message: error["message"].as_str().unwrap_or("request failed").into(),
+            message: crate::redacted_log_text(
+                error["message"].as_str().unwrap_or("request failed"),
+            ),
         }),
         _ => {
             return Err(HarnessError::Protocol(

@@ -79,11 +79,14 @@ export type Props = {
 	access_auto: (() -> boolean)?,
 	plan: State<boolean>?,
 	model: State<string?>,
+	on_model: ((value: string) -> ())?,
 	effort: State<string?>,
 	fast: State<boolean>?,
 	options: State<{ [string]: string }>?,
 	harnesses: { ModelPicker.Harness } | State<{ ModelPicker.Harness }> | () -> { ModelPicker.Harness },
 	models: { ModelPicker.Model } | State<{ ModelPicker.Model }> | () -> { ModelPicker.Model },
+	update_required: ({ ModelPicker.UpdateRequired } | State<{ ModelPicker.UpdateRequired }> | () -> { ModelPicker.UpdateRequired })?,
+	on_update_required: ((harness: string) -> ())?,
 	models_loading: (() -> boolean)?,
 	model_label: (() -> string?)?,
 	default_model: (() -> string?)?,
@@ -95,6 +98,8 @@ export type Props = {
 	usage: (() -> Usage?)?,
 	over_art: (() -> boolean)?,
 	device: State<string?>?,
+	model_device: State<string?>?,
+	favorite_store: ModelPicker.FavoriteStore?,
 	devices: ({ Device } | State<{ Device }> | () -> { Device })?,
 	checkout: State<string?>?,
 	branch: State<string?>?,
@@ -155,6 +160,8 @@ export type Props = {
 	on_close_question: (() -> ())?,
 	approval: State<ask.Approval?>?,
 	on_approve: ((scope: "once" | "always") -> ())?,
+	on_open_url: (() -> ())?,
+	on_cancel: (() -> ())?,
 	on_deny: (() -> ())?,
 	can_always: (boolean | () -> boolean)?,
 
@@ -1285,11 +1292,16 @@ return ui.component(function(props: Props): Node
 	local model = ui.presence(side, function(at: string): Node
 		return ModelPicker {
 			model = props.model,
+			on_model = props.on_model,
 			effort = props.effort,
 			fast = props.fast,
 			options = props.options,
 			harnesses = props.harnesses :: any,
 			models = props.models :: any,
+			update_required = props.update_required :: any,
+			on_update_required = props.on_update_required,
+			device = props.model_device or props.device,
+			favorite_store = props.favorite_store,
 			loading = props.models_loading,
 			model_label = props.model_label,
 			default_model = props.default_model,
@@ -1423,7 +1435,28 @@ return ui.component(function(props: Props): Node
 				},
 			}),
 			ui.show(function()
-				return approval() ~= nil
+				local a = approval()
+				return a ~= nil and a.url == true
+			end, ui.row {
+				hook = false,
+				gap = "$space.2",
+				items = "center",
+				Button { locale.t("ds.composer_ask.cancel"), size = "sm", tone = "ghost", on_click = props.on_cancel },
+				Button { locale.t("ds.composer_ask.decline"), size = "sm", tone = "secondary", on_click = props.on_deny },
+				Button {
+					locale.t("ds.composer_ask.open"),
+					size = "sm",
+					shape = "pill",
+					on_click = function()
+						if props.on_open_url then
+							props.on_open_url()
+						end
+					end,
+				},
+			}),
+			ui.show(function()
+				local a = approval()
+				return a ~= nil and a.url ~= true
 			end, ui.row {
 				gap = "$space.2",
 				items = "center",

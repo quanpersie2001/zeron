@@ -71,6 +71,10 @@ pub struct ModelInfo {
     pub reasoning_levels: Vec<String>,
     #[serde(default)]
     pub options: Vec<ModelOption>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub custom: bool,
 }
 
 fn model(
@@ -86,6 +90,8 @@ fn model(
         description: Some(description.into()),
         reasoning_levels: ladder.iter().map(|s| (*s).to_owned()).collect(),
         options,
+        hidden: false,
+        custom: false,
     }
 }
 
@@ -501,6 +507,52 @@ fn curated_label(id: &str, catalog: &[ModelInfo]) -> Option<String> {
         .map(|m| m.label.clone())
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum ListModelsReply {
+    Rows(Vec<ModelInfo>),
+    WithPrefs(ListModelsPrefs),
+}
+
+#[derive(Debug, Deserialize)]
+struct ListModelsPrefs {
+    #[serde(default)]
+    models: Vec<ModelInfo>,
+    #[serde(default)]
+    hidden: Vec<String>,
+    #[serde(default)]
+    custom: Vec<String>,
+}
+
+pub(crate) fn models_from_reply(value: serde_json::Value) -> serde_json::Result<Vec<ModelInfo>> {
+    let reply = serde_json::from_value(value)?;
+    Ok(match reply {
+        ListModelsReply::Rows(models) => models,
+        ListModelsReply::WithPrefs(prefs) => prefs
+            .models
+            .into_iter()
+            .map(|mut row| {
+                row.custom = prefs.custom.iter().any(|id| id == &row.id);
+                row.hidden = !row.custom && prefs.hidden.iter().any(|id| id == &row.id);
+                row
+            })
+            .collect(),
+    })
+}
+
+pub(crate) fn visible_models(models: &[ModelInfo]) -> Vec<ModelInfo> {
+    let visible: Vec<ModelInfo> = models
+        .iter()
+        .filter(|row| row.custom || !row.hidden)
+        .cloned()
+        .collect();
+    if visible.is_empty() && !models.is_empty() {
+        models.to_vec()
+    } else {
+        visible
+    }
+}
+
 pub fn normalize_models(harness: &str, models: Vec<ModelInfo>) -> Vec<ModelInfo> {
     let catalog = curated_catalog(harness);
     let ids: Vec<String> = models.iter().map(|m| m.id.clone()).collect();
@@ -711,6 +763,49 @@ mod tests {
     }
 
     #[test]
+    fn list_models_reads_pref_envelopes_and_keeps_custom_or_last_rows_visible() {
+        let answer = serde_json::json!({
+            "default": "b",
+            "custom": ["mine"],
+            "hidden": ["a", "mine"],
+            "favorites": ["b"],
+            "models": [
+                {"id": "a", "label": "A"},
+                {"id": "b", "label": "B"},
+                {"id": "mine", "label": "Mine"}
+            ]
+        });
+        let rows = models_from_reply(answer).unwrap();
+        assert!(rows[0].hidden);
+        assert!(!rows[1].hidden);
+        assert!(rows[2].custom);
+        assert!(!rows[2].hidden);
+        assert_eq!(
+            visible_models(&rows)
+                .iter()
+                .map(|m| m.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["b", "mine"]
+        );
+
+        let mut all_hidden = rows.clone();
+        for row in &mut all_hidden {
+            row.hidden = !row.custom;
+        }
+        all_hidden.retain(|row| !row.custom);
+        assert_eq!(visible_models(&all_hidden).len(), all_hidden.len());
+    }
+
+    #[test]
+    fn list_models_still_reads_plain_arrays() {
+        let rows =
+            models_from_reply(serde_json::json!([{ "id": "a", "label": "A" }])).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(!rows[0].hidden);
+        assert!(!rows[0].custom);
+    }
+
+    #[test]
     fn normalize_folds_1m_variants() {
         let live = vec![
             model("claude-opus-5[1m]", "Opus 5 (1M)", "x", &[], vec![]),
@@ -742,13 +837,15 @@ mod tests {
         let cache = DiskCatalog::new(dir.path());
         assert!(cache.harnesses("dev/mac").is_none());
         cache.put_harnesses("dev/mac", &fallback_harnesses());
-        cache.put_models("dev/mac", "codex", &fallback_models("codex"));
+        let mut models = fallback_models("codex");
+        models[0].hidden = true;
+        cache.put_models("dev/mac", "codex", &models);
         assert_eq!(cache.harnesses("dev/mac").unwrap().len(), 2);
-        assert_eq!(
-            cache.models("dev/mac", "codex").unwrap()[0].id,
-            "gpt-6.1-sol"
-        );
+        let cached = cache.models("dev/mac", "codex").unwrap();
+        assert_eq!(cached[0].id, "gpt-6.1-sol");
+        assert!(cached[0].hidden);
         assert!(cache.models("dev/mac", "grok").is_none());
+        assert!(cache.models("other-device", "codex").is_none());
     }
 
     #[test]

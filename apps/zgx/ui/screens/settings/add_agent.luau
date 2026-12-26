@@ -42,16 +42,8 @@ local function sub_page(where: Node, page: Node): Node
 	}
 end
 
-local BUILT_IN_MARKS: { [string]: string } = {
-	["claude-code"] = "claude",
-	codex = "openai",
-	cursor = "cursor",
-	devin = "devin",
-	grok = "grok",
-	opencode = "opencode",
-	pi = "pi",
-	antigravity = "antigravity",
-}
+M.back = back
+M.sub_page = sub_page
 
 local function by_id(a: registry.Agent): string
 	return a.id
@@ -74,7 +66,7 @@ function M.registry_page(nav: Nav): Node
 		local needle = q()
 		local out = {}
 		for _, a in registry.now:get().agents do
-			if not a.delisted and not a.own and matches(a, needle) then
+			if not a.delisted and not a.own and not (a.built_in and a.added) and matches(a, needle) then
 				table.insert(out, a)
 			end
 		end
@@ -83,7 +75,7 @@ function M.registry_page(nav: Nav): Node
 	local function count(): number
 		local n = 0
 		for _, a in registry.now:get().agents do
-			if not a.delisted and not a.own then
+			if not a.delisted and not a.own and not (a.built_in and a.added) then
 				n += 1
 			end
 		end
@@ -102,9 +94,7 @@ function M.registry_page(nav: Nav): Node
 		local first = r:peek()
 		local function control(): string
 			local a = r:get()
-			if a.built_in then
-				return "built_in"
-			elseif a.added then
+			if a.added then
 				return if a.added ~= a.version then "update" else "added"
 			end
 			return "none"
@@ -117,30 +107,22 @@ function M.registry_page(nav: Nav): Node
 			lead = ds.AgentMark {
 				label = first.name,
 				seed = first.id,
-				mark = if first.built_in then BUILT_IN_MARKS[first.built_in :: string] else nil,
 				icon = first.icon,
 				size = 32,
 			},
-			badge = if first.by ~= "" and not first.built_in then ds.Badge { first.by } else nil,
-			control = if first.built_in
-				then ui.text { ui.t("settings.providers.add.built_in"), text_size = "$font.size.sm", color = "$text.tertiary" }
-				else nil,
-			value = if first.built_in
-				then nil
-				else function(): string
-					local k = control()
-					if k == "added" then
-						return ui.t("settings.providers.add.added"):get()
-					elseif k == "update" then
-						return ui.t("settings.providers.add.update_badge"):get()
-					end
-					return ""
-				end,
-			on_click = if first.built_in
-				then nil
-				else function()
-					nav.go(`agent:{first.id}`)
-				end,
+			badge = if first.by ~= "" then ds.Badge { first.by } else nil,
+			value = function(): string
+				local k = control()
+				if k == "added" then
+					return ui.t("settings.providers.add.added"):get()
+				elseif k == "update" then
+					return ui.t("settings.providers.add.update_badge"):get()
+				end
+				return ""
+			end,
+			on_click = function()
+				nav.go(`agent:{first.id}`)
+			end,
 		}
 	end
 
@@ -409,12 +391,14 @@ function M.agent_page(id: string, nav: Nav): Node
 							end,
 						},
 						if outdated
-							then ds.Button {
+							then ui.show(function()
+								return now().readiness ~= "no-build"
+							end, ds.Button {
 								ui.t("settings.providers.add.update_to", { version = a.version }),
 								tone = "secondary",
 								size = "sm",
 								on_click = add,
-							}
+							})
 							else nil,
 					},
 				},

@@ -31,6 +31,14 @@ pub struct HarnessDescriptor {
     pub probe_inconclusive: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub probe_retry_after_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+    #[serde(default)]
+    pub custom_binary: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_rename: bool,
+    #[serde(default)]
+    pub fields: Vec<String>,
 }
 
 impl HarnessDescriptor {
@@ -68,6 +76,10 @@ fn describe(harness: &dyn Harness) -> HarnessDescriptor {
         icon: None,
         probe_inconclusive: false,
         probe_retry_after_ms: None,
+        problem: None,
+        custom_binary: false,
+        can_rename: false,
+        fields: Vec::new(),
     }
 }
 
@@ -773,6 +785,12 @@ impl HarnessRegistry {
         }
         self.slots().remove(&id);
         self.order().retain(|h| *h != id);
+    }
+
+    pub fn forget_preferences(&self, id: HarnessId) {
+        if id.registry().is_none() {
+            return;
+        }
         let changed = {
             let mut prefs = self.prefs();
             let before =
@@ -848,16 +866,46 @@ impl HarnessRegistry {
                         probe_retry_after_ms = retry_after;
                     }
                 }
+                let configured_binary = zeron_harness::agent_launch::supports(*id)
+                    && zeron_harness::agent_launch::get(*id).binary.is_some();
+                let custom_binary_problem = configured_binary
+                    && zeron_harness::agent_launch::get(*id)
+                        .binary
+                        .as_deref()
+                        .is_some_and(|binary| !zeron_harness::agent_launch::launchable_file(binary));
+                let registry_record = id.registry().and_then(zeron_harness::acp_registry::record);
+                let mut problem = custom_binary_problem.then(|| "custom_binary".to_string());
+                if problem.is_none()
+                    && !configured_binary
+                    && let Some(agent) = id.registry()
+                    && let Some(record) = registry_record.as_ref()
+                {
+                    if !record.program.is_file() {
+                        problem = Some("registry_missing".to_string());
+                    } else if crate::acp_registry::cached_no_build(agent.registry_id()) {
+                        problem = Some("registry_no_build".to_string());
+                    }
+                }
+                if matches!(problem.as_deref(), Some("custom_binary" | "registry_missing")) {
+                    descriptor.installed = false;
+                }
                 descriptor.enabled = Some(allowed && descriptor.installed);
                 descriptor.probe_inconclusive =
                     !descriptor.installed && allowed && probe_retry_after_ms.is_some();
                 descriptor.probe_retry_after_ms =
                     descriptor.probe_inconclusive.then_some(probe_retry_after_ms).flatten();
                 descriptor.can_install = zeron_harness::install::can_install(*id);
-                if descriptor.icon.is_none()
-                    && let Some(agent) = id.registry()
-                {
-                    descriptor.icon = zeron_harness::acp_registry::record(agent).and_then(|r| r.icon_svg);
+                descriptor.problem = problem;
+                descriptor.custom_binary = configured_binary;
+                descriptor.can_rename = registry_record
+                    .as_ref()
+                    .is_some_and(|record| record.kind == zeron_harness::acp_registry::Kind::Own);
+                descriptor.fields = zeron_harness::agent_launch::fields(*id)
+                    .iter()
+                    .map(|field| field.as_str().to_string())
+                    .collect();
+                if descriptor.icon.is_none() {
+                    descriptor.icon = registry_record.and_then(|r| r.icon_svg);
                 }
                 Some(descriptor)
             })
@@ -934,7 +982,11 @@ fn full_registry() -> HarnessRegistry {
         HarnessDescriptor {
             icon: None,
             probe_inconclusive: false,
-        probe_retry_after_ms: None,
+            probe_retry_after_ms: None,
+            problem: None,
+            custom_binary: false,
+            can_rename: false,
+            fields: Vec::new(),
             id: HarnessId::ClaudeCode,
             name: "Claude Code".into(),
             supports_steering: true,
@@ -959,7 +1011,11 @@ fn full_registry() -> HarnessRegistry {
         HarnessDescriptor {
             icon: None,
             probe_inconclusive: false,
-        probe_retry_after_ms: None,
+            probe_retry_after_ms: None,
+            problem: None,
+            custom_binary: false,
+            can_rename: false,
+            fields: Vec::new(),
             id: HarnessId::Codex,
             name: "Codex".into(),
             supports_steering: true,
@@ -987,7 +1043,11 @@ fn full_registry() -> HarnessRegistry {
         HarnessDescriptor {
             icon: None,
             probe_inconclusive: false,
-        probe_retry_after_ms: None,
+            probe_retry_after_ms: None,
+            problem: None,
+            custom_binary: false,
+            can_rename: false,
+            fields: Vec::new(),
             id: HarnessId::Cursor,
             name: "Cursor".into(),
             supports_steering: true,
@@ -1006,7 +1066,11 @@ fn full_registry() -> HarnessRegistry {
         HarnessDescriptor {
             icon: None,
             probe_inconclusive: false,
-        probe_retry_after_ms: None,
+            probe_retry_after_ms: None,
+            problem: None,
+            custom_binary: false,
+            can_rename: false,
+            fields: Vec::new(),
             id: HarnessId::Devin,
             name: "Devin".into(),
             supports_steering: true,
@@ -1025,7 +1089,11 @@ fn full_registry() -> HarnessRegistry {
         HarnessDescriptor {
             icon: None,
             probe_inconclusive: false,
-        probe_retry_after_ms: None,
+            probe_retry_after_ms: None,
+            problem: None,
+            custom_binary: false,
+            can_rename: false,
+            fields: Vec::new(),
             id: HarnessId::Grok,
             name: "Grok".into(),
             supports_steering: true,
@@ -1048,7 +1116,11 @@ fn full_registry() -> HarnessRegistry {
         HarnessDescriptor {
             icon: None,
             probe_inconclusive: false,
-        probe_retry_after_ms: None,
+            probe_retry_after_ms: None,
+            problem: None,
+            custom_binary: false,
+            can_rename: false,
+            fields: Vec::new(),
             id: HarnessId::Hermes,
             name: "Hermes".into(),
             supports_steering: true,
@@ -1067,7 +1139,11 @@ fn full_registry() -> HarnessRegistry {
         HarnessDescriptor {
             icon: None,
             probe_inconclusive: false,
-        probe_retry_after_ms: None,
+            probe_retry_after_ms: None,
+            problem: None,
+            custom_binary: false,
+            can_rename: false,
+            fields: Vec::new(),
             id: HarnessId::Fx,
             name: "fx".into(),
             supports_steering: true,
@@ -1086,7 +1162,11 @@ fn full_registry() -> HarnessRegistry {
         HarnessDescriptor {
             icon: None,
             probe_inconclusive: false,
-        probe_retry_after_ms: None,
+            probe_retry_after_ms: None,
+            problem: None,
+            custom_binary: false,
+            can_rename: false,
+            fields: Vec::new(),
             id: HarnessId::Pi,
             name: "Pi".into(),
             supports_steering: true,
@@ -1106,6 +1186,10 @@ fn full_registry() -> HarnessRegistry {
             icon: None,
             probe_inconclusive: false,
             probe_retry_after_ms: None,
+            problem: None,
+            custom_binary: false,
+            can_rename: false,
+            fields: Vec::new(),
             id: HarnessId::Omp,
             name: "Oh My Pi".into(),
             supports_steering: true,
@@ -1124,7 +1208,11 @@ fn full_registry() -> HarnessRegistry {
         HarnessDescriptor {
             icon: None,
             probe_inconclusive: false,
-        probe_retry_after_ms: None,
+            probe_retry_after_ms: None,
+            problem: None,
+            custom_binary: false,
+            can_rename: false,
+            fields: Vec::new(),
             id: HarnessId::Opencode,
             name: "OpenCode".into(),
             supports_steering: true,
@@ -1149,7 +1237,11 @@ fn full_registry() -> HarnessRegistry {
         HarnessDescriptor {
             icon: None,
             probe_inconclusive: false,
-        probe_retry_after_ms: None,
+            probe_retry_after_ms: None,
+            problem: None,
+            custom_binary: false,
+            can_rename: false,
+            fields: Vec::new(),
             id: HarnessId::Antigravity,
             name: "Antigravity".into(),
             supports_steering: true,
@@ -1168,7 +1260,11 @@ fn full_registry() -> HarnessRegistry {
         HarnessDescriptor {
             icon: None,
             probe_inconclusive: false,
-        probe_retry_after_ms: None,
+            probe_retry_after_ms: None,
+            problem: None,
+            custom_binary: false,
+            can_rename: false,
+            fields: Vec::new(),
             id: HarnessId::Muse,
             name: "Muse Code".into(),
             supports_steering: true,
@@ -1195,7 +1291,11 @@ mod tests {
         let mut descriptor = HarnessDescriptor {
             icon: None,
             probe_inconclusive: false,
-        probe_retry_after_ms: None,
+            probe_retry_after_ms: None,
+            problem: None,
+            custom_binary: false,
+            can_rename: false,
+            fields: Vec::new(),
             id: HarnessId::Mock,
             name: "Mock".into(),
             supports_steering: true,
@@ -1227,7 +1327,11 @@ mod tests {
             HarnessDescriptor {
                 icon: None,
                 probe_inconclusive: false,
-        probe_retry_after_ms: None,
+                probe_retry_after_ms: None,
+                problem: None,
+                custom_binary: false,
+                can_rename: false,
+                fields: Vec::new(),
                 id: HarnessId::Mock,
                 name: "Lazy Mock".into(),
                 supports_steering: true,
@@ -1377,7 +1481,9 @@ mod tests {
         let claude = parse("claude-code");
         assert!(claude.installed);
         assert!(!claude.can_install);
+        assert!(!claude.can_rename);
         assert_eq!(claude.enabled, None);
+        assert_eq!(claude.problem, None);
         assert!(descriptor_enabled(&claude));
         let missing = HarnessDescriptor {
             installed: false,
@@ -1392,7 +1498,11 @@ mod tests {
             HarnessDescriptor {
                 icon: None,
                 probe_inconclusive: false,
-        probe_retry_after_ms: None,
+                probe_retry_after_ms: None,
+                problem: None,
+                custom_binary: false,
+                can_rename: false,
+                fields: Vec::new(),
                 id,
                 name: format!("{id:?}"),
                 supports_steering: true,
@@ -1406,6 +1516,289 @@ mod tests {
             },
             Box::new(move || installed),
             Box::new(|| Err(HarnessError::NotInstalled("test slot".into()))),
+        );
+    }
+
+    #[cfg(unix)]
+    fn binary_file(dir: &Path, name: &str, executable: bool) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join(name);
+        std::fs::write(&path, "#!/bin/sh\n").unwrap();
+        if executable {
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        path
+    }
+
+    #[cfg(not(unix))]
+    fn binary_file(dir: &Path, name: &str, executable: bool) -> PathBuf {
+        let extension = if executable { "exe" } else { "txt" };
+        let path = dir.join(format!("{name}.{extension}"));
+        std::fs::write(&path, "").unwrap();
+        path
+    }
+
+    #[test]
+    fn a_table_binary_problem_follows_the_file_itself() {
+        let _test = crate::agent_launch::test_table();
+        let tmp = tempfile::tempdir().unwrap();
+        let registry = HarnessRegistry::new();
+        test_slot(&registry, HarnessId::Pi, true);
+        let describe = || {
+            registry
+                .descriptors()
+                .into_iter()
+                .find(|descriptor| descriptor.id == HarnessId::Pi)
+                .unwrap()
+        };
+        let set_binary = |binary: PathBuf| {
+            zeron_harness::agent_launch::set(
+                HarnessId::Pi,
+                zeron_harness::agent_launch::AgentLaunch {
+                    binary: Some(binary),
+                    ..Default::default()
+                },
+            );
+        };
+
+        let deleted = binary_file(tmp.path(), "deleted-agent", true);
+        std::fs::remove_file(&deleted).unwrap();
+        set_binary(deleted);
+        let described = describe();
+        assert_eq!(described.problem.as_deref(), Some("custom_binary"));
+        assert!(!described.installed);
+        assert_eq!(described.enabled, Some(false));
+
+        set_binary(binary_file(tmp.path(), "nonexecutable-agent", false));
+        let described = describe();
+        assert_eq!(described.problem.as_deref(), Some("custom_binary"));
+        assert!(!described.installed);
+        assert_eq!(described.enabled, Some(false));
+
+        set_binary(binary_file(tmp.path(), "good-agent", true));
+        let described = describe();
+        assert_eq!(described.problem, None);
+        assert!(described.installed);
+        assert_eq!(described.enabled, Some(true));
+        assert!(described.custom_binary);
+        assert_eq!(
+            serde_json::to_value(&described).unwrap()["customBinary"],
+            serde_json::json!(true)
+        );
+    }
+
+    #[test]
+    fn a_missing_registry_program_is_a_problem_unless_a_custom_binary_runs_it() {
+        let _test = crate::agent_launch::test_table();
+        let tmp = tempfile::tempdir().unwrap();
+        let before = std::env::var_os("ZERON_AGENTS_DIR");
+        struct Restore(Option<std::ffi::OsString>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                unsafe {
+                    match self.0.take() {
+                        Some(value) => std::env::set_var("ZERON_AGENTS_DIR", value),
+                        None => std::env::remove_var("ZERON_AGENTS_DIR"),
+                    }
+                }
+            }
+        }
+        let _restore = Restore(before);
+        unsafe { std::env::set_var("ZERON_AGENTS_DIR", tmp.path()) };
+        let missing = binary_file(tmp.path(), "missing-program", true);
+        let record = zeron_harness::acp_registry::Record {
+            id: "missing-program-agent".into(),
+            name: "Missing Program".into(),
+            version: "1.0.0".into(),
+            kind: zeron_harness::acp_registry::Kind::Binary,
+            description: String::new(),
+            authors: Vec::new(),
+            program: missing.clone(),
+            args: Vec::new(),
+            env: Default::default(),
+            icon_svg: None,
+            verified: false,
+        };
+        let dir = tmp.path().join(&record.id);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("agent.json"), serde_json::to_vec(&record).unwrap()).unwrap();
+        std::fs::remove_file(&missing).unwrap();
+        let registry = HarnessRegistry::new();
+        registry.register_registry_agent(&record);
+        let id = HarnessId::Registry(zeron_proto::RegistryAgent::new(&record.id).unwrap());
+        let describe = || {
+            registry
+                .descriptors()
+                .into_iter()
+                .find(|descriptor| descriptor.id == id)
+                .unwrap()
+        };
+        let described = describe();
+        assert_eq!(described.problem.as_deref(), Some("registry_missing"));
+        assert!(!described.installed);
+        assert_eq!(described.enabled, Some(false));
+
+        zeron_harness::agent_launch::set(
+            id,
+            zeron_harness::agent_launch::AgentLaunch {
+                binary: Some(binary_file(tmp.path(), "custom-agent", true)),
+                ..Default::default()
+            },
+        );
+        let described = describe();
+        assert_eq!(described.problem, None);
+        assert!(described.installed);
+        assert!(described.custom_binary);
+
+        zeron_harness::agent_launch::set(id, zeron_harness::agent_launch::AgentLaunch::default());
+        assert_eq!(describe().problem.as_deref(), Some("registry_missing"));
+    }
+
+    #[test]
+    fn a_registry_no_build_warning_keeps_a_runnable_install_and_user_choices() {
+        let _test = crate::agent_launch::test_table();
+        let tmp = tempfile::tempdir().unwrap();
+        let before = std::env::var_os("ZERON_AGENTS_DIR");
+        struct Restore(Option<std::ffi::OsString>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                unsafe {
+                    match self.0.take() {
+                        Some(value) => std::env::set_var("ZERON_AGENTS_DIR", value),
+                        None => std::env::remove_var("ZERON_AGENTS_DIR"),
+                    }
+                }
+            }
+        }
+        let _restore = Restore(before);
+        unsafe { std::env::set_var("ZERON_AGENTS_DIR", tmp.path()) };
+        let program = binary_file(tmp.path(), "runnable-registry-program", true);
+        let record = zeron_harness::acp_registry::Record {
+            id: "no-build-keeps-runnable".into(),
+            name: "No Build Runnable".into(),
+            version: "1.0.0".into(),
+            kind: zeron_harness::acp_registry::Kind::Binary,
+            description: String::new(),
+            authors: Vec::new(),
+            program,
+            args: Vec::new(),
+            env: Default::default(),
+            icon_svg: None,
+            verified: false,
+        };
+        let dir = tmp.path().join(&record.id);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("agent.json"), serde_json::to_vec(&record).unwrap()).unwrap();
+        crate::acp_registry::seed_no_build_for_test(&record.id);
+        let registry = HarnessRegistry::new();
+        test_slot(&registry, HarnessId::Pi, true);
+        registry.register_registry_agent(&record);
+        let id = HarnessId::Registry(zeron_proto::RegistryAgent::new(&record.id).unwrap());
+        let describe = || {
+            registry
+                .descriptors()
+                .into_iter()
+                .find(|descriptor| descriptor.id == id)
+                .unwrap()
+        };
+
+        let described = describe();
+        assert_eq!(described.problem.as_deref(), Some("registry_no_build"));
+        assert!(described.installed);
+        assert_eq!(described.enabled, Some(true));
+
+        registry.set_enabled(id, false).unwrap();
+        let described = describe();
+        assert_eq!(described.problem.as_deref(), Some("registry_no_build"));
+        assert!(described.installed);
+        assert_eq!(described.enabled, Some(false));
+        registry.set_enabled(id, true).unwrap();
+        assert_eq!(describe().enabled, Some(true));
+
+        zeron_harness::agent_launch::set(
+            id,
+            zeron_harness::agent_launch::AgentLaunch {
+                binary: Some(binary_file(tmp.path(), "custom-agent", true)),
+                ..Default::default()
+            },
+        );
+        let described = describe();
+        assert_eq!(described.problem, None);
+        assert!(described.installed);
+        assert!(described.custom_binary);
+
+        zeron_harness::agent_launch::set(id, zeron_harness::agent_launch::AgentLaunch::default());
+        assert_eq!(describe().problem.as_deref(), Some("registry_no_build"));
+    }
+
+    #[test]
+    fn a_table_binary_marks_an_uninstalled_supported_descriptor_until_cleared() {
+        let _test = crate::agent_launch::test_table();
+        let tmp = tempfile::tempdir().unwrap();
+        let missing = tmp.path().join("missing-agent");
+        let registry = HarnessRegistry::new();
+        test_slot(&registry, HarnessId::Pi, false);
+        zeron_harness::agent_launch::set(
+            HarnessId::Pi,
+            zeron_harness::agent_launch::AgentLaunch {
+                binary: Some(missing),
+                ..Default::default()
+            },
+        );
+        let described = registry
+            .descriptors()
+            .into_iter()
+            .find(|descriptor| descriptor.id == HarnessId::Pi)
+            .unwrap();
+        assert_eq!(described.problem.as_deref(), Some("custom_binary"));
+        assert_eq!(
+            serde_json::to_value(&described).unwrap()["problem"],
+            serde_json::json!("custom_binary")
+        );
+
+        zeron_harness::agent_launch::set(
+            HarnessId::Pi,
+            zeron_harness::agent_launch::AgentLaunch::default(),
+        );
+        let described = registry
+            .descriptors()
+            .into_iter()
+            .find(|descriptor| descriptor.id == HarnessId::Pi)
+            .unwrap();
+        assert_eq!(described.problem, None);
+        assert!(!described.custom_binary);
+        assert!(
+            !serde_json::to_value(&described)
+                .unwrap()
+                .as_object()
+                .unwrap()
+                .contains_key("problem")
+        );
+    }
+
+    #[test]
+    fn each_descriptor_lists_its_launch_fields() {
+        let registry = HarnessRegistry::new();
+        test_slot(&registry, HarnessId::ClaudeCode, true);
+        test_slot(&registry, HarnessId::Fx, false);
+        test_slot(&registry, HarnessId::Cursor, true);
+        test_slot(&registry, HarnessId::Mock, true);
+        let fields: Vec<(HarnessId, serde_json::Value)> = registry
+            .descriptors()
+            .into_iter()
+            .map(|d| (d.id, serde_json::to_value(&d).unwrap()["fields"].clone()))
+            .collect();
+        assert_eq!(
+            fields,
+            vec![
+                (
+                    HarnessId::ClaudeCode,
+                    serde_json::json!(["binary", "args", "env", "config_dir", "auto_compact_window"])
+                ),
+                (HarnessId::Fx, serde_json::json!(["binary", "args", "env"])),
+                (HarnessId::Cursor, serde_json::json!(["env"])),
+                (HarnessId::Mock, serde_json::json!([])),
+            ]
         );
     }
 
@@ -1466,7 +1859,11 @@ mod tests {
             HarnessDescriptor {
                 icon: None,
                 probe_inconclusive: false,
-        probe_retry_after_ms: None,
+                probe_retry_after_ms: None,
+                problem: None,
+                custom_binary: false,
+                can_rename: false,
+                fields: Vec::new(),
                 id: HarnessId::Grok,
                 name: "Grok".into(),
                 supports_steering: true,
@@ -2159,7 +2556,11 @@ mod gate_tests {
             HarnessDescriptor {
                 icon: None,
                 probe_inconclusive: false,
-        probe_retry_after_ms: None,
+                probe_retry_after_ms: None,
+                problem: None,
+                custom_binary: false,
+                can_rename: false,
+                fields: Vec::new(),
                 id: HarnessId::ClaudeCode,
                 name: "Claude Code".into(),
                 supports_steering: true,

@@ -14,6 +14,7 @@ export type Props = {
 	icon: Icon.Name?,
 	clearable: boolean?,
 	password: boolean?,
+	mono: boolean?,
 	trailing: Node?,
 	disabled: Props_disabled,
 	name: Label?,
@@ -22,6 +23,8 @@ export type Props = {
 	select_on_focus: boolean?,
 	autofocus: boolean?,
 	on_commit: ((text: string) -> ())?,
+	on_blur: (() -> ())?,
+	on_clear: (() -> ())?,
 	on_key: ((e: any) -> boolean?)?,
 	on_focus_change: ((focused: boolean) -> ())?,
 	role: string?,
@@ -42,7 +45,7 @@ local function side_room(size: control.Size): number
 	return (control.H[size] - (if size == "sm" then 20 else 24)) / 2
 end
 
-local function inner(icon: () -> Icon.Name, label: Label, size: control.Size, corner: any, on_click: () -> ()): Node
+local function inner(icon: () -> Icon.Name, label: Label, size: control.Size, corner: any, on_click: () -> (), focus_on_press: boolean?): Node
 	local box = if size == "sm" then 20 else 24
 	return ui.button {
 		label = label,
@@ -58,6 +61,7 @@ local function inner(icon: () -> Icon.Name, label: Label, size: control.Size, co
 		hover = { bg = "$hover", color = "$text.secondary" },
 		active = { bg = "$pressed", color = "$text.primary" },
 		focus = control.ring,
+		focus_on_press = focus_on_press,
 		on_click = on_click,
 		dim = false,
 		justify = "center",
@@ -98,9 +102,11 @@ return ui.component(function(props: Props): Node
 			placeholder = if secure then nil else props.placeholder,
 			secure = secure,
 			error = props.error,
+			font = if props.mono then "$font.mono" else nil,
 			inputmode = props.inputmode,
 			select_on_focus = props.select_on_focus,
 			on_commit = props.on_commit,
+			on_blur = props.on_blur,
 			role = props.role,
 			expanded = props.expanded,
 			active_descendant = props.active_descendant,
@@ -191,7 +197,10 @@ return ui.component(function(props: Props): Node
 			end, locale.t("common.clear"), size, props.rounded or control.RADIUS[size], function()
 				value:set("")
 				focus_input()
-			end))
+				if props.on_clear then
+					props.on_clear()
+				end
+			end, false))
 		)
 	end
 	if props.password then

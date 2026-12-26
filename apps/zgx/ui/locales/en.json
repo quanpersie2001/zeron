@@ -839,6 +839,12 @@
     "composer_ask": {
       "question": "Question",
       "approval": "Approval",
+      "sign_in": "Sign in",
+      "open_sign_in": "Open the sign-in page?",
+      "destination": "Destination: {host}",
+      "open": "Open",
+      "decline": "Decline",
+      "cancel": "Cancel",
       "close": "Close without answering",
       "close_esc": "Close without answering · Esc",
       "multi": "Select one or more options."
@@ -912,6 +918,9 @@
       "none_matching": "No matching {what}"
     },
     "model_picker": {
+      "custom": "Custom",
+      "new": "New",
+      "older": "Older",
       "starred": "Starred",
       "star": "Star",
       "unstar": "Unstar",
@@ -933,7 +942,13 @@
       "not_found_hint": "Nothing in {where} matches “{q}”",
       "where_starred": "starred models",
       "where_models": "models",
-      "add_key": "Add {name} API key"
+      "add_key": "Add {name} API key",
+      "older_models_label": "Older models",
+      "older_count": "Older models ({n})",
+      "hide_older": "Hide older models",
+      "update_required": "Update required",
+      "update_needed": "Requires CLI {version} or newer.",
+      "update_row": "Update the CLI for {name}"
     },
     "effort_slider": {
       "reasoning": "Reasoning"
@@ -1572,6 +1587,77 @@
       "title": "Providers",
       "terms": "harnesses agents cli claude code codex cursor devin grok hermes pi opencode antigravity muse omp oh my pi install enable disable accounts sign in login",
       "agent_settings": "Agent settings",
+      "runtime": {
+        "tabs": "Agent settings sections",
+        "general": "General",
+        "tab": "Runtime",
+        "binary": "Binary path",
+        "binary_terms": "cli executable path",
+        "binary_placeholder": "Automatic",
+        "using": "Using {what}",
+        "args": "Launch arguments",
+        "args_terms": "flags options arguments chrome",
+        "args_placeholder_claude": "e.g. --chrome",
+        "args_placeholder_codex": "e.g. --enable <feature>",
+        "args_placeholder_pi": "e.g. --no-skills",
+        "args_placeholder_devin": "e.g. --process-model in-process",
+        "args_placeholder_other": "e.g. --flag value",
+        "args_after": "Added after Zeron's own arguments.",
+        "args_placeholder_opencode": "e.g. --log-level DEBUG",
+        "binary_registry": "Runs this file instead of the registry's. The registry's arguments and environment are kept.",
+        "binary_own": "Runs this file instead of the program in your command. Its arguments are kept.",
+        "args_own": "Added after the command you added this agent with.",
+        "applies": "Applies from each chat's next message, once its background tasks are done.",
+        "settings_set_aside": "A settings file couldn't be used and was set aside as {path}. Check the binary path, arguments, variables, config directory and models.",
+        "settings_unreadable": "Couldn't read {path}, so nothing is saved over it. Restart Zeron on that device.",
+        "claude_settings": "Values in Claude's own settings.json win over environment variables set here.",
+        "precedence": "Accounts and Zeron's own variables win over the ones set here.",
+        "sent": "Sent to {device} through Zeron's servers.",
+        "outdated": "Update Zeron on {device} to change this.",
+        "saved_version_unknown": "Saved. Zeron couldn't read its version.",
+        "save_refused": "{field}: {error}",
+        "errors": {
+          "not_absolute": "Use a full path, like /usr/local/bin/claude.",
+          "not_found": "There's no file there.",
+          "not_executable": "That file can't be run.",
+          "unclosed_quote": "A quote isn't closed.",
+          "shell_syntax": "No pipes, redirects or variables: these are arguments, not a script.",
+          "not_a_flag": "“{detail}” isn't an option.",
+          "reserved_flag": "Zeron sets {detail} itself.",
+          "bad_value": "That value can't be used.",
+          "too_long": "That's too long.",
+          "couldnt_save": "Couldn't save that.",
+          "not_a_number": "Use a whole number, like 300000.",
+          "out_of_range": "Use a number from {min} to {max}.",
+          "not_a_choice": "That choice isn't available.",
+          "unsupported": "This agent doesn't have that setting.",
+          "not_added": "This agent isn't added on this device.",
+          "not_absolute_dir": "Use the full path to a folder.",
+          "dir_not_found": "There's no folder there.",
+          "not_a_dir": "That's a file, not a folder.",
+          "not_offered": "The agent doesn't offer this sign-in method now."
+        },
+        "options": {
+          "config_dir": {
+            "label": "Config directory",
+            "terms": "config directory folder home profile claude_config_dir codex_home",
+            "placeholder": "The agent's default",
+            "description": "Where the agent keeps its login, settings and chats. Accounts and skills use this folder too. Leave it empty for the agent's default."
+          },
+          "auto_compact_window": {
+            "label": "Auto-compact window",
+            "terms": "compact compaction context tokens window autocompact",
+            "placeholder": "Claude's default",
+            "description": "Claude compacts the chat when it reaches this many tokens. Use 100000 to 1000000, or leave it empty for Claude's default."
+          },
+          "sign_in_method": {
+            "label": "Sign-in method",
+            "terms": "sign in login auth authenticate method",
+            "placeholder": "Automatic",
+            "description": "Used to sign in and when a chat needs a new sign-in. Zeron remembers the last method that worked."
+          }
+        }
+      },
       "agents": {
         "label": "Your agents",
         "terms": "accounts sign in usage plan switch remove"
@@ -1605,6 +1691,11 @@
         "terms": "install add new",
         "description": "Install one and it appears above, ready to sign in."
       },
+      "custom_binary": {
+        "message": "Its custom binary is missing or can't be run.",
+        "action": "Runtime settings"
+      },
+      "choose_binary": "Choose an existing binary",
       "this_mac": "this computer",
       "couldnt_update": "Couldn't update {name}",
       "cant_reach": "Zeron can't reach {device}.",
@@ -1619,8 +1710,20 @@
       },
       "dialog_body": "On {device}. Changes apply as you make them.",
       "dialog_body_cloud": "For every Cloud chat, on whichever machine runs it. Changes apply as you make them.",
+      "rename": {
+        "label": "Name",
+        "terms": "rename display name agent",
+        "description": "Only how it shows changes. Its id stays the same, so chats, model choices and launch settings still belong to it.",
+        "action": "Rename",
+        "title": "Rename {name}",
+        "body": "This changes only the name shown in Zeron. Its command, settings, accounts and chats stay with the same agent.",
+        "field": "Name",
+        "placeholder": "Halcyon agent"
+      },
       "done": "Done",
       "updates": "Updates",
+      "settings_gone_title": "This agent isn't on {device}",
+      "settings_gone_body": "It may have been removed. Go back to see the agents that are there.",
       "description": "The coding agents on a device, and the accounts they sign in with.",
       "device": "Device",
       "add": {
@@ -1629,10 +1732,10 @@
         "row_description_none": "Every agent in the ACP registry.",
         "back": "Back to {page}",
         "title": "Add an agent",
+        "terms": "registry acp install new agent",
         "description": "Every agent that speaks the Agent Client Protocol: {n, plural, one {# today} other {# today}}.",
         "description_none": "Every agent that speaks the Agent Client Protocol.",
         "search": "Search agents",
-        "built_in": "Built in",
         "added": "Added",
         "update_badge": "Update",
         "no_match_title": "Nothing called “{q}”",
@@ -1692,6 +1795,7 @@
         "own_row_description": "One you built, or one that isn't in the registry yet.",
         "own": {
           "title": "Run your own agent",
+          "terms": "custom local command own agent",
           "description": "One you built, or one that isn't in the registry yet. It runs on {device}, speaking the Agent Client Protocol.",
           "name": "Name",
           "name_hint": "How it shows in your providers and the composer.",
@@ -1702,16 +1806,43 @@
           "env_hint": "One a line. Kept on {device}, never synced.",
           "failed": "Couldn't add your agent"
         },
-        "env": {
-          "label": "Environment",
-          "description": "Variables it starts with, one a line. Kept on {device}, never synced."
-        },
         "terminal": {
           "title": "Sign in to {name}",
           "body": "Its sign-in runs on {device}. Answer what it asks, then choose Done.",
           "label": "{name}'s sign-in"
         },
         "remove_row_description": "Chats that used it stay."
+      },
+      "env_vars": {
+        "label": "Environment variables",
+        "terms": "env api key variables secret",
+        "add": "Add variable",
+        "add_title": "Add variable",
+        "edit_title": "Edit variable",
+        "name": "Name",
+        "value": "Value",
+        "secret": "Secret",
+        "secret_hint": "Kept on this device and never shown again.",
+        "keep_placeholder": "Leave empty to keep it",
+        "error_name": "Enter a name.",
+        "error_secret_value": "Enter the value again to show it.",
+        "edit": "Edit {name}",
+        "remove": "Remove {name}",
+        "remove_title": "Remove {name}?",
+        "remove_body": "New launches won't see it. Anything already running keeps its environment.",
+        "masked": "••••••••",
+        "errors": {
+          "bad_name": "“{name}” isn't a variable name.",
+          "reserved_name": "Zeron sets {name} itself.",
+          "use_accounts": "Add {name} in Accounts instead.",
+          "use_sign_in": "This agent signs in through Accounts. {name} can't be set here.",
+          "use_config_dir": "Set {name} with Config directory instead, so Accounts and skills use the same folder.",
+          "duplicate": "There's already a {name}.",
+          "changed": "This variable changed somewhere else. Reload to see it.",
+          "bad_value": "That value can't be used.",
+          "value_needed": "Enter the value again to show it.",
+          "too_many": "That's as many as an agent takes."
+        }
       },
       "couldnt_switch": "Couldn't switch accounts",
       "cloud": "Cloud",
@@ -1723,6 +1854,103 @@
         "description": "Hide {name}'s own MCP servers and connectors, so it uses the ones in Settings → MCP without duplicates or extra tokens.",
         "unavailable": "{name} can't hide its own MCP servers, so it keeps them beside Zeron's.",
         "terms": "mcp servers connectors built-in duplicates tokens chatgpt apps claude.ai own hide"
+      },
+      "usage_fallback": {
+        "loading": "Loading models…",
+        "label": "Usage fallback",
+        "row_label": "Fallback model",
+        "description": "Choose what a brand-new chat uses when its default model is out of usage.",
+        "row_description": "Off unless you choose a model. Only new drafts on this device use it; Zeron first offers another account you can switch to.",
+        "off": "Off",
+        "terms": "usage fallback quota limit exhausted default model account new chat",
+        "outdated": "Update Zeron on {device} to choose a fallback model.",
+        "couldnt_load": "Couldn't load the fallback model choice.",
+        "couldnt_save": "Couldn't save the fallback model",
+        "unavailable_group": "Unavailable",
+        "unavailable": "This model isn't currently visible."
+      },
+      "models": {
+        "tab": "Models",
+        "terms": "models picker show hide opus sonnet default custom order refresh",
+        "search": "Search models",
+        "show_in_picker": "Show {name} in the model picker",
+        "count_summary": "{total} models · {favorites} favorites · {hidden} hidden",
+        "fast_mode": "Fast mode",
+        "group_all": "All",
+        "group_favorites": "Favorites",
+        "group_hidden": "Hidden",
+        "hidden_count": "{n} hidden",
+        "no_reasoning": "No reasoning",
+        "star": "Star {name}",
+        "unstar": "Unstar {name}",
+        "show_all": "Show all",
+        "hide_all": "Hide all",
+        "no_match": "No models match.",
+        "last_stays": "At least one model stays in the picker.",
+        "note": "Saved on this device. Chats already using a model keep it.",
+        "empty": "This agent lists no models.",
+        "couldnt_load": "Couldn't load the models.",
+        "prefs_couldnt_load": "Couldn't load the saved model choices.",
+        "refresh": "Refresh models",
+        "default_label": "Default model",
+        "default_description": "New chats with this agent start on this model.",
+        "default_agent": "The agent's own default",
+        "default_stays": "The default model stays in the picker.",
+        "add_custom": "Custom model",
+        "custom_note": "Any model id the agent accepts. Set up gateways in Accounts.",
+        "custom_id": "Model id",
+        "add": "Add",
+        "custom": "Custom",
+        "new": "New",
+        "older": "Older",
+        "custom_display_name": "Display name",
+        "save_display_name": "Save display name",
+        "edit_custom": "Edit {name}",
+        "close_custom_editor": "Close editor for {name}",
+        "custom_efforts": "Reasoning efforts",
+        "custom_options": "Options",
+        "custom_presets_note": "Leaving all efforts or all options unselected copies that group from the first discovered model. Choose only capabilities this model supports.",
+        "remove_custom": "Remove {name}",
+        "move_up": "Move {name} up",
+        "move_down": "Move {name} down",
+        "update_required": "Update required",
+        "update_needed": "Requires CLI {version} or newer.",
+        "update_agent": "Update",
+        "update_required_title": "Models need a CLI update",
+        "update_required_note": "These models aren't selectable until this agent's CLI is updated.",
+        "errors": {
+          "empty": "Type a model id.",
+          "too_long": "That id is too long.",
+          "control": "Use printable characters only.",
+          "dash": "A model id can't start with a dash.",
+          "spaces": "Remove the spaces around the id.",
+          "duplicate": "That model is already added.",
+          "too_many": "This agent has as many custom models as it can.",
+          "order_too_many": "Only the first 500 models can be put in order.",
+          "hidden_too_many": "Up to 500 models can be hidden.",
+          "favorite_too_many": "Up to 500 models can be starred.",
+          "listed": "The agent already lists that model.",
+          "label_control": "Use printable characters only in the display name.",
+          "label_too_long": "That display name is too long.",
+          "unknown_effort": "Choose a known reasoning effort.",
+          "duplicate_effort": "That reasoning effort is already chosen.",
+          "too_many_efforts": "Choose up to 8 reasoning efforts.",
+          "unknown_option": "Choose a known option.",
+          "unsupported_option": "This agent doesn't support that option.",
+          "duplicate_option": "That option is already chosen.",
+          "too_many_options": "Choose up to 8 options.",
+          "couldnt_save": "Couldn't save the change."
+        }
+      },
+      "problem": {
+        "registry_missing": {
+          "message": "Its installed files are missing.",
+          "action": "Reinstall",
+          "failed": "Couldn't reinstall {name}"
+        },
+        "registry_no_build": {
+          "message": "The registry has no build for this device."
+        }
       }
     },
     "devices": {
@@ -3319,6 +3547,9 @@
     },
     "composer": {
       "account_not_switched": "Couldn't switch accounts",
+      "usage_offer_account": "{agent} is out of usage on this account. {account} is available — choose it yourself to switch.",
+      "usage_choose_account": "Choose account",
+      "usage_fallback_applied": "Usage is exhausted for {from}. This new draft will use {to}.",
       "placeholder": "Ask anything, @ to mention…",
       "comments": "{n, plural, one {# comment} other {# comments}}",
       "edit_conflict": "The queued message changed meanwhile: your edit wasn't saved",
