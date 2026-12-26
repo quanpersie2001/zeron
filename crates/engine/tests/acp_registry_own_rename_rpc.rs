@@ -100,7 +100,6 @@ async fn own_agent_rename_changes_only_the_display_name_and_keeps_identity() {
     let model_prefs = json!({ "version": 1, "agents": agent_prefs });
     std::fs::write(dir.path().join("agent-models.json"), model_prefs.to_string()).unwrap();
     let launch_before = std::fs::read(dir.path().join("agent-launch.json")).unwrap();
-    let secrets_before = std::fs::read(dir.path().join("agent-secrets.json")).unwrap();
     let models_before = std::fs::read(dir.path().join("agent-models.json")).unwrap();
     let record_before = reg::record(agent).unwrap();
 
@@ -121,7 +120,6 @@ async fn own_agent_rename_changes_only_the_display_name_and_keeps_identity() {
     assert_eq!(record, unchanged);
     assert!(!agents.join("own.halcyon-studio").exists(), "the id directory did not move");
     assert_eq!(std::fs::read(dir.path().join("agent-launch.json")).unwrap(), launch_before);
-    assert_eq!(std::fs::read(dir.path().join("agent-secrets.json")).unwrap(), secrets_before);
     assert_eq!(std::fs::read(dir.path().join("agent-models.json")).unwrap(), models_before);
     assert_eq!(agent_launch::get(identity).args, ["--verbose", "two words"]);
 

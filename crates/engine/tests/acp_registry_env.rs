@@ -58,12 +58,9 @@ async fn registry_and_own_agents_keep_their_settings_in_the_launch_store() {
         saved(dir.path())["agents"][slug]["env"],
         json!([
             {"name": "MODE", "value": "plain", "secret": false},
-            {"name": "TOKEN", "secret": true}
+            {"name": "TOKEN", "value": "moved-secret-value", "secret": true}
         ])
     );
-    let secrets: Value =
-        serde_json::from_slice(&std::fs::read(dir.path().join("agent-secrets.json")).unwrap()).unwrap();
-    assert_eq!(secrets["agents"][slug]["TOKEN"], "moved-secret-value");
     let table = agent_launch::get(id);
     assert_eq!(table.env.get("TOKEN").map(String::as_str), Some("moved-secret-value"));
     assert!(table.secrets.contains("TOKEN"));
@@ -164,16 +161,12 @@ async fn registry_and_own_agents_keep_their_settings_in_the_launch_store() {
     core.shutdown().await;
     drop(core);
     agent_launch::set(id, Default::default());
-    let secrets_file = dir.path().join("agent-secrets.json");
-    let mut secrets: Value = serde_json::from_slice(&std::fs::read(&secrets_file).unwrap()).unwrap();
-    secrets["agents"][slug].as_object_mut().unwrap().remove("TOKEN");
-    std::fs::write(&secrets_file, secrets.to_string()).unwrap();
     let core = assemble(dir.path());
     let client = zeron_rpc::memory_client(core.rpc_service());
     let table = agent_launch::get(id);
     assert_eq!(table.binary.as_deref(), Some(other.as_path()));
     assert_eq!(table.env.get("MODE").map(String::as_str), Some("other"));
-    assert!(table.unreadable.contains("TOKEN"));
+    assert!(table.env.contains_key("TOKEN"));
     let set = client
         .call(methods::SET_ACP_AGENT_ENV, json!({ "id": record.id, "env": "MODE=again" }))
         .await
@@ -186,7 +179,7 @@ async fn registry_and_own_agents_keep_their_settings_in_the_launch_store() {
         .iter()
         .filter_map(|var| var["name"].as_str())
         .collect();
-    assert_eq!(kept, ["TOKEN", "MODE"]);
+    assert_eq!(kept, ["MODE"]);
 
     let set = client
         .call(
@@ -215,7 +208,7 @@ async fn registry_and_own_agents_keep_their_settings_in_the_launch_store() {
     assert!(!agents.join("own.added-env/env").exists());
     assert_eq!(
         saved(dir.path())["agents"]["acp.own.added-env"]["env"],
-        json!([{"name": "HALCYON", "secret": true}])
+        json!([{"name": "HALCYON", "value": "added-secret-value", "secret": true}])
     );
 
     for id in [record.id.as_str(), "own.added-env"] {

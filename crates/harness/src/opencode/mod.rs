@@ -789,7 +789,7 @@ impl Server {
             .arg("127.0.0.1")
             .args(&launch.args);
         crate::compose_child_path(&mut cmd, exe);
-        launch.apply_env(&mut cmd).map_err(fatal)?;
+        launch.apply_env(&mut cmd);
         crate::apply_run_env(&mut cmd, run_env);
         let restricted = !access.is_full_access();
         if mcp.is_some() || !extra_mcp.is_empty() || restricted {
@@ -5026,8 +5026,7 @@ async fn opencode_version(exe: &std::path::Path) -> Option<semver::Version> {
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     crate::agent_launch::get(HarnessId::Opencode)
-        .apply_env(&mut cmd)
-        .ok()?;
+        .apply_env(&mut cmd);
     let output = tokio::time::timeout(COLD_VERSION_TIMEOUT, cmd.output())
         .await
         .ok()?

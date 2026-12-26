@@ -203,7 +203,6 @@ fn set_env_text(
         .env
         .into_iter()
         .map(|var| var.name)
-        .filter(|name| !saved.unreadable.contains(name) || launch.env.contains_key(name))
         .collect();
     remove.sort();
     remove.dedup();

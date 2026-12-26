@@ -695,7 +695,6 @@ pub fn launch_with(
             file.display()
         )));
     }
-    settings.check_secrets()?;
     let (program, mut args) = match &settings.binary {
         Some(binary) if !agent_launch::launchable_file(binary) => {
             return Err(HarnessError::NotInstalled(format!(

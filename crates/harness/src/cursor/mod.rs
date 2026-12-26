@@ -116,7 +116,7 @@ impl CursorHarness {
         let mut cmd = Command::new(&exe);
         cmd.args(&args);
         crate::compose_child_path(&mut cmd, &exe);
-        launch.apply_env(&mut cmd)?;
+        launch.apply_env(&mut cmd);
         crate::apply_run_env(&mut cmd, &crate::catalog_env::get(HarnessId::Cursor));
         cmd.arg("models")
             .stdin(Stdio::null())
@@ -209,7 +209,7 @@ pub async fn login_command(store_path: &std::path::Path) -> Result<Command, Harn
     cmd.args(&args);
     crate::compose_child_path(&mut cmd, &exe);
     crate::process::owned::configure(&mut cmd);
-    launch.apply_env(&mut cmd)?;
+    launch.apply_env(&mut cmd);
     cmd.arg("login").arg(store_path);
     Ok(cmd)
 }
@@ -327,7 +327,7 @@ impl Harness for CursorHarness {
             cmd.env("ZERON_CURSOR_STATE_DIR", state::state_root());
         }
         crate::compose_child_path(&mut cmd, &exe);
-        launch.apply_env(&mut cmd)?;
+        launch.apply_env(&mut cmd);
         crate::apply_run_env(&mut cmd, &request.env);
         if !request.cwd.is_empty() {
             cmd.current_dir(&request.cwd);

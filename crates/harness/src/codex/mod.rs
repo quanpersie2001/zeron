@@ -176,7 +176,7 @@ pub fn login_command(codex_home: &std::path::Path) -> Result<Command, HarnessErr
     let mut cmd = Command::new(&exe);
     crate::compose_child_path(&mut cmd, &exe);
     crate::process::owned::configure(&mut cmd);
-    launch.apply_env(&mut cmd)?;
+    launch.apply_env(&mut cmd);
     cmd.arg("login").env("CODEX_HOME", codex_home);
     Ok(cmd)
 }
@@ -286,7 +286,7 @@ impl CodexHarness {
             cmd.current_dir(cwd);
         }
         crate::compose_child_path(&mut cmd, &exe);
-        launch.apply_env(&mut cmd)?;
+        launch.apply_env(&mut cmd);
         launch.apply_config_dir(HarnessId::Codex, &mut cmd)?;
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -337,7 +337,7 @@ impl CodexHarness {
         cmd.arg("app-server");
         append_configured_args(&mut cmd, &launch);
         crate::compose_child_path(&mut cmd, &exe);
-        launch.apply_env(&mut cmd)?;
+        launch.apply_env(&mut cmd);
         launch.apply_config_dir(HarnessId::Codex, &mut cmd)?;
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -1051,7 +1051,7 @@ fn spawn_app_server(
     cmd.arg("app-server");
     append_configured_args(&mut cmd, launch);
     crate::compose_child_path(&mut cmd, exe);
-    launch.apply_env(&mut cmd)?;
+    launch.apply_env(&mut cmd);
     launch.apply_config_dir(HarnessId::Codex, &mut cmd)?;
     crate::apply_run_env(&mut cmd, &request.env);
     if !request.cwd.is_empty() {

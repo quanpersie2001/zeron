@@ -223,16 +223,6 @@ test("a variable row shows a stored signed-in problem", function()
 	expect(app:error()).to_be_nil()
 end)
 
-test("a variable row shows a secret that couldn't be read", function()
-	local app = open()
-	app:set_state("agent_env_items", {
-		{ name = "API_TOKEN", secret = true, problem = "secret_unreadable" },
-	})
-	app:frames(10)
-	expect(shows(app, PAGE, "Zeron couldn't read API_TOKEN, so this agent won't start.")).to_be(true)
-	expect(app:error()).to_be_nil()
-end)
-
 test("a secret variable's row shows only fixed dots", function()
 	local app = open()
 	local dialog = open_add(app)
@@ -454,33 +444,6 @@ test("runtime variable bad value refusal belongs to the value field", function()
 	expect(dialog_open(app, "Add variable")).to_be(true)
 	expect(app:state(`{key}_env_name_error`)).to_be("")
 	expect(app:state(`{key}_env_value_error`)).to_be("That value can't be used.")
-	expect(app:error()).to_be_nil()
-end)
-
-test("runtime variable the secret store refused belongs to the value field", function()
-	local app = open_settings()
-	open_runtime(app, "Claude Code")
-	local key = env_form_key(app)
-	local dialog = open_runtime_add(app)
-	fill_add(app, dialog, "NOT_STORED", "not_stored")
-	expect(dialog_open(app, "Add variable")).to_be(true)
-	expect(app:state(`{key}_env_name_error`)).to_be("")
-	expect(app:state(`{key}_env_value_error`)).to_be(
-		"Zeron couldn't store NOT_STORED securely, so nothing was saved. Try again."
-	)
-	expect(app:error()).to_be_nil()
-end)
-
-test("runtime variable refused by a locked Keychain says so", function()
-	local app = open_settings()
-	open_runtime(app, "Claude Code")
-	local key = env_form_key(app)
-	local dialog = open_runtime_add(app)
-	fill_add(app, dialog, "LOCKED", "locked")
-	expect(dialog_open(app, "Add variable")).to_be(true)
-	expect(app:state(`{key}_env_value_error`)).to_be(
-		"The Keychain is locked or doesn't let Zeron in, so LOCKED wasn't saved. Unlock it and try again."
-	)
 	expect(app:error()).to_be_nil()
 end)
 

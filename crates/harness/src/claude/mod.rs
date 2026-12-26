@@ -528,7 +528,7 @@ impl ClaudeHarness {
         let mut cmd = Command::new(exe);
         crate::process::owned::configure(&mut cmd);
         crate::compose_child_path(&mut cmd, exe);
-        launch.apply_env(&mut cmd)?;
+        launch.apply_env(&mut cmd);
         launch.apply_config_dir(HarnessId::ClaudeCode, &mut cmd)?;
         cmd.env("CLAUDE_CODE_FORWARD_SUBAGENT_TEXT", "1");
         cmd.env("CLAUDE_CODE_DISABLE_TERMINAL_TITLE", "1");
@@ -765,7 +765,7 @@ impl ClaudeHarness {
         }
         crate::process::owned::configure(&mut cmd);
         crate::compose_child_path(&mut cmd, &exe);
-        launch.apply_env(&mut cmd)?;
+        launch.apply_env(&mut cmd);
         launch.apply_config_dir(HarnessId::ClaudeCode, &mut cmd)?;
         cmd.args([
             "--print",

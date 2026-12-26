@@ -367,12 +367,6 @@ local function apply_env_patch(current: any, harness: string, patch: any): ({ an
 		if put.value == "bad_value" then
 			return nil, env_error(put.name, "bad_value")
 		end
-		if put.value == "not_stored" then
-			return nil, env_error(put.name, "secret_not_stored")
-		end
-		if put.value == "locked" then
-			return nil, env_error(put.name, "secret_store_locked")
-		end
 		local at: number? = nil
 		if put.was ~= nil then
 			at = find_env(env, put.was)

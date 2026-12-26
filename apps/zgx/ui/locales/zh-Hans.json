@@ -1843,11 +1843,7 @@
           "changed": "这个变量已在其他地方更改。重新加载即可查看。",
           "bad_value": "无法使用该值。",
           "value_needed": "请再次输入该值以显示它。",
-          "too_many": "已达到一个智能体可使用的数量上限。",
-          "secret_not_stored": "Zeron 无法安全地存储 {name}，因此没有保存任何更改。请重试。",
-          "secret_store_locked": "钥匙串已锁定或不允许 Zeron 访问，因此 {name} 未保存。请解锁后重试。",
-          "stored_not_saved": "{name} 的新值已存储，但无法写入设置文件。",
-          "secret_unreadable": "Zeron 无法读取 {name}，因此此智能体无法启动。请重新输入它的值。"
+          "too_many": "已达到一个智能体可使用的数量上限。"
         }
       },
       "couldnt_switch": "无法切换账户",

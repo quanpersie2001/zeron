@@ -3224,7 +3224,6 @@ fn configured_agent_env(
         return Ok(Default::default());
     }
     let launch = zeron_harness::agent_launch::get(harness);
-    launch.check_secrets().map_err(|error| error.to_string())?;
     Ok(launch.env.clone())
 }
 

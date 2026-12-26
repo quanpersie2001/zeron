@@ -144,7 +144,6 @@ fn launch(binary: &Path, args: &[&str], env: &[(&str, &str)]) -> AgentLaunch {
             .collect(),
         secrets: Default::default(),
         options: Default::default(),
-        unreadable: Default::default(),
     }
 }
 
