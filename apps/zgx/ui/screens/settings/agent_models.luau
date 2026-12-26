@@ -419,9 +419,6 @@ local function save(id: string, c: Context, build: () -> { [string]: any }?, don
 				if done then
 					done(nil, nil)
 				end
-				if writes.canonical_device(device) == "" then
-					hidden.move(store.catalog:peek())
-				end
 			else
 				local code, field = first_error(v)
 				settle(code or "couldnt_save", field)
@@ -880,7 +877,6 @@ local function model_row(id: string, c: Context, rows: any, m: any, now: State<a
 					toast.show { title = error_text(code, field), tone = "danger" }
 				else
 					hidden.apply_catalog(id, mid, not on, c.shown_device())
-					hidden.forget_id(id, mid, c.shown_device())
 				end
 			end)
 		end,
@@ -1001,7 +997,6 @@ local function model_row(id: string, c: Context, rows: any, m: any, now: State<a
 							toast.show { title = error_text(code, field), tone = "danger" }
 						else
 							favorite_migration.forget_id(id, model_id(value), c.shown_device())
-							hidden.forget_id(id, model_id(value), c.shown_device())
 							custom_changed(id, c)
 						end
 					end)
@@ -1108,7 +1103,6 @@ local function choose_all(id: string, c: Context, rows: any)
 		else
 			for _, mid in touched do
 				hidden.apply_catalog(id, mid, touched_hidden, c.shown_device())
-				hidden.forget_id(id, mid, c.shown_device())
 			end
 		end
 	end)
@@ -1247,7 +1241,7 @@ local function prefs_note(id: string, c: Context): Node
 				tone = "secondary",
 				size = "sm",
 				on_click = function()
-					load_prefs(id, c, device_id(c.shown_device()), hidden.moved:peek() + favorite_migration.moved:peek())
+					load_prefs(id, c, device_id(c.shown_device()), favorite_migration.moved:peek())
 				end,
 			}),
 		}
@@ -1485,7 +1479,7 @@ function M.view(id: string, c: Context): Node
 		load(id, c, device)
 	end)
 	ui.effect(function()
-		local moved = hidden.moved:get() + favorite_migration.moved:get()
+		local moved = favorite_migration.moved:get()
 		local device = device_id(c.shown_device())
 		local now = prefs(id):peek()
 		if now.device == device and now.moved == moved and now.state ~= "idle" and not (now.state == "loading" and prefs_active[id] == nil) then

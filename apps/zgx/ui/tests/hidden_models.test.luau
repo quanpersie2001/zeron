@@ -28,7 +28,6 @@ local function hidden(app: any, value: string, on: boolean)
 end
 
 local function clear(app: any)
-	app:set_state("model_hidden", {})
 	mark(app, function(): boolean?
 		return nil
 	end)
@@ -135,9 +134,6 @@ test("hidden model filtering leaves one it doesn't mention visible", function()
 	app:set_state("hidden_model_probe_hidden", { ["claude-code/opus"] = true })
 	app:command("hidden_models_probe")
 	expect(app:state("hidden_model_probe")).to_be("false|claude-code/sonnet,codex/gpt-5.5")
-	app:set_state("model_hidden", { ["claude-code/sonnet"] = true })
-	app:command("hidden_models_probe")
-	expect(app:state("hidden_model_probe")).to_be("false|claude-code/sonnet,codex/gpt-5.5")
 	app:set_state("hidden_model_probe_hidden", {})
 	clear(app)
 end)
@@ -148,13 +144,6 @@ test("hidden model filtering offers every model when a harness hides them all", 
 	app:command("hidden_models_probe")
 	expect(app:state("hidden_model_probe")).to_be("false|claude-code/opus,claude-code/sonnet,codex/gpt-5.5")
 	app:set_state("hidden_model_probe_hidden", {})
-	clear(app)
-end)
-
-test("hidden models kept on this computer move to the engine, never hiding a whole agent", function()
-	local app = probe_app()
-	app:command("hidden_models_move_probe")
-	expect(app:state("hidden_model_move_probe")).to_be("claude-code:3:gone,opus,sonnet|pi:3:moonshot/kimi,zai/air|codex:0:|grok:1:")
 	clear(app)
 end)
 

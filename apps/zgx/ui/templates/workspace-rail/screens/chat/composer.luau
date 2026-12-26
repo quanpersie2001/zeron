@@ -919,7 +919,6 @@ local function Composer(): Node
 		}
 	end)
 	ui.effect(function()
-		Hidden.move(store.catalog:get())
 		Favorites.move(store.catalog:get())
 	end)
 
