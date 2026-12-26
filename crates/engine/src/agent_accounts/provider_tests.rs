@@ -3856,3 +3856,71 @@ async fn claude_credentials_read_in_one_config_dir_are_not_reused_for_another() 
     accounts.list(false).await.unwrap();
     assert_eq!(slot_token().as_deref(), Some("at-second"));
 }
+
+#[tokio::test]
+async fn a_login_the_machine_still_uses_is_never_refreshed_from_a_config_folder() {
+    let _table = crate::agent_launch::test_table();
+    let server = MockServer::start(|_, _, _| (401, String::new())).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let config = AgentAccountsConfig {
+        follow_agent_launch: true,
+        ..AgentAccountsConfig::isolated(tmp.path())
+    };
+    let accounts =
+        AgentAccounts::with_endpoints(config.clone(), mocked(&server.base), Default::default());
+    let seed = |file: &Path, dir: &Path, who: &str| {
+        write(
+            file,
+            &serde_json::json!({ "oauthAccount": { "accountUuid": who, "emailAddress": format!("{who}@example.com") } })
+                .to_string(),
+        );
+        write(
+            &dir.join(".credentials.json"),
+            &serde_json::json!({ "claudeAiOauth": {
+                "accessToken": format!("at-{who}"), "refreshToken": format!("r-{who}"),
+                "expiresAt": 1000,
+            }})
+            .to_string(),
+        );
+    };
+    seed(&config.claude_config_file, &config.claude_config_dir, "u-a");
+    save_claude_slot(&accounts, "u-a", "r-u-a");
+    let other = tmp.path().join("zeron-claude");
+    seed(&other.join(".claude.json"), &other, "u-b");
+    set_config_dir(HarnessId::ClaudeCode, &other);
+
+    accounts.list(true).await.unwrap();
+    let a = slot_id_for(HarnessId::ClaudeCode, "u-a");
+    assert!(accounts.pin_run(HarnessId::ClaudeCode, &a).await.is_err());
+    accounts.activate(HarnessId::ClaudeCode, &a).await.ok();
+    assert!(server.hits("GET /api/oauth/usage") > 0);
+    assert_eq!(server.hits("POST /v1/oauth/token"), 0);
+}
+
+fn save_claude_slot(accounts: &AgentAccounts, who: &str, refresh: &str) -> String {
+    let id = slot_id_for(HarnessId::ClaudeCode, who);
+    accounts
+        .write_slot(&Slot {
+            id: id.clone(),
+            harness: HarnessId::ClaudeCode,
+            account_key: who.into(),
+            profile: SlotProfile {
+                email: format!("{who}@example.com"),
+                display_name: None,
+                organization: None,
+                plan: None,
+                auth_kind: AgentAuthKind::Oauth,
+            },
+            credentials: serde_json::json!({ "claudeAiOauth": {
+                "accessToken": format!("saved-{who}"), "refreshToken": refresh, "expiresAt": 1000,
+            }}),
+            claude_config: None,
+            saved_at: 1,
+            created_at: None,
+            store_key: None,
+            credentials_verified: false,
+            source_fingerprint: None,
+        })
+        .unwrap();
+    id
+}

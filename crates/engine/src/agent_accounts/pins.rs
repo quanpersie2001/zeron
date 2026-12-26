@@ -150,7 +150,7 @@ impl AgentAccounts {
         match harness {
             HarnessId::ClaudeCode => {
                 let Some(slot) = self.read_slot(harness, account) else { return Ok(None) };
-                if self.claude_key().is_none() && !self.claude_slot_is_not_live(&slot).await {
+                if self.claude_key().is_none() && !self.claude_slot_is_not_in_use(&slot).await {
                     return Ok(None);
                 }
                 let oauth = slot.credentials.get("claudeAiOauth").cloned().unwrap_or_default();
@@ -159,10 +159,16 @@ impl AgentAccounts {
                 let mut token = str_field(&oauth, "accessToken").ok_or_else(signed_out)?;
                 let expires = oauth.get("expiresAt").and_then(|v| v.as_i64()).unwrap_or(0);
                 if expires - now_ms() < CLAUDE_REFRESH_MARGIN.as_millis() as i64 {
-                    match self.refresh_claude_slot(&slot).await {
-                        Ok(Some(fresh)) => token = fresh,
-                        Ok(None) => {}
-                        Err(_) => return Err(signed_out()),
+                    if self.held_by_machine_default(&slot).await {
+                        if expires <= now_ms() {
+                            return Err(signed_out());
+                        }
+                    } else {
+                        match self.refresh_claude_slot(&slot).await {
+                            Ok(Some(fresh)) => token = fresh,
+                            Ok(None) => {}
+                            Err(_) => return Err(signed_out()),
+                        }
                     }
                 }
                 Ok(Some(PinRun {

@@ -675,6 +675,40 @@ impl Default for ProbeEndpoints {
     }
 }
 
+struct DefaultLogin {
+    account: Option<String>,
+    refresh: Option<String>,
+    unreadable: bool,
+}
+
+impl DefaultLogin {
+    fn has_token_of(&self, slot: &Slot) -> bool {
+        self.refresh.is_some() && self.refresh == refresh_token_of(&slot.credentials)
+    }
+
+    fn holds(&self, slot: &Slot) -> bool {
+        self.unreadable
+            || self.account.as_deref() == Some(slot.account_key.as_str())
+            || self.has_token_of(slot)
+    }
+}
+
+fn refresh_token_of(credentials: &serde_json::Value) -> Option<String> {
+    credentials
+        .get("claudeAiOauth")
+        .and_then(|oauth| str_field(oauth, "refreshToken"))
+        .or_else(|| {
+            credentials
+                .get("tokens")
+                .and_then(|tokens| str_field(tokens, "refresh_token"))
+        })
+}
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    let real = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    real(a) == real(b)
+}
+
 struct Pinned {
     config: AgentAccountsConfig,
     problems: Vec<(HarnessId, &'static str)>,
@@ -825,6 +859,67 @@ impl AgentAccounts {
                 None => Arc::new(self.inner.config.pinned()),
             }),
         }
+    }
+
+    /// The machine's own store, when a config folder setting points Zeron somewhere else.
+    fn machine_default(&self, harness: HarnessId) -> Option<Self> {
+        let own = self.scoped();
+        let (own, default) = (own.config(), &self.inner.config);
+        let same = match harness {
+            HarnessId::ClaudeCode => {
+                same_path(&own.claude_dir(), &default.claude_config_dir)
+                    && same_path(&own.claude_file(), &default.claude_config_file)
+                    && own.keychain_service() == default.claude_keychain_service
+            }
+            HarnessId::Codex => same_path(&own.codex_dir(), &default.codex_home),
+            _ => true,
+        };
+        (!same).then(|| Self {
+            inner: Arc::clone(&self.inner),
+            pinned: Some(Arc::new(Pinned {
+                config: AgentAccountsConfig {
+                    follow_agent_launch: false,
+                    ..default.clone()
+                },
+                problems: Vec::new(),
+            })),
+        })
+    }
+
+    async fn default_login(&self, harness: HarnessId) -> Option<DefaultLogin> {
+        let default = self.machine_default(harness)?;
+        let config = default.config();
+        if harness == HarnessId::Codex {
+            let file = config.codex_auth_file();
+            let auth = read_json(&file);
+            let unreadable = auth.is_none() && file.exists();
+            let refresh = auth.as_ref().and_then(refresh_token_of);
+            let account = auth.and_then(parse_codex_auth).map(|d| d.account_key);
+            return Some(DefaultLogin {
+                account,
+                refresh,
+                unreadable,
+            });
+        }
+        let file = config.claude_file();
+        let cfg = read_json(&file);
+        let (creds, warning, _) = default.read_claude_credentials_with_source().await;
+        Some(DefaultLogin {
+            account: cfg
+                .as_ref()
+                .and_then(|cfg| cfg.get("oauthAccount"))
+                .and_then(|oauth| {
+                    str_field(oauth, "accountUuid").or_else(|| str_field(oauth, "emailAddress"))
+                }),
+            refresh: creds.as_ref().and_then(refresh_token_of),
+            unreadable: (cfg.is_none() && file.exists()) || (creds.is_none() && warning.is_some()),
+        })
+    }
+
+    async fn held_by_machine_default(&self, slot: &Slot) -> bool {
+        self.default_login(slot.harness)
+            .await
+            .is_some_and(|login| login.holds(slot))
     }
 
     fn check_config_dir(&self, harness: HarnessId) -> Result<(), EngineError> {
@@ -1298,6 +1393,7 @@ impl AgentAccounts {
                 .await
                 .as_deref()
                 == Some(slot.account_key.as_str())
+            || self.held_by_machine_default(&slot).await
         {
             return Ok(slot);
         }
@@ -5281,7 +5377,12 @@ impl AgentAccounts {
         })
     }
 
+    /// Whether Zeron may refresh this login: no Claude Code on this machine is using it.
     async fn claude_slot_is_not_live(&self, slot: &Slot) -> bool {
+        !self.held_by_machine_default(slot).await && self.claude_slot_is_not_in_use(slot).await
+    }
+
+    async fn claude_slot_is_not_in_use(&self, slot: &Slot) -> bool {
         let file = &self.config().claude_file();
         let cfg = read_json(file);
         if cfg.is_none() && file.exists() {
