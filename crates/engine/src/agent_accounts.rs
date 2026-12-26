@@ -4439,6 +4439,13 @@ impl AgentAccounts {
             tracing::warn!(slot = %id, "live Claude login is older than its slot; slot kept");
             return Ok(());
         }
+        if harness == HarnessId::Codex
+            && let Some(ref existing) = existing_slot
+            && codex_login_is_older(credentials, &existing.credentials)
+        {
+            tracing::warn!(slot = %id, "live Codex login is older than its slot; slot kept");
+            return Ok(());
+        }
         let profile = match d.identity_known {
             true => d.profile.clone(),
             false => existing_slot
@@ -6834,6 +6841,20 @@ fn claude_login_is_older(candidate: &serde_json::Value, saved: &serde_json::Valu
     match (pair(candidate), pair(saved)) {
         (Some((cand_refresh, cand_expires)), Some((saved_refresh, saved_expires))) => {
             cand_refresh != saved_refresh && cand_expires < saved_expires
+        }
+        _ => false,
+    }
+}
+
+fn codex_login_is_older(candidate: &serde_json::Value, saved: &serde_json::Value) -> bool {
+    let pair = |auth: &serde_json::Value| {
+        let refresh = refresh_token_of(auth).filter(|t| !t.is_empty())?;
+        let at = DateTime::parse_from_rfc3339(&str_field(auth, "last_refresh")?).ok()?;
+        Some((refresh, at))
+    };
+    match (pair(candidate), pair(saved)) {
+        (Some((cand_refresh, cand_at)), Some((saved_refresh, saved_at))) => {
+            cand_refresh != saved_refresh && cand_at < saved_at
         }
         _ => false,
     }

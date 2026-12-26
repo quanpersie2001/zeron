@@ -3985,3 +3985,31 @@ fn with_refresh(email: &str, account_id: &str, refresh: &str) -> String {
     auth["tokens"]["refresh_token"] = refresh.into();
     auth.to_string()
 }
+
+#[tokio::test]
+async fn going_back_to_the_old_codex_folder_keeps_the_newer_saved_login() {
+    let _table = crate::agent_launch::test_table();
+    let tmp = tempfile::tempdir().unwrap();
+    let config = AgentAccountsConfig {
+        follow_agent_launch: true,
+        ..AgentAccountsConfig::isolated(tmp.path())
+    };
+    let accounts =
+        AgentAccounts::with_endpoints(config.clone(), ProbeEndpoints::default(), Default::default());
+    let at = |refresh: &str, time: &str| {
+        let mut auth: serde_json::Value =
+            serde_json::from_str(&with_refresh("ada@example.com", "acct-ada", refresh)).unwrap();
+        auth["last_refresh"] = time.into();
+        auth.to_string()
+    };
+    write(&config.codex_home.join("auth.json"), &at("r1", "2026-01-01T00:00:00Z"));
+    let id = rows(&accounts.list(false).await.unwrap(), HarnessId::Codex)[0].id.clone();
+    let other = tmp.path().join("zeron-codex");
+    write(&other.join("auth.json"), &at("r2", "2026-02-01T00:00:00Z"));
+    set_config_dir(HarnessId::Codex, &other);
+    accounts.list(false).await.unwrap();
+    zeron_harness::agent_launch::set(HarnessId::Codex, Default::default());
+    accounts.list(false).await.unwrap();
+    let saved = accounts.read_slot(HarnessId::Codex, &id).unwrap();
+    assert_eq!(saved.credentials["tokens"]["refresh_token"], "r2");
+}
