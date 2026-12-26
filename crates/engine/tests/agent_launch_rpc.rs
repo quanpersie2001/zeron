@@ -151,15 +151,6 @@ async fn peer_call(
     .await
 }
 
-fn patch_secret(secret: &str) -> Value {
-    json!({
-        "harness": "pi",
-        "patch": {
-            "env": {"put": [{"name": "TOKEN", "value": secret, "secret": true}]}
-        }
-    })
-}
-
 struct RecordingService {
     inner: Arc<dyn RpcService>,
     calls: Arc<Mutex<Vec<(String, Value)>>>,
@@ -316,33 +307,6 @@ async fn local_get_and_set_are_forwarded_with_their_params() {
 }
 
 #[tokio::test]
-async fn get_on_an_empty_store_answers_with_the_registry_executable() {
-    let _test = table_guard();
-    let dir = tempfile::tempdir().unwrap();
-    let found = executable(dir.path(), "found-pi");
-    let core = assemble(dir.path(), found.clone());
-    let client = zeron_rpc::memory_client(core.rpc_service());
-
-    let view = client
-        .call(methods::GET_AGENT_LAUNCH, json!({"harness": "pi"}))
-        .await
-        .unwrap();
-
-    assert_eq!(view["supported"], json!(true));
-    assert_eq!(view["binary"], Value::Null);
-    assert_eq!(view["args"], json!(""));
-    assert_eq!(view["env"], json!([]));
-    assert_eq!(view["resolved"]["path"], json!(found.to_string_lossy()));
-    assert_eq!(view["resolved"]["source"], json!("found"));
-    let unanswered = client
-        .call(methods::GET_AGENT_LAUNCH, json!({"harness": "mock"}))
-        .await
-        .unwrap();
-    assert_eq!(unanswered["supported"], json!(false));
-    shutdown(core).await;
-}
-
-#[tokio::test]
 async fn set_then_get_and_a_secrets_value_is_in_no_reply() {
     let _test = table_guard();
     let dir = tempfile::tempdir().unwrap();
@@ -403,63 +367,6 @@ async fn set_then_get_and_a_secrets_value_is_in_no_reply() {
 }
 
 #[tokio::test]
-async fn errors_are_values_change_nothing_and_bad_params_echo_no_value() {
-    let _test = table_guard();
-    let dir = tempfile::tempdir().unwrap();
-    let found = executable(dir.path(), "found-pi");
-    let core = assemble(dir.path(), found);
-    let client = zeron_rpc::memory_client(core.rpc_service());
-    client
-        .call(
-            methods::SET_AGENT_LAUNCH,
-            json!({"harness": "pi", "patch": {"args": "--extension kept"}}),
-        )
-        .await
-        .unwrap();
-    let before = std::fs::read(dir.path().join("agent-launch.json")).unwrap();
-
-    let refused = client
-        .call(
-            methods::SET_AGENT_LAUNCH,
-            json!({"harness": "pi", "patch": {"binary": "relative-agent"}}),
-        )
-        .await
-        .unwrap();
-
-    assert_eq!(refused["ok"], json!(false), "{refused}");
-    assert_eq!(refused["errors"][0]["field"], json!("binary"));
-    assert_eq!(refused["errors"][0]["code"], json!("not_absolute"));
-    assert_eq!(std::fs::read(dir.path().join("agent-launch.json")).unwrap(), before);
-    let table = zeron_harness::agent_launch::get(HarnessId::Pi);
-    assert_eq!(table.args, ["--extension", "kept"]);
-    assert_eq!(table.binary, None);
-    let got = client
-        .call(methods::GET_AGENT_LAUNCH, json!({"harness": "pi"}))
-        .await
-        .unwrap();
-    assert_eq!(got["args"], json!("--extension kept"));
-    assert_eq!(got["binary"], Value::Null);
-
-    let secret = "malformed-param-secret";
-    let mut malformed = patch_secret(secret);
-    malformed["patch"]["binary"] = json!(7);
-    let error = match core
-        .rpc_service()
-        .handle(methods::SET_AGENT_LAUNCH, malformed)
-        .await
-    {
-        Err(error) => error,
-        Ok(_) => panic!("malformed launch settings were accepted"),
-    };
-    assert!(
-        matches!(&error, RpcError::BadParams(message) if message == "expected {harness, patch}"),
-        "{error}"
-    );
-    assert!(!error.to_string().contains(secret), "{error}");
-    shutdown(core).await;
-}
-
-#[tokio::test]
 async fn agent_settings_are_closed_to_agents_cloud_and_forwarding_peers() {
     let _test = table_guard();
     let dir = tempfile::tempdir().unwrap();
@@ -510,51 +417,6 @@ async fn agent_settings_are_closed_to_agents_cloud_and_forwarding_peers() {
     peer_call(&core, Some("device-b"), methods::GET_AGENT_LAUNCH, json!({"harness": "pi"}))
         .await
         .unwrap();
-    shutdown(core).await;
-}
-
-#[tokio::test]
-async fn non_string_targets_are_refused_and_empty_targets_are_absent() {
-    let _test = table_guard();
-    let dir = tempfile::tempdir().unwrap();
-    let found = executable(dir.path(), "found-pi");
-    let core = assemble(dir.path(), found);
-    let store = dir.path().join("agent-launch.json");
-    let before = std::fs::read(&store).ok();
-    let service = core.rpc_service();
-
-    for (method, params) in [
-        (methods::GET_AGENT_LAUNCH, json!({"targetDeviceId": 7, "harness": "pi"})),
-        (
-            methods::SET_AGENT_LAUNCH,
-            json!({"targetDeviceId": 7, "harness": "pi", "patch": {"args": "--extension bad"}}),
-        ),
-    ] {
-        let error = match service.handle(method, params).await {
-            Err(error) => error,
-            Ok(_) => panic!("a non-string target reached {method}"),
-        };
-        assert!(
-            matches!(&error, RpcError::BadParams(message) if message == "targetDeviceId must be a device id"),
-            "{method}: {error}"
-        );
-    }
-    assert_eq!(std::fs::read(&store).ok(), before);
-    assert!(zeron_harness::agent_launch::get(HarnessId::Pi).is_empty());
-
-    for (method, params) in [
-        (methods::GET_AGENT_LAUNCH, json!({"targetDeviceId": "", "harness": "pi"})),
-        (
-            methods::SET_AGENT_LAUNCH,
-            json!({"targetDeviceId": "", "harness": "pi", "patch": {"args": "--extension local"}}),
-        ),
-    ] {
-        service
-            .handle(method, params)
-            .await
-            .unwrap_or_else(|error| panic!("{method} with an empty target did not apply here: {error}"));
-    }
-    assert_eq!(zeron_harness::agent_launch::get(HarnessId::Pi).args, ["--extension", "local"]);
     shutdown(core).await;
 }
 

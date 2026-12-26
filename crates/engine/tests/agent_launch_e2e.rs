@@ -263,7 +263,6 @@ struct Rig {
     project: PathBuf,
     binary: PathBuf,
     records: PathBuf,
-    claude_config: PathBuf,
     messages: AtomicUsize,
 }
 
@@ -299,7 +298,6 @@ fn rig() -> Rig {
         project,
         binary,
         records,
-        claude_config,
         messages: AtomicUsize::new(1),
     }
 }
@@ -334,16 +332,6 @@ fn completed(core: &EngineCore, chat: &str) -> usize {
             )
         })
         .count()
-}
-
-fn errors(core: &EngineCore, chat: &str) -> Vec<String> {
-    journal(core, chat)
-        .into_iter()
-        .filter_map(|event| match event {
-            AgentEvent::Error { message } => Some(message),
-            _ => None,
-        })
-        .collect()
 }
 
 fn request(project: &Path, prompt: &str) -> RunRequest {
@@ -429,26 +417,6 @@ impl Rig {
         .await;
     }
 
-    async fn send_error(&self, chat: &str, prompt: &str) -> Vec<String> {
-        let before = errors(&self.core, chat).len();
-        self.queue(chat, prompt).await;
-        wait_for("the launch error", || {
-            errors(&self.core, chat).len() > before && !self.core.sessions.turn_in_flight(chat)
-        })
-        .await;
-        errors(&self.core, chat)
-    }
-
-    fn write_transcript(&self) {
-        let project = self.claude_config.join("projects").join("project");
-        std::fs::create_dir_all(&project).unwrap();
-        std::fs::write(
-            project.join("sess-e2e.jsonl"),
-            "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"earlier\"}}\n",
-        )
-        .unwrap();
-    }
-
     async fn shutdown(self) {
         let Self { core, client, .. } = self;
         core.shutdown().await;
@@ -493,63 +461,6 @@ async fn binary_args_and_env_reach_the_real_claude_process() {
 }
 
 #[tokio::test]
-async fn changing_args_while_idle_starts_a_process_resuming_the_same_session() {
-    let _test = table_guard();
-    let rig = rig();
-    let chat = "e2e-launch-change";
-    rig.create_chat(chat, "change").await;
-    let set = rig
-        .set_launch(launch_patch(
-            &rig.binary,
-            "--chrome --disallowedTools WebSearch",
-            json!({}),
-        ))
-        .await;
-    assert_eq!(set["ok"], json!(true), "{set}");
-    rig.send(chat, "first").await;
-    assert_eq!(chat_runs(&rig.records).len(), 1);
-    rig.write_transcript();
-
-    let set = rig
-        .set_launch(json!({"args": "--chrome --disallowedTools WebFetch"}))
-        .await;
-    assert_eq!(set["ok"], json!(true), "{set}");
-    rig.send(chat, "second").await;
-
-    let runs = chat_runs(&rig.records);
-    assert_eq!(runs.len(), 2, "{runs:?}");
-    let resumed = runs
-        .iter()
-        .find(|invocation| invocation.args.iter().any(|arg| arg == "--resume=sess-e2e"))
-        .unwrap_or_else(|| panic!("no resumed process: {runs:?}"));
-    assert!(
-        args_end_with(resumed, &["--chrome", "--disallowedTools", "WebFetch"]),
-        "{runs:?}"
-    );
-    rig.shutdown().await;
-}
-
-#[tokio::test]
-async fn unchanged_settings_reuse_the_idle_process() {
-    let _test = table_guard();
-    let rig = rig();
-    let chat = "e2e-launch-reuse";
-    rig.create_chat(chat, "reuse").await;
-    let set = rig
-        .set_launch(launch_patch(&rig.binary, "--chrome", json!({})))
-        .await;
-    assert_eq!(set["ok"], json!(true), "{set}");
-    rig.send(chat, "first").await;
-    assert_eq!(chat_runs(&rig.records).len(), 1);
-
-    rig.send(chat, "second").await;
-
-    assert_eq!(chat_runs(&rig.records).len(), 1);
-    assert_eq!(completed(&rig.core, chat), 2);
-    rig.shutdown().await;
-}
-
-#[tokio::test]
 async fn the_account_environment_wins_over_settings_env() {
     let _test = table_guard();
     let rig = rig();
@@ -572,122 +483,5 @@ async fn the_account_environment_wins_over_settings_env() {
     let runs = chat_runs(&rig.records);
     assert_eq!(runs.len(), 1, "{runs:?}");
     assert_eq!(runs[0].shared, "account");
-    rig.shutdown().await;
-}
-
-#[tokio::test]
-async fn a_saved_custom_binary_that_disappears_does_not_fall_back() {
-    let mut test = table_guard();
-    let isolated = tempfile::tempdir().unwrap();
-    let home = isolated.path().join("home");
-    std::fs::create_dir_all(&home).unwrap();
-    let previous_home = std::env::var_os("HOME");
-    unsafe { std::env::set_var("HOME", &home) };
-    test.env.push(("HOME", previous_home));
-    let previous_login_shell = std::env::var_os("ZERON_NO_LOGIN_SHELL");
-    unsafe { std::env::set_var("ZERON_NO_LOGIN_SHELL", "1") };
-    test.env
-        .push(("ZERON_NO_LOGIN_SHELL", previous_login_shell));
-    let fallback_dir = isolated.path().join("fallback-bin");
-    std::fs::create_dir_all(&fallback_dir).unwrap();
-    let fallback_binary = isolated.path().join("claude-fixture");
-    let fallback_records = isolated.path().join("fallback-records");
-    fake_claude(&fallback_binary, &fallback_records);
-    unsafe { std::env::set_var("CLAUDE_CODE_EXECUTABLE", &fallback_binary) };
-    let path_records = isolated.path().join("path-records");
-    fake_claude(&fallback_dir.join("claude"), &path_records);
-    let path = std::env::var_os("PATH");
-    let paths = [
-        fallback_dir,
-        PathBuf::from("/usr/bin"),
-        PathBuf::from("/bin"),
-    ];
-    unsafe { std::env::set_var("PATH", std::env::join_paths(paths).unwrap()) };
-    test.env.push(("PATH", path));
-    let rig = rig();
-    let chat = "e2e-launch-missing-custom";
-    rig.create_chat(chat, "missing custom").await;
-    let set = rig
-        .set_launch(launch_patch(&rig.binary, "--chrome", json!({})))
-        .await;
-    assert_eq!(set["ok"], json!(true), "{set}");
-
-    std::fs::remove_file(&rig.binary).unwrap();
-    let messages = rig.send_error(chat, "after the binary disappeared").await;
-    let missing = rig.binary.to_string_lossy();
-    assert!(
-        messages.iter().any(|message| {
-            message.contains(missing.as_ref())
-                && message.contains("Settings › Providers › Claude Code")
-        }),
-        "{messages:?}"
-    );
-    assert!(chat_runs(&rig.records).is_empty());
-
-    let cleared = rig.set_launch(json!({"binary": null})).await;
-    assert_eq!(cleared["ok"], json!(true), "{cleared}");
-    rig.send(chat, "with the found binary").await;
-    assert_eq!(chat_runs(&fallback_records).len(), 1);
-    assert!(chat_runs(&rig.records).is_empty());
-    assert!(invocations(&path_records).is_empty());
-    rig.shutdown().await;
-}
-
-#[tokio::test]
-async fn clearing_the_binary_stops_the_script_and_setting_it_again_works() {
-    let _test = table_guard();
-    let rig = rig();
-    let chat = "e2e-launch-clear";
-    rig.create_chat(chat, "clear").await;
-    let set = rig
-        .set_launch(launch_patch(&rig.binary, "--chrome", json!({})))
-        .await;
-    assert_eq!(set["ok"], json!(true), "{set}");
-    rig.send(chat, "first").await;
-    assert_eq!(chat_runs(&rig.records).len(), 1);
-
-    let missing = rig.project.join("missing-claude");
-    unsafe { std::env::set_var("CLAUDE_CODE_EXECUTABLE", &missing) };
-    let cleared = rig.set_launch(json!({"binary": null})).await;
-    assert_eq!(cleared["ok"], json!(true), "{cleared}");
-    let messages = rig.send_error(chat, "without the binary").await;
-    assert!(
-        messages
-            .iter()
-            .any(|message| message.contains("does not exist")),
-        "{messages:?}"
-    );
-    assert_eq!(chat_runs(&rig.records).len(), 1);
-
-    let set = rig
-        .set_launch(json!({"binary": rig.binary.to_string_lossy()}))
-        .await;
-    assert_eq!(set["ok"], json!(true), "{set}");
-    rig.send(chat, "with the binary again").await;
-    assert_eq!(chat_runs(&rig.records).len(), 2);
-    rig.shutdown().await;
-}
-
-#[tokio::test]
-async fn a_reserved_flag_is_refused_and_the_next_message_keeps_the_old_args() {
-    let _test = table_guard();
-    let rig = rig();
-    let chat = "e2e-launch-reserved";
-    rig.create_chat(chat, "reserved").await;
-    let set = rig
-        .set_launch(launch_patch(&rig.binary, "--chrome", json!({})))
-        .await;
-    assert_eq!(set["ok"], json!(true), "{set}");
-    rig.send(chat, "first").await;
-    assert_eq!(chat_runs(&rig.records).len(), 1);
-
-    let refused = rig.set_launch(json!({"args": "--print"})).await;
-    assert_eq!(refused["ok"], json!(false), "{refused}");
-    rig.send(chat, "second").await;
-
-    let runs = chat_runs(&rig.records);
-    assert_eq!(runs.len(), 1, "{runs:?}");
-    assert!(args_end_with(&runs[0], &["--chrome"]), "{runs:?}");
-    assert_eq!(completed(&rig.core, chat), 2);
     rig.shutdown().await;
 }

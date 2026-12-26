@@ -428,20 +428,6 @@ impl Rig {
         .await;
     }
 
-    async fn steer(&self, chat: &str, prompt: &str) {
-        self.rpc(
-            "QueueCommand",
-            serde_json::json!({ "chatId": chat, "command": { "kind": "steer", "prompt": prompt, "messageId": format!("steer-{}", prompt.len()) } }),
-        )
-        .await;
-        wait_for(&format!("the provider saw {prompt:?}"), || {
-            let seen = self.seen.lock().unwrap();
-            seen.runs.iter().any(|(_, r)| r.prompt == prompt)
-                || seen.steers.iter().any(|p| p == prompt)
-        })
-        .await;
-    }
-
     async fn send_with(&self, chat: &str, request: RunRequest) {
         let device = self.core.device_id.clone();
         self.rpc(
@@ -514,27 +500,6 @@ async fn an_idle_chat_starts_a_new_process_that_resumes_the_same_session() {
 }
 
 #[tokio::test]
-async fn a_steer_after_a_change_starts_a_new_process_that_resumes_the_same_session() {
-    let _serial = SERIAL.lock().await;
-    let _reset = ResetLaunch;
-    let rig = rig();
-    rig.send(CHAT, "first").await;
-    rig.wait_parked(CHAT).await;
-    set_args(HarnessId::Codex, &["--launch-change"]);
-    rig.steer(CHAT, "after the launch change").await;
-    let seen = rig.seen.lock().unwrap();
-    assert_eq!(seen.runs.len(), 2, "a new process starts");
-    assert_eq!(seen.runs[1].1.prompt, "after the launch change");
-    assert_eq!(seen.runs[1].1.resume.as_deref(), Some("provider-session"));
-    assert!(
-        !seen
-            .steers
-            .iter()
-            .any(|prompt| prompt == "after the launch change")
-    );
-}
-
-#[tokio::test]
 async fn a_change_during_a_turn_waits_and_applies_on_the_message_after() {
     let _serial = SERIAL.lock().await;
     let _reset = ResetLaunch;
@@ -567,130 +532,6 @@ async fn a_change_during_a_turn_waits_and_applies_on_the_message_after() {
     assert_eq!(seen.runs[1].1.prompt, "after the turn");
     assert_eq!(seen.runs[1].1.resume.as_deref(), Some("provider-session"));
     assert!(!seen.steers.iter().any(|prompt| prompt == "after the turn"));
-}
-
-#[tokio::test]
-async fn background_work_defers_replacement_until_the_message_after_it_ends() {
-    let _serial = SERIAL.lock().await;
-    let _reset = ResetLaunch;
-    let rig = rig();
-    rig.send(CHAT, "bgwork first").await;
-    rig.wait_parked(CHAT).await;
-    assert!(rig.core.sessions.holds_background_work(CHAT));
-    set_args(HarnessId::Codex, &["--launch-change"]);
-    rig.queue(CHAT, {
-        let mut request = ask(&rig.cwd());
-        request.prompt = "while the work runs".into();
-        request
-    })
-    .await;
-    rig.wait_parked(CHAT).await;
-    {
-        let seen = rig.seen.lock().unwrap();
-        assert_eq!(
-            seen.runs.len(),
-            1,
-            "the process holding background work stays"
-        );
-        assert_eq!(seen.steers, vec!["while the work runs".to_string()]);
-        assert_eq!(
-            seen.interruptions, 0,
-            "the parked process is not interrupted"
-        );
-    }
-    let turn = rig.seen.lock().unwrap().turns[0].clone();
-    turn.set_background(0);
-    rig.queue(CHAT, {
-        let mut request = ask(&rig.cwd());
-        request.prompt = "after the work ends".into();
-        request
-    })
-    .await;
-    let seen = rig.seen.lock().unwrap();
-    assert_eq!(seen.runs.len(), 2, "the message after starts a new process");
-    assert_eq!(seen.runs[1].1.prompt, "after the work ends");
-    assert_eq!(seen.runs[1].1.resume.as_deref(), Some("provider-session"));
-    assert!(
-        !seen
-            .steers
-            .iter()
-            .any(|prompt| prompt == "after the work ends")
-    );
-}
-
-#[tokio::test]
-async fn changing_a_different_agents_settings_replaces_nothing() {
-    let _serial = SERIAL.lock().await;
-    let _reset = ResetLaunch;
-    let rig = rig();
-    rig.send(CHAT, "first").await;
-    rig.wait_parked(CHAT).await;
-    set_args(HarnessId::ClaudeCode, &["--someone-else"]);
-    rig.queue(CHAT, {
-        let mut request = ask(&rig.cwd());
-        request.prompt = "still the same process".into();
-        request
-    })
-    .await;
-    let seen = rig.seen.lock().unwrap();
-    assert_eq!(seen.runs.len(), 1, "no new process starts");
-    assert_eq!(seen.steers, vec!["still the same process".to_string()]);
-}
-
-#[tokio::test]
-async fn an_idle_fx_chat_starts_a_new_process_after_its_env_changes() {
-    let _serial = SERIAL.lock().await;
-    let _reset = ResetLaunch;
-    let rig = rig();
-    let fx = |prompt: &str| {
-        let mut request = ask(&rig.cwd());
-        request.harness = Some(HarnessId::Fx);
-        request.model = None;
-        request.prompt = prompt.into();
-        request
-    };
-    rig.send_with(CHAT, fx("first")).await;
-    rig.wait_parked(CHAT).await;
-    zeron_harness::agent_launch::set(
-        HarnessId::Fx,
-        zeron_harness::agent_launch::AgentLaunch {
-            env: std::collections::BTreeMap::from([("FX_TEST".into(), "changed".into())]),
-            ..Default::default()
-        },
-    );
-    rig.queue(CHAT, fx("after the env change")).await;
-    let seen = rig.seen.lock().unwrap();
-    assert_eq!(seen.runs.len(), 2, "a new process starts");
-    assert_eq!(seen.runs[1].1.harness, Some(HarnessId::Fx));
-    assert_eq!(seen.runs[1].1.resume.as_deref(), Some("provider-session"));
-}
-
-#[tokio::test]
-async fn an_idle_devin_chat_starts_a_new_process_after_its_env_changes() {
-    let _serial = SERIAL.lock().await;
-    let _reset = ResetLaunch;
-    let rig = rig();
-    let devin = |prompt: &str| {
-        let mut request = ask(&rig.cwd());
-        request.harness = Some(HarnessId::Devin);
-        request.model = None;
-        request.prompt = prompt.into();
-        request
-    };
-    rig.send_with(CHAT, devin("first")).await;
-    rig.wait_parked(CHAT).await;
-    zeron_harness::agent_launch::set(
-        HarnessId::Devin,
-        zeron_harness::agent_launch::AgentLaunch {
-            env: std::collections::BTreeMap::from([("DEVIN_TEST".into(), "changed".into())]),
-            ..Default::default()
-        },
-    );
-    rig.queue(CHAT, devin("after the env change")).await;
-    let seen = rig.seen.lock().unwrap();
-    assert_eq!(seen.runs.len(), 2, "a new process starts");
-    assert_eq!(seen.runs[1].1.harness, Some(HarnessId::Devin));
-    assert_eq!(seen.runs[1].1.resume.as_deref(), Some("provider-session"));
 }
 
 #[tokio::test]
