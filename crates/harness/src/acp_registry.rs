@@ -772,7 +772,7 @@ pub fn check_user_key(name: &str, value: &str) -> Result<(), HarnessError> {
     if !valid_env_name(name) || value.contains(['\n', '\r', '\0']) || value.len() > 8192 {
         return Err(HarnessError::Install("invalid key".into()));
     }
-    if agent_launch::check_common_env_name(name).is_err() {
+    if agent_launch::check_registry_env_name(name).is_err() {
         return Err(HarnessError::Install(format!("Zeron sets {name} itself")));
     }
     Ok(())

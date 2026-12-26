@@ -25,6 +25,17 @@ const RESERVED: &[&str] = &[
     "NODE_PATH",
 ];
 
+/// Reserved names Zeron never sets for a registry or own agent, so the user may:
+/// e.g. a Codex adapter with a home of its own. An agent's published entry can't.
+const REGISTRY_USER_MAY_SET: &[&str] = &["CLAUDE_CONFIG_DIR", "CODEX_HOME", "NODE_OPTIONS"];
+
+pub fn check_registry_env_name(name: &str) -> Result<(), LaunchError> {
+    if REGISTRY_USER_MAY_SET.contains(&name.to_ascii_uppercase().as_str()) {
+        return Ok(());
+    }
+    check_common_env_name(name)
+}
+
 /// Variables Zeron sets itself, or keeps the agent's sign-in under, for one
 /// agent. Another agent may use them, e.g. to get its own home folder.
 fn own_names(id: HarnessId) -> &'static [&'static str] {
@@ -92,7 +103,10 @@ pub fn check_env_name(id: HarnessId, name: &str) -> Result<(), LaunchError> {
     if super::config_dir_variable(id) == Some(upper.as_str()) {
         return Err(LaunchError::about("use_config_dir", name));
     }
-    check_common_env_name(name)?;
+    match id {
+        HarnessId::Registry(_) => check_registry_env_name(name)?,
+        _ => check_common_env_name(name)?,
+    }
     if own_names(id).contains(&upper.as_str()) {
         return Err(LaunchError::about("reserved_name", name));
     }
@@ -275,6 +289,18 @@ mod tests {
             }
             assert_eq!(check_common_env_name(name), Ok(()), "{name}");
         }
+    }
+
+    #[test]
+    fn registry_and_own_agents_may_set_their_own_home_folders() {
+        let custom = HarnessId::Registry(zeron_proto::RegistryAgent::new("own.codex-acp").unwrap());
+        for name in ["CODEX_HOME", "CLAUDE_CONFIG_DIR", "node_options"] {
+            assert_eq!(check_env_name(custom, name), Ok(()), "{name}");
+            assert!(check_env_name(HarnessId::Pi, name).is_err(), "{name}");
+            assert!(check_common_env_name(name).is_err(), "published entries: {name}");
+            assert!(crate::acp_registry::check_user_key(name, "value").is_ok(), "{name}");
+        }
+        assert!(check_env_name(custom, "PATH").is_err());
     }
 
     #[test]
