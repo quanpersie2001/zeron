@@ -1,7 +1,7 @@
 local Hidden = require("@account/hidden_models")
 
-local hide = ui.state("hidden_model_probe_hidden", {} :: { [string]: boolean })
-local out = ui.state("hidden_model_probe", "")
+local hide = ui.state("hidden_model_fixture_hidden", {} :: { [string]: boolean })
+local out = ui.state("hidden_model_fixture_result", "")
 
 local function models(): { any }
 	local list = {
@@ -24,8 +24,8 @@ local function values(list: { any }): string
 end
 
 ui.command {
-	id = "hidden_models_probe",
-	title = "Probe hidden model filtering",
+	id = "hidden_models_filter",
+	title = "Filter hidden models",
 	run = function()
 		local list = models()
 		local visible = Hidden.visible(list)
