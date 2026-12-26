@@ -2178,25 +2178,6 @@ enum SpawnKind {
     Other,
 }
 
-fn registry_identity((program, args, env): &RegistryLaunch) -> [u8; 32] {
-    use sha2::Digest;
-    let mut hash = sha2::Sha256::new();
-    let mut field = |bytes: &[u8]| {
-        hash.update((bytes.len() as u64).to_le_bytes());
-        hash.update(bytes);
-    };
-    field(program.as_os_str().as_encoded_bytes());
-    field(&(args.len() as u64).to_le_bytes());
-    for arg in args {
-        field(arg.as_bytes());
-    }
-    for (key, value) in env {
-        field(key.as_bytes());
-        field(value.as_bytes());
-    }
-    hash.finalize().into()
-}
-
 fn lock_warm<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
@@ -3478,11 +3459,7 @@ impl AcpHarness {
 
     #[doc(hidden)]
     pub fn launch_identity(&self) -> [u8; 32] {
-        let launch = self.launch_settings();
-        match self.registry_launch(&launch, true) {
-            Some(registry) => registry.map(|l| registry_identity(&l)).unwrap_or_default(),
-            None => launch.fingerprint(),
-        }
+        self.launch_settings().fingerprint()
     }
 
     fn adapter_scratch(&self, launch: &Launch) -> Result<Option<ScratchDir>, HarnessError> {
@@ -3525,15 +3502,12 @@ impl AcpHarness {
         if let Some(cwd) = cwd.filter(|c| !c.is_empty()) {
             cmd.current_dir(cwd);
         }
-        let identity = match &registry {
-            Some(registry) => {
-                for (key, value) in &registry.2 {
-                    cmd.env(key, value);
-                }
-                registry_identity(registry)
+        if let Some((_, _, env)) = &registry {
+            for (key, value) in env {
+                cmd.env(key, value);
             }
-            None => launch.fingerprint(),
-        };
+        }
+        let identity = launch.fingerprint();
         let mut effective_antigravity_home = None;
         if self.spec.id == HarnessId::Antigravity {
             let effective_home = resolve_antigravity_home(run_env)?;
@@ -3617,12 +3591,12 @@ impl AcpHarness {
         Ok((guards, child, stderr_tail, sign_in_prompted))
     }
 
-    async fn discover_commands_as_started(
+    async fn discover_commands(
         &self,
         cwd: Option<&std::path::Path>,
-    ) -> Result<([u8; 32], Vec<SlashCommand>), HarnessError> {
+    ) -> Result<Vec<SlashCommand>, HarnessError> {
         let env = crate::catalog_env::get(self.id());
-        let (guards, mut child, _stderr, sign_in_prompted) = self
+        let (_guards, mut child, _stderr, sign_in_prompted) = self
             .spawn_agent(
                 cwd.and_then(|p| p.to_str()),
                 false,
@@ -3690,7 +3664,7 @@ impl AcpHarness {
         client.close_stdin_for_teardown();
         child.shutdown(self.kill_grace).await;
         match result {
-            Ok(inner) => inner.map(|commands| (guards.identity, commands)),
+            Ok(inner) => inner,
             Err(_) => Err(HarnessError::Protocol("command discovery timed out".into())),
         }
     }
@@ -4254,10 +4228,10 @@ impl Harness for AcpHarness {
         }
         let (skills, commands) = tokio::join!(
             crate::skills::discover(self.id(), cwd),
-            self.workspace_commands.get_as_started(
+            self.workspace_commands.get_with_fingerprint(
                 cwd,
-                || self.launch_identity(),
-                self.discover_commands_as_started(Some(cwd)),
+                self.launch_identity(),
+                self.discover_commands(Some(cwd)),
             ),
         );
         let mut skills = skills?;
@@ -4279,15 +4253,12 @@ impl Harness for AcpHarness {
 
     async fn commands(&self) -> Result<Vec<SlashCommand>, HarnessError> {
         let mut cached = self.commands.lock().await;
+        let started = self.launch_identity();
         let discovered = match cached.as_ref() {
-            Some((done_for, commands)) if *done_for == self.launch_identity() => Ok(commands.clone()),
-            _ => self
-                .discover_commands_as_started(None)
-                .await
-                .map(|(started, commands)| {
-                    *cached = Some((started, commands.clone()));
-                    commands
-                }),
+            Some((done_for, commands)) if *done_for == started => Ok(commands.clone()),
+            _ => self.discover_commands(None).await.inspect(|commands| {
+                *cached = Some((started, commands.clone()));
+            }),
         };
         drop(cached);
         let skills = skill_commands(&(self.spec.skill_dirs)());
@@ -4308,10 +4279,10 @@ impl Harness for AcpHarness {
     async fn commands_for(&self, cwd: &std::path::Path) -> Result<Vec<SlashCommand>, HarnessError> {
         let discovered = self
             .workspace_commands
-            .get_as_started(
+            .get_with_fingerprint(
                 cwd,
-                || self.launch_identity(),
-                self.discover_commands_as_started(Some(cwd)),
+                self.launch_identity(),
+                self.discover_commands(Some(cwd)),
             )
             .await;
         let skills = skill_commands(&(self.spec.skill_dirs)());

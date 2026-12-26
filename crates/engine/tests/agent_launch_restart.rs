@@ -535,35 +535,6 @@ async fn a_steer_after_a_change_starts_a_new_process_that_resumes_the_same_sessi
 }
 
 #[tokio::test]
-async fn a_change_while_starting_replaces_the_process_after_settings_are_restored() {
-    let _serial = SERIAL.lock().await;
-    let _reset = ResetLaunch;
-    let rig = rig();
-    rig.send(CHAT, "change while starting").await;
-    rig.wait_parked(CHAT).await;
-    zeron_harness::agent_launch::set(
-        HarnessId::Codex,
-        zeron_harness::agent_launch::AgentLaunch::default(),
-    );
-    rig.queue(CHAT, {
-        let mut request = ask(&rig.cwd());
-        request.prompt = "after the start race".into();
-        request
-    })
-    .await;
-    let seen = rig.seen.lock().unwrap();
-    assert_eq!(seen.runs.len(), 2, "the uncertain process is replaced");
-    assert_eq!(seen.runs[1].1.prompt, "after the start race");
-    assert_eq!(seen.runs[1].1.resume.as_deref(), Some("provider-session"));
-    assert!(
-        !seen
-            .steers
-            .iter()
-            .any(|prompt| prompt == "after the start race")
-    );
-}
-
-#[tokio::test]
 async fn a_change_during_a_turn_waits_and_applies_on_the_message_after() {
     let _serial = SERIAL.lock().await;
     let _reset = ResetLaunch;

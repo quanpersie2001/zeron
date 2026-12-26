@@ -6464,7 +6464,8 @@ async fn drive_run(
                     }
                 }
                 tracing::debug!(target: "first_word", chat = %chat_id, "drive_run: prepared");
-                let launch_before = zeron_harness::agent_launch::fingerprint(harness_id);
+                // Read before the start: a save made meanwhile replaces the session next turn.
+                let launch_key = zeron_harness::agent_launch::fingerprint(harness_id);
                 let started = match prepared {
                     Ok(()) if resume_state.idle => harness.start_idle(wire_request, controls).await,
                     Ok(()) => {
@@ -6484,12 +6485,11 @@ async fn drive_run(
                     }
                     Err(message) => Err(zeron_harness::HarnessError::NotSignedIn(message)),
                 };
-                let launch_after = zeron_harness::agent_launch::fingerprint(harness_id);
                 if let Some(handle) = lock(&inner.runs)
                     .get_mut(&chat_id)
                     .filter(|h| h.run_id == run_id)
                 {
-                    handle.launch_key = (launch_before == launch_after).then_some(launch_before);
+                    handle.launch_key = Some(launch_key);
                 }
                 started
             } else {

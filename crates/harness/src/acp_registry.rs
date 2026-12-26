@@ -682,12 +682,6 @@ pub fn launch_with(
     let record = record(agent).ok_or_else(|| {
         HarnessError::NotInstalled(format!("{} isn't added on this device", agent.registry_id()))
     })?;
-    if *agent_launch::get(HarnessId::Registry(agent)) != *settings {
-        return Err(HarnessError::Protocol(format!(
-            "{}'s settings changed while it was starting. Try again.",
-            record.name
-        )));
-    }
     let (program, mut args) = match &settings.binary {
         Some(binary) if !agent_launch::launchable_file(binary) => {
             return Err(HarnessError::NotInstalled(format!(
