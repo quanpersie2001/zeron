@@ -299,8 +299,35 @@ fn bad_release_dates_and_legacy_defaults_are_rejected() {
         let error = reject(list_of(serde_json::json!([{"id": "a", "releasedAt": released}])));
         assert!(error.contains("releasedAt"), "{released}: {error}");
     }
-    let error = reject(list_of(serde_json::json!([{"id": "a", "default": true, "legacy": true}])));
+    let legacy = list_of(serde_json::json!([{"id": "a", "default": true, "legacy": true}]));
+    let error = validate_published(&serde_json::to_vec(&legacy).unwrap()).unwrap_err();
     assert!(error.contains("legacy"), "{error}");
+}
+
+/// The check for the list this repository publishes: nothing a build would skip.
+fn validate_published(bytes: &[u8]) -> Result<HostedList, String> {
+    let list = validate(bytes)?;
+    for model in list.harnesses.values().flat_map(|block| &block.models) {
+        if model.options.iter().any(|o| option(o).is_none()) {
+            return Err(format!("{}: unknown option", model.id));
+        }
+        if model.default && model.legacy {
+            return Err(format!("{}: legacy and default", model.id));
+        }
+    }
+    Ok(list)
+}
+
+#[test]
+fn a_newer_lists_unknown_option_is_skipped_not_fatal() {
+    let models = hosted(serde_json::json!([
+        {"id": "a", "options": ["somethingNew", "fastMode"], "minCli": "1.0.0"},
+        {"id": "b", "default": true, "legacy": true}
+    ]));
+    let applied = apply(catalog(), &models, Some("2.0.0"), Source::Cli);
+    let added = applied.iter().find(|m| m.id == "a").unwrap();
+    let ids: Vec<&str> = added.options.iter().map(|o| &*o.id).collect();
+    assert_eq!(ids, ["fastMode"]);
 }
 
 fn reject(value: serde_json::Value) -> String {
@@ -352,10 +379,6 @@ fn bad_lists_are_rejected_whole() {
             "effort",
         ),
         (
-            serde_json::json!([{"id": "a", "options": ["somethingNew"]}]),
-            "option",
-        ),
-        (
             serde_json::json!([{"id": "a", "default": true, "hidden": true}]),
             "hidden",
         ),
@@ -395,7 +418,8 @@ fn unknown_fields_and_harnesses_are_allowed_for_newer_lists() {
 
 #[test]
 fn the_staging_list_on_the_edge_is_valid() {
-    let list = validate(include_bytes!("../../../edge/src/models/staging-v1.json")).unwrap();
+    let list =
+        validate_published(include_bytes!("../../../edge/src/models/staging-v1.json")).unwrap();
     let claude = &list.harnesses["claude-code"];
     assert!(!claude.models.is_empty());
     assert!(claude.models.iter().any(|model| model.legacy));

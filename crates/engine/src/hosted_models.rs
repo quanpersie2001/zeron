@@ -87,6 +87,8 @@ fn valid_release_date(text: &str) -> bool {
         && NaiveDate::parse_from_str(text, "%Y-%m-%d").is_ok()
 }
 
+/// What a client accepts. It tolerates what a newer list may carry, so an older
+/// build keeps getting updates; the published file is held to more in the tests.
 pub fn validate(bytes: &[u8]) -> Result<HostedList, String> {
     if bytes.len() > MAX_BYTES {
         return Err(format!(
@@ -145,9 +147,6 @@ pub fn validate(bytes: &[u8]) -> Result<HostedList, String> {
             if model.efforts.iter().any(|e| effort(e).is_none()) {
                 return fail(format!("{}: unknown effort", model.id));
             }
-            if model.options.iter().any(|o| option(o).is_none()) {
-                return fail(format!("{}: unknown option", model.id));
-            }
             if let Some(released) = &model.released_at
                 && !valid_release_date(released)
             {
@@ -155,9 +154,6 @@ pub fn validate(bytes: &[u8]) -> Result<HostedList, String> {
             }
             if model.default && model.hidden {
                 return fail(format!("{}: hidden and default", model.id));
-            }
-            if model.default && model.legacy {
-                return fail(format!("{}: legacy and default", model.id));
             }
             defaults += usize::from(model.default);
         }
