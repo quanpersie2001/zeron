@@ -799,85 +799,34 @@ pub fn own_id(name: &str) -> Option<String> {
     (slug.len() > 0 && RegistryAgent::new(&id).is_some()).then_some(id)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SplitMode {
-    Unix,
-    Windows,
-}
-
 pub fn split_command(command: &str) -> Result<Vec<String>, String> {
-    split_command_with_mode(command, SplitMode::Unix)
+    split_words(command, true)
 }
 
-fn windows_backslashes(
-    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
-    word: &mut String,
-    quote: &mut Option<char>,
-) {
-    let mut slashes: usize = 1;
-    while chars.peek() == Some(&'\\') {
-        chars.next();
-        slashes += 1;
-    }
-    match chars.peek() {
-        Some('"') => {
-            chars.next();
-            for _ in 0..slashes / 2 {
-                word.push('\\');
-            }
-            if slashes % 2 == 1 {
-                word.push('"');
-            } else if *quote == Some('"') {
-                *quote = None;
-            } else if quote.is_none() {
-                *quote = Some('"');
-            }
-        }
-        Some('\'') => {
-            chars.next();
-            for _ in 0..slashes.saturating_sub(1) {
-                word.push('\\');
-            }
-            word.push('\'');
-        }
-        _ => {
-            for _ in 0..slashes {
-                word.push('\\');
-            }
-        }
-    }
+/// Launch arguments. On Windows a backslash is part of a path, not an escape.
+pub(crate) fn split_arguments(text: &str) -> Result<Vec<String>, String> {
+    split_words(text, !cfg!(windows))
 }
 
-pub(crate) fn split_command_with_mode(
-    command: &str,
-    mode: SplitMode,
-) -> Result<Vec<String>, String> {
+fn split_words(command: &str, escapes: bool) -> Result<Vec<String>, String> {
     let mut words = Vec::new();
     let mut word = String::new();
     let mut started = false;
-    let mut chars = command.chars().peekable();
+    let mut chars = command.chars();
     let mut quote: Option<char> = None;
     while let Some(c) = chars.next() {
         match (quote, c) {
             (Some(q), c) if c == q => quote = None,
-            (Some('"'), '\\') => {
-                if mode == SplitMode::Windows {
-                    windows_backslashes(&mut chars, &mut word, &mut quote);
-                } else {
-                    word.push(chars.next().ok_or("the command ends in \\")?);
-                }
+            (Some('"'), '\\') if escapes => {
+                word.push(chars.next().ok_or("the command ends in \\")?)
             }
             (Some(_), c) => word.push(c),
             (None, '\'' | '"') => {
                 quote = Some(c);
                 started = true;
             }
-            (None, '\\') => {
-                if mode == SplitMode::Windows {
-                    windows_backslashes(&mut chars, &mut word, &mut quote);
-                } else {
-                    word.push(chars.next().ok_or("the command ends in \\")?);
-                }
+            (None, '\\') if escapes => {
+                word.push(chars.next().ok_or("the command ends in \\")?);
                 started = true;
             }
             (None, c) if c.is_whitespace() => {
@@ -2386,51 +2335,9 @@ mod tests {
         assert!(split_command("agent 'open").is_err());
         assert_eq!(own_id("Halcyon agent").as_deref(), Some("own.halcyon-agent"));
         assert_eq!(own_id("  ").as_deref(), None);
+        assert_eq!(split_words("C:\\dir\\ \"a\\b\"", false).unwrap(), ["C:\\dir\\", "a\\b"]);
     }
 
-    #[test]
-    fn windows_double_quotes_follow_the_backslash_rule() {
-        for slashes in 0..=4 {
-            let text = format!("--x \"a{}\" z", "\\".repeat(slashes));
-            for mode in [SplitMode::Unix, SplitMode::Windows] {
-                let split = split_command_with_mode(&text, mode);
-                if slashes % 2 == 0 {
-                    assert_eq!(
-                        split,
-                        Ok(vec![
-                            "--x".to_owned(),
-                            format!("a{}", "\\".repeat(slashes / 2)),
-                            "z".to_owned()
-                        ]),
-                        "{mode:?} {text:?}"
-                    );
-                } else {
-                    assert_eq!(
-                        split,
-                        Err("a quote isn't closed".to_owned()),
-                        "{mode:?} {text:?}"
-                    );
-                }
-            }
-        }
-        for slashes in [1, 3] {
-            let text = format!("--x \"a{}\"b\"", "\\".repeat(slashes));
-            for mode in [SplitMode::Unix, SplitMode::Windows] {
-                assert_eq!(
-                    split_command_with_mode(&text, mode),
-                    Ok(vec![
-                        "--x".to_owned(),
-                        format!("a{}\"b", "\\".repeat(slashes / 2))
-                    ]),
-                    "{mode:?} {text:?}"
-                );
-            }
-        }
-        assert_eq!(
-            split_command_with_mode("--add-dir \"C:\\My Dir\\\\\"", SplitMode::Windows).unwrap(),
-            ["--add-dir", "C:\\My Dir\\"]
-        );
-    }
 
     #[test]
     fn built_in_agents_are_known_by_their_registry_ids() {
