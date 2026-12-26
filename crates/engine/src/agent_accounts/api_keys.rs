@@ -407,14 +407,7 @@ impl AgentAccounts {
             .stdout(zeron_harness::process::Stdio::piped())
             .stderr(zeron_harness::process::Stdio::piped());
         #[cfg(unix)]
-        unsafe {
-            command.pre_exec(|| {
-                if libc::setsid() == -1 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
+        zeron_harness::process::owned::new_session(&mut command);
         let mut child = command
             .spawn()
             .map_err(|e| EngineError::Other(format!("Couldn't run hermes: {e}")))?;
@@ -466,14 +459,7 @@ impl AgentAccounts {
             .stdout(zeron_harness::process::Stdio::piped())
             .stderr(zeron_harness::process::Stdio::piped());
         #[cfg(unix)]
-        unsafe {
-            command.pre_exec(|| {
-                if libc::setsid() == -1 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
+        zeron_harness::process::owned::new_session(&mut command);
         let mut child = command
             .spawn()
             .map_err(|e| EngineError::Other(format!("Couldn't run codex: {e}")))?;

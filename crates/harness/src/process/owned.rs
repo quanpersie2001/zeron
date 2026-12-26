@@ -11,6 +11,23 @@ pub fn configure(command: &mut Command) {
     command.env("CLAUDE_CODE_ENTRYPOINT", "zeron");
 }
 
+/// Starts the child in its own session, without a controlling terminal, so a
+/// CLI that prompts reads from stdin instead of `/dev/tty`. The child also
+/// leads its own process group, so this is safe after [`configure`].
+#[cfg(unix)]
+pub fn new_session(command: &mut Command) {
+    // `setsid` fails with EPERM in a group leader, so start in our group.
+    command.process_group(unsafe { libc::getpgrp() });
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
+
 pub(crate) const INHERITED_SESSION_MARKERS: [&str; 11] = [
     "CLAUDECODE",
     "CLAUDE_CODE_SESSION_ID",
@@ -169,6 +186,18 @@ mod tests {
         ] {
             assert!(!removed.contains(&kept), "{kept}");
         }
+    }
+
+    #[tokio::test]
+    async fn new_session_starts_a_configured_command_as_its_own_session_leader() {
+        let mut command = Command::new("sleep");
+        command.arg("30").kill_on_drop(true);
+        configure(&mut command);
+        new_session(&mut command);
+        let child = command.spawn().unwrap();
+        let pid = child.id().unwrap() as i32;
+        assert_eq!(unsafe { libc::getsid(pid) }, pid);
+        assert_eq!(unsafe { libc::getpgid(pid) }, pid);
     }
 
     #[tokio::test]
