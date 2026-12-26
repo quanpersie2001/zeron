@@ -21,34 +21,50 @@ const RESERVED: &[&str] = &[
     "CLAUDE_CONFIG_DIR",
     "CLAUDE_SECURESTORAGE_CONFIG_DIR",
     "CODEX_HOME",
-    "PI_CODING_AGENT_DIR",
-    "PI_CODING_AGENT_SESSION_DIR",
-    "HERMES_HOME",
-    "HERMES_SHARED_AUTH_DIR",
-    "GROK_HOME",
-    "GEMINI_HOME",
-    "AGY_CLI_DISABLE_AUTO_UPDATE",
-    "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
-    "AGY_ACP_FORCE_FILE_STORAGE",
-    "AGY_ACP_CCPA_BASE_URL",
-    "CLOUD_CODE_URL",
-    "ANTIGRAVITY_HARNESS_PATH",
-    "SSH_CONNECTION",
-    "MUSE_AUTH_PATH",
-    "MUSE_NO_AUTO_UPDATE",
-    "TBH_CREDENTIAL_BACKEND",
-    "XDG_CONFIG_HOME",
-    "XDG_DATA_HOME",
-    "OPENCODE_CONFIG_CONTENT",
-    "OPENCODE_PERMISSION",
-    "OPENCODE_PASSWORD",
-    "OPENCODE_SERVER_PASSWORD",
-    "OPENCODE_SERVER_USERNAME",
-    "OPENCODE_CLIENT",
-    "BROWSER",
     "NODE_OPTIONS",
     "NODE_PATH",
 ];
+
+/// Variables Zeron sets itself, or keeps the agent's sign-in under, for one
+/// agent. Another agent may use them, e.g. to get its own home folder.
+fn own_names(id: HarnessId) -> &'static [&'static str] {
+    match id {
+        HarnessId::Pi | HarnessId::Omp => &["PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR"],
+        HarnessId::Hermes => &["HERMES_HOME", "HERMES_SHARED_AUTH_DIR"],
+        HarnessId::Grok => &["GROK_HOME", "BROWSER"],
+        HarnessId::Muse => &[
+            "XDG_CONFIG_HOME",
+            "MUSE_AUTH_PATH",
+            "MUSE_NO_AUTO_UPDATE",
+            "TBH_CREDENTIAL_BACKEND",
+        ],
+        HarnessId::Opencode => &[
+            "XDG_DATA_HOME",
+            "OPENCODE_CONFIG_CONTENT",
+            "OPENCODE_PERMISSION",
+            "OPENCODE_PASSWORD",
+            "OPENCODE_SERVER_PASSWORD",
+            "OPENCODE_SERVER_USERNAME",
+            "OPENCODE_CLIENT",
+        ],
+        HarnessId::Antigravity => &[
+            "GEMINI_HOME",
+            "AGY_CLI_DISABLE_AUTO_UPDATE",
+            "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
+            "AGY_ACP_FORCE_FILE_STORAGE",
+            "AGY_ACP_CCPA_BASE_URL",
+            "CLOUD_CODE_URL",
+            "ANTIGRAVITY_HARNESS_PATH",
+            "SSH_CONNECTION",
+            "BROWSER",
+            "PYTHONUNBUFFERED",
+            "TEMP",
+            "TMP",
+            "TMPDIR",
+        ],
+        _ => &[],
+    }
+}
 
 /// Sign-in variables would override the account chosen in Accounts.
 fn sign_in_names(id: HarnessId) -> &'static [&'static str] {
@@ -77,6 +93,9 @@ pub fn check_env_name(id: HarnessId, name: &str) -> Result<(), LaunchError> {
         return Err(LaunchError::about("use_config_dir", name));
     }
     check_common_env_name(name)?;
+    if own_names(id).contains(&upper.as_str()) {
+        return Err(LaunchError::about("reserved_name", name));
+    }
     if sign_in_names(id).contains(&upper.as_str()) || delivered_by_accounts(id, &upper) {
         return Err(LaunchError::about("use_accounts", name));
     }
@@ -226,6 +245,35 @@ mod tests {
                 &["ZERON_TEST", "GIT_CONFIG_COUNT", "ANY_EXECUTABLE"],
                 "reserved_name",
             );
+        }
+    }
+
+    #[test]
+    fn home_variables_are_refused_only_for_the_agent_zeron_sets_them_for() {
+        use HarnessId::*;
+        let owned: [(&str, &[HarnessId]); 11] = [
+            ("XDG_CONFIG_HOME", &[Muse]),
+            ("XDG_DATA_HOME", &[Opencode]),
+            ("BROWSER", &[Grok, Antigravity]),
+            ("SSH_CONNECTION", &[Antigravity]),
+            ("GROK_HOME", &[Grok]),
+            ("HERMES_HOME", &[Hermes]),
+            ("PI_CODING_AGENT_DIR", &[Pi, Omp]),
+            ("TEMP", &[Antigravity]),
+            ("TMP", &[Antigravity]),
+            ("TMPDIR", &[Antigravity]),
+            ("PYTHONUNBUFFERED", &[Antigravity]),
+        ];
+        let custom = Registry(zeron_proto::RegistryAgent::new("home-names").unwrap());
+        for (name, owners) in owned {
+            for id in HarnessId::ALL.into_iter().chain([custom]) {
+                if owners.contains(&id) {
+                    assert_rejected_in_both_cases(id, &[name], "reserved_name");
+                } else {
+                    assert_eq!(check_env_name(id, name), Ok(()), "{id:?} {name}");
+                }
+            }
+            assert_eq!(check_common_env_name(name), Ok(()), "{name}");
         }
     }
 
