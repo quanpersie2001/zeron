@@ -3,6 +3,7 @@ local ds = require("@ds")
 ds.setup()
 require("./settings_stub")
 local ModelPicker = require("@ds/model_picker")
+local Favorites = require("@account/model_favorites")
 
 local MODELS: { ModelPicker.Model } = {
 	{ value = "claude-code/opus", label = "Opus", harness = "claude-code", favorite = false },
@@ -17,6 +18,7 @@ return ui.column {
 		model = ui.state("test_favorite_model", "claude-code/opus" :: string?),
 		effort = ui.state("test_favorite_effort", nil :: string?),
 		device = ui.state("test_favorite_device", nil :: string?),
+		favorite_store = Favorites,
 		harnesses = { { id = "claude-code", label = "Claude", mark = "claude" } },
 		models = ui.state("test_favorite_models", MODELS),
 	},

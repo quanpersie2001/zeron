@@ -1419,6 +1419,7 @@ local function Composer(): Node
 			end,
 			accounts = accounts.accounts,
 			account_group = accounts.account_group,
+			favorite_store = Favorites,
 			on_account = function(harness: string, id: string)
 				clear_usage_notice()
 				accounts.on_account(harness, id)

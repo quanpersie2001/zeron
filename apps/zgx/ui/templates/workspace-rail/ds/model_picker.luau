@@ -12,7 +12,6 @@ local FadeText = require("@self/fade_text")
 local PrivateText = require("@self/private_text")
 local context_usage = require("@self/context_usage")
 local locale = require("@self/locale")
-local favorite_store = require("@account/model_favorites")
 
 export type Harness = { id: string, label: string, mark: Mark.Name, icon: string?, auto: boolean? }
 export type Choice = { id: string, label: string }
@@ -33,6 +32,15 @@ export type Model = {
 	favorite: boolean?,
 	legacy: boolean?,
 	badge: string?,
+}
+--- Favorites the app keeps beyond this window. `ds` can't require the app, so
+--- it is passed in; without it, stars stay in local storage.
+export type FavoriteStore = {
+	legacy: State<{ [string]: boolean }>,
+	canonical_device: (device: string?) -> string,
+	can_write: (device: string?) -> boolean,
+	model_id: (harness: string, value: string) -> string?,
+	set: (harness: string, id: string, on: boolean, device: string?) -> boolean,
 }
 export type UpdateRequired = { value: string, label: string, harness: string, min_cli: string? }
 export type Account = {
@@ -67,6 +75,7 @@ export type Props = {
 	placement: { side: string?, align: string?, offset: number? }?,
 	bottom_up: boolean?,
 	favorites: State<{ [string]: boolean }>?,
+	favorite_store: FavoriteStore?,
 	device: State<string?>?,
 	open_with: State<number>?,
 	showing: State<boolean>?,
@@ -91,6 +100,7 @@ local function ordered(m: Model): { Option }
 	return out
 end
 local STARRED = "*starred"
+local FAVORITES = ui.persist("ds_model_favorites", {} :: { [string]: boolean })
 
 
 local function read(given: any): any
@@ -239,16 +249,17 @@ return ui.component(function(props: Props): Node
 		now[opt.id] = if choice == opt.default then nil else choice
 		props.options:set(now)
 	end
-	local favorites: State<{ [string]: boolean }> = props.favorites or favorite_store.legacy
+	local store = props.favorite_store
+	local favorites: State<{ [string]: boolean }> = props.favorites or (if store then store.legacy else FAVORITES)
 	local function engine_row(value: string): Model?
 		local m = by_id:get()[value]
-		return if m and type(m.favorite) == "boolean" then m else nil
+		return if store and m and type(m.favorite) == "boolean" then m else nil
 	end
 	local function device(): string?
 		return if props.device then props.device:get() else nil
 	end
 	local function legacy_allowed(): boolean
-		return favorite_store.canonical_device(device()) == ""
+		return not store or store.canonical_device(device()) == ""
 	end
 	local function starred(value: string): boolean
 		local m = engine_row(value)
@@ -259,10 +270,10 @@ return ui.component(function(props: Props): Node
 	end
 	local function toggle_star(value: string)
 		local m = engine_row(value)
-		if m then
-			local id = favorite_store.model_id(m.harness, value)
+		if store and m then
+			local id = store.model_id(m.harness, value)
 			if id then
-				favorite_store.set(m.harness, id, not starred(value), device())
+				store.set(m.harness, id, not starred(value), device())
 			end
 			return
 		end
@@ -449,7 +460,7 @@ return ui.component(function(props: Props): Node
 		}
 		return ui.show(function(): boolean
 			local m = engine_row(item.value)
-			if (m and not favorite_store.can_write(device())) or (not m and not legacy_allowed()) then
+			if (store and m and not store.can_write(device())) or (not m and not legacy_allowed()) then
 				return false
 			end
 			return lit() or starred(item.value)

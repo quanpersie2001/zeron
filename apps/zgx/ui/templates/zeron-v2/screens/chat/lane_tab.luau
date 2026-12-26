@@ -10,6 +10,7 @@ local prefs = require("@app/screens/settings/prefs")
 local locale = require("@ds/locale")
 local sessions = require("@account/sessions")
 local Hidden = require("@account/hidden_models")
+local Favorites = require("@account/model_favorites")
 local route = require("@app/screens/shell/route")
 local Where = require("@app/screens/chat/where")
 local Dock = require("@app/screens/chat/dock")
@@ -560,6 +561,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		end,
 		accounts = accounts.accounts,
 		account_group = accounts.account_group,
+		favorite_store = Favorites,
 		on_account = accounts.on_account,
 		on_accounts_open = accounts.on_accounts_open,
 		usage = function(): any
