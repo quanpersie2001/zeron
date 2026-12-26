@@ -105,12 +105,20 @@ pub(crate) fn import_env_files(launches: &AgentLaunches) {
             continue;
         };
         let id = HarnessId::Registry(agent);
+        let parsed = reg::parse_env(&text);
+        let mut refused = Vec::new();
         if launches.stored(id).env.is_empty() {
-            let saved = reg::parse_env(&text).is_ok_and(|mut old| {
+            let saved = parsed.is_ok_and(|mut old| {
                 old.env.retain(|name, value| {
-                    zeron_harness::agent_launch::check_env_name(id, name).is_ok()
-                        && zeron_harness::agent_launch::check_env_value(value).is_ok()
+                    let usable = zeron_harness::agent_launch::check_env_name(id, name).is_ok()
+                        && zeron_harness::agent_launch::check_env_value(value).is_ok();
+                    if !usable {
+                        refused.push(zeron_harness::agent_launch::name_for_error(name));
+                    }
+                    usable
                 });
+                // The old file didn't say which lines were keys, so all are kept hidden.
+                old.secrets = old.env.keys().cloned().collect();
                 launches.set(id, &env_patch(Vec::new(), puts(&old))).is_ok()
             });
             if !saved {
@@ -118,7 +126,17 @@ pub(crate) fn import_env_files(launches: &AgentLaunches) {
                 continue;
             }
         }
-        if let Err(error) = std::fs::remove_file(&file) {
+        let result = if refused.is_empty() {
+            std::fs::remove_file(&file)
+        } else {
+            tracing::warn!(
+                agent = agent.registry_id(),
+                ?refused,
+                "some old variables can't be used; they stay in env.old"
+            );
+            std::fs::rename(&file, file.with_file_name("env.old"))
+        };
+        if let Err(error) = result {
             tracing::warn!(agent = agent.registry_id(), %error, "an old variables file stayed");
         }
     }

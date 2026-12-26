@@ -51,10 +51,12 @@ async fn registry_and_own_agents_keep_their_settings_in_the_launch_store() {
     let core = assemble(dir.path());
     let client = zeron_rpc::memory_client(core.rpc_service());
     assert!(!old_file.exists(), "moved once");
+    let kept = std::fs::read_to_string(old_file.with_file_name("env.old")).unwrap();
+    assert!(kept.contains("PATH=/tmp/evil"), "a refused variable isn't thrown away");
     assert_eq!(
         saved(dir.path())["agents"][slug]["env"],
         json!([
-            {"name": "MODE", "value": "plain", "secret": false},
+            {"name": "MODE", "value": "plain", "secret": true},
             {"name": "TOKEN", "value": "moved-secret-value", "secret": true}
         ])
     );
