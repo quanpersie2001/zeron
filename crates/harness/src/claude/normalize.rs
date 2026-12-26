@@ -1380,8 +1380,7 @@ impl Normalizer {
                     for diagnostic in &diagnostics {
                         tracing::debug!(
                             target: "zeron_harness::claude",
-                            "internal CLI diagnostic (not surfaced): {}",
-                            crate::redacted_log_text(diagnostic)
+                            "internal CLI diagnostic (not surfaced): {diagnostic}"
                         );
                     }
                     let error = if !errors.is_empty() {
@@ -1886,36 +1885,6 @@ mod tests {
         launch.env.insert("SECRET".into(), value.into());
         launch.secrets.insert("SECRET".into());
         crate::agent_launch::set(id, launch);
-    }
-
-    fn logged<T>(run: impl FnOnce() -> T) -> (T, String) {
-        #[derive(Clone, Default)]
-        struct Sink(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-        impl std::io::Write for Sink {
-            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-                self.0
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .extend_from_slice(buf);
-                Ok(buf.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        let sink = Sink::default();
-        let writer = sink.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::TRACE)
-            .with_ansi(false)
-            .with_writer(move || writer.clone())
-            .finish();
-        let guard = tracing::subscriber::set_default(subscriber);
-        let out = run();
-        drop(guard);
-        let bytes = sink.0.lock().unwrap_or_else(|e| e.into_inner());
-        let text = String::from_utf8_lossy(&bytes).into_owned();
-        (out, text)
     }
 
     #[test]
@@ -3046,26 +3015,6 @@ mod tests {
             }
             other => panic!("unexpected event: {other:?}"),
         }
-    }
-
-    #[test]
-    fn internal_diagnostics_are_masked_in_debug_logs() {
-        let id = HarnessId::Registry(
-            zeron_proto::RegistryAgent::new("diagnostic-log-redaction").unwrap(),
-        );
-        let secret = "diagnostic-secret-12345";
-        mark_secret(id, secret);
-        let raw = json!({
-            "type": "result",
-            "subtype": "error_during_execution",
-            "errors": [format!("[ede_diagnostic] bad {secret}")]
-        })
-        .to_string();
-        let (_, log) = logged(|| result_done(&raw));
-        crate::agent_launch::set(id, Default::default());
-        assert!(log.contains("internal CLI diagnostic"), "{log}");
-        assert!(!log.contains(secret), "{log}");
-        assert!(log.contains("[ede_diagnostic] bad [redacted]"), "{log}");
     }
 
     #[test]

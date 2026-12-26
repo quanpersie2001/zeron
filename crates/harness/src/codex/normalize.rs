@@ -815,7 +815,7 @@ impl ChildStream {
                 if notice.will_retry {
                     tracing::debug!(
                         target: "zeron_harness::codex",
-                        child, "subagent retrying: {}", crate::redacted_log_text(&notice.message)
+                        child, "subagent retrying: {}", notice.message
                     );
                 } else {
                     self.held_error = Some(notice.message);

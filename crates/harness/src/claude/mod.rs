@@ -882,7 +882,7 @@ fn probe_timeout_message(stderr: Option<String>) -> String {
 }
 
 fn stdout_log_prefix(line: &str) -> String {
-    crate::redacted_log_text(line).chars().take(60).collect()
+    line.chars().take(60).collect()
 }
 
 fn parse_initialize_commands(response: &Value) -> Vec<SlashCommand> {
@@ -1380,7 +1380,6 @@ impl ClaudeHarness {
 async fn read_stderr(stderr: impl tokio::io::AsyncRead + Unpin, tail: crate::StderrTail) {
     let mut lines = crate::lossy_lines::lossy_lines(stderr);
     while let Ok(Some(line)) = lines.next_line().await {
-        let line = crate::agent_launch::redact(&line);
         tracing::debug!(target: "zeron_harness::claude", "stderr: {line}");
         tail.push(line.as_ref());
     }
@@ -1738,7 +1737,6 @@ async fn run_session(session: Session) {
                                 refused.remove(what);
                             }
                         } else if let Some(error) = error {
-                            let error = crate::redacted_log_text(&error);
                             tracing::warn!(
                                 target: "zeron_harness::claude",
                                 request = %response.request_id,
@@ -2380,27 +2378,6 @@ mod tests {
                 PROBE_TIMEOUT.as_secs()
             )
         );
-    }
-
-    #[test]
-    fn stdout_log_prefix_redacts_before_truncating() {
-        let secret = "claude-stdout-secret-0123456789abcdef";
-        crate::agent_launch::set(
-            HarnessId::ClaudeCode,
-            crate::agent_launch::AgentLaunch {
-                env: std::collections::BTreeMap::from([(
-                    "CLAUDE_STDOUT_TEST_SECRET".into(),
-                    secret.into(),
-                )]),
-                secrets: std::collections::BTreeSet::from(["CLAUDE_STDOUT_TEST_SECRET".into()]),
-                ..Default::default()
-            },
-        );
-        let line = format!("{}{secret}", "x".repeat(50));
-        let logged = stdout_log_prefix(&line);
-        crate::agent_launch::set(HarnessId::ClaudeCode, Default::default());
-        assert_eq!(logged, format!("{}[redacted]", "x".repeat(50)));
-        assert!(!logged.contains(&secret[..10]));
     }
 
     #[test]

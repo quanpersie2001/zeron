@@ -126,32 +126,8 @@ async fn run_to_done(harness: &CursorHarness, request: RunRequest) -> AgentEvent
     .expect("run finished in time")
 }
 
-#[derive(Clone, Default)]
-struct LogSink(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-
-impl std::io::Write for LogSink {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
-        Ok(buf.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-fn capture_logs() -> (tracing::subscriber::DefaultGuard, LogSink) {
-    let sink = LogSink::default();
-    let writer = sink.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::TRACE)
-        .with_ansi(false)
-        .with_writer(move || writer.clone())
-        .finish();
-    (tracing::subscriber::set_default(subscriber), sink)
-}
-
 #[tokio::test(flavor = "current_thread")]
-async fn a_secret_on_the_shim_stderr_is_redacted_in_the_debug_log() {
+async fn a_secret_on_the_shim_stderr_is_redacted_in_the_error() {
     let _guard = launch_guard().await;
     let dir = tempfile::tempdir().unwrap();
     let secret = "cursor-debug-secret-0123456789";
@@ -161,9 +137,7 @@ async fn a_secret_on_the_shim_stderr_is_redacted_in_the_debug_log() {
         with_env(&[("CURSOR_DEBUG_TEST", secret)], &["CURSOR_DEBUG_TEST"]),
     );
     let harness = CursorHarness::new().with_executable(shim);
-    let (logs_guard, logs) = capture_logs();
     let done = run_to_done(&harness, request(BTreeMap::new())).await;
-    drop(logs_guard);
     let AgentEvent::Done {
         status: DoneStatus::Errored,
         error: Some(error),
@@ -173,9 +147,6 @@ async fn a_secret_on_the_shim_stderr_is_redacted_in_the_debug_log() {
         panic!("expected an errored turn, got {done:?}");
     };
     assert!(!error.contains(secret), "{error}");
-    let logs = String::from_utf8_lossy(&logs.0.lock().unwrap()).into_owned();
-    assert!(logs.contains("stderr: token [redacted] refused"), "{logs}");
-    assert!(!logs.contains(secret), "{logs}");
 }
 
 #[tokio::test(flavor = "current_thread")]

@@ -444,7 +444,7 @@ async fn a_muse_failure_is_redacted_once() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_secret_in_a_failed_muse_sign_in_is_redacted_in_logs_and_the_message() {
+async fn a_secret_in_a_failed_muse_sign_in_is_redacted_in_the_message() {
     let _guard = launch_guard().await;
     let dir = tempfile::tempdir().unwrap();
     let wrapper = write_wrapper(dir.path());
@@ -466,16 +466,10 @@ async fn a_secret_in_a_failed_muse_sign_in_is_redacted_in_logs_and_the_message()
     );
     remember_secret(&wrapper, secret, &scenario);
     let (exe, launch) = MuseHarness::new().resolve_launch().unwrap();
-    let (logs_guard, logs) = capture_logs();
     let login = zeron_harness::muse::account::start_device_login(&exe, &launch, &BTreeMap::new())
         .await
         .unwrap();
     let error = login.finish().await.unwrap_err();
-    drop(logs_guard);
-    let logs = String::from_utf8_lossy(&logs.0.lock().unwrap()).into_owned();
-    assert!(logs.contains("Muse sign-in completed"), "{logs}");
-    assert!(logs.contains("[redacted]"), "{logs}");
-    assert!(!logs.contains(secret), "{logs}");
     assert!(error.contains("[redacted]"), "{error}");
     assert!(!error.contains(secret), "{error}");
 }

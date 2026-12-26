@@ -1079,7 +1079,6 @@ fn spawn_app_server(
         tokio::spawn(async move {
             let mut lines = crate::lossy_lines::lossy_lines(stderr);
             while let Ok(Some(line)) = lines.next_line().await {
-                let line = crate::agent_launch::redact(&line);
                 tracing::debug!(target: "zeron_harness::codex", "stderr: {line}");
                 tail.push(line.as_ref());
             }
@@ -1553,7 +1552,7 @@ async fn run_session(session: Session) {
             tracing::debug!(
                 target: "zeron_harness::codex",
                 "initialize refused ({}); retrying without notification opt-outs",
-                crate::redacted_log_text(&failed.to_string())
+                failed
             );
             continue;
         }
@@ -1688,7 +1687,7 @@ async fn run_session(session: Session) {
                     tracing::warn!(
                         target: "zeron_harness::codex",
                         "thread/resume failed (starting fresh): {}",
-                        crate::redacted_log_text(&e.to_string())
+                        e
                     );
                     restore_notice = Some(format!(
                         "Couldn't restore the earlier Codex conversation ({reason}), so this \
@@ -2278,7 +2277,7 @@ async fn run_session(session: Session) {
                             tracing::info!(
                                 target: "zeron_harness::codex",
                                 "codex retrying: {}",
-                                crate::redacted_log_text(&notice.message)
+                                notice.message
                             );
                         } else if !done_current {
                             held_error = Some(notice.message);
@@ -2365,7 +2364,7 @@ async fn run_session(session: Session) {
                                 tracing::debug!(
                                     target: "zeron_harness::codex",
                                     "turn/steer rejected (queued as next turn): {}",
-                                    crate::redacted_log_text(&e.to_string())
+                                    e
                                 );
                                 if router.active.as_deref() == Some(expected.as_str())
                                     && !router.is_completed(&expected)
@@ -2436,7 +2435,7 @@ async fn run_session(session: Session) {
                             tracing::debug!(
                                 target: "zeron_harness::codex",
                                 "terminate failed: {}",
-                                crate::redacted_log_text(&e.to_string())
+                                e
                             );
                         }
                     });
@@ -2467,7 +2466,7 @@ async fn run_session(session: Session) {
                             tracing::debug!(
                                 target: "zeron_harness::codex",
                                 "turn/interrupt failed (escalation will reap): {}",
-                                crate::redacted_log_text(&e.to_string())
+                                e
                             );
                         }
                     });
@@ -2641,7 +2640,7 @@ async fn background_terminals(client: &RpcClient, thread: &str) -> Option<HashSe
                 tracing::debug!(
                     target: "zeron_harness::codex",
                     "background terminals unavailable: {}",
-                    crate::redacted_log_text(&e.to_string())
+                    e
                 );
                 return None;
             }
@@ -2712,7 +2711,7 @@ fn send_turn_interrupt(client: &RpcClient, thread_id: &str, turn: String) {
             tracing::warn!(
                 target: "zeron_harness::codex",
                 "turn/interrupt failed: {}",
-                crate::redacted_log_text(&e.to_string())
+                e
             );
         }
     });

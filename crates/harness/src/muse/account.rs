@@ -234,7 +234,7 @@ impl DeviceLogin {
                     Ok(Inbound::Notification { method, params })
                         if method == "account/loginCompleted" =>
                     {
-                        let message = params.get("message").and_then(Value::as_str).map(crate::redacted_log_text);
+                        let message = params.get("message").and_then(Value::as_str);
                         tracing::info!(target: "zeron_harness::muse", outcome = ?params.get("outcome"), ?message, "Muse sign-in completed");
                         return Ok(params);
                     }

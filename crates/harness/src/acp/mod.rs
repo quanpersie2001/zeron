@@ -1989,7 +1989,7 @@ async fn report_lines(
         tracing::debug!(
             target: "zeron_harness::acp",
             "sign-in output: {}",
-            crate::redact::redact_output(&crate::agent_launch::redact(&line))
+            crate::redact::redact_output(&line)
         );
         if let Some(url) = sign_in_url(&line) {
             on_progress(SignInProgress::OpenBrowser(url));
@@ -2633,7 +2633,7 @@ impl AcpHarness {
                     tracing::debug!(
                         target: "zeron_harness::acp",
                         "sign-in stderr: {}",
-                        crate::redact::redact_output(&crate::agent_launch::redact(&line))
+                        crate::redact::redact_output(&line)
                     );
                     if let Some(url) = sign_in_url(&line).filter(|url| accept_url(url))
                         && !announced.swap(true, std::sync::atomic::Ordering::AcqRel)
@@ -3018,7 +3018,7 @@ impl AcpHarness {
                 let mut lines = crate::lossy_lines::lossy_lines(stderr);
                 while let Ok(Some(line)) = lines.next_line().await {
                     let line = crate::redact::strip_ansi(&line);
-                    tracing::debug!(target: "zeron_harness::acp", "registry stderr: {}", crate::redacted_log_text(&line));
+                    tracing::debug!(target: "zeron_harness::acp", "registry stderr: {line}");
                     tail.push(&line);
                 }
                 tail.close();
@@ -3595,7 +3595,7 @@ impl AcpHarness {
             tokio::spawn(async move {
                 let mut lines = crate::lossy_lines::lossy_lines(stderr);
                 while let Ok(Some(line)) = lines.next_line().await {
-                    tracing::debug!(target: "zeron_harness::acp", "stderr: {}", crate::redacted_log_text(&line));
+                    tracing::debug!(target: "zeron_harness::acp", "stderr: {line}");
                     tail.push(&line);
                     if is_sign_in_prompt(harness, &line) {
                         prompted.cancel();
@@ -5281,7 +5281,7 @@ fn handle_server_request(
             Vec::new()
         }
         _ => {
-            tracing::debug!(target: "zeron_harness::acp", "unhandled server request: {}", crate::redacted_log_text(method));
+            tracing::debug!(target: "zeron_harness::acp", "unhandled server request: {method}");
             client.respond_error(&id, -32601, &format!("unsupported method: {method}"));
             Vec::new()
         }
@@ -6590,7 +6590,7 @@ async fn select_session_config(
                     tracing::debug!(
                         target: "zeron_harness::acp",
                         "session/set_config_option {} rejected (agent default runs): {e}",
-                        crate::redacted_log_text(&format!("{config_id}={payload}"))
+                        format_args!("{config_id}={payload}")
                     );
                 }
             }
@@ -9008,14 +9008,6 @@ mod tests {
                 ..Default::default()
             },
         );
-        let logs = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
-        let writer = logs.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .with_ansi(false)
-            .with_max_level(tracing::Level::DEBUG)
-            .with_writer(move || Sink(writer.clone()))
-            .finish();
-        let _logging = tracing::subscriber::set_default(subscriber);
         let shown = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let seen = shown.clone();
         let line = "token split-sign-in\u{1b}[0m-secret-4821\n";
@@ -9028,25 +9020,9 @@ mod tests {
             }),
         )
         .await;
-        let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
-        assert!(logs.contains("sign-in output"), "{logs}");
-        assert!(!crate::redact::strip_ansi(&logs).contains(secret), "{logs}");
         let shown = shown.lock().unwrap().join("\n");
         assert!(shown.contains("token"), "{shown}");
         assert!(!crate::redact::strip_ansi(&shown).contains(secret), "{shown}");
-    }
-
-    struct Sink(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-
-    impl std::io::Write for Sink {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(buf);
-            Ok(buf.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
     }
 
     #[test]

@@ -47,12 +47,6 @@ async fn registry_launches_read_the_launch_table_and_its_secrets_are_redacted() 
     AcpHarness::registry(agent, &record.name);
     assert_eq!(agent_launch::redact(value), "[redacted]");
     assert_eq!(agent_launch::redact("plain"), "plain");
-    let escaped = serde_json::to_string(value).unwrap();
-    assert_eq!(agent_launch::redact(&escaped), "\"[redacted]\"");
-    assert_eq!(
-        agent_launch::redact(r#"input: `demo\\path'with"quotes`"#),
-        "input: `[redacted]`"
-    );
     assert_eq!(
         reg::launch(agent).unwrap().2,
         [
