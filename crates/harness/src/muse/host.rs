@@ -65,6 +65,7 @@ impl Host {
         crate::process::owned::configure(&mut cmd);
         crate::compose_child_path(&mut cmd, exe);
         launch.apply_env(&mut cmd);
+        launch.apply_config_dir(zeron_proto::HarnessId::Muse, &mut cmd)?;
         cmd.env_remove("META_API_KEY")
             .env("MUSE_NO_AUTO_UPDATE", "1");
         crate::apply_run_env(&mut cmd, run_env);

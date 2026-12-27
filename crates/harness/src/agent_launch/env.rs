@@ -285,7 +285,11 @@ mod tests {
         for (name, owners) in owned {
             for id in HarnessId::ALL.into_iter().chain([custom]) {
                 if owners.contains(&id) {
-                    assert_rejected_in_both_cases(id, &[name], "reserved_name");
+                    let code = match crate::agent_launch::config_dir_variable(id) == Some(name) {
+                        true => "use_config_dir",
+                        false => "reserved_name",
+                    };
+                    assert_rejected_in_both_cases(id, &[name], code);
                 } else {
                     assert_eq!(check_env_name(id, name), Ok(()), "{id:?} {name}");
                 }

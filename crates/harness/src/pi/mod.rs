@@ -216,6 +216,7 @@ pub(crate) fn spawn(launch: Launch<'_>) -> Result<Process, HarnessError> {
     crate::compose_child_path(&mut cmd, launch.exe);
     if let Some(settings) = launch.launch {
         settings.apply_env(&mut cmd);
+        settings.apply_config_dir(zeron_proto::HarnessId::Pi, &mut cmd)?;
     }
     if let Some(dir) = &launch.agent_dir {
         cmd.env("PI_CODING_AGENT_DIR", dir);

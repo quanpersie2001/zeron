@@ -2271,6 +2271,7 @@ impl AcpHarness {
         cmd.args(["acp", "--login", "--disable-telemetry"]);
         crate::compose_child_path(&mut cmd, &exe);
         launch.apply_env(&mut cmd);
+        launch.apply_config_dir(self.spec.id, &mut cmd)?;
         self.configure_adapter_environment(&mut cmd, &exe);
         if let Some(home) = crate::executable::home_dir() {
             cmd.current_dir(home);
@@ -2564,6 +2565,7 @@ impl AcpHarness {
         crate::compose_child_path(&mut cmd, &exe);
         crate::process::owned::configure(&mut cmd);
         launch.apply_env(&mut cmd);
+        launch.apply_config_dir(self.spec.id, &mut cmd)?;
         self.configure_adapter_environment(&mut cmd, &exe);
         let user_home = crate::executable::home_dir();
         if let Some(home) = &user_home {
@@ -3375,6 +3377,7 @@ impl AcpHarness {
         crate::compose_child_path(&mut cmd, &exe);
         crate::process::owned::configure(&mut cmd);
         launch.apply_env(&mut cmd);
+        launch.apply_config_dir(self.spec.id, &mut cmd)?;
         Ok(cmd)
     }
 
@@ -3498,6 +3501,7 @@ impl AcpHarness {
         child::configure(&mut cmd);
         crate::compose_child_path(&mut cmd, &exe);
         launch.apply_env(&mut cmd);
+        launch.apply_config_dir(self.spec.id, &mut cmd)?;
         self.configure_adapter_environment(&mut cmd, &exe);
         if let Some(cwd) = cwd.filter(|c| !c.is_empty()) {
             cmd.current_dir(cwd);

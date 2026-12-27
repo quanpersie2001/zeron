@@ -185,7 +185,10 @@ impl AgentAccountsConfig {
         let mut config = self.clone();
         let mut problems = Vec::new();
         if self.follow_agent_launch {
-            for id in [HarnessId::ClaudeCode, HarnessId::Codex] {
+            for id in HarnessId::ALL {
+                if zeron_harness::agent_launch::config_dir_variable(id).is_none() {
+                    continue;
+                }
                 let launch = zeron_harness::agent_launch::get(id);
                 let Some(dir) = launch.config_dir() else {
                     continue;
@@ -194,16 +197,18 @@ impl AgentAccountsConfig {
                     problems.push((id, code));
                 }
                 let real = std::fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
-                if id == HarnessId::Codex {
-                    config.codex_home = real;
-                    continue;
+                match id {
+                    HarnessId::ClaudeCode => {
+                        config.claude_keychain_service = self
+                            .claude_keychain_service
+                            .as_ref()
+                            .map(|_| claude_keychain_service(Some(&dir)));
+                        config.claude_config_file = real.join(".claude.json");
+                        config.claude_config_dir = real;
+                    }
+                    HarnessId::Codex => config.codex_home = real,
+                    _ => {}
                 }
-                config.claude_keychain_service = self
-                    .claude_keychain_service
-                    .as_ref()
-                    .map(|_| claude_keychain_service(Some(&dir)));
-                config.claude_config_file = real.join(".claude.json");
-                config.claude_config_dir = real;
             }
             config.follow_agent_launch = false;
         }
@@ -889,10 +894,10 @@ impl AgentAccounts {
         })
     }
 
-    async fn default_login(&self, harness: HarnessId) -> Option<DefaultLogin> {
-        let default = self.machine_default(harness)?;
+    async fn default_login(&self, slot: &Slot) -> Option<DefaultLogin> {
+        let default = self.machine_default(slot.harness)?;
         let config = default.config();
-        if harness == HarnessId::Codex {
+        if slot.harness == HarnessId::Codex {
             let file = config.codex_auth_file();
             let auth = read_json(&file);
             let unreadable = auth.is_none() && file.exists();
@@ -920,7 +925,7 @@ impl AgentAccounts {
     }
 
     async fn held_by_machine_default(&self, slot: &Slot) -> bool {
-        self.default_login(slot.harness)
+        self.default_login(slot)
             .await
             .is_some_and(|login| login.holds(slot))
     }
@@ -935,7 +940,7 @@ impl AgentAccounts {
         if slot.profile.auth_kind == AgentAuthKind::ApiKey {
             return Ok(());
         }
-        let Some(login) = self.default_login(slot.harness).await else {
+        let Some(login) = self.default_login(slot).await else {
             return Ok(());
         };
         // A login made in Zeron's folder has its own token even for the same account.
@@ -1921,9 +1926,7 @@ impl AgentAccounts {
         provider: Option<&str>,
         requester: Option<&str>,
     ) -> Result<AgentLoginStart, EngineError> {
-        if matches!(harness, HarnessId::ClaudeCode | HarnessId::Codex) {
-            self.check_config_dir(harness)?;
-        }
+        self.check_config_dir(harness)?;
         self.sweep_flows();
         self.reap_installing_flows(harness);
         let custom_binary_configured = zeron_harness::agent_launch::supports(harness)

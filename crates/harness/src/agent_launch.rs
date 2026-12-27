@@ -171,7 +171,7 @@ const CLAUDE_FIELDS: &[Field] = &[
     Field::Option(&CONFIG_DIR),
     Field::Option(&AUTO_COMPACT_WINDOW),
 ];
-const CODEX_FIELDS: &[Field] = &[
+const HOME_FIELDS: &[Field] = &[
     Field::Binary,
     Field::Args,
     Field::Env,
@@ -189,7 +189,7 @@ const ENV_ONLY: &[Field] = &[Field::Env];
 pub fn fields(id: HarnessId) -> &'static [Field] {
     match id {
         HarnessId::ClaudeCode => CLAUDE_FIELDS,
-        HarnessId::Codex => CODEX_FIELDS,
+        id if config_dir_variable(id).is_some() => HOME_FIELDS,
         HarnessId::Pi
         | HarnessId::Opencode
         | HarnessId::Fx
@@ -529,12 +529,12 @@ mod tests {
         std::fs::write(home.join("auth.json"), "second").unwrap();
         assert_ne!(hash(), first);
         set(id, AgentLaunch::default());
-        assert_eq!(config_dir_variable(HarnessId::Pi), None);
-        assert_eq!(config_dir(HarnessId::Pi), None);
+        assert_eq!(config_dir_variable(HarnessId::Fx), None);
+        assert_eq!(config_dir(HarnessId::Fx), None);
 
         let mut cmd = crate::process::Command::new("codex");
         configured.apply_config_dir(id, &mut cmd).unwrap();
-        configured.apply_config_dir(HarnessId::Pi, &mut cmd).unwrap();
+        configured.apply_config_dir(HarnessId::Fx, &mut cmd).unwrap();
         let envs: Vec<_> = cmd.as_std().get_envs().collect();
         assert_eq!(
             envs,
@@ -611,7 +611,7 @@ mod tests {
             option_field(HarnessId::Codex, "config_dir"),
             Some(&CONFIG_DIR)
         );
-        assert_eq!(option_field(HarnessId::Pi, "config_dir"), None);
+        assert_eq!(option_field(HarnessId::Fx, "config_dir"), None);
         for id in [
             HarnessId::Pi,
             HarnessId::Opencode,
@@ -621,11 +621,12 @@ mod tests {
             HarnessId::Grok,
             HarnessId::Muse,
         ] {
-            assert_eq!(
-                fields(id),
-                [Field::Binary, Field::Args, Field::Env],
-                "{id:?}"
-            );
+            let home = config_dir_variable(id).map(|_| Field::Option(&CONFIG_DIR));
+            let expected: Vec<Field> = [Field::Binary, Field::Args, Field::Env]
+                .into_iter()
+                .chain(home)
+                .collect();
+            assert_eq!(fields(id), expected, "{id:?}");
         }
         for id in [HarnessId::Cursor, HarnessId::Antigravity] {
             assert_eq!(fields(id), [Field::Env], "{id:?}");
