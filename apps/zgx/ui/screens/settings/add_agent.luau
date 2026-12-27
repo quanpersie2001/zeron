@@ -1,6 +1,8 @@
 -- Settings → Providers → Add an agent: every agent that speaks the Agent Client Protocol (the ACP registry, account/registry), a page of its own inside Providers
 
 local ds = require("@ds")
+local search_card = require("@ds/search_card")
+local settings_rule = ds.Settings.Rule or search_card.Rule
 local host = require("@app/screens/settings/host")
 local registry = require("@account/registry")
 
@@ -146,11 +148,11 @@ function M.registry_page(nav: Nav): Node
 								ui.show(function()
 									local l = listed:get()
 									return l[1] ~= nil and l[1].id ~= r:get().id
-								end, ds.Settings.Rule),
+								end, settings_rule),
 								row(r),
 							}
 						end, { key = by_id }),
-						ds.Settings.Rule(),
+						settings_rule(),
 						own_row,
 					},
 				}
@@ -218,7 +220,7 @@ function M.registry_page(nav: Nav): Node
 			},
 			ui.presence(function(): string
 				return registry.now:get().state
-			end, body, ds.Settings.catalog_motion()),
+			end, body, search_card.catalog_motion()),
 		}
 	)
 end
@@ -448,7 +450,7 @@ function M.agent_page(id: string, nav: Nav): Node
 				description = a.about,
 				trail = ds.AgentMark { label = a.name, seed = a.id, icon = a.icon, size = 48 },
 				facts(a, device),
-				ui.presence(shown, outcome, ds.Settings.catalog_motion()),
+				ui.presence(shown, outcome, search_card.catalog_motion()),
 			}
 		),
 		ds.Dialog {

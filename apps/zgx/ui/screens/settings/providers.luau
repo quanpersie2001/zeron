@@ -2,6 +2,7 @@
 
 local host = require("@app/screens/settings/host")
 local ds = require("@ds")
+local search_card = require("@ds/search_card")
 local agents = require("@account/agents")
 local toast = require("@ds/toast")
 local search = require("@app/screens/settings/search")
@@ -19,20 +20,7 @@ local usage_fallback = require("@app/screens/settings/usage_fallback")
 
 local M = {}
 
--- A template can still supply the Settings module from before Rule was public.
-local function settings_rule(): Node
-	if ds.Settings.Rule then
-		return ds.Settings.Rule()
-	end
-	return ui.div {
-		class = "settings-rule",
-		h = 1,
-		w_full = true,
-		shrink = 0,
-		bg = "$zeron.settings.rule",
-		aria_hidden = true,
-	}
-end
+local settings_rule = ds.Settings.Rule or search_card.Rule
 
 M.ID = "providers"
 M.TITLE = "Providers"
@@ -819,7 +807,7 @@ local function agents_page(): Node
 		description = ui.t("settings.providers.description"),
 		trail = devices_page.picker(shown_device, choose_device, cloud_choice),
 		trail_top = true,
-		ui.presence(kind, body, ds.Settings.catalog_motion()),
+		ui.presence(kind, body, search_card.catalog_motion()),
 	}
 end
 
@@ -884,7 +872,7 @@ function M.view(): Node
 			return view:get()
 		end, function(v: string): Node
 			return ui.column { w_full = true, items = "center", page_for(v) }
-		end, ds.Settings.catalog_motion()),
+		end, search_card.catalog_motion()),
 		resets_dialog(),
 		sign_in_terminal.Dialog(function(id: string)
 			agents.dismiss(id)

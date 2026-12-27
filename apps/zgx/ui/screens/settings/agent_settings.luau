@@ -2,6 +2,7 @@
 
 local host = require("@app/screens/settings/host")
 local ds = require("@ds")
+local search_card = require("@ds/search_card")
 local agents = require("@account/agents")
 local toast = require("@ds/toast")
 local prefs = require("@app/screens/settings/prefs")
@@ -428,7 +429,7 @@ local function settings_page(id: string, nav: add_agent.Nav, controls: Controls)
 			end, ui.presence(available, tab_bar, { w_full = true })),
 			ui.presence(function(): string
 				return selected:get()
-			end, body, ds.Settings.catalog_motion()),
+			end, body, search_card.catalog_motion()),
 		},
 	}
 end

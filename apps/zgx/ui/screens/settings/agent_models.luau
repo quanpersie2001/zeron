@@ -2,6 +2,7 @@
 
 local host = require("@app/screens/settings/host")
 local ds = require("@ds")
+local search_card = require("@ds/search_card")
 local Icon = require("@ds/icon")
 local store = require("@app/screens/chat/store")
 local hidden = require("@account/hidden_models")
@@ -879,7 +880,7 @@ local function model_row(id: string, c: Context, rows: any, m: any, now: State<a
 		end, function(): Node
 			return ui.column {
 				w_full = true,
-				if ds.Settings.Rule then ds.Settings.Rule() else nil,
+				(ds.Settings.Rule or search_card.Rule)(),
 				custom_editor(id, c, mid),
 			}
 		end)
@@ -1124,7 +1125,8 @@ local function footer(id: string, c: Context, rows: any, counts: any): Node
 			ds.Button { ui.t("common.cancel"), tone = "ghost", on_click = cancel },
 		}
 	end
-	return ds.Settings.Later(function()
+	local later = ds.Settings.Later or search_card.Later
+	return later(function()
 		return custom() or counts:get().total > 0
 	end, ui.show(function()
 		return custom() and adding:get()
@@ -1384,7 +1386,7 @@ function M.view(id: string, c: Context): Node
 			w_full = true,
 			gap = "$space.4",
 			ds.Settings.Group { default_select(id, c, rows) },
-			ds.Settings.SearchCard {
+			search_card.SearchCard {
 				search = {
 					value = query(id),
 					placeholder = ui.t("settings.providers.models.search"),
