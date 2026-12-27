@@ -505,7 +505,7 @@ return function(props: Props): Node
 		return s and not (s and shell_view.expanded:peek() and full_focus:peek() == "main")
 	end
 	ui.effect(function()
-		if not expanded() and full_focus:peek() ~= "side" then
+		if not away() and not expanded() and full_focus:peek() ~= "side" then
 			full_focus:set("side")
 		end
 	end)
@@ -679,6 +679,10 @@ return function(props: Props): Node
 	local easing: any = nil
 	local steps = 0
 	local function owner(peek: boolean): string
+		-- A page of its own: the panel is gone, or back, with it, not eased beside it.
+		if away() then
+			return "settings"
+		end
 		local c: any = if peek then route.chat:peek() else route.chat:get()
 		if c.name == "plugin" then
 			return `page:{c.plugin or ""}/{c.page or ""}`
@@ -1527,7 +1531,7 @@ return function(props: Props): Node
 		return past + button + 8
 	end
 	local function panel_toggle_w(): number
-		return if expanded() then 0 else 24 + 8
+		return if expanded() or away() then 0 else 24 + 8
 	end
 	local function top_strip_right(): number
 		local toggle = panel_toggle_w() + ds.TitleBar.actions_right()
