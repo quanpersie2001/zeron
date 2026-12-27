@@ -260,11 +260,15 @@ test("models tab search shares the list edges and filters by label or id", funct
 		return { x = tonumber(x) :: number, y = tonumber(y) :: number, w = tonumber(w) :: number, h = tonumber(h) :: number }
 	end
 	local toolbar = 'role:toolbar "Models"'
-	local bar, first = frame(toolbar), frame(".catalog-row[1]")
+	local bar, page = frame(toolbar), frame("#setting-models")
 	local action = frame(`{toolbar} >> role:button "Hide all"`)
-	expect(bar.x + 1).to_be(first.x)
-	expect(bar.w - 2).to_be(first.w)
-	expect(first.y - (bar.y + bar.h) - 1).to_be(8)
+	expect(bar.x).to_be(page.x)
+	expect(bar.w).to_be(page.w)
+	local first = frame('role:switch "Show Opus in the model picker"')
+	local second = frame('role:switch "Show Café in the model picker"')
+	local row_height = second.y - first.y - 1 -- separator
+	local card_top = first.y - (row_height - first.h) / 2 - 1 -- border
+	expect(card_top - (bar.y + bar.h)).to_be(8)
 	expect(action.x + action.w).to_be(bar.x + bar.w)
 	expect(action.h).to_be(bar.h)
 	expect(app:has(`{PAGE} >> {toolbar} >> role:textbox "Search models"`)).to_be(true)
