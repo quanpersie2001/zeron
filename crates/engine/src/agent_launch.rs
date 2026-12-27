@@ -306,6 +306,7 @@ fn apply_var(env: &mut Vec<StoredVar>, patch: &VarPatch) -> Result<(), PatchErro
 #[cfg(test)]
 pub(crate) struct TestTable {
     _guard: std::sync::MutexGuard<'static, ()>,
+    restore: Option<(&'static str, Option<std::ffi::OsString>)>,
 }
 
 #[cfg(test)]
@@ -313,7 +314,29 @@ pub(crate) fn test_table() -> TestTable {
     static LOCK: Mutex<()> = Mutex::new(());
     let guard = lock(&LOCK);
     clear_table();
-    TestTable { _guard: guard }
+    TestTable {
+        _guard: guard,
+        restore: None,
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn test_table_with_env(name: &'static str, value: Option<&Path>) -> TestTable {
+    let mut table = test_table();
+    table.restore = Some((name, std::env::var_os(name)));
+    set_test_env(name, value.map(Path::as_os_str));
+    table
+}
+
+#[cfg(test)]
+fn set_test_env(name: &str, value: Option<&std::ffi::OsStr>) {
+    // Only change launch overrides while the shared test table is locked.
+    unsafe {
+        match value {
+            Some(value) => std::env::set_var(name, value),
+            None => std::env::remove_var(name),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -329,6 +352,9 @@ fn clear_table() {
 impl Drop for TestTable {
     fn drop(&mut self) {
         clear_table();
+        if let Some((name, value)) = &self.restore {
+            set_test_env(name, value.as_deref());
+        }
     }
 }
 

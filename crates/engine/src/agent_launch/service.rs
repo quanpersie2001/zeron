@@ -592,37 +592,10 @@ pub struct Warning {
 mod tests {
     use super::*;
     use crate::agent_launch::{
-        FILE_NAME, TestTable, test_table,
+        FILE_NAME, test_table_with_env,
         tests::{file_json, logged, patch, write_launch_file},
     };
     use serde_json::json;
-    use std::ffi::OsString;
-
-    struct TableGuard {
-        _table: TestTable,
-        pi_executable: Option<OsString>,
-    }
-
-    impl Drop for TableGuard {
-        fn drop(&mut self) {
-            unsafe {
-                match &self.pi_executable {
-                    Some(value) => std::env::set_var("PI_EXECUTABLE", value),
-                    None => std::env::remove_var("PI_EXECUTABLE"),
-                }
-            }
-        }
-    }
-
-    fn table_guard() -> TableGuard {
-        let table = test_table();
-        let pi_executable = std::env::var_os("PI_EXECUTABLE");
-        unsafe { std::env::remove_var("PI_EXECUTABLE") };
-        TableGuard {
-            _table: table,
-            pi_executable,
-        }
-    }
 
     fn executable(dir: &Path, body: &str) -> PathBuf {
         let path = dir.join("agent.exe");
@@ -644,7 +617,7 @@ mod tests {
 
     #[test]
     fn a_good_set_is_on_disk_and_in_the_table_and_the_view_hides_secrets() {
-        let _test = table_guard();
+        let _test = test_table_with_env("PI_EXECUTABLE", None);
         let tmp = tempfile::tempdir().unwrap();
         let service = AgentLaunches::open(tmp.path());
         let binary = executable(tmp.path(), "#!/bin/sh\necho 1.2.3\n");
@@ -715,7 +688,7 @@ mod tests {
 
     #[test]
     fn open_publishes_and_an_old_refused_arg_stays_on_disk_without_blocking_env() {
-        let _test = table_guard();
+        let _test = test_table_with_env("PI_EXECUTABLE", None);
         let tmp = tempfile::tempdir().unwrap();
         let binary = executable(tmp.path(), "#!/bin/sh\nexit 0\n");
         write_launch_file(
@@ -754,7 +727,7 @@ mod tests {
 
     #[test]
     fn an_env_edit_keeps_a_missing_binary_in_the_table() {
-        let _test = table_guard();
+        let _test = test_table_with_env("PI_EXECUTABLE", None);
         let tmp = tempfile::tempdir().unwrap();
         let binary = executable(tmp.path(), "#!/bin/sh\nexit 0\n");
         write_launch_file(
@@ -782,7 +755,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_view_does_not_run_a_custom_binary_rejected_as_a_lazy_installer() {
-        let _test = table_guard();
+        let _test = test_table_with_env("PI_EXECUTABLE", None);
         let tmp = tempfile::tempdir().unwrap();
         let marker = tmp.path().join("ran-marker");
         let marker_text = marker.to_string_lossy().replace('\'', "'\\''");
@@ -807,7 +780,7 @@ mod tests {
 
     #[test]
     fn cursor_and_antigravity_take_env_only_and_refuse_names_zeron_sets() {
-        let _test = table_guard();
+        let _test = test_table_with_env("PI_EXECUTABLE", None);
         let tmp = tempfile::tempdir().unwrap();
         let service = AgentLaunches::open(tmp.path());
         for id in [HarnessId::Cursor, HarnessId::Antigravity] {
@@ -870,7 +843,7 @@ mod tests {
 
     #[test]
     fn an_option_is_set_by_key_viewed_published_and_cleared_with_null() {
-        let _test = table_guard();
+        let _test = test_table_with_env("PI_EXECUTABLE", None);
         let tmp = tempfile::tempdir().unwrap();
         let service = AgentLaunches::open(tmp.path());
         let id = HarnessId::ClaudeCode;
@@ -925,7 +898,7 @@ mod tests {
 
     #[test]
     fn a_config_dir_is_saved_expanded_and_refused_unless_it_is_a_directory() {
-        let _test = table_guard();
+        let _test = test_table_with_env("PI_EXECUTABLE", None);
         let tmp = tempfile::tempdir().unwrap();
         let service = AgentLaunches::open(tmp.path());
         let dir = tmp.path().join("codex-home");
@@ -1028,7 +1001,7 @@ mod tests {
 
     #[test]
     fn several_errors_are_collected_and_nothing_is_saved_or_published() {
-        let _test = table_guard();
+        let _test = test_table_with_env("PI_EXECUTABLE", None);
         let tmp = tempfile::tempdir().unwrap();
         let service = AgentLaunches::open(tmp.path());
         let secret = "bad-secret-value\0with-nul";
@@ -1066,7 +1039,7 @@ mod tests {
 
     #[test]
     fn refused_edits_leave_the_saved_and_published_launch_unchanged() {
-        let _test = table_guard();
+        let _test = test_table_with_env("PI_EXECUTABLE", None);
         let tmp = tempfile::tempdir().unwrap();
         let service = AgentLaunches::open(tmp.path());
         let id = HarnessId::Pi;
@@ -1107,7 +1080,7 @@ mod tests {
 
     #[test]
     fn env_error_replies_cut_assignment_values_and_long_names() {
-        let _test = table_guard();
+        let _test = test_table_with_env("PI_EXECUTABLE", None);
         let tmp = tempfile::tempdir().unwrap();
         let service = AgentLaunches::open(tmp.path());
         let secret = "sk-abc-secret";
@@ -1144,7 +1117,7 @@ mod tests {
     fn a_slow_version_probe_does_not_block_another_agents_set() {
         use std::time::{Duration, Instant};
 
-        let _test = table_guard();
+        let _test = test_table_with_env("PI_EXECUTABLE", None);
         let tmp = tempfile::tempdir().unwrap();
         let service = AgentLaunches::open(tmp.path());
         let marker = tmp.path().join("probe-started");
@@ -1176,7 +1149,7 @@ mod tests {
 
     #[test]
     fn the_view_resolves_environment_found_or_nothing() {
-        let _test = table_guard();
+        let _test = test_table_with_env("PI_EXECUTABLE", None);
         let tmp = tempfile::tempdir().unwrap();
         let service = AgentLaunches::open(tmp.path());
         let environment = tmp.path().join("environment-agent");
