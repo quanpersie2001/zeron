@@ -4034,6 +4034,13 @@ fn home_entry(who: &str, refresh: &str) -> serde_json::Value {
 }
 
 const HOME_CASES: &[HomeCase] = &[HomeCase {
+    harness: HarnessId::Opencode,
+    machine: |config| config.opencode_auth_file.clone(),
+    configured: |dir| dir.join("opencode").join("auth.json"),
+    auth: |who, refresh| {
+        serde_json::json!({ "openai": home_entry(who, refresh) }).to_string()
+    },
+}, HomeCase {
     harness: HarnessId::Pi,
     machine: |config| config.pi_agent_dir.join("auth.json"),
     configured: |dir| dir.join("auth.json"),
@@ -4224,4 +4231,7 @@ async fn keyed_sign_ins_land_in_the_configured_folder() {
     }
 }
 
-const KEYED_SIGN_INS: &[(HarnessId, &str, &str)] = &[(HarnessId::Pi, "openai-codex", "auth.json")];
+const KEYED_SIGN_INS: &[(HarnessId, &str, &str)] = &[
+    (HarnessId::Pi, "openai-codex", "auth.json"),
+    (HarnessId::Opencode, "openai", "opencode/auth.json"),
+];

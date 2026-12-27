@@ -1640,9 +1640,10 @@
         "options": {
           "config_dir": {
             "label": "Config directory",
-            "terms": "config directory folder home profile claude_config_dir codex_home",
+            "terms": "config directory folder home profile claude_config_dir codex_home grok_home hermes_home pi_coding_agent_dir xdg_data_home",
             "placeholder": "The agent's default",
-            "description": "Where the agent keeps its login, settings and chats. Accounts and skills use this folder too. Leave it empty for the agent's default."
+            "description": "Where the agent keeps its login, settings and chats. Accounts and skills use this folder too. Leave it empty for the agent's default.",
+            "opencode_description": "Sets XDG_DATA_HOME: OpenCode keeps its login and chats in the opencode folder inside this one, and the tools it runs see the same value. Accounts uses it too. Leave it empty for the default."
           },
           "auto_compact_window": {
             "label": "Auto-compact window",

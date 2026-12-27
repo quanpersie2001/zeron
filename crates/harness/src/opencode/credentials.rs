@@ -142,9 +142,7 @@ async fn delete(server: &Server, id: &str) -> Result<(), HarnessError> {
 }
 
 fn v1_auth_file() -> std::path::PathBuf {
-    std::env::var_os("XDG_DATA_HOME")
-        .filter(|v| !v.is_empty())
-        .map(std::path::PathBuf::from)
+    crate::agent_launch::config_dir(zeron_proto::HarnessId::Opencode)
         .or_else(|| crate::executable::home_dir().map(|h| h.join(".local").join("share")))
         .unwrap_or_default()
         .join("opencode")

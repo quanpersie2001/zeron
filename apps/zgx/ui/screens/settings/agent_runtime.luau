@@ -641,9 +641,13 @@ end
 local function option_row(id: string, c: Context, f: agent_fields.Field): Node
 	clear_saved_error(id, f.name)
 	local o = option_of(launch(id):peek(), f.name) or { kind = "text" }
+	local description = f.description
+	if f.name == "config_dir" and id == "opencode" then
+		description = `settings.providers.runtime.options.config_dir.{id}_description`
+	end
 	return ds.Settings.Row {
 		label = ui.t(f.label),
-		description = if f.description then ui.t(f.description) else nil,
+		description = if description then ui.t(description) else nil,
 		stacked = o.kind == "text",
 		control = option_control(id, c, f, o),
 	}

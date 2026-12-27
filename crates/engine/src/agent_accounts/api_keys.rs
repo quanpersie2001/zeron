@@ -493,7 +493,8 @@ impl AgentAccounts {
     }
 
     pub(super) fn opencode_keeps_its_own_store(&self) -> bool {
-        let Some(dir) = self.inner.config.opencode_auth_file.parent() else {
+        let file = self.config().opencode_file();
+        let Some(dir) = file.parent() else {
             return false;
         };
         let db = dir.join("opencode.db");

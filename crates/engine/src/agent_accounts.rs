@@ -210,6 +210,9 @@ impl AgentAccountsConfig {
                     HarnessId::Grok => config.grok_home = real,
                     HarnessId::Hermes => config.hermes_home = real,
                     HarnessId::Pi => config.pi_agent_dir = real,
+                    HarnessId::Opencode => {
+                        config.opencode_auth_file = real.join("opencode").join("auth.json");
+                    }
                     _ => {}
                 }
             }
@@ -262,6 +265,14 @@ impl AgentAccountsConfig {
     pub fn pi_dir(&self) -> PathBuf {
         self.launch_dir(HarnessId::Pi)
             .unwrap_or_else(|| self.pi_agent_dir.clone())
+    }
+
+    /// The setting is `XDG_DATA_HOME`, so OpenCode's own folder is inside it.
+    pub fn opencode_file(&self) -> PathBuf {
+        match self.launch_dir(HarnessId::Opencode) {
+            Some(dir) => dir.join("opencode").join("auth.json"),
+            None => self.opencode_auth_file.clone(),
+        }
     }
 
     fn claude_creds_file(&self) -> PathBuf {
@@ -902,6 +913,9 @@ impl AgentAccounts {
             HarnessId::Codex => same_path(&own.codex_dir(), &default.codex_home),
             HarnessId::Grok => same_path(&own.grok_dir(), &default.grok_home),
             HarnessId::Pi => same_path(&own.pi_dir(), &default.pi_agent_dir),
+            HarnessId::Opencode => {
+                same_path(&own.opencode_file(), &default.opencode_auth_file)
+            }
             _ => true,
         };
         (!same).then(|| Self {
@@ -937,7 +951,7 @@ impl AgentAccounts {
                 slot,
             ));
         }
-        if slot.harness == HarnessId::Pi {
+        if matches!(slot.harness, HarnessId::Pi | HarnessId::Opencode) {
             return default.keyed_default_login(slot).await;
         }
         let file = config.claude_file();
@@ -979,11 +993,16 @@ impl AgentAccounts {
         if !login.has_token_of(slot) && (own || !login.holds(slot)) {
             return Ok(());
         }
+        let machine = &self.inner.config;
         let folder = match slot.harness {
-            HarnessId::Codex => &self.inner.config.codex_home,
-            HarnessId::Grok => &self.inner.config.grok_home,
-            HarnessId::Pi => &self.inner.config.pi_agent_dir,
-            _ => &self.inner.config.claude_config_dir,
+            HarnessId::Codex => machine.codex_home.as_path(),
+            HarnessId::Grok => &machine.grok_home,
+            HarnessId::Pi => &machine.pi_agent_dir,
+            HarnessId::Opencode => machine
+                .opencode_auth_file
+                .parent()
+                .unwrap_or(&machine.opencode_auth_file),
+            _ => &machine.claude_config_dir,
         };
         let folder = match folder.strip_prefix(home_dir()) {
             Ok(rest) => format!("~/{}", rest.display()),

@@ -77,7 +77,8 @@ fn context_with(
             home.join(".fx/grok-auth.json"),
         ],
         HarnessId::Opencode => {
-            let data = root("XDG_DATA_HOME", home.join(".local/share"));
+            let data = crate::agent_launch::config_dir(HarnessId::Opencode)
+                .unwrap_or_else(|| home.join(".local/share"));
             let config = root("XDG_CONFIG_HOME", home.join(".config"));
             let cwd = std::env::current_dir()?;
             let mut files = vec![

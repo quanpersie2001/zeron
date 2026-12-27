@@ -698,7 +698,7 @@ impl AgentAccounts {
     fn keyed_file(&self, harness: HarnessId) -> PathBuf {
         match harness {
             HarnessId::Pi => self.config().pi_dir().join("auth.json"),
-            _ => self.inner.config.opencode_auth_file.clone(),
+            _ => self.config().opencode_file(),
         }
     }
 
