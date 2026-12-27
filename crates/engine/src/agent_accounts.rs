@@ -183,7 +183,7 @@ impl AgentAccountsConfig {
 
     fn pinned(&self) -> Pinned {
         let mut config = self.clone();
-        let mut problems = Vec::new();
+        let mut invalid_dirs = Vec::new();
         if self.follow_agent_launch {
             for id in HarnessId::ALL {
                 if zeron_harness::agent_launch::config_dir_variable(id).is_none() {
@@ -193,10 +193,12 @@ impl AgentAccountsConfig {
                 let Some(dir) = launch.config_dir() else {
                     continue;
                 };
-                if let Some(code) = launch.config_dir_problem() {
-                    problems.push((id, code));
+                if launch.config_dir_problem().is_some() {
+                    invalid_dirs.push(id);
                 }
-                let real = std::fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+                // Writes follow the resolved folder, but Claude derives its Keychain
+                // service from the literal path passed to its process.
+                let real = canonical_or_original(&dir);
                 match id {
                     HarnessId::ClaudeCode => {
                         config.claude_keychain_service = self
@@ -212,14 +214,33 @@ impl AgentAccountsConfig {
                     HarnessId::Pi => config.pi_agent_dir = real,
                     HarnessId::Muse => config.muse_config_root = real,
                     HarnessId::Opencode => {
-                        config.opencode_auth_file = real.join("opencode").join("auth.json");
+                        config.opencode_auth_file = real.join("opencode/auth.json");
                     }
                     _ => {}
                 }
             }
             config.follow_agent_launch = false;
         }
-        Pinned { config, problems }
+        Pinned {
+            config,
+            invalid_dirs,
+        }
+    }
+
+    /// Only stores whose logins can be copied or refreshed by Accounts.
+    /// Compare OpenCode folders, not auth.json: an atomic write replaces a symlink.
+    fn login_folder(&self, id: HarnessId) -> Option<&Path> {
+        Some(match id {
+            HarnessId::ClaudeCode => &self.claude_config_dir,
+            HarnessId::Codex => &self.codex_home,
+            HarnessId::Grok => &self.grok_home,
+            HarnessId::Pi => &self.pi_agent_dir,
+            HarnessId::Opencode => self
+                .opencode_auth_file
+                .parent()
+                .unwrap_or(&self.opencode_auth_file),
+            _ => return None,
+        })
     }
 
     fn launch_dir(&self, id: HarnessId) -> Option<PathBuf> {
@@ -228,12 +249,12 @@ impl AgentAccountsConfig {
             .flatten()
     }
 
-    pub fn claude_dir(&self) -> PathBuf {
+    fn claude_dir(&self) -> PathBuf {
         self.launch_dir(HarnessId::ClaudeCode)
             .unwrap_or_else(|| self.claude_config_dir.clone())
     }
 
-    pub fn claude_file(&self) -> PathBuf {
+    fn claude_file(&self) -> PathBuf {
         match self.launch_dir(HarnessId::ClaudeCode) {
             Some(dir) => dir.join(".claude.json"),
             None => self.claude_config_file.clone(),
@@ -248,35 +269,35 @@ impl AgentAccountsConfig {
         })
     }
 
-    pub fn codex_dir(&self) -> PathBuf {
+    pub(crate) fn codex_dir(&self) -> PathBuf {
         self.launch_dir(HarnessId::Codex)
             .unwrap_or_else(|| self.codex_home.clone())
     }
 
-    pub fn grok_dir(&self) -> PathBuf {
+    fn grok_dir(&self) -> PathBuf {
         self.launch_dir(HarnessId::Grok)
             .unwrap_or_else(|| self.grok_home.clone())
     }
 
-    pub fn hermes_dir(&self) -> PathBuf {
+    fn hermes_dir(&self) -> PathBuf {
         self.launch_dir(HarnessId::Hermes)
             .unwrap_or_else(|| self.hermes_home.clone())
     }
 
-    pub fn pi_dir(&self) -> PathBuf {
+    fn pi_dir(&self) -> PathBuf {
         self.launch_dir(HarnessId::Pi)
             .unwrap_or_else(|| self.pi_agent_dir.clone())
     }
 
     /// The setting is `XDG_DATA_HOME`, so OpenCode's own folder is inside it.
-    pub fn opencode_file(&self) -> PathBuf {
+    fn opencode_file(&self) -> PathBuf {
         match self.launch_dir(HarnessId::Opencode) {
-            Some(dir) => dir.join("opencode").join("auth.json"),
+            Some(dir) => dir.join("opencode/auth.json"),
             None => self.opencode_auth_file.clone(),
         }
     }
 
-    pub fn muse_root(&self) -> PathBuf {
+    fn muse_root(&self) -> PathBuf {
         self.launch_dir(HarnessId::Muse)
             .unwrap_or_else(|| self.muse_config_root.clone())
     }
@@ -718,45 +739,54 @@ impl Default for ProbeEndpoints {
 /// `Slot::source_fingerprint` of a login captured in a configured folder, not the machine's own.
 const CONFIG_FOLDER_LOGIN: &str = "config-folder";
 
-struct DefaultLogin {
-    account: Option<String>,
-    refresh: Option<String>,
-    unreadable: bool,
+/// Uncertainty blocks a refresh just like a match, but the refusal shown to
+/// the user must distinguish an unreadable store from a known login.
+#[derive(PartialEq)]
+enum MachineLogin {
+    SameToken,
+    SameAccount,
+    Unidentified,
 }
 
-impl DefaultLogin {
-    fn has_token_of(&self, slot: &Slot) -> bool {
-        self.refresh.is_some() && self.refresh == refresh_token_of(&slot.credentials)
-    }
+fn refresh_token_of(credentials: &serde_json::Value) -> Option<&str> {
+    [
+        "/claudeAiOauth/refreshToken",
+        "/tokens/refresh_token",
+        "/refresh_token",
+        "/refresh",
+    ]
+    .into_iter()
+    .find_map(|key| {
+        credentials
+            .pointer(key)?
+            .as_str()
+            .filter(|token| !token.is_empty())
+    })
+}
 
-    fn holds(&self, slot: &Slot) -> bool {
-        self.unreadable
-            || self.account.as_deref() == Some(slot.account_key.as_str())
-            || self.has_token_of(slot)
+impl Slot {
+    fn shares_refresh_token(&self, entry: &serde_json::Value) -> bool {
+        refresh_token_of(entry)
+            .is_some_and(|token| refresh_token_of(&self.credentials) == Some(token))
     }
 }
 
-fn refresh_token_of(credentials: &serde_json::Value) -> Option<String> {
-    credentials
-        .get("claudeAiOauth")
-        .and_then(|oauth| str_field(oauth, "refreshToken"))
-        .or_else(|| {
-            credentials
-                .get("tokens")
-                .and_then(|tokens| str_field(tokens, "refresh_token"))
-        })
-        .or_else(|| str_field(credentials, "refresh_token"))
-        .or_else(|| str_field(credentials, "refresh"))
+fn canonical_or_original(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 fn same_path(a: &Path, b: &Path) -> bool {
-    let real = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    real(a) == real(b)
+    canonical_or_original(a) == canonical_or_original(b)
+}
+
+enum LoginSource {
+    Store,
+    SignIn,
 }
 
 struct Pinned {
     config: AgentAccountsConfig,
-    problems: Vec<(HarnessId, &'static str)>,
+    invalid_dirs: Vec<HarnessId>,
 }
 
 struct CachedClaudeCredentials {
@@ -897,94 +927,91 @@ impl AgentAccounts {
     }
 
     fn scoped(&self) -> Self {
-        Self {
-            inner: Arc::clone(&self.inner),
-            pinned: Some(match &self.pinned {
-                Some(pinned) => Arc::clone(pinned),
-                None => Arc::new(self.inner.config.pinned()),
-            }),
-        }
+        let mut accounts = self.clone();
+        accounts
+            .pinned
+            .get_or_insert_with(|| Arc::new(self.inner.config.pinned()));
+        accounts
     }
 
-    /// The machine's own store, when a config folder setting points Zeron somewhere else.
-    fn machine_default(&self, harness: HarnessId) -> Option<Self> {
-        let own = self.scoped();
-        let (own, default) = (own.config(), &self.inner.config);
-        let same = match harness {
-            HarnessId::ClaudeCode => {
-                same_path(&own.claude_dir(), &default.claude_config_dir)
-                    && same_path(&own.claude_file(), &default.claude_config_file)
-                    && own.keychain_service() == default.claude_keychain_service
-            }
-            HarnessId::Codex => same_path(&own.codex_dir(), &default.codex_home),
-            HarnessId::Grok => same_path(&own.grok_dir(), &default.grok_home),
-            HarnessId::Pi => same_path(&own.pi_dir(), &default.pi_agent_dir),
-            // Folders, as for the others: a write replaces a linked `auth.json`.
-            HarnessId::Opencode => same_path(
-                own.opencode_file().parent().unwrap_or(Path::new("")),
-                default.opencode_auth_file.parent().unwrap_or(Path::new("")),
-            ),
-            _ => true,
-        };
-        (!same).then(|| Self {
+    /// Compare the pinned store to the machine's, never to a later settings change.
+    fn separate_machine_folder(&self, harness: HarnessId) -> Option<&Path> {
+        let machine = &self.inner.config;
+        let folder = machine.login_folder(harness)?;
+        let scoped = self.scoped();
+        let own = scoped.config();
+        let separate_claude_store = harness == HarnessId::ClaudeCode
+            && (!same_path(&own.claude_config_file, &machine.claude_config_file)
+                || own.claude_keychain_service != machine.claude_keychain_service);
+        (separate_claude_store || !same_path(own.login_folder(harness)?, folder)).then_some(folder)
+    }
+
+    async fn machine_login(&self, slot: &Slot) -> Option<MachineLogin> {
+        self.separate_machine_folder(slot.harness)?;
+        let machine = Self {
             inner: Arc::clone(&self.inner),
             pinned: Some(Arc::new(Pinned {
                 config: AgentAccountsConfig {
                     follow_agent_launch: false,
-                    ..default.clone()
+                    ..self.inner.config.clone()
                 },
-                problems: Vec::new(),
+                invalid_dirs: Vec::new(),
             })),
-        })
-    }
-
-    async fn default_login(&self, slot: &Slot) -> Option<DefaultLogin> {
-        let default = self.machine_default(slot.harness)?;
-        let config = default.config();
-        if slot.harness == HarnessId::Codex {
-            let file = config.codex_auth_file();
-            let auth = read_json(&file);
-            let unreadable = auth.is_none() && file.exists();
-            let refresh = auth.as_ref().and_then(refresh_token_of);
-            let account = auth.and_then(parse_codex_auth).map(|d| d.account_key);
-            return Some(DefaultLogin {
-                account,
-                refresh,
-                unreadable,
-            });
+        };
+        let config = machine.config();
+        let (account, unreadable) = match slot.harness {
+            HarnessId::Grok => return machine.grok_machine_login(slot),
+            HarnessId::Pi | HarnessId::Opencode => return machine.keyed_machine_login(slot).await,
+            HarnessId::Codex => {
+                let file = config.codex_auth_file();
+                let auth = read_json(&file);
+                if auth
+                    .as_ref()
+                    .is_some_and(|entry| slot.shares_refresh_token(entry))
+                {
+                    return Some(MachineLogin::SameToken);
+                }
+                let unreadable = auth.is_none() && file.exists();
+                (
+                    auth.and_then(parse_codex_auth).map(|d| d.account_key),
+                    unreadable,
+                )
+            }
+            HarnessId::ClaudeCode => {
+                let file = &config.claude_config_file;
+                let cfg = read_json(file);
+                let (creds, warning, _) = machine.read_claude_credentials_with_source().await;
+                if creds
+                    .as_ref()
+                    .is_some_and(|entry| slot.shares_refresh_token(entry))
+                {
+                    return Some(MachineLogin::SameToken);
+                }
+                let account = cfg.as_ref().and_then(|cfg| cfg.get("oauthAccount"));
+                let unreadable =
+                    (cfg.is_none() && file.exists()) || (creds.is_none() && warning.is_some());
+                (
+                    account.and_then(|oauth| {
+                        str_field(oauth, "accountUuid").or_else(|| str_field(oauth, "emailAddress"))
+                    }),
+                    unreadable,
+                )
+            }
+            _ => return None,
+        };
+        if account.as_ref() == Some(&slot.account_key) {
+            Some(MachineLogin::SameAccount)
+        } else {
+            unreadable.then_some(MachineLogin::Unidentified)
         }
-        if slot.harness == HarnessId::Grok {
-            return Some(stores::grok_default_login(
-                &config.grok_dir().join("auth.json"),
-                slot,
-            ));
-        }
-        if matches!(slot.harness, HarnessId::Pi | HarnessId::Opencode) {
-            return default.keyed_default_login(slot).await;
-        }
-        let file = config.claude_file();
-        let cfg = read_json(&file);
-        let (creds, warning, _) = default.read_claude_credentials_with_source().await;
-        Some(DefaultLogin {
-            account: cfg
-                .as_ref()
-                .and_then(|cfg| cfg.get("oauthAccount"))
-                .and_then(|oauth| {
-                    str_field(oauth, "accountUuid").or_else(|| str_field(oauth, "emailAddress"))
-                }),
-            refresh: creds.as_ref().and_then(refresh_token_of),
-            unreadable: (cfg.is_none() && file.exists()) || (creds.is_none() && warning.is_some()),
-        })
     }
 
     async fn held_by_machine_default(&self, slot: &Slot) -> bool {
-        self.default_login(slot)
-            .await
-            .is_some_and(|login| login.holds(slot))
+        self.machine_login(slot).await.is_some()
     }
 
     fn config_folder_mark(&self, harness: HarnessId) -> Option<String> {
-        self.machine_default(harness)
+        self.separate_machine_folder(harness)
             .map(|_| CONFIG_FOLDER_LOGIN.to_owned())
     }
 
@@ -993,33 +1020,23 @@ impl AgentAccounts {
         if slot.profile.auth_kind == AgentAuthKind::ApiKey {
             return Ok(());
         }
-        let Some(login) = self.default_login(slot).await else {
+        let Some(login) = self.machine_login(slot).await else {
             return Ok(());
         };
         // A login made in Zeron's folder has its own token even for the same account.
-        let own = slot.source_fingerprint.as_deref() == Some(CONFIG_FOLDER_LOGIN);
-        if !login.has_token_of(slot) && (own || !login.holds(slot)) {
+        if login != MachineLogin::SameToken
+            && slot.source_fingerprint.as_deref() == Some(CONFIG_FOLDER_LOGIN)
+        {
             return Ok(());
         }
-        let machine = &self.inner.config;
-        let folder = match slot.harness {
-            HarnessId::Codex => machine.codex_home.as_path(),
-            HarnessId::Grok => &machine.grok_home,
-            HarnessId::Pi => &machine.pi_agent_dir,
-            HarnessId::Opencode => machine
-                .opencode_auth_file
-                .parent()
-                .unwrap_or(&machine.opencode_auth_file),
-            _ => &machine.claude_config_dir,
+        let Some(folder) = self.inner.config.login_folder(slot.harness) else {
+            return Ok(());
         };
         let folder = match folder.strip_prefix(home_dir()) {
             Ok(rest) => format!("~/{}", rest.display()),
             Err(_) => folder.display().to_string(),
         };
-        // Held only because it couldn't be named there: don't claim it is in use.
-        let known = login.has_token_of(slot)
-            || login.account.as_deref() == Some(slot.account_key.as_str());
-        Err(EngineError::Other(if known {
+        Err(EngineError::Other(if login != MachineLogin::Unidentified {
             format!(
                 "This login is in use in {folder}. Sign in again with Add account to use it in \
                  Zeron's folder."
@@ -1034,7 +1051,7 @@ impl AgentAccounts {
 
     fn check_config_dir(&self, harness: HarnessId) -> Result<(), EngineError> {
         let problem = match &self.pinned {
-            Some(pinned) => pinned.problems.iter().any(|(id, _)| *id == harness),
+            Some(pinned) => pinned.invalid_dirs.contains(&harness),
             None => {
                 self.inner.config.follow_agent_launch
                     && zeron_harness::agent_launch::get(harness)
@@ -1411,9 +1428,9 @@ impl AgentAccounts {
                     "That saved login no longer exists — refresh and try again.".into(),
                 )
             })?;
+        self.refuse_to_share_machine_login(&slot).await?;
         match harness {
             HarnessId::ClaudeCode => {
-                self.refuse_to_share_machine_login(&slot).await?;
                 if slot.profile.auth_kind == AgentAuthKind::ApiKey {
                     self.set_claude_key(Some(&slot.id))?;
                 } else {
@@ -1422,13 +1439,9 @@ impl AgentAccounts {
                     self.set_claude_key(None)?;
                 }
             }
-            HarnessId::Codex => {
-                self.refuse_to_share_machine_login(&slot).await?;
-                self.activate_codex(&slot)?
-            }
+            HarnessId::Codex => self.activate_codex(&slot)?,
             HarnessId::Cursor => self.write_cursor_auth(&slot.credentials)?,
             HarnessId::Grok => {
-                self.refuse_to_share_machine_login(&slot).await?;
                 self.write_grok_entry(slot.store_key.as_deref(), &slot.credentials)?
             }
             HarnessId::Devin => self.write_devin_credentials(&slot.credentials)?,
@@ -1438,7 +1451,6 @@ impl AgentAccounts {
                 let key = slot.store_key.as_deref().ok_or_else(|| {
                     EngineError::Other("That saved login names no provider.".into())
                 })?;
-                self.refuse_to_share_machine_login(&slot).await?;
                 self.swap_keyed(harness, key, &slot).await?;
             }
             other => {
@@ -3705,7 +3717,7 @@ impl AgentAccounts {
                     accounts.cancel_login(&login_id);
                     return Err(error);
                 }
-                accounts.snapshot_new_login(harness, &detected)?;
+                accounts.snapshot_login(harness, &detected, LoginSource::SignIn)?;
                 let id = slot_id_for(harness, &detected.account_key);
                 if let Some(slot) = accounts.read_slots(harness).into_iter().find(|s| s.id == id) {
                     accounts.adopt_if_live(&slot).await?;
@@ -4494,27 +4506,16 @@ impl AgentAccounts {
         write_file_atomic(file, json.as_bytes(), true)
     }
 
-    /// A login seen in a store: an older copy of a saved one doesn't replace it.
     fn snapshot_detected(&self, harness: HarnessId, d: &Detected) -> Result<(), EngineError> {
-        if matches!(
-            harness,
-            HarnessId::Grok | HarnessId::Pi | HarnessId::Opencode
-        ) && let Some(credentials) = &d.credentials
-        {
-            let id = slot_id_for(harness, &d.account_key);
-            if self
-                .read_slot(harness, &id)
-                .is_some_and(|saved| entry_login_is_older(credentials, &saved.credentials))
-            {
-                tracing::warn!(?harness, slot = %id, "live login is older than its slot; slot kept");
-                return Ok(());
-            }
-        }
-        self.snapshot_new_login(harness, d)
+        self.snapshot_login(harness, d, LoginSource::Store)
     }
 
-    /// A login a sign-in just returned, however soon it expires.
-    fn snapshot_new_login(&self, harness: HarnessId, d: &Detected) -> Result<(), EngineError> {
+    fn snapshot_login(
+        &self,
+        harness: HarnessId,
+        d: &Detected,
+        source: LoginSource,
+    ) -> Result<(), EngineError> {
         let Some(credentials) = &d.credentials else {
             return Ok(());
         };
@@ -4532,11 +4533,19 @@ impl AgentAccounts {
             tracing::warn!(slot = %id, "live Claude login is older than its slot; slot kept");
             return Ok(());
         }
-        if harness == HarnessId::Codex
+        // Grok, Pi and OpenCode sign-ins are authoritative even when their
+        // tokens expire sooner. An older copy in another folder is not.
+        let check_age = harness == HarnessId::Codex
+            || (matches!(source, LoginSource::Store)
+                && matches!(
+                    harness,
+                    HarnessId::Grok | HarnessId::Pi | HarnessId::Opencode
+                ));
+        if check_age
             && let Some(ref existing) = existing_slot
-            && codex_login_is_older(credentials, &existing.credentials)
+            && login_is_older(harness, credentials, &existing.credentials)
         {
-            tracing::warn!(slot = %id, "live Codex login is older than its slot; slot kept");
+            tracing::warn!(?harness, slot = %id, "live login is older than its slot; slot kept");
             return Ok(());
         }
         let profile = match d.identity_known {
@@ -6939,37 +6948,35 @@ fn claude_login_is_older(candidate: &serde_json::Value, saved: &serde_json::Valu
     }
 }
 
-fn codex_login_is_older(candidate: &serde_json::Value, saved: &serde_json::Value) -> bool {
-    let pair = |auth: &serde_json::Value| {
-        let refresh = refresh_token_of(auth).filter(|t| !t.is_empty())?;
-        let at = DateTime::parse_from_rfc3339(&str_field(auth, "last_refresh")?).ok()?;
-        Some((refresh, at))
+/// An earlier timestamp matters only when the refresh token has changed.
+/// Missing timestamps (including zero millisecond expiry) cannot establish age.
+fn login_is_older(
+    harness: HarnessId,
+    candidate: &serde_json::Value,
+    saved: &serde_json::Value,
+) -> bool {
+    let (Some(new), Some(old)) = (refresh_token_of(candidate), refresh_token_of(saved)) else {
+        return false;
     };
-    match (pair(candidate), pair(saved)) {
-        (Some((cand_refresh, cand_at)), Some((saved_refresh, saved_at))) => {
-            cand_refresh != saved_refresh && cand_at < saved_at
-        }
-        _ => false,
+    if new == old {
+        return false;
     }
-}
-
-/// The Grok, Pi and OpenCode shape: `expires_at`, or `expires` in milliseconds
-/// with 0 for unknown.
-fn entry_login_is_older(candidate: &serde_json::Value, saved: &serde_json::Value) -> bool {
-    let pair = |entry: &serde_json::Value| {
-        let refresh = refresh_token_of(entry).filter(|t| !t.is_empty())?;
-        let expires = match str_field(entry, "expires_at") {
-            Some(at) => DateTime::parse_from_rfc3339(&at).ok()?.timestamp_millis(),
-            None => entry.get("expires").and_then(|v| v.as_i64())?,
+    if harness == HarnessId::Codex {
+        let at = |auth: &serde_json::Value| {
+            DateTime::parse_from_rfc3339(auth.get("last_refresh")?.as_str()?).ok()
         };
-        (expires > 0).then_some((refresh, expires))
-    };
-    match (pair(candidate), pair(saved)) {
-        (Some((cand_refresh, cand_expires)), Some((saved_refresh, saved_expires))) => {
-            cand_refresh != saved_refresh && cand_expires < saved_expires
-        }
-        _ => false,
+        return at(candidate).zip(at(saved)).is_some_and(|(a, b)| a < b);
     }
+    let expires = |entry: &serde_json::Value| {
+        let ms = match str_field(entry, "expires_at") {
+            Some(at) => DateTime::parse_from_rfc3339(&at).ok()?.timestamp_millis(),
+            None => entry.get("expires")?.as_i64()?,
+        };
+        (ms > 0).then_some(ms)
+    };
+    expires(candidate)
+        .zip(expires(saved))
+        .is_some_and(|(a, b)| a < b)
 }
 
 fn with_claude_ai_oauth(

@@ -201,31 +201,6 @@ pub(super) fn parse_grok_auth(auth: serde_json::Value) -> Option<Detected> {
     Some(Detected::known(account_key, profile, entry.clone()).keyed(map_key))
 }
 
-/// What the machine's own `GROK_HOME` holds of this login.
-pub(super) fn grok_default_login(file: &Path, slot: &Slot) -> DefaultLogin {
-    let auth = read_json(file);
-    let entries = auth.as_ref().and_then(serde_json::Value::as_object);
-    let token = refresh_token_of(&slot.credentials);
-    let account = entries.and_then(|entries| {
-        entries.iter().find_map(|(map_key, entry)| {
-            let identity = grok_identity(entry).unwrap_or_else(|| format!("oidc:{map_key}"));
-            (identity == slot.account_key).then_some(identity)
-        })
-    });
-    let refresh = token.filter(|token| {
-        entries.is_some_and(|entries| {
-            entries
-                .values()
-                .any(|entry| refresh_token_of(entry).as_ref() == Some(token))
-        })
-    });
-    DefaultLogin {
-        account,
-        refresh,
-        unreadable: entries.is_none() && file.exists(),
-    }
-}
-
 pub(super) fn parse_devin_toml(text: &str) -> Option<serde_json::Value> {
     let table: toml::Table = toml::from_str(text).ok()?;
     let value = serde_json::to_value(table).ok()?;
@@ -647,6 +622,27 @@ pub(super) fn copilot_api_base(
 }
 
 impl AgentAccounts {
+    pub(super) fn grok_machine_login(&self, slot: &Slot) -> Option<MachineLogin> {
+        let file = self.grok_auth_file();
+        let auth = read_json(&file);
+        let Some(entries) = auth.as_ref().and_then(serde_json::Value::as_object) else {
+            return file.exists().then_some(MachineLogin::Unidentified);
+        };
+        // Any issuer can hold this token, not just the active issuer.
+        if entries
+            .values()
+            .any(|entry| slot.shares_refresh_token(entry))
+        {
+            return Some(MachineLogin::SameToken);
+        }
+        entries
+            .iter()
+            .any(|(key, entry)| {
+                grok_identity(entry).unwrap_or_else(|| format!("oidc:{key}")) == slot.account_key
+            })
+            .then_some(MachineLogin::SameAccount)
+    }
+
     fn grok_auth_file(&self) -> PathBuf {
         self.config().grok_dir().join("auth.json")
     }
@@ -708,35 +704,35 @@ impl AgentAccounts {
         store_key: &str,
     ) -> Option<serde_json::Value> {
         self.check_config_dir(harness).ok()?;
-        read_json(&self.keyed_file(harness))?
-            .get(store_key)
-            .filter(|entry| {
-                oauth_entry(entry) || api_keys::key_entry_secret(harness, entry).is_some()
-            })
-            .cloned()
+        let store = read_json(&self.keyed_file(harness))?;
+        Self::keyed_entry(&store, harness, store_key).cloned()
     }
 
-    /// What this store, the machine's own, holds of a saved login. A login it can't
-    /// name counts as held.
-    pub(super) async fn keyed_default_login(&self, slot: &Slot) -> Option<DefaultLogin> {
-        let store_key = slot.store_key.as_deref()?;
+    fn keyed_entry<'a>(
+        store: &'a serde_json::Value,
+        harness: HarnessId,
+        key: &str,
+    ) -> Option<&'a serde_json::Value> {
+        store.get(key).filter(|entry| {
+            oauth_entry(entry) || api_keys::key_entry_secret(harness, entry).is_some()
+        })
+    }
+
+    pub(super) async fn keyed_machine_login(&self, slot: &Slot) -> Option<MachineLogin> {
+        let key = slot.store_key.as_deref()?;
         let file = self.keyed_file(slot.harness);
-        let unreadable = file.exists() && read_json(&file).is_none();
-        let refresh = self
-            .live_keyed_entry(slot.harness, store_key)
-            .as_ref()
-            .and_then(refresh_token_of);
-        let mut login = DefaultLogin {
-            account: None,
-            refresh,
-            unreadable,
+        let Some(store) = read_json(&file) else {
+            return file.exists().then_some(MachineLogin::Unidentified);
         };
-        match self.detect_keyed_entry(slot.harness, store_key).await {
-            Some(Some(detected)) => login.account = Some(detected.account_key),
-            Some(None) => login.unreadable = true,
-            None => {}
+        let entry = Self::keyed_entry(&store, slot.harness, key)?;
+        let detected = self.identify_keyed_entry(slot.harness, key, entry).await;
+        if slot.shares_refresh_token(entry) {
+            return Some(MachineLogin::SameToken);
         }
-        Some(login)
+        match detected? {
+            Some(d) => (d.account_key == slot.account_key).then_some(MachineLogin::SameAccount),
+            None => Some(MachineLogin::Unidentified),
+        }
     }
 
     pub(super) fn swap_keyed_entry(
@@ -813,12 +809,21 @@ impl AgentAccounts {
         store_key: &str,
     ) -> Option<Option<Detected>> {
         let entry = self.live_keyed_entry(harness, store_key)?;
-        if api_keys::key_entry_secret(harness, &entry).is_some() {
-            return Some(api_keys::key_detected(harness, store_key, &entry));
+        self.identify_keyed_entry(harness, store_key, &entry).await
+    }
+
+    async fn identify_keyed_entry(
+        &self,
+        harness: HarnessId,
+        store_key: &str,
+        entry: &serde_json::Value,
+    ) -> Option<Option<Detected>> {
+        if api_keys::key_entry_secret(harness, entry).is_some() {
+            return Some(api_keys::key_detected(harness, store_key, entry));
         }
         let upstream = upstream_of(harness, store_key)?;
         Some(
-            self.identify_entry(harness, store_key, upstream, &entry)
+            self.identify_entry(harness, store_key, upstream, entry)
                 .await,
         )
     }
@@ -1011,7 +1016,7 @@ impl AgentAccounts {
         detected: &Detected,
     ) -> Result<(), EngineError> {
         let accounts = self.scoped();
-        accounts.snapshot_new_login(harness, detected)?;
+        accounts.snapshot_login(harness, detected, LoginSource::SignIn)?;
         let id = slot_id_for(harness, &detected.account_key);
         if let Some(slot) = accounts.read_slot(harness, &id) {
             accounts.adopt_if_live(&slot).await?;

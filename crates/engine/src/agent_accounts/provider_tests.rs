@@ -3725,18 +3725,8 @@ async fn accounts_follow_the_configured_config_dirs() {
     write(&codex.join("auth.json"), &codex_auth("ada@example.com", "acct-ada"));
     assert!(rows(&accounts.list(false).await.unwrap(), HarnessId::Codex).is_empty());
 
-    for (id, dir) in [(HarnessId::ClaudeCode, &claude), (HarnessId::Codex, &codex)] {
-        zeron_harness::agent_launch::set(
-            id,
-            zeron_harness::agent_launch::AgentLaunch {
-                options: std::collections::BTreeMap::from([(
-                    zeron_harness::agent_launch::CONFIG_DIR.key,
-                    dir.to_string_lossy().into_owned().into(),
-                )]),
-                ..Default::default()
-            },
-        );
-    }
+    set_config_dir(HarnessId::ClaudeCode, &claude);
+    set_config_dir(HarnessId::Codex, &codex);
     assert_eq!(config.claude_creds_file(), claude.join(".credentials.json"));
     assert_eq!(config.claude_file(), claude.join(".claude.json"));
     assert_eq!(config.keychain_service(), Some(claude_keychain_service(Some(&claude))));
@@ -3747,6 +3737,18 @@ async fn accounts_follow_the_configured_config_dirs() {
     let isolated = AgentAccountsConfig::isolated(tmp.path());
     assert_eq!(isolated.claude_dir(), isolated.claude_config_dir);
     assert_eq!(isolated.codex_dir(), isolated.codex_home);
+}
+
+fn configured_accounts(
+    root: &Path,
+    endpoints: ProbeEndpoints,
+) -> (AgentAccounts, AgentAccountsConfig) {
+    let config = AgentAccountsConfig {
+        follow_agent_launch: true,
+        ..AgentAccountsConfig::isolated(root)
+    };
+    let accounts = AgentAccounts::with_endpoints(config.clone(), endpoints, Default::default());
+    (accounts, config)
 }
 
 fn set_config_dir(id: HarnessId, dir: &Path) {
@@ -3767,12 +3769,7 @@ async fn a_configured_dir_that_isnt_a_folder_refuses_account_changes() {
     let _table = crate::agent_launch::test_table();
     let server = MockServer::start(|_, _, _| (404, String::new())).await;
     let tmp = tempfile::tempdir().unwrap();
-    let config = AgentAccountsConfig {
-        follow_agent_launch: true,
-        ..AgentAccountsConfig::isolated(tmp.path())
-    };
-    let accounts =
-        AgentAccounts::with_endpoints(config.clone(), mocked(&server.base), Default::default());
+    let (accounts, config) = configured_accounts(tmp.path(), mocked(&server.base));
     let default_auth = config.codex_home.join("auth.json");
     write(&default_auth, &codex_auth("ada@example.com", "acct-ada"));
     let ada = rows(&accounts.list(false).await.unwrap(), HarnessId::Codex);
@@ -3819,12 +3816,7 @@ async fn claude_credentials_read_in_one_config_dir_are_not_reused_for_another() 
     })
     .await;
     let tmp = tempfile::tempdir().unwrap();
-    let config = AgentAccountsConfig {
-        follow_agent_launch: true,
-        ..AgentAccountsConfig::isolated(tmp.path())
-    };
-    let accounts =
-        AgentAccounts::with_endpoints(config, mocked(&server.base), Default::default());
+    let (accounts, _) = configured_accounts(tmp.path(), mocked(&server.base));
     let seed = |dir: &Path, token: &str, expires: i64| {
         write(
             &dir.join(".claude.json"),
@@ -3862,12 +3854,7 @@ async fn a_login_the_machine_still_uses_is_never_refreshed_from_a_config_folder(
     let _table = crate::agent_launch::test_table();
     let server = MockServer::start(|_, _, _| (401, String::new())).await;
     let tmp = tempfile::tempdir().unwrap();
-    let config = AgentAccountsConfig {
-        follow_agent_launch: true,
-        ..AgentAccountsConfig::isolated(tmp.path())
-    };
-    let accounts =
-        AgentAccounts::with_endpoints(config.clone(), mocked(&server.base), Default::default());
+    let (accounts, config) = configured_accounts(tmp.path(), mocked(&server.base));
     let seed = |file: &Path, dir: &Path, who: &str| {
         write(
             file,
@@ -3930,12 +3917,7 @@ async fn use_never_copies_a_login_the_machine_folder_uses() {
     let _table = crate::agent_launch::test_table();
     let server = MockServer::start(|_, _, _| (401, String::new())).await;
     let tmp = tempfile::tempdir().unwrap();
-    let config = AgentAccountsConfig {
-        follow_agent_launch: true,
-        ..AgentAccountsConfig::isolated(tmp.path())
-    };
-    let accounts =
-        AgentAccounts::with_endpoints(config.clone(), mocked(&server.base), Default::default());
+    let (accounts, config) = configured_accounts(tmp.path(), mocked(&server.base));
     let default_auth = config.codex_home.join("auth.json");
     write(&default_auth, &with_refresh("ada@example.com", "acct-ada", "rt-ada"));
     let ada = rows(&accounts.list(false).await.unwrap(), HarnessId::Codex)[0].id.clone();
@@ -3990,12 +3972,7 @@ fn with_refresh(email: &str, account_id: &str, refresh: &str) -> String {
 async fn going_back_to_the_old_codex_folder_keeps_the_newer_saved_login() {
     let _table = crate::agent_launch::test_table();
     let tmp = tempfile::tempdir().unwrap();
-    let config = AgentAccountsConfig {
-        follow_agent_launch: true,
-        ..AgentAccountsConfig::isolated(tmp.path())
-    };
-    let accounts =
-        AgentAccounts::with_endpoints(config.clone(), ProbeEndpoints::default(), Default::default());
+    let (accounts, config) = configured_accounts(tmp.path(), ProbeEndpoints::default());
     let at = |refresh: &str, time: &str| {
         let mut auth: serde_json::Value =
             serde_json::from_str(&with_refresh("ada@example.com", "acct-ada", refresh)).unwrap();
@@ -4041,7 +4018,7 @@ async fn going_back_to_the_old_codex_folder_keeps_the_newer_saved_login() {
         accounts.list(false).await.unwrap();
         let refresh = |accounts: &AgentAccounts| {
             let slot = accounts.read_slot(harness, &id).unwrap();
-            refresh_token_of(&slot.credentials).unwrap()
+            refresh_token_of(&slot.credentials).unwrap().to_owned()
         };
         assert_eq!(refresh(&accounts), "r2", "{harness:?}");
 
@@ -4110,15 +4087,10 @@ async fn accounts_stay_in_the_configured_folder() {
         let harness = case.harness;
         let server = MockServer::start(|_, _, _| (401, String::new())).await;
         let tmp = tempfile::tempdir().unwrap();
-        let config = AgentAccountsConfig {
-            follow_agent_launch: true,
-            ..AgentAccountsConfig::isolated(tmp.path())
-        };
-        let endpoints = ProbeEndpoints {
+        let (accounts, config) = configured_accounts(tmp.path(), ProbeEndpoints {
             allow_slot_refresh: true,
             ..mocked(&server.base)
-        };
-        let accounts = AgentAccounts::with_endpoints(config.clone(), endpoints, Default::default());
+        });
         let machine = (case.machine)(&config);
         let dir = tmp.path().join("zeron-home");
         std::fs::create_dir_all(&dir).unwrap();
@@ -4201,15 +4173,7 @@ async fn accounts_stay_in_the_configured_folder() {
 async fn grok_sign_in_lands_in_the_configured_folder() {
     let _table = crate::agent_launch::test_table();
     let tmp = tempfile::tempdir().unwrap();
-    let config = AgentAccountsConfig {
-        follow_agent_launch: true,
-        ..AgentAccountsConfig::isolated(tmp.path())
-    };
-    let accounts = AgentAccounts::with_endpoints(
-        config.clone(),
-        ProbeEndpoints::default(),
-        Default::default(),
-    );
+    let (accounts, config) = configured_accounts(tmp.path(), ProbeEndpoints::default());
     let dir = tmp.path().join("zeron-home");
     std::fs::create_dir_all(&dir).unwrap();
     set_config_dir(HarnessId::Grok, &dir);
@@ -4243,12 +4207,7 @@ async fn hermes_accounts_stay_in_the_configured_folder() {
     let _table = crate::agent_launch::test_table();
     let server = MockServer::start(|_, _, _| (200, "{}".into())).await;
     let tmp = tempfile::tempdir().unwrap();
-    let config = AgentAccountsConfig {
-        follow_agent_launch: true,
-        ..AgentAccountsConfig::isolated(tmp.path())
-    };
-    let accounts =
-        AgentAccounts::with_endpoints(config.clone(), mocked(&server.base), Default::default());
+    let (accounts, config) = configured_accounts(tmp.path(), mocked(&server.base));
     let pool = |label: &str| {
         serde_json::json!({ "credential_pool": { "nous": [
             { "id": label, "label": label, "source": "device_code", "access_token": "at" },
@@ -4305,12 +4264,7 @@ async fn an_unidentified_default_login_is_not_reported_as_in_use() {
         let harness = case.harness;
         let server = MockServer::start(|_, _, _| (401, String::new())).await;
         let tmp = tempfile::tempdir().unwrap();
-        let config = AgentAccountsConfig {
-            follow_agent_launch: true,
-            ..AgentAccountsConfig::isolated(tmp.path())
-        };
-        let accounts =
-            AgentAccounts::with_endpoints(config.clone(), mocked(&server.base), Default::default());
+        let (accounts, config) = configured_accounts(tmp.path(), mocked(&server.base));
         let dir = tmp.path().join("zeron-home");
         std::fs::create_dir_all(&dir).unwrap();
         let file = (case.configured)(&dir);
@@ -4343,15 +4297,7 @@ async fn an_unidentified_default_login_is_not_reported_as_in_use() {
 async fn a_linked_opencode_login_is_still_the_machines() {
     let _table = crate::agent_launch::test_table();
     let tmp = tempfile::tempdir().unwrap();
-    let config = AgentAccountsConfig {
-        follow_agent_launch: true,
-        ..AgentAccountsConfig::isolated(tmp.path())
-    };
-    let accounts = AgentAccounts::with_endpoints(
-        config.clone(),
-        ProbeEndpoints::default(),
-        Default::default(),
-    );
+    let (accounts, config) = configured_accounts(tmp.path(), ProbeEndpoints::default());
     let auth = serde_json::json!({ "openai": home_entry("ada", "rt") }).to_string();
     write(&config.opencode_auth_file, &auth);
     let ada = rows(&accounts.list(false).await.unwrap(), HarnessId::Opencode)[0]
@@ -4383,12 +4329,7 @@ async fn a_config_dir_that_is_a_file_refuses_every_agents_account_changes() {
         let _table = crate::agent_launch::test_table();
         let server = MockServer::start(|_, _, _| (200, "{}".into())).await;
         let tmp = tempfile::tempdir().unwrap();
-        let config = AgentAccountsConfig {
-            follow_agent_launch: true,
-            ..AgentAccountsConfig::isolated(tmp.path())
-        };
-        let accounts =
-            AgentAccounts::with_endpoints(config.clone(), mocked(&server.base), Default::default());
+        let (accounts, config) = configured_accounts(tmp.path(), mocked(&server.base));
         let not_a_dir = tmp.path().join("configured");
         std::fs::write(&not_a_dir, "").unwrap();
         // A login saved from the machine's folder, to try switching to.
@@ -4455,12 +4396,7 @@ async fn an_api_key_lands_in_the_configured_folder() {
             (200, "{}".into())
         })
         .await;
-        let config = AgentAccountsConfig {
-            follow_agent_launch: true,
-            ..AgentAccountsConfig::isolated(tmp.path())
-        };
-        let accounts =
-            AgentAccounts::with_endpoints(config.clone(), mocked(&server.base), Default::default());
+        let (accounts, config) = configured_accounts(tmp.path(), mocked(&server.base));
         set_config_dir(harness, &dir);
 
         accounts
@@ -4483,12 +4419,7 @@ async fn keyed_sign_ins_land_in_the_configured_folder() {
         let _table = crate::agent_launch::test_table();
         let server = MockServer::start(|_, _, _| (404, String::new())).await;
         let tmp = tempfile::tempdir().unwrap();
-        let config = AgentAccountsConfig {
-            follow_agent_launch: true,
-            ..AgentAccountsConfig::isolated(tmp.path())
-        };
-        let accounts =
-            AgentAccounts::with_endpoints(config.clone(), mocked(&server.base), Default::default());
+        let (accounts, config) = configured_accounts(tmp.path(), mocked(&server.base));
         let dir = tmp.path().join("zeron-home");
         std::fs::create_dir_all(&dir).unwrap();
         set_config_dir(*harness, &dir);
@@ -4520,15 +4451,7 @@ const KEYED_SIGN_INS: &[(HarnessId, &str, &str)] = &[
 async fn muse_accounts_mirror_the_configured_folder() {
     let _table = crate::agent_launch::test_table();
     let tmp = tempfile::tempdir().unwrap();
-    let config = AgentAccountsConfig {
-        follow_agent_launch: true,
-        ..AgentAccountsConfig::isolated(tmp.path())
-    };
-    let accounts = AgentAccounts::with_endpoints(
-        config.clone(),
-        ProbeEndpoints::default(),
-        Default::default(),
-    );
+    let (accounts, config) = configured_accounts(tmp.path(), ProbeEndpoints::default());
     let machine = config.muse_config_root.join("muse");
     write(&machine.join("settings.json"), "machine");
     write(&machine.join("auth.json"), "machine login");
@@ -4571,15 +4494,7 @@ async fn muse_accounts_mirror_the_configured_folder() {
 async fn a_muse_folder_keeps_the_other_tools_settings() {
     let _table = crate::agent_launch::test_table();
     let tmp = tempfile::tempdir().unwrap();
-    let config = AgentAccountsConfig {
-        follow_agent_launch: true,
-        ..AgentAccountsConfig::isolated(tmp.path())
-    };
-    let accounts = AgentAccounts::with_endpoints(
-        config.clone(),
-        ProbeEndpoints::default(),
-        Default::default(),
-    );
+    let (accounts, config) = configured_accounts(tmp.path(), ProbeEndpoints::default());
     write(&config.muse_config_root.join("gh/hosts.yml"), "hosts");
     write(&config.muse_config_root.join("muse/auth.json"), "machine login");
     let dir = tmp.path().join("zeron-home");
