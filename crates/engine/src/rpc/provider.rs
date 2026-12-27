@@ -2,6 +2,26 @@ use super::*;
 use serde_json::{Value, json};
 use tokio::time::{Instant, timeout_at};
 
+impl EngineRpc {
+    pub(super) async fn list_providers(&self, params: Value) -> Result<RpcReply, RpcError> {
+        let launches = self.agent_launches.clone();
+        let registry = self.registry.clone();
+        tokio::task::spawn_blocking(move || {
+            let provider = params["provider"].as_str();
+            let rows = registry
+                .descriptors()
+                .into_iter()
+                .map(|d| d.id)
+                .filter(|id| *id != HarnessId::Mock && provider.is_none_or(|p| p == id.as_str()))
+                .map(|id| launches.provider_row(id, found_binary(&registry, id), provider.is_some()))
+                .collect();
+            RpcReply::Value(Value::Array(rows))
+        })
+        .await
+        .map_err(|e| RpcError::Failed(e.to_string()))
+    }
+}
+
 const WAIT: Duration = Duration::from_secs(120);
 
 #[derive(Default, Clone, serde::Serialize)]

@@ -273,6 +273,10 @@ async fn local_get_and_set_are_forwarded_with_their_params() {
     }
     assert!(!viewer_dir.join("agent-launch.json").exists());
 
+    let rows = agent.call(methods::LIST_PROVIDERS, json!({"targetDeviceId":"device-b", "provider":"pi"})).await.unwrap();
+    assert_eq!(rows[0]["args"], "--extension reviewed");
+    assert_eq!(rows[0]["env"][0]["value"], "remote");
+
     let agents = dirs.path().join("agents");
     unsafe { std::env::set_var("ZERON_AGENTS_DIR", &agents) };
     let own = zeron_harness::acp_registry::add_own(

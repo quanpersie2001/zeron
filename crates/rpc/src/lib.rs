@@ -53,6 +53,7 @@ pub mod methods {
     pub const GET_ZERON_MCP_ONLY: &str = "GetZeronMcpOnly";
     pub const SET_ZERON_MCP_ONLY: &str = "SetZeronMcpOnly";
     pub const GET_AGENT_LAUNCH: &str = "GetAgentLaunch";
+    pub const LIST_PROVIDERS: &str = "ListProviders";
     pub const REQUEST_PROVIDER_CHANGE: &str = "RequestProviderChange";
     pub const WATCH_PROVIDER_CHANGE: &str = "WatchProviderChange";
     pub const DECIDE_PROVIDER_CHANGE: &str = "DecideProviderChange";
@@ -415,6 +416,7 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::WATCH_SESSIONS
             | methods::WATCH_DOC_MESSAGES
             | methods::LIST_HARNESSES
+            | methods::LIST_PROVIDERS
             | methods::REQUEST_PROVIDER_CHANGE
             | methods::LIST_MODELS
             | methods::LIST_AGENT_ACCOUNTS

@@ -60,38 +60,17 @@ fn arguments(args: Vec<String>) -> String {
 }
 
 async fn read(client: &RpcClient, device: Option<String>, provider: Option<String>, json: bool) -> Result<String> {
-    let list = client.call(methods::LIST_HARNESSES, json!({"includeRegistry": true, "targetDeviceId": device})).await?;
-    let mut rows = Vec::new();
-    for descriptor in list.as_array().context("Expected a provider list.")? {
-        let id = descriptor["id"].as_str().context("Missing provider id.")?;
-        if provider.as_ref().is_some_and(|p| p != id) || id == "mock" {
-            continue;
-        }
-        let view = client.call(methods::GET_AGENT_LAUNCH, json!({"harness": id, "targetDeviceId": device})).await?;
-        let config = view["options"].as_array().and_then(|o| o.iter().find(|o| o["key"] == "config_dir"));
-        let env = view["env"].as_array().context("Missing provider variables.")?;
-        let mut row = json!({
-            "provider": id,
-            "binary": view["binary"].as_str().or_else(|| view["resolved"]["path"].as_str()),
-            "args": view["args"],
-            "configDir": config.map(|o| &o["value"]),
-            "variableCount": env.len(),
-        });
-        if provider.is_some() {
-            row["env"] = env
-                .iter()
-                .map(|v| {
-                    let secret = v["secret"] != false;
-                    let value =
-                        if secret { "••••••••" } else { v["value"].as_str().unwrap_or_default() };
-                    json!({"name": v["name"], "secret": secret, "value": value})
-                })
-                .collect();
-        }
-        rows.push(row);
-    }
+    let params = json!({"provider": provider, "targetDeviceId": device});
+    let mut list = client.call(methods::LIST_PROVIDERS, params).await?;
+    let rows = list.as_array_mut().context("Expected a provider list.")?;
     if let Some(id) = provider {
-        let row = rows.pop().with_context(|| format!("Unknown provider {id}. See `zeron provider list`."))?;
+        let mut row = rows.pop().with_context(|| format!("Unknown provider {id}. See `zeron provider list`."))?;
+        let env = row["env"].as_array().context("Missing provider variables.")?;
+        row["env"] = env.iter().map(|var| {
+            let secret = var["secret"] != false;
+            let value = if secret { "••••••••" } else { var["value"].as_str().unwrap_or_default() };
+            json!({"name": var["name"], "secret": secret, "value": value})
+        }).collect();
         return Ok(if json { serde_json::to_string_pretty(&row)? } else { describe(&row) });
     }
     Ok(if json {
@@ -216,13 +195,17 @@ mod tests {
             }
             change(&client, &mut watch, &args, true).await.unwrap();
         }
+        let agent = zeron_rpc::memory_client(zeron_rpc::agent_service(core.rpc_service(), "chat".into()));
+        let raw = agent.call(methods::LIST_PROVIDERS, json!({"provider":"codex"})).await.unwrap();
+        assert!(!raw.to_string().contains("never-print"));
         for args in [
             &["list"][..],
             &["list", "--json"],
             &["show", "codex"],
             &["show", "codex", "--json", "--device", &core.device_id],
         ] {
-            let output = execute(&client, parse(args)).await.unwrap();
+            let output = execute(&agent, parse(args)).await.unwrap();
+            assert_eq!(output, execute(&client, parse(args)).await.unwrap());
             assert!(!output.contains("never-print"));
             assert!(output.contains("--label 'a b'") && output.contains("config"));
             if args[0] == "show" {

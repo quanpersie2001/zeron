@@ -542,15 +542,19 @@ fn agent_params<T: serde::de::DeserializeOwned>(params: serde_json::Value) -> Re
         .map_err(|_| RpcError::BadParams("expected {harness, patch}".into()))
 }
 
+fn found_binary(registry: &HarnessRegistry, harness: HarnessId) -> Option<std::path::PathBuf> {
+    zeron_harness::agent_launch::supports(harness)
+        .then(|| registry.resolve(harness).ok())
+        .flatten()
+        .and_then(|harness| harness.executable_path())
+}
+
 fn agent_launch_view(
     launches: &crate::agent_launch::AgentLaunches,
     registry: &HarnessRegistry,
     harness: HarnessId,
 ) -> crate::agent_launch::LaunchView {
-    let found = zeron_harness::agent_launch::supports(harness)
-        .then(|| registry.resolve(harness).ok())
-        .flatten()
-        .and_then(|harness| harness.executable_path());
+    let found = found_binary(registry, harness);
     let mut view = launches.view(harness, found);
     if let HarnessId::Registry(agent) = harness
         && let Some(offered) = crate::acp_registry::offered_sign_in_methods(agent)
@@ -2639,6 +2643,7 @@ fn forwardable(method: &str) -> bool {
         method,
         methods::FORK_SIDE_CHAT
             | methods::LIST_HARNESSES
+            | methods::LIST_PROVIDERS
             | methods::LIST_ACP_REGISTRY
             | methods::ADD_ACP_AGENT
             | methods::REMOVE_ACP_AGENT
@@ -3414,7 +3419,8 @@ impl EngineRpc {
 impl RpcService for EngineRpc {
     async fn handle(&self, method: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
         let mut params = self.agent_gate(method, params)?;
-        let agent_settings = agent_settings_method(method) || method == methods::REQUEST_PROVIDER_CHANGE;
+        let agent_settings = agent_settings_method(method)
+            || matches!(method, methods::LIST_PROVIDERS | methods::REQUEST_PROVIDER_CHANGE);
         if agent_settings {
             ensure_agent_settings_not_on_cloud()?;
         }
@@ -3476,7 +3482,12 @@ impl RpcService for EngineRpc {
                 return self.forward_api_key(&target, params).await;
             }
             if agent_settings {
-                if review.is_none() && !zeron_rpc::caller().is_local() {
+                let allowed = match zeron_rpc::caller() {
+                    zeron_rpc::Caller::Local => true,
+                    zeron_rpc::Caller::Agent { .. } => method == methods::LIST_PROVIDERS || review.is_some(),
+                    zeron_rpc::Caller::Peer { .. } => false,
+                };
+                if !allowed {
                     return Err(RpcError::Failed(
                         "Another device's agent settings are changed only from this computer's own Zeron.".into(),
                     ));
@@ -3680,6 +3691,7 @@ impl RpcService for EngineRpc {
                     .map_err(RpcError::Failed)?;
                 RpcReply::value(&self.registry.zeron_mcp_only_settings())
             }
+            methods::LIST_PROVIDERS => self.list_providers(params).await,
             methods::GET_AGENT_LAUNCH => {
                 let p: GetAgentParams = agent_params(params)?;
                 let launches = self.agent_launches.clone();

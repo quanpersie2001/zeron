@@ -31,9 +31,27 @@ impl AgentLaunches {
         }
     }
 
+    // The CLI only needs launch fields, not Settings diagnostics or a binary version probe.
+    pub(crate) fn provider_row(&self, id: HarnessId, found: Option<PathBuf>, show: bool) -> serde_json::Value {
+        let stored = self.stored(id);
+        let binary = stored.binary
+            .map(PathBuf::from)
+            .or_else(|| resolve(id, &agent_launch::get(id), found).map(|r| r.path));
+        let mut row = serde_json::json!({
+            "provider": id,
+            "binary": binary,
+            "args": stored.args.unwrap_or_default(),
+            "configDir": agent_launch::config_dir_variable(id).and_then(|_| stored.options.get(agent_launch::CONFIG_DIR.key)),
+            "variableCount": stored.env.len(),
+        });
+        if show {
+            row["env"] = serde_json::json!(view_env(id, stored.env));
+        }
+        row
+    }
+
     pub fn view(&self, id: HarnessId, found: Option<PathBuf>) -> LaunchView {
         let stored = self.stored(id);
-        let found = found.filter(|_| agent_launch::fields(id).contains(&Field::Binary));
         let mut resolved = resolve(id, &agent_launch::get(id), found);
         let problem = custom_problem(&stored, resolved.as_ref());
         let args_problem = stored
@@ -145,7 +163,7 @@ fn resolve(id: HarnessId, launch: &AgentLaunch, found: Option<PathBuf>) -> Optio
     } else if let Some(path) = agent_launch::executable_override(id) {
         (path, LaunchSource::Environment)
     } else {
-        (found?, LaunchSource::Found)
+        (found.filter(|_| agent_launch::fields(id).contains(&Field::Binary))?, LaunchSource::Found)
     };
     Some(ResolvedLaunch {
         path,
