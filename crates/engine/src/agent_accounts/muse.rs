@@ -17,7 +17,12 @@ const OWN_HOME: &str = "own";
 pub(crate) const OWN_LOGIN: &str = "muse-own-login";
 
 #[cfg(unix)]
-fn link_entries(from: &Path, into: &Path, skip: impl Fn(&str) -> bool) -> std::io::Result<()> {
+fn link_entries(
+    from: &Path,
+    into: &Path,
+    skip: impl Fn(&str) -> bool,
+    restore: bool,
+) -> std::io::Result<()> {
     std::fs::create_dir_all(into)?;
     let wanted: std::collections::HashSet<std::ffi::OsString> = match std::fs::read_dir(from) {
         Ok(entries) => entries
@@ -45,6 +50,13 @@ fn link_entries(from: &Path, into: &Path, skip: impl Fn(&str) -> bool) -> std::i
                 }
                 std::fs::remove_file(&link)?;
             }
+            // A save by rename turns a link into a file of its own, which would
+            // hide `from` for good. Set it aside and link again.
+            Ok(meta) if restore && meta.is_file() && target.is_file() => {
+                let mut aside = name.clone();
+                aside.push(".replaced");
+                std::fs::rename(&link, into.join(aside))?;
+            }
             Ok(_) => continue,
             Err(_) => {}
         }
@@ -57,14 +69,17 @@ fn link_entries(from: &Path, into: &Path, skip: impl Fn(&str) -> bool) -> std::i
 /// read too, with Muse's own folder taken from `muse_from`, minus its login.
 #[cfg(unix)]
 fn mirror_config(machine: &Path, muse_from: &Path, root: &Path) -> std::io::Result<()> {
-    link_entries(machine, root, |name| name == "muse")?;
+    link_entries(machine, root, |name| name == "muse", false)?;
     let muse = root.join("muse");
     if std::fs::symlink_metadata(&muse).is_ok_and(|meta| meta.file_type().is_symlink()) {
         std::fs::remove_file(&muse)?;
     }
-    link_entries(&muse_from.join("muse"), &muse, |name| {
-        name.starts_with("auth.json") || name.starts_with(".auth.json")
-    })
+    link_entries(
+        &muse_from.join("muse"),
+        &muse,
+        |name| name.starts_with("auth.json") || name.starts_with(".auth.json"),
+        true,
+    )
 }
 
 /// The same for Muse's own login, whose whole folder is the configured one.
@@ -72,7 +87,7 @@ fn mirror_config(machine: &Path, muse_from: &Path, root: &Path) -> std::io::Resu
 fn mirror_own_config(machine: &Path, muse_from: &Path, root: &Path) -> std::io::Result<()> {
     let target = muse_from.join("muse");
     std::fs::create_dir_all(&target)?;
-    link_entries(machine, root, |name| name == "muse")?;
+    link_entries(machine, root, |name| name == "muse", false)?;
     let muse = root.join("muse");
     if std::fs::symlink_metadata(&muse).is_ok_and(|meta| meta.file_type().is_symlink()) {
         std::fs::remove_file(&muse)?;
@@ -502,6 +517,35 @@ impl crate::registry::RunEnvironment for MuseRunEnvironment {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_settings_file_saved_by_rename_is_linked_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (first, second) = (tmp.path().join("first"), tmp.path().join("second"));
+        for (dir, text) in [(&first, "first"), (&second, "second")] {
+            std::fs::create_dir_all(dir.join("muse")).unwrap();
+            std::fs::write(dir.join("muse/settings.json"), text).unwrap();
+        }
+        let root = tmp.path().join("account/config");
+        mirror_config(&first, &first, &root).unwrap();
+        let saved = root.join("muse/new");
+        std::fs::write(&saved, "saved in the account").unwrap();
+        std::fs::rename(&saved, root.join("muse/settings.json")).unwrap();
+
+        mirror_config(&first, &second, &root).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.join("muse/settings.json")).unwrap(),
+            "second"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("muse/settings.json.replaced")).unwrap(),
+            "saved in the account"
+        );
+        assert_eq!(
+            std::fs::read_to_string(first.join("muse/settings.json")).unwrap(),
+            "first"
+        );
+    }
 
     #[test]
     fn the_root_mirrors_the_real_config_except_the_accounts_own_login() {
