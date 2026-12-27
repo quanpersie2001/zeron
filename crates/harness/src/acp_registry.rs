@@ -180,14 +180,7 @@ fn skipped_index_entry(raw: &serde_json::Value, reason: &'static str) {
 }
 
 fn truncate_to_bytes(text: &mut String, max: usize) {
-    if text.len() <= max {
-        return;
-    }
-    let mut end = max;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text.truncate(end);
+    text.truncate(text.floor_char_boundary(max));
 }
 
 fn clamp_display_fields(entry: &mut Entry) -> bool {
@@ -395,10 +388,6 @@ fn invalid_reason(e: &Entry) -> Option<&'static str> {
     None
 }
 
-fn valid(e: &Entry) -> bool {
-    invalid_reason(e).is_none()
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LinuxLibc {
     Gnu,
@@ -516,6 +505,7 @@ pub fn choose_with_override(
     choose_for_with_override(entry, platform(), explicit_executable_override)
 }
 
+#[cfg(test)]
 fn choose_for<'a>(entry: &'a Entry, platform: Option<&str>) -> Option<Choice<'a>> {
     choose_for_with_override(entry, platform, false)
 }
@@ -543,23 +533,27 @@ pub enum Readiness {
     NoBuild,
 }
 
-fn readiness_for(choice: Option<Choice<'_>>) -> Readiness {
-    match choice {
-        None => Readiness::NoBuild,
-        Some(Choice::Binary(_)) => Readiness::Ready,
-        Some(Choice::Npx(_)) if crate::adapter_install::find_npm().is_some() => Readiness::Ready,
-        Some(Choice::Npx(_)) => Readiness::NeedsNode,
-        Some(Choice::Uvx(_)) if find_uv().is_some() => Readiness::Ready,
-        Some(Choice::Uvx(_)) => Readiness::NeedsUv,
+impl Choice<'_> {
+    pub fn readiness(&self) -> Readiness {
+        match self {
+            Self::Npx(_) if crate::adapter_install::find_npm().is_none() => Readiness::NeedsNode,
+            Self::Uvx(_) if find_uv().is_none() => Readiness::NeedsUv,
+            _ => Readiness::Ready,
+        }
+    }
+
+    pub fn checksum(&self) -> Option<bool> {
+        match self {
+            Self::Binary(target) => Some(target.sha256.is_some()),
+            _ => None,
+        }
     }
 }
 
 pub fn readiness(entry: &Entry) -> Readiness {
-    readiness_with_override(entry, false)
-}
-
-pub fn readiness_with_override(entry: &Entry, explicit_executable_override: bool) -> Readiness {
-    readiness_for(choose_with_override(entry, explicit_executable_override))
+    choose(entry)
+        .as_ref()
+        .map_or(Readiness::NoBuild, Choice::readiness)
 }
 
 fn find_uv() -> Option<PathBuf> {
@@ -567,14 +561,7 @@ fn find_uv() -> Option<PathBuf> {
 }
 
 pub fn checksum(entry: &Entry) -> Option<bool> {
-    checksum_with_override(entry, false)
-}
-
-pub fn checksum_with_override(entry: &Entry, explicit_executable_override: bool) -> Option<bool> {
-    match choose_with_override(entry, explicit_executable_override)? {
-        Choice::Binary(t) => Some(t.sha256.is_some()),
-        _ => None,
-    }
+    choose(entry)?.checksum()
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -738,7 +725,7 @@ pub fn parse_env(text: &str) -> Result<AgentLaunch, String> {
             return Err(format!("line {} isn't KEY=VALUE", n + 1));
         };
         let key = key.trim();
-        if !valid_env_name(key) {
+        if !agent_launch::valid_env_name(key) {
             return Err(format!("line {}: invalid variable name", n + 1));
         }
         let value = value.trim();
@@ -761,15 +748,11 @@ pub fn parse_env(text: &str) -> Result<AgentLaunch, String> {
     Ok(out)
 }
 
-fn valid_env_name(key: &str) -> bool {
-    !key.is_empty()
-        && key.len() <= 128
-        && !key.as_bytes()[0].is_ascii_digit()
-        && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-}
-
 pub fn check_user_key(name: &str, value: &str) -> Result<(), HarnessError> {
-    if !valid_env_name(name) || value.contains(['\n', '\r', '\0']) || value.len() > 8192 {
+    if !agent_launch::valid_env_name(name)
+        || value.contains(['\n', '\r', '\0'])
+        || value.len() > 8192
+    {
         return Err(HarnessError::Install("invalid key".into()));
     }
     if agent_launch::check_registry_env_name(name).is_err() {
@@ -918,9 +901,11 @@ fn checked_own_name(name: &str) -> Result<(String, String), OwnNameError> {
     Ok((name.to_owned(), id))
 }
 
-fn mutations() -> &'static std::sync::Mutex<()> {
-    static MUTATIONS: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
-    MUTATIONS.get_or_init(Default::default)
+fn lock_mutations() -> std::sync::MutexGuard<'static, ()> {
+    static MUTATIONS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    MUTATIONS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 // A rename changes the label, not the directory id. Both remain reserved.
@@ -940,7 +925,7 @@ pub fn add_own(name: &str, command: &str) -> Result<Record, HarnessError> {
         })
     })?;
     let agent = RegistryAgent::new(&id).expect("an own id is a registry id");
-    let _mutation = mutations().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _mutation = lock_mutations();
     if record(agent).is_some() || own_label_in_use(&id, None).is_some() {
         return Err(HarnessError::Install(format!("there's already an agent called {name}")));
     }
@@ -981,7 +966,7 @@ pub fn add_own(name: &str, command: &str) -> Result<Record, HarnessError> {
 }
 
 pub fn remove(agent: RegistryAgent) -> Result<(), HarnessError> {
-    let _mutation = mutations().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _mutation = lock_mutations();
     if let Some(dir) = agent_dir(agent)
         && let Err(e) = std::fs::remove_dir_all(dir)
         && e.kind() != std::io::ErrorKind::NotFound
@@ -994,7 +979,7 @@ pub fn remove(agent: RegistryAgent) -> Result<(), HarnessError> {
 
 pub fn rename_own(agent: RegistryAgent, name: &str) -> Result<Record, RenameOwnError> {
     let (name, wanted) = checked_own_name(name).map_err(RenameOwnError::InvalidName)?;
-    let _mutation = mutations().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _mutation = lock_mutations();
     let mut record = read_record(agent)
         .map_err(RenameOwnError::Io)?
         .ok_or(RenameOwnError::NotAdded)?;
@@ -1018,7 +1003,7 @@ pub fn rename_own(agent: RegistryAgent, name: &str) -> Result<Record, RenameOwnE
     write_record(&dir, &record).map_err(|error| match error {
         HarnessError::Io(error) => RenameOwnError::Io(error),
         other => {
-            RenameOwnError::Io(std::io::Error::new(std::io::ErrorKind::Other, other.to_string()))
+            RenameOwnError::Io(std::io::Error::other(other.to_string()))
         }
     })?;
     Ok(record)
@@ -1034,7 +1019,7 @@ fn usable_choice(entry: &Entry) -> Result<Choice<'_>, HarnessError> {
     if built_in(&entry.id).is_some() && record(agent).is_none() {
         return Err(HarnessError::Install(format!("{} is built in", entry.name)));
     }
-    if !valid(entry) {
+    if invalid_reason(entry).is_some() {
         return Err(HarnessError::Install(format!("{}'s registry entry isn't usable", entry.name)));
     }
     choose(entry).ok_or_else(|| {
@@ -1131,42 +1116,22 @@ fn remove_path(path: &Path) -> std::io::Result<()> {
     }
 }
 
-fn new_backup_holder(target: &Path) -> std::io::Result<PathBuf> {
-    let parent = target.parent().ok_or_else(|| {
+fn move_path_aside(path: &Path) -> std::io::Result<MovedVersion> {
+    let parent = path.parent().ok_or_else(|| {
         std::io::Error::new(std::io::ErrorKind::InvalidInput, "a registry version has no parent")
     })?;
-    let name = target.file_name().unwrap_or_else(|| std::ffi::OsStr::new("")).to_string_lossy();
-    for attempt in 0..100_u32 {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|duration| duration.as_nanos())
-            .unwrap_or_default();
-        let holder = parent.join(format!(
-            "{BACKUP_PREFIX}{name}-{}-{nanos}-{attempt}",
-            std::process::id()
-        ));
-        match std::fs::create_dir(&holder) {
-            Ok(()) => return Ok(holder),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Err(std::io::Error::new(
-        std::io::ErrorKind::AlreadyExists,
-        "no unique registry backup directory",
-    ))
-}
-
-fn move_path_aside(path: &Path) -> std::io::Result<MovedVersion> {
-    let holder = new_backup_holder(path)?;
-    let contents = holder.join(BACKUP_CONTENTS);
-    match std::fs::rename(path, &contents) {
-        Ok(()) => Ok(MovedVersion { holder, contents }),
-        Err(error) => {
-            let _ = std::fs::remove_dir(&holder);
-            Err(error)
-        }
-    }
+    // Allocate beside the target so rename is atomic. Once it contains the
+    // old version only a successful commit or rollback may delete it.
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let holder = tempfile::Builder::new()
+        .prefix(&format!("{BACKUP_PREFIX}{name}-"))
+        .tempdir_in(parent)?;
+    let contents = holder.path().join(BACKUP_CONTENTS);
+    std::fs::rename(path, &contents)?;
+    Ok(MovedVersion {
+        holder: holder.keep(),
+        contents,
+    })
 }
 
 fn move_version_aside(target: &Path) -> std::io::Result<Option<MovedVersion>> {

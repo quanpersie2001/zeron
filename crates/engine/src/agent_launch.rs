@@ -122,7 +122,7 @@ pub struct EnvPatch {
     pub remove: Vec<String>,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 pub struct VarPatch {
     pub name: String,
     #[serde(default)]

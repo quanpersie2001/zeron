@@ -148,16 +148,15 @@ fn delivered_by_accounts(id: HarnessId, upper: &str) -> bool {
         })
 }
 
-pub fn check_common_env_name(name: &str) -> Result<(), LaunchError> {
-    let valid = !name.is_empty()
+pub(crate) fn valid_env_name(name: &str) -> bool {
+    !name.is_empty()
         && name.len() <= 128
-        && name.bytes().enumerate().all(|(index, byte)| {
-            byte.is_ascii_uppercase()
-                || byte.is_ascii_lowercase()
-                || byte == b'_'
-                || (index > 0 && byte.is_ascii_digit())
-        });
-    if !valid {
+        && !name.as_bytes()[0].is_ascii_digit()
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+pub fn check_common_env_name(name: &str) -> Result<(), LaunchError> {
+    if !valid_env_name(name) {
         return Err(LaunchError::about("bad_name", name_for_error(name)));
     }
 

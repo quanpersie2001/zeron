@@ -13,6 +13,7 @@ mod options;
 
 pub use args::check_args;
 pub use binary::{binary_path, check_binary, launchable_file};
+pub(crate) use env::valid_env_name;
 pub use env::{
     check_common_env_name, check_env_name, check_env_value, check_registry_env_name, name_for_error,
 };

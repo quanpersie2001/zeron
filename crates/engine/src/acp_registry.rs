@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use zeron_harness::acp_registry::{self as reg, Entry, Readiness};
-use zeron_harness::agent_launch::SIGN_IN_METHOD;
+use zeron_harness::agent_launch::{self, AgentLaunch, SIGN_IN_METHOD};
 use zeron_proto::{HarnessId, RegistryAgent};
 use zeron_rpc::{RpcError, RpcReply, methods};
 
@@ -105,21 +105,19 @@ pub(crate) fn import_env_files(launches: &AgentLaunches) {
             continue;
         };
         let id = HarnessId::Registry(agent);
-        let parsed = reg::parse_env(&text);
         let mut refused = Vec::new();
         if launches.stored(id).env.is_empty() {
-            let saved = parsed.is_ok_and(|mut old| {
+            let saved = reg::parse_env(&text).is_ok_and(|mut old| {
                 old.env.retain(|name, value| {
-                    let usable = zeron_harness::agent_launch::check_env_name(id, name).is_ok()
-                        && zeron_harness::agent_launch::check_env_value(value).is_ok();
+                    let usable = agent_launch::check_env_name(id, name).is_ok()
+                        && agent_launch::check_env_value(value).is_ok();
                     if !usable {
-                        refused.push(zeron_harness::agent_launch::name_for_error(name));
+                        refused.push(agent_launch::name_for_error(name));
                     }
                     usable
                 });
-                // The old file didn't say which lines were keys, so all are kept hidden.
-                old.secrets = old.env.keys().cloned().collect();
-                launches.set(id, &env_patch(Vec::new(), puts(&old))).is_ok()
+                // The old file didn't distinguish API keys from ordinary values.
+                launches.set(id, &env_patch(old, true)).is_ok()
             });
             if !saved {
                 tracing::warn!(agent = agent.registry_id(), "old variables weren't moved");
@@ -142,26 +140,23 @@ pub(crate) fn import_env_files(launches: &AgentLaunches) {
     }
 }
 
-fn puts(launch: &zeron_harness::agent_launch::AgentLaunch) -> Vec<VarPatch> {
-    launch
+fn env_patch(launch: AgentLaunch, hide_all: bool) -> LaunchPatch {
+    let put = launch
         .env
-        .iter()
+        .into_iter()
         .map(|(name, value)| VarPatch {
-            name: name.clone(),
-            was: None,
-            value: Some(value.clone()),
-            secret: launch.secrets.contains(name),
-            add: false,
+            secret: hide_all || launch.secrets.contains(&name),
+            name,
+            value: Some(value),
+            ..Default::default()
         })
-        .collect()
-}
-
-fn env_patch(remove: Vec<String>, put: Vec<VarPatch>) -> LaunchPatch {
+        .collect();
     LaunchPatch {
-        binary: None,
-        args: None,
-        env: Some(EnvPatch { put, remove }),
-        options: None,
+        env: Some(EnvPatch {
+            put,
+            ..Default::default()
+        }),
+        ..Default::default()
     }
 }
 
@@ -204,22 +199,23 @@ fn set_key(
     reg::check_user_key(name, value).map_err(|e| RpcError::Failed(e.to_string()))?;
     added(agent)?;
     let id = HarnessId::Registry(agent);
-    let patch = if value.is_empty() {
+    let mut env = EnvPatch::default();
+    if value.is_empty() {
         if !launches.stored(id).env.iter().any(|var| var.name == name) {
             return Ok(());
         }
-        env_patch(vec![name.to_owned()], Vec::new())
+        env.remove.push(name.to_owned());
     } else {
-        env_patch(
-            Vec::new(),
-            vec![VarPatch {
-                name: name.to_owned(),
-                was: None,
-                value: Some(value.to_owned()),
-                secret: true,
-                add: false,
-            }],
-        )
+        env.put.push(VarPatch {
+            name: name.to_owned(),
+            value: Some(value.to_owned()),
+            secret: true,
+            ..Default::default()
+        });
+    }
+    let patch = LaunchPatch {
+        env: Some(env),
+        ..Default::default()
     };
     launches.set(id, &patch).map(drop).map_err(not_saved)
 }
@@ -370,10 +366,8 @@ fn fresh_offer(agent: RegistryAgent, launched: Launched) -> Option<Vec<(String, 
 
 pub fn remember_sign_in_method(launches: &AgentLaunches, agent: RegistryAgent, method: &str) {
     let patch = LaunchPatch {
-        binary: None,
-        args: None,
-        env: None,
         options: Some([(SIGN_IN_METHOD.key.to_owned(), method.into())].into()),
+        ..Default::default()
     };
     if let Err(errors) = launches.set(HarnessId::Registry(agent), &patch) {
         let codes: Vec<&str> = errors.iter().map(FieldError::code).collect();
@@ -441,6 +435,13 @@ pub(crate) async fn dispatch(
         return Err(RpcError::Failed("Cloud runs only the agents it's provisioned with".into()));
     }
     let service = service()?;
+    let agent_reply = |id: &str| {
+        let agent = service
+            .listings(&service.cache())
+            .into_iter()
+            .find(|l| l.id == id);
+        RpcReply::value(&json!({ "agent": agent, "harnesses": registry.descriptors_for(true) }))
+    };
     match method {
         methods::LIST_ACP_REGISTRY => {
             let p: ListParams = serde_json::from_value(params).unwrap_or_default();
@@ -458,7 +459,7 @@ pub(crate) async fn dispatch(
             let agent = agent_of(&p.id)?;
             let harness = HarnessId::Registry(agent);
             let saved = read_record(agent)?;
-            let custom_binary = zeron_harness::agent_launch::get(harness).binary.is_some();
+            let custom_binary = agent_launch::get(harness).binary.is_some();
             let repair = saved.as_ref().is_some_and(|record| {
                 record.kind != reg::Kind::Own && !custom_binary && !record.program.is_file()
             });
@@ -476,11 +477,7 @@ pub(crate) async fn dispatch(
             if let Some(updates) = updates {
                 updates.track(harness);
             }
-            let agent = {
-                let cache = service.cache();
-                service.listings(&cache).into_iter().find(|l| l.id == p.id)
-            };
-            RpcReply::value(&json!({ "agent": agent, "harnesses": registry.descriptors_for(true) }))
+            agent_reply(&p.id)
         }
         methods::REMOVE_ACP_AGENT => {
             let p: IdParams = parse(params)?;
@@ -549,11 +546,7 @@ pub(crate) async fn dispatch(
             let record = reg::rename_own(agent, &p.name)
                 .map_err(|e| RpcError::Failed(e.to_string()))?;
             registry.register_registry_agent(&record);
-            let agent = {
-                let cache = service.cache();
-                service.listings(&cache).into_iter().find(|l| l.id == record.id)
-            };
-            RpcReply::value(&json!({ "agent": agent, "harnesses": registry.descriptors_for(true) }))
+            agent_reply(&record.id)
         }
         methods::ADD_OWN_AGENT => {
             let p: OwnParams = parse(params)?;
@@ -571,7 +564,7 @@ pub(crate) async fn dispatch(
             if !env.env.is_empty()
                 && let Err(errors) = launches.set(
                     HarnessId::Registry(agent),
-                    &env_patch(Vec::new(), puts(&env)),
+                    &env_patch(env, false),
                 )
             {
                 if let Err(error) = reg::remove(agent) {
@@ -580,11 +573,7 @@ pub(crate) async fn dispatch(
                 return Err(not_saved(errors));
             }
             registry.register_registry_agent(&record);
-            let agent = {
-                let cache = service.cache();
-                service.listings(&cache).into_iter().find(|l| l.id == record.id)
-            };
-            RpcReply::value(&json!({ "agent": agent, "harnesses": registry.descriptors_for(true) }))
+            agent_reply(&record.id)
         }
         other => Err(RpcError::UnknownMethod(other.to_owned())),
     }
@@ -715,18 +704,18 @@ impl AcpRegistry {
             .entries
             .iter()
             .filter_map(|e| {
-                let explicit_executable_override = RegistryAgent::new(&e.id).is_some_and(|agent| {
-                    zeron_harness::agent_launch::get(HarnessId::Registry(agent))
+                let custom_binary = RegistryAgent::new(&e.id).is_some_and(|agent| {
+                    agent_launch::get(HarnessId::Registry(agent))
                         .binary
                         .as_ref()
                         .is_some_and(|path| !path.as_os_str().is_empty())
                 });
-                let choice = reg::choose_with_override(e, explicit_executable_override);
+                let choice = reg::choose_with_override(e, custom_binary);
                 (records.contains_key(&e.id)
                     || (reg::built_in(&e.id).is_none() && choice.is_some()))
-                .then_some((e, explicit_executable_override, choice))
+                .then_some((e, choice))
             })
-            .map(|(e, explicit_executable_override, choice)| {
+            .map(|(e, choice)| {
                 let host = match &choice {
                     Some(reg::Choice::Binary(t)) => reqwest::Url::parse(&t.archive)
                         .ok()
@@ -746,9 +735,11 @@ impl AcpRegistry {
                     repository: e.repository.clone(),
                     website: e.website.clone(),
                     kind: choice.as_ref().map(reg::Choice::kind),
-                    readiness: reg::readiness_with_override(e, explicit_executable_override),
+                    readiness: choice
+                        .as_ref()
+                        .map_or(Readiness::NoBuild, reg::Choice::readiness),
                     host,
-                    checksum: reg::checksum_with_override(e, explicit_executable_override),
+                    checksum: choice.as_ref().and_then(reg::Choice::checksum),
                     built_in: reg::built_in(&e.id).map(str::to_owned),
                     added: records.get(&e.id).map(|r| r.version.clone()),
                     adding: adding.contains(&e.id),
