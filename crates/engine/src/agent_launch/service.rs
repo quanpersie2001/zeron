@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashSet};
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -93,6 +94,10 @@ impl AgentLaunches {
             return Err(errors);
         }
         let options = check_options(id, patch)?;
+        let config_dir = options
+            .get(agent_launch::CONFIG_DIR.key)
+            .and_then(serde_json::Value::as_str)
+            .map(PathBuf::from);
         let mut store = lock(&self.store);
         if let Some(agent) = id.registry()
             && zeron_harness::acp_registry::record(agent).is_none()
@@ -103,6 +108,10 @@ impl AgentLaunches {
         let errors = check_launch(id, &next, patch);
         if !errors.is_empty() {
             return Err(errors);
+        }
+        if let Some(dir) = config_dir {
+            ensure_config_dir(&dir)
+                .map_err(|code| vec![FieldError::new(agent_launch::CONFIG_DIR.key, code)])?;
         }
         let launch = table_launch(id, &next, false);
         store.save(id, next).map_err(|error| {
@@ -184,7 +193,7 @@ fn check_options(
             checked.insert(key.clone(), serde_json::Value::Null);
             continue;
         }
-        match option.check(value) {
+        match option.normalize(value) {
             Ok(value) => {
                 checked.insert(key.clone(), value);
             }
@@ -195,6 +204,88 @@ fn check_options(
         Ok(checked)
     } else {
         Err(errors)
+    }
+}
+
+fn ensure_config_dir(dir: &Path) -> Result<(), &'static str> {
+    let failure = |err: io::Error| match err.kind() {
+        ErrorKind::PermissionDenied => "dir_permission_denied",
+        ErrorKind::NotADirectory => "parent_not_dir",
+        _ => "dir_create_failed",
+    };
+    match dir.metadata() {
+        Ok(meta) => return meta.is_dir().then_some(()).ok_or("not_a_dir"),
+        Err(err) if err.kind() == ErrorKind::NotFound => {}
+        Err(err) => return Err(failure(err)),
+    }
+    if dir
+        .components()
+        .any(|part| part == std::path::Component::ParentDir)
+    {
+        return Err("dir_traversal");
+    }
+
+    // Stop at the first existing entry, including a dangling symlink. Only
+    // create the missing suffix, never change permissions on an existing root.
+    let mut missing = Vec::new();
+    let mut parent = dir.components().as_path();
+    while let Err(err) = parent.symlink_metadata() {
+        if err.kind() != ErrorKind::NotFound {
+            return Err(failure(err));
+        }
+        missing.push(parent);
+        parent = parent.parent().ok_or("dir_create_failed")?;
+    }
+    parent.read_dir().map_err(|err| match err.kind() {
+        ErrorKind::NotFound => "dir_broken_link",
+        ErrorKind::NotADirectory => "parent_not_dir",
+        _ => "dir_parent_unreadable",
+    })?;
+    for path in missing.into_iter().rev() {
+        create_private_dir(path).map_err(failure)?;
+    }
+    dir.is_dir().then_some(()).ok_or("dir_create_failed")
+}
+
+#[cfg(not(windows))]
+fn create_private_dir(path: &Path) -> io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(path)
+}
+
+#[cfg(windows)]
+fn create_private_dir(path: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    };
+    use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+    use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
+
+    let path: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut attrs = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        ..Default::default()
+    };
+    // Protected DACL: only the owner gets full access, inherited by children.
+    // Both strings are NUL-terminated and the descriptor lives through creation.
+    unsafe {
+        if ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            windows_sys::core::w!("D:P(A;OICI;FA;;;OW)"),
+            SDDL_REVISION_1,
+            &mut attrs.lpSecurityDescriptor,
+            std::ptr::null_mut(),
+        ) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let created = CreateDirectoryW(path.as_ptr(), &attrs);
+        let error = (created == 0).then(io::Error::last_os_error);
+        LocalFree(attrs.lpSecurityDescriptor);
+        error.map_or(Ok(()), Err)
     }
 }
 
@@ -879,55 +970,132 @@ mod tests {
         );
     }
 
+    fn config_patch(value: serde_json::Value) -> LaunchPatch {
+        patch(json!({"options": {"config_dir": value}}))
+    }
+
     #[test]
-    fn a_config_dir_is_saved_expanded_and_refused_unless_it_is_a_directory() {
+    fn explicit_config_saves_create_empty_private_directories_for_all_seven_agents() {
+        use HarnessId::*;
+        let tmp = tempfile::tempdir().unwrap();
+        let home = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+        let _test = test_table_with_env(home, Some(tmp.path()));
+        let service = AgentLaunches::open(tmp.path());
+        for id in [ClaudeCode, Codex, Grok, Hermes, Pi, Opencode, Muse] {
+            let name = id.as_str();
+            let root = tmp.path().join(name);
+            let dir = root.join("config");
+            service
+                .set(id, &config_patch(json!(format!("  ~/{name}/config  "))))
+                .unwrap();
+            assert_eq!(dir.read_dir().unwrap().count(), 0);
+            #[cfg(unix)]
+            for path in [&root, &dir] {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o700);
+            }
+            assert_eq!(
+                file_json(tmp.path())["agents"][name]["options"],
+                json!({"config_dir": dir})
+            );
+            assert_eq!(agent_launch::config_dir(id).as_ref(), Some(&dir));
+            let view = serde_json::to_value(service.view(id, None)).unwrap();
+            assert_eq!(
+                view["options"][0],
+                json!({"key": "config_dir", "kind": "text", "value": dir})
+            );
+
+            std::fs::remove_dir(&dir).unwrap();
+            assert_eq!(
+                service.view(id, None).options[0].problem.as_deref(),
+                Some("dir_not_found")
+            );
+            service.set(id, &patch(json!({"args": null}))).unwrap();
+            assert_eq!(agent_launch::get(id).config_dir().as_ref(), Some(&dir));
+            assert!(!dir.exists());
+            service.set(id, &config_patch(json!("  "))).unwrap();
+            assert!(agent_launch::get(id).is_empty());
+            assert!(!dir.exists());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn config_saves_preserve_existing_modes_and_refuse_broken_links_and_inaccessible_parents() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let _test = test_table_with_env("PI_EXECUTABLE", None);
+        let tmp = tempfile::tempdir().unwrap();
+        let service = AgentLaunches::open(tmp.path());
+        let root = tmp.path().join("xdg");
+        std::fs::create_dir(&root).unwrap();
+        let mode =
+            |bits| std::fs::set_permissions(&root, std::fs::Permissions::from_mode(bits)).unwrap();
+        mode(0o755);
+        let id = HarnessId::Opencode;
+        for path in [&root, &root.join("nested")] {
+            service.set(id, &config_patch(json!(path))).unwrap();
+            assert_eq!(root.metadata().unwrap().permissions().mode() & 0o777, 0o755);
+        }
+
+        let refused = |path: &Path, code| {
+            let errors = service.set(id, &config_patch(json!(path))).unwrap_err();
+            assert_eq!(codes(&errors), vec![("config_dir", None, code)]);
+        };
+        let link = tmp.path().join("dangling");
+        symlink(tmp.path().join("missing"), &link).unwrap();
+        refused(&link, "dir_broken_link");
+        refused(&link.join("child"), "dir_broken_link");
+        assert!(link.is_symlink() && !link.exists());
+        if unsafe { libc::geteuid() } != 0 {
+            mode(0o300);
+            refused(&root.join("child"), "dir_parent_unreadable");
+            mode(0o500);
+            refused(&root.join("child"), "dir_permission_denied");
+            mode(0o755);
+            assert!(!root.join("child").exists());
+        }
+    }
+
+    #[test]
+    fn a_failed_settings_write_leaves_the_empty_directory_but_does_not_publish() {
+        let _test = test_table_with_env("PI_EXECUTABLE", None);
+        let tmp = tempfile::tempdir().unwrap();
+        let service = AgentLaunches::open(tmp.path());
+        std::fs::create_dir(tmp.path().join(FILE_NAME)).unwrap();
+        let dir = tmp.path().join("config");
+        let errors = service
+            .set(HarnessId::Pi, &config_patch(json!(dir)))
+            .unwrap_err();
+        assert_eq!(codes(&errors), vec![("file", None, "couldnt_save")]);
+        assert_eq!(dir.read_dir().unwrap().count(), 0);
+        assert!(service.stored(HarnessId::Pi).is_empty());
+        assert!(agent_launch::get(HarnessId::Pi).is_empty());
+    }
+
+    #[test]
+    fn invalid_config_paths_are_refused_and_a_missing_saved_path_is_reported_on_load() {
         let _test = test_table_with_env("PI_EXECUTABLE", None);
         let tmp = tempfile::tempdir().unwrap();
         let service = AgentLaunches::open(tmp.path());
         let dir = tmp.path().join("codex-home");
-        std::fs::create_dir_all(&dir).unwrap();
         let file = tmp.path().join("file");
         std::fs::write(&file, "").unwrap();
         for (value, code) in [
             (json!("codex-home"), "not_absolute_dir"),
-            (json!(tmp.path().join("missing")), "dir_not_found"),
             (json!(file), "not_a_dir"),
+            (json!(file.join("child")), "parent_not_dir"),
+            (json!(dir.join("../other")), "dir_traversal"),
         ] {
             let errors = service
-                .set(
-                    HarnessId::Codex,
-                    &patch(json!({"options": {"config_dir": value}})),
-                )
+                .set(HarnessId::Codex, &config_patch(value))
                 .unwrap_err();
             assert_eq!(codes(&errors), vec![("config_dir", None, code)]);
         }
+        assert!(!dir.exists());
         assert!(agent_launch::get(HarnessId::Codex).is_empty());
-
-        let text = dir.to_string_lossy().into_owned();
         service
-            .set(
-                HarnessId::Codex,
-                &patch(json!({"options": {"config_dir": format!(" {text} ")}})),
-            )
+            .set(HarnessId::Codex, &config_patch(json!(dir)))
             .unwrap();
-        assert_eq!(
-            file_json(tmp.path())["agents"]["codex"]["options"],
-            json!({"config_dir": text})
-        );
-        assert_eq!(
-            agent_launch::get(HarnessId::Codex).config_dir(),
-            Some(dir.clone())
-        );
-        assert_eq!(
-            agent_launch::config_dir(HarnessId::Codex),
-            Some(dir.clone())
-        );
-        let view = serde_json::to_value(service.view(HarnessId::Codex, None)).unwrap();
-        assert_eq!(
-            view["options"],
-            json!([{"key": "config_dir", "kind": "text", "value": text}])
-        );
-
         std::fs::remove_dir(&dir).unwrap();
         let (reopened, log) = logged(|| AgentLaunches::open(tmp.path()));
         assert!(
@@ -964,12 +1132,10 @@ mod tests {
         std::fs::remove_file(&dir).unwrap();
 
         reopened
-            .set(
-                HarnessId::Codex,
-                &patch(json!({"options": {"config_dir": null}})),
-            )
+            .set(HarnessId::Codex, &config_patch(json!(null)))
             .unwrap();
         assert!(agent_launch::get(HarnessId::Codex).is_empty());
+        assert!(!dir.exists());
 
         write_launch_file(
             tmp.path(),
@@ -992,6 +1158,7 @@ mod tests {
             .set(
                 HarnessId::Pi,
                 &patch(json!({
+                    "options": {"config_dir": tmp.path().join("not-created")},
                     "binary": "relative-agent",
                     "args": "--print",
                     "env": {"put": [
@@ -1013,6 +1180,7 @@ mod tests {
             ]
         );
         assert!(!tmp.path().join(FILE_NAME).exists());
+        assert!(!tmp.path().join("not-created").exists());
         assert!(agent_launch::get(HarnessId::Pi).is_empty());
         let serialized = serde_json::to_string(&errors).unwrap();
         assert!(!serialized.contains("bad-secret-value"), "{serialized}");
