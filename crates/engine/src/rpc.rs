@@ -59,42 +59,12 @@ fn is_context_changed_error(error: &zeron_harness::HarnessError) -> bool {
     text.contains("context changed") || text.contains("credentials changed")
 }
 
-fn list_models_prefs_reply(
-    stored: &crate::agent_models::StoredModels,
-    usage_fallback: Option<&crate::agent_models::UsageFallback>,
-    harness: HarnessId,
-    listed: &crate::model_catalogs::ListedModels,
-) -> Result<serde_json::Value, serde_json::Error> {
-    let mut reply = serde_json::json!({
-        "default": crate::agent_models::listed_default(stored, &listed.models),
-        "custom": crate::agent_models::listed_custom(harness, stored, &listed.models),
-        "hidden": crate::agent_models::listed_hidden(harness, stored, &listed.models),
-        "favorites": crate::agent_models::listed_favorites(stored, &listed.models),
-        "models": &listed.models,
-    });
-    if let Some(object) = reply.as_object_mut() {
-        if !listed.lifecycle.is_empty() {
-            object.insert("lifecycle".into(), serde_json::to_value(&listed.lifecycle)?);
-        }
-        if !listed.update_required.is_empty() {
-            object.insert(
-                "updateRequired".into(),
-                serde_json::to_value(&listed.update_required)?,
-            );
-        }
-        if let Some(fallback) = usage_fallback {
-            object.insert("usageFallback".into(), serde_json::to_value(fallback)?);
-        }
-    }
-    Ok(reply)
-}
-
 async fn list_models_retrying_context_change(
     data_dir: &std::path::Path,
     harness: std::sync::Arc<dyn zeron_harness::Harness>,
     force: bool,
     lease: Option<std::sync::Arc<tokio::sync::OwnedRwLockReadGuard<()>>>,
-) -> Result<crate::model_catalogs::ListedModels, zeron_harness::HarnessError> {
+) -> Result<crate::hosted_models::AppliedModels, zeron_harness::HarnessError> {
     let first = crate::model_catalogs::list_details_with_lease(
         data_dir,
         harness.clone(),
@@ -554,17 +524,21 @@ struct AgentAccountParams {
     account_id: String,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct GetAgentLaunchParams {
+#[derive(Deserialize)]
+struct GetAgentParams {
     harness: HarnessId,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SetAgentLaunchParams {
+#[derive(Deserialize)]
+struct SetAgentParams<P> {
     harness: HarnessId,
-    patch: crate::agent_launch::LaunchPatch,
+    patch: P,
+}
+
+// A serde error can quote a value the user entered as a secret.
+fn agent_params<T: serde::de::DeserializeOwned>(params: serde_json::Value) -> Result<T, RpcError> {
+    serde_json::from_value(params)
+        .map_err(|_| RpcError::BadParams("expected {harness, patch}".into()))
 }
 
 fn agent_launch_view(
@@ -585,21 +559,16 @@ fn agent_launch_view(
     view
 }
 
-fn bad_agent_launch_params<T>(result: Result<T, serde_json::Error>) -> Result<T, RpcError> {
-    result.map_err(|_| RpcError::BadParams("expected {harness, patch}".into()))
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SetAgentModelsParams {
-    harness: HarnessId,
-    patch: crate::agent_models::ModelsPatch,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SetUsageFallbackParams {
-    fallback: Option<crate::agent_models::UsageFallback>,
+async fn save_model_settings<T: serde::Serialize + Send + 'static>(
+    save: impl FnOnce() -> Result<T, Vec<crate::agent_models::FieldError>> + Send + 'static,
+) -> Result<RpcReply, RpcError> {
+    match tokio::task::spawn_blocking(save)
+        .await
+        .map_err(|e| RpcError::Failed(e.to_string()))?
+    {
+        Ok(view) => RpcReply::value(&serde_json::json!({"ok": true, "view": view})),
+        Err(errors) => RpcReply::value(&serde_json::json!({"ok": false, "errors": errors})),
+    }
 }
 
 /// What says how an agent runs or which programs and accounts it uses. Agents
@@ -3697,7 +3666,7 @@ impl RpcService for EngineRpc {
                 RpcReply::value(&self.registry.zeron_mcp_only_settings())
             }
             methods::GET_AGENT_LAUNCH => {
-                let p: GetAgentLaunchParams = bad_agent_launch_params(serde_json::from_value(params))?;
+                let p: GetAgentParams = agent_params(params)?;
                 let launches = self.agent_launches.clone();
                 let registry = self.registry.clone();
                 let harness = p.harness;
@@ -3709,7 +3678,7 @@ impl RpcService for EngineRpc {
                 RpcReply::value(&view)
             }
             methods::SET_AGENT_LAUNCH => {
-                let p: SetAgentLaunchParams = bad_agent_launch_params(serde_json::from_value(params))?;
+                let p: SetAgentParams<crate::agent_launch::LaunchPatch> = agent_params(params)?;
                 if let Some(agent) = p.harness.registry()
                     && zeron_harness::acp_registry::record(agent).is_none()
                 {
@@ -3746,46 +3715,35 @@ impl RpcService for EngineRpc {
                 }
             }
             methods::GET_AGENT_MODELS => {
-                let p: GetAgentLaunchParams = parse_params(params)?;
+                let p: GetAgentParams = parse_params(params)?;
                 let store = crate::agent_models::AgentModels::shared(self.repos.data_dir());
                 RpcReply::value(&store.view(p.harness))
             }
             methods::SET_AGENT_MODELS => {
-                let p: SetAgentModelsParams = bad_agent_launch_params(serde_json::from_value(params))?;
+                let p: SetAgentParams<crate::agent_models::ModelsPatch> = agent_params(params)?;
                 let store = crate::agent_models::AgentModels::shared(self.repos.data_dir());
-                let harness = p.harness;
-                let (result, view) = tokio::task::spawn_blocking(move || {
-                    let result = store.set(harness, &p.patch);
-                    (result, store.view(harness))
+                save_model_settings(move || {
+                    store.set(p.harness, &p.patch)?;
+                    Ok(store.view(p.harness))
                 })
                 .await
-                .map_err(|e| RpcError::Failed(e.to_string()))?;
-                match result {
-                    Ok(()) => RpcReply::value(&serde_json::json!({"ok": true, "view": view})),
-                    Err(errors) => RpcReply::value(&serde_json::json!({"ok": false, "errors": errors})),
-                }
             }
             methods::GET_USAGE_FALLBACK => {
                 let store = crate::agent_models::AgentModels::shared(self.repos.data_dir());
                 RpcReply::value(&store.usage_fallback_view())
             }
             methods::SET_USAGE_FALLBACK => {
-                if params.get("fallback").is_none() {
-                    return Err(RpcError::BadParams("expected {fallback}".into()));
-                }
-                let p: SetUsageFallbackParams = serde_json::from_value(params)
-                    .map_err(|_| RpcError::BadParams("expected {fallback}".into()))?;
+                // Null clears the fallback, while an absent field is a malformed edit.
+                let fallback = params
+                    .get("fallback")
+                    .and_then(|value| serde::Deserialize::deserialize(value).ok())
+                    .ok_or_else(|| RpcError::BadParams("expected {fallback}".into()))?;
                 let store = crate::agent_models::AgentModels::shared(self.repos.data_dir());
-                let (result, view) = tokio::task::spawn_blocking(move || {
-                    let result = store.set_usage_fallback(p.fallback);
-                    (result, store.usage_fallback_view())
+                save_model_settings(move || {
+                    store.set_usage_fallback(fallback)?;
+                    Ok(store.usage_fallback_view())
                 })
                 .await
-                .map_err(|e| RpcError::Failed(e.to_string()))?;
-                match result {
-                    Ok(()) => RpcReply::value(&serde_json::json!({"ok": true, "view": view})),
-                    Err(errors) => RpcReply::value(&serde_json::json!({"ok": false, "errors": errors})),
-                }
             }
             methods::SET_CODE_MODE => {
                 let p: SetHarnessEnabledParams = parse_params(params)?;
@@ -3837,10 +3795,11 @@ impl RpcService for EngineRpc {
                 if p.with_prefs {
                     let store = crate::agent_models::AgentModels::shared(self.repos.data_dir());
                     let stored = store.get(p.harness);
-                    let usage_fallback = store.usage_fallback();
-                    let reply = list_models_prefs_reply(&stored, usage_fallback.as_ref(), p.harness, &listed)
-                        .map_err(|e| RpcError::Failed(e.to_string()))?;
-                    return RpcReply::value(&reply);
+                    return RpcReply::value(&stored.listed(
+                        p.harness,
+                        &listed,
+                        store.usage_fallback(),
+                    ));
                 }
                 RpcReply::value(&listed.models)
             }
@@ -7144,7 +7103,7 @@ mod tests {
                 badge: Some("new".into()),
             },
         );
-        let listed = crate::model_catalogs::ListedModels {
+        let listed = crate::hosted_models::AppliedModels {
             models: vec![model("old"), model("new")],
             lifecycle,
             update_required: vec![crate::hosted_models::UpdateRequiredModel {
@@ -7154,7 +7113,7 @@ mod tests {
             }],
         };
         let stored = crate::agent_models::StoredModels::default();
-        let reply = list_models_prefs_reply(&stored, None, HarnessId::Codex, &listed).unwrap();
+        let reply = serde_json::to_value(stored.listed(HarnessId::Codex, &listed, None)).unwrap();
         let selectable: Vec<&str> = reply["models"]
             .as_array()
             .unwrap()
@@ -7168,11 +7127,11 @@ mod tests {
         assert_eq!(reply["updateRequired"][0]["minCli"], serde_json::json!("2.1.330"));
         assert!(!selectable.contains(&"next"));
 
-        let plain = crate::model_catalogs::ListedModels {
+        let plain = crate::hosted_models::AppliedModels {
             models: vec![model("plain")],
             ..Default::default()
         };
-        let reply = list_models_prefs_reply(&stored, None, HarnessId::Codex, &plain).unwrap();
+        let reply = serde_json::to_value(stored.listed(HarnessId::Codex, &plain, None)).unwrap();
         assert!(reply.get("lifecycle").is_none());
         assert!(reply.get("updateRequired").is_none());
     }

@@ -1,6 +1,13 @@
 use super::*;
 use serde_json::json;
 
+fn fallback(harness: &str, model: &str) -> UsageFallback {
+    UsageFallback {
+        harness: harness.into(),
+        model: model.into(),
+    }
+}
+
 fn patch(value: serde_json::Value) -> ModelsPatch {
     serde_json::from_value(value).unwrap()
 }
@@ -136,7 +143,7 @@ fn usage_fallback_round_trips_at_file_scope_and_survives_agent_writes() {
         .set(HarnessId::Codex, &patch(json!({"default": "gpt-a"})))
         .unwrap();
     store
-        .set_usage_fallback(Some(UsageFallback::new("pi".into(), "openai/gpt".into())))
+        .set_usage_fallback(Some(fallback("pi", "openai/gpt")))
         .unwrap();
     assert_eq!(
         file_json(tmp.path()),
@@ -157,7 +164,7 @@ fn usage_fallback_round_trips_at_file_scope_and_survives_agent_writes() {
     let reopened = AgentModels::open(tmp.path());
     assert_eq!(
         reopened.usage_fallback(),
-        Some(UsageFallback::new("pi".into(), "openai/gpt".into()))
+        Some(fallback("pi", "openai/gpt"))
     );
     reopened.set_usage_fallback(None).unwrap();
     assert_eq!(
@@ -171,11 +178,11 @@ fn a_bad_usage_fallback_is_refused_and_a_stored_one_is_dropped() {
     let tmp = tempfile::tempdir().unwrap();
     let store = AgentModels::open(tmp.path());
     assert_eq!(
-        codes(store.set_usage_fallback(Some(UsageFallback::new("bad/agent".into(), "x".into())))),
+        codes(store.set_usage_fallback(Some(fallback("bad/agent", "x")))),
         vec![("fallback", Some("bad/agent".into()), "slash")]
     );
     assert_eq!(
-        codes(store.set_usage_fallback(Some(UsageFallback::new("pi".into(), "".into())))),
+        codes(store.set_usage_fallback(Some(fallback("pi", "")))),
         vec![("fallback", Some("".into()), "empty")]
     );
     assert!(!tmp.path().join(FILE_NAME).exists());
@@ -353,11 +360,13 @@ fn custom_models_follow_the_catalog_and_order_sorts_the_list() {
     assert!(!merged[0].default);
     assert_eq!(merged[3].label, "LIVE-B");
     assert_eq!(merged[4].label, "Gateway new");
-    assert_eq!(listed_custom(HarnessId::Codex, &stored, &merged), ["gw/new", "live-b", "nolabel"]);
+    let listed = AppliedModels { models: merged, ..Default::default() };
+    assert_eq!(stored.listed(HarnessId::Codex, &listed, None).custom, ["gw/new", "live-b", "nolabel"]);
 
     let pi = apply(HarnessId::Pi, catalog.clone(), &stored);
     assert_eq!(ids(&pi), ["live-c", "live-a", "live-b"]);
-    assert!(listed_custom(HarnessId::Pi, &stored, &pi).is_empty());
+    let listed = AppliedModels { models: pi, ..Default::default() };
+    assert!(stored.listed(HarnessId::Pi, &listed, None).custom.is_empty());
 
     let unordered = StoredModels {
         order: vec![],
@@ -401,27 +410,27 @@ fn hosted_hiding_happens_before_custom_models_join() {
 }
 
 #[test]
-fn the_default_is_reported_only_when_the_catalog_lists_it() {
-    let stored = StoredModels {
-        default: Some("live-b".into()),
-        ..Default::default()
-    };
-    assert_eq!(
-        listed_default(&stored, &[row("live-a"), row("live-b")]).as_deref(),
-        Some("live-b")
-    );
-    assert_eq!(listed_default(&stored, &[row("live-a")]), None);
-}
-
-#[test]
-fn hidden_is_reported_only_for_listed_models_that_are_not_custom() {
+fn preferences_include_only_listed_models_and_custom_models_cannot_be_hidden() {
     let stored: StoredModels = serde_json::from_value(json!({
+        "default": "live-b",
         "custom": [{"id": "mine"}],
-        "hidden": ["live-a", "gone", "mine"]
+        "hidden": ["live-a", "gone", "mine"],
+        "favorites": ["live-a", "gone", "mine"]
     }))
     .unwrap();
-    let merged = apply(HarnessId::Codex, vec![row("live-a"), row("live-b")], &stored);
-    assert_eq!(listed_hidden(HarnessId::Codex, &stored, &merged), ["live-a"]);
+    let id = HarnessId::Codex;
+    let catalog = AppliedModels {
+        models: apply(id, vec![row("live-a"), row("live-b")], &stored),
+        ..Default::default()
+    };
+    let prefs = stored.listed(id, &catalog, None);
+    assert_eq!(prefs.default, Some("live-b"));
+    assert_eq!(prefs.hidden, ["live-a"]);
+    assert_eq!(prefs.favorites, ["live-a", "mine"]);
+    assert_eq!(
+        stored.listed(id, &AppliedModels::default(), None).default,
+        None
+    );
 }
 
 #[test]
@@ -483,17 +492,6 @@ fn favorite_ids_are_checked_and_capped() {
     );
     assert_eq!(std::fs::read(tmp.path().join(FILE_NAME)).unwrap(), before);
     assert_eq!(store.get(id).favorites, ["keep"]);
-}
-
-#[test]
-fn favorites_are_reported_only_for_listed_models_including_custom_models() {
-    let stored: StoredModels = serde_json::from_value(json!({
-        "custom": [{"id": "mine"}],
-        "favorites": ["live-a", "gone", "mine"]
-    }))
-    .unwrap();
-    let merged = apply(HarnessId::Codex, vec![row("live-a"), row("live-b")], &stored);
-    assert_eq!(listed_favorites(&stored, &merged), ["live-a", "mine"]);
 }
 
 #[test]

@@ -194,11 +194,22 @@ pub struct UpdateRequiredModel {
     pub min_cli: String,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AppliedModels {
     pub models: Vec<Model>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub lifecycle: BTreeMap<String, ModelLifecycle>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub update_required: Vec<UpdateRequiredModel>,
+}
+
+impl AppliedModels {
+    /// An installed or custom model takes precedence over an upgrade hint.
+    pub fn remove_listed_updates(&mut self) {
+        self.update_required
+            .retain(|update| !self.models.iter().any(|m| m.id == update.id));
+    }
 }
 
 fn new_at(released: Option<&str>, now: NaiveDate) -> bool {
@@ -209,6 +220,7 @@ fn new_at(released: Option<&str>, now: NaiveDate) -> bool {
     (0..7).contains(&age)
 }
 
+#[cfg(test)]
 pub fn apply(
     models: Vec<Model>,
     hosted: &HostedHarness,
@@ -263,7 +275,7 @@ fn apply_detailed_at(
         };
     }
     let cli = cli.and_then(|v| semver::Version::parse(v.trim()).ok());
-    let mut update_required = update_required_models(hosted, cli.as_ref());
+    let update_required = update_required_models(hosted, cli.as_ref());
     if models.is_empty() {
         return AppliedModels {
             models,
@@ -361,35 +373,30 @@ fn apply_detailed_at(
         .collect();
     keyed.sort_by_key(|(key, _)| *key);
     let models: Vec<Model> = keyed.into_iter().map(|(_, model)| model).collect();
-    update_required.retain(|update| !models.iter().any(|model| model.id == update.id));
     let mut lifecycle = BTreeMap::new();
     for model in &models {
         let Some(hosted) = entry(&model.id) else {
             continue;
         };
-        if hosted.legacy {
+        let badge = (!hosted.legacy && new_at(hosted.released_at.as_deref(), now))
+            .then(|| "new".to_owned());
+        if hosted.legacy || badge.is_some() {
             lifecycle.insert(
                 model.id.clone(),
                 ModelLifecycle {
-                    legacy: true,
-                    badge: None,
-                },
-            );
-        } else if new_at(hosted.released_at.as_deref(), now) {
-            lifecycle.insert(
-                model.id.clone(),
-                ModelLifecycle {
-                    legacy: false,
-                    badge: Some("new".into()),
+                    legacy: hosted.legacy,
+                    badge,
                 },
             );
         }
     }
-    AppliedModels {
+    let mut applied = AppliedModels {
         models,
         lifecycle,
         update_required,
-    }
+    };
+    applied.remove_listed_updates();
+    applied
 }
 
 #[derive(Serialize, Deserialize)]
@@ -507,16 +514,6 @@ impl HostedModels {
             .harnesses
             .get(harness.as_str())
             .cloned()
-    }
-
-    pub fn apply(
-        self: &Arc<Self>,
-        harness: HarnessId,
-        models: Vec<Model>,
-        cli: Option<&str>,
-        source: Source,
-    ) -> Vec<Model> {
-        self.apply_detailed(harness, models, cli, source).models
     }
 
     pub fn apply_detailed(

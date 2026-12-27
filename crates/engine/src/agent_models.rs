@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 use zeron_proto::{HarnessId, Model};
 
+use crate::hosted_models::AppliedModels;
 use crate::model_presets;
 use crate::settings_file::{lock, text_patch};
 
@@ -15,7 +16,7 @@ const MAX_LABEL: usize = 64;
 const MAX_CUSTOM: usize = 50;
 const MAX_IDS: usize = 500;
 
-pub fn supports_custom(id: HarnessId) -> bool {
+fn supports_custom(id: HarnessId) -> bool {
     matches!(id, HarnessId::ClaudeCode | HarnessId::Codex)
 }
 
@@ -47,104 +48,85 @@ fn option_preset_views(id: HarnessId) -> Vec<PresetView> {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct StoredModels {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default: Option<String>,
+    default: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub custom: Vec<CustomModel>,
+    custom: Vec<CustomModel>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub order: Vec<String>,
+    order: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub hidden: Vec<String>,
+    hidden: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub favorites: Vec<String>,
-}
-
-impl StoredModels {
-    fn is_empty(&self) -> bool {
-        self.default.is_none()
-            && self.custom.is_empty()
-            && self.order.is_empty()
-            && self.hidden.is_empty()
-            && self.favorites.is_empty()
-    }
+    favorites: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct UsageFallback {
-    pub harness: String,
-    pub model: String,
-}
-
-impl UsageFallback {
-    pub fn new(harness: String, model: String) -> Self {
-        Self {
-            harness,
-            model,
-        }
-    }
+    harness: String,
+    model: String,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageFallbackView {
-    pub usage_fallback: Option<UsageFallback>,
+    usage_fallback: Option<UsageFallback>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-pub struct CustomModel {
-    pub id: String,
+struct CustomModel {
+    id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
+    label: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub efforts: Vec<String>,
+    efforts: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub options: Vec<String>,
+    options: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct ModelsPatch {
     #[serde(default, deserialize_with = "text_patch")]
-    pub default: Option<Option<String>>,
+    default: Option<Option<String>>,
     #[serde(default)]
-    pub custom: Option<CustomPatch>,
+    custom: Option<CustomPatch>,
     #[serde(default)]
-    pub order: Option<Vec<String>>,
+    order: Option<Vec<String>>,
     #[serde(default)]
-    pub hidden: Option<HiddenPatch>,
+    hidden: Option<HiddenPatch>,
     #[serde(default)]
-    pub favorite: Option<Vec<FavoritePatch>>,
+    favorite: Option<Vec<FavoritePatch>>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
-pub struct CustomPatch {
+struct CustomPatch {
     #[serde(default)]
-    pub put: Vec<CustomPut>,
+    put: Vec<CustomPut>,
     #[serde(default)]
-    pub remove: Vec<String>,
+    remove: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
-pub struct CustomPut {
-    pub id: String,
+struct CustomPut {
+    id: String,
     #[serde(default)]
-    pub label: Option<String>,
+    label: Option<String>,
     #[serde(default)]
-    pub efforts: Option<Vec<String>>,
+    efforts: Option<Vec<String>>,
     #[serde(default)]
-    pub options: Option<Vec<String>>,
+    options: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
-pub struct HiddenPatch {
+struct HiddenPatch {
     #[serde(default)]
-    pub add: Vec<String>,
+    add: Vec<String>,
     #[serde(default)]
-    pub remove: Vec<String>,
+    remove: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
-pub struct FavoritePatch {
-    pub id: String,
-    pub favorite: bool,
+struct FavoritePatch {
+    id: String,
+    favorite: bool,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -234,7 +216,7 @@ impl AgentModels {
             .clone()
     }
 
-    pub fn open(data_dir: &Path) -> Self {
+    fn open(data_dir: &Path) -> Self {
         let path = data_dir.join(FILE_NAME);
         let state = crate::settings_file::load(&path, parse);
         Self {
@@ -252,8 +234,7 @@ impl AgentModels {
     }
 
     pub fn view(&self, id: HarnessId) -> ModelsView {
-        let state = lock(&self.state);
-        let stored = state.agents.get(id.as_str()).cloned().unwrap_or_default();
+        let stored = self.get(id);
         ModelsView {
             custom_supported: supports_custom(id),
             default: stored.default,
@@ -280,13 +261,11 @@ impl AgentModels {
             return Err(vec![FieldError::new("custom", None, "unsupported")]);
         }
         let mut state = lock(&self.state);
-        let current = state.agents.get(id.as_str()).cloned().unwrap_or_default();
-        let next = apply_patch(id, current, patch)?;
         let mut file = state.clone();
-        if next.is_empty() {
+        let next = file.agents.entry(id.as_str().to_owned()).or_default();
+        apply_patch(id, next, patch)?;
+        if next == &StoredModels::default() {
             file.agents.remove(id.as_str());
-        } else {
-            file.agents.insert(id.as_str().to_string(), next);
         }
         self.write(&mut state, file)
     }
@@ -337,11 +316,11 @@ impl AgentModels {
     }
 }
 
-pub fn apply(id: HarnessId, mut models: Vec<Model>, stored: &StoredModels) -> Vec<Model> {
-    if supports_custom(id) {
-        let first = models
-            .first()
-            .map(|model| (model.reasoning_levels.clone(), model.options.clone()));
+fn apply(id: HarnessId, mut models: Vec<Model>, stored: &StoredModels) -> Vec<Model> {
+    if supports_custom(id) && !stored.custom.is_empty() {
+        // An initially empty catalog must not let one custom model supply
+        // another custom model's defaults.
+        let catalog_len = models.len();
         for custom in &stored.custom {
             if check_custom_id(&custom.id).is_err()
                 || models.iter().any(|model| model.id == custom.id)
@@ -353,8 +332,11 @@ pub fn apply(id: HarnessId, mut models: Vec<Model>, stored: &StoredModels) -> Ve
                 .as_deref()
                 .filter(|label| check_label(label).is_ok())
                 .unwrap_or(&custom.id);
+            let first = models[..catalog_len].first();
             let reasoning_levels = if custom.efforts.is_empty() {
-                first.as_ref().map(|(levels, _)| levels.clone()).unwrap_or_default()
+                first
+                    .map(|m| m.reasoning_levels.clone())
+                    .unwrap_or_default()
             } else {
                 model_presets::canonical_efforts(&custom.efforts)
                     .iter()
@@ -362,7 +344,7 @@ pub fn apply(id: HarnessId, mut models: Vec<Model>, stored: &StoredModels) -> Ve
                     .collect()
             };
             let options = if custom.options.is_empty() {
-                first.as_ref().map(|(_, options)| options.clone()).unwrap_or_default()
+                first.map(|m| m.options.clone()).unwrap_or_default()
             } else {
                 model_presets::canonical_options(id, &custom.options)
                     .iter()
@@ -381,54 +363,71 @@ pub fn apply(id: HarnessId, mut models: Vec<Model>, stored: &StoredModels) -> Ve
         }
     }
     if !stored.order.is_empty() {
-        let rank = |model: &Model| {
-            stored
-                .order
-                .iter()
-                .position(|id| *id == model.id)
-                .unwrap_or(usize::MAX)
-        };
-        models.sort_by_key(rank);
+        // First occurrence wins even in a manually edited settings file.
+        let rank: HashMap<_, _> = stored
+            .order
+            .iter()
+            .enumerate()
+            .rev()
+            .map(|(i, id)| (id.as_str(), i))
+            .collect();
+        models.sort_by_key(|model| rank.get(model.id.as_str()).copied().unwrap_or(usize::MAX));
     }
     models
 }
 
-pub fn listed_default(stored: &StoredModels, models: &[Model]) -> Option<String> {
-    stored
-        .default
-        .clone()
-        .filter(|default| models.iter().any(|model| model.id == *default))
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelList<'a> {
+    #[serde(flatten)]
+    catalog: &'a AppliedModels,
+    default: Option<&'a str>,
+    custom: Vec<&'a str>,
+    hidden: Vec<&'a str>,
+    favorites: Vec<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    usage_fallback: Option<UsageFallback>,
 }
 
-pub fn listed_custom(id: HarnessId, stored: &StoredModels, models: &[Model]) -> Vec<String> {
-    if !supports_custom(id) {
-        return vec![];
+impl StoredModels {
+    pub fn listed<'a>(
+        &'a self,
+        harness: HarnessId,
+        catalog: &'a AppliedModels,
+        usage_fallback: Option<UsageFallback>,
+    ) -> ModelList<'a> {
+        let ids: HashSet<_> = catalog.models.iter().map(|m| m.id.as_str()).collect();
+        let listed = |id: &&str| ids.contains(*id);
+        let custom: Vec<_> = if supports_custom(harness) {
+            self.custom
+                .iter()
+                .map(|m| m.id.as_str())
+                .filter(listed)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let hidden = self
+            .hidden
+            .iter()
+            .map(String::as_str)
+            .filter(listed)
+            .filter(|id| !custom.contains(id))
+            .collect();
+        ModelList {
+            catalog,
+            default: self.default.as_deref().filter(listed),
+            custom,
+            hidden,
+            favorites: self
+                .favorites
+                .iter()
+                .map(String::as_str)
+                .filter(listed)
+                .collect(),
+            usage_fallback,
+        }
     }
-    stored
-        .custom
-        .iter()
-        .filter(|custom| models.iter().any(|model| model.id == custom.id))
-        .map(|custom| custom.id.clone())
-        .collect()
-}
-
-pub fn listed_hidden(id: HarnessId, stored: &StoredModels, models: &[Model]) -> Vec<String> {
-    let custom = listed_custom(id, stored, models);
-    stored
-        .hidden
-        .iter()
-        .filter(|hidden| !custom.contains(hidden) && models.iter().any(|model| model.id == **hidden))
-        .cloned()
-        .collect()
-}
-
-pub fn listed_favorites(stored: &StoredModels, models: &[Model]) -> Vec<String> {
-    stored
-        .favorites
-        .iter()
-        .filter(|favorite| models.iter().any(|model| model.id == **favorite))
-        .cloned()
-        .collect()
 }
 
 fn check_id(id: &str) -> Result<(), &'static str> {
@@ -493,7 +492,6 @@ fn check_options(id: HarnessId, names: &[String]) -> Result<Vec<String>, &'stati
     if names.len() > model_presets::MAX_OPTIONS {
         return Err("too_many_options");
     }
-    let mut seen = HashSet::new();
     let mut option_ids = HashSet::new();
     for name in names {
         let Some(option) = model_presets::option(name) else {
@@ -502,18 +500,62 @@ fn check_options(id: HarnessId, names: &[String]) -> Result<Vec<String>, &'stati
         if !model_presets::supports_option(id, name) {
             return Err("unsupported_option");
         }
-        if !seen.insert(name.as_str()) || !option_ids.insert(option.id) {
+        if !option_ids.insert(option.id) {
             return Err("duplicate_option");
         }
     }
     Ok(model_presets::canonical_options(id, names))
 }
 
+fn put_custom<'a>(
+    harness: HarnessId,
+    models: &mut Vec<CustomModel>,
+    put: &'a CustomPut,
+    seen: &mut HashSet<&'a str>,
+) -> Result<(), &'static str> {
+    let id = put.id.trim();
+    check_custom_id(id)?;
+    if !seen.insert(id) {
+        return Err("duplicate");
+    }
+    let label = put
+        .label
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(label) = label {
+        check_label(label)?;
+    }
+    let efforts = put.efforts.as_deref().map(check_efforts).transpose()?;
+    let options = put
+        .options
+        .as_deref()
+        .map(|names| check_options(harness, names))
+        .transpose()?;
+    if let Some(model) = models.iter_mut().find(|m| m.id == id) {
+        model.label = label.map(str::to_owned);
+        if let Some(efforts) = efforts {
+            model.efforts = efforts;
+        }
+        if let Some(options) = options {
+            model.options = options;
+        }
+    } else {
+        models.push(CustomModel {
+            id: id.to_owned(),
+            label: label.map(str::to_owned),
+            efforts: efforts.unwrap_or_default(),
+            options: options.unwrap_or_default(),
+        });
+    }
+    Ok(())
+}
+
 fn apply_patch(
     harness: HarnessId,
-    mut stored: StoredModels,
+    stored: &mut StoredModels,
     patch: &ModelsPatch,
-) -> Result<StoredModels, Vec<FieldError>> {
+) -> Result<(), Vec<FieldError>> {
     let mut errors = Vec::new();
     if let Some(custom) = &patch.custom {
         for id in &custom.remove {
@@ -532,58 +574,8 @@ fn apply_patch(
         }
         let mut seen = HashSet::new();
         for put in &custom.put {
-            let id = put.id.trim();
-            if let Err(code) = check_custom_id(id) {
-                errors.push(FieldError::new("custom", Some(id), code));
-                continue;
-            }
-            if !seen.insert(id) {
-                errors.push(FieldError::new("custom", Some(id), "duplicate"));
-                continue;
-            }
-            let label = put.label.as_deref().map(str::trim).filter(|label| !label.is_empty());
-            if let Some(label) = label
-                && let Err(code) = check_label(label)
-            {
-                errors.push(FieldError::new("custom", Some(id), code));
-                continue;
-            }
-            let efforts = match &put.efforts {
-                Some(names) => match check_efforts(names) {
-                    Ok(names) => Some(names),
-                    Err(code) => {
-                        errors.push(FieldError::new("custom", Some(id), code));
-                        continue;
-                    }
-                },
-                None => None,
-            };
-            let options = match &put.options {
-                Some(names) => match check_options(harness, names) {
-                    Ok(names) => Some(names),
-                    Err(code) => {
-                        errors.push(FieldError::new("custom", Some(id), code));
-                        continue;
-                    }
-                },
-                None => None,
-            };
-            match stored.custom.iter_mut().find(|entry| entry.id == id) {
-                Some(entry) => {
-                    entry.label = label.map(str::to_string);
-                    if let Some(efforts) = efforts {
-                        entry.efforts = efforts;
-                    }
-                    if let Some(options) = options {
-                        entry.options = options;
-                    }
-                }
-                None => stored.custom.push(CustomModel {
-                    id: id.to_string(),
-                    label: label.map(str::to_string),
-                    efforts: efforts.unwrap_or_default(),
-                    options: options.unwrap_or_default(),
-                        }),
+            if let Err(code) = put_custom(harness, &mut stored.custom, put, &mut seen) {
+                errors.push(FieldError::new("custom", Some(put.id.trim()), code));
             }
         }
         if stored.custom.len() > MAX_CUSTOM {
@@ -654,7 +646,7 @@ fn apply_patch(
         errors.push(FieldError::new("default", Some(default), "hidden"));
     }
     if errors.is_empty() {
-        Ok(stored)
+        Ok(())
     } else {
         Err(errors)
     }

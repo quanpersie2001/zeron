@@ -501,7 +501,9 @@ fn good() -> Vec<u8> {
 }
 
 fn label_of(hosted: &Arc<HostedModels>) -> String {
-    let models = hosted.apply(HarnessId::ClaudeCode, catalog(), None, Source::Cli);
+    let models = hosted
+        .apply_detailed(HarnessId::ClaudeCode, catalog(), None, Source::Cli)
+        .models;
     models
         .iter()
         .find(|m| m.id == "claude-haiku-4-5")
