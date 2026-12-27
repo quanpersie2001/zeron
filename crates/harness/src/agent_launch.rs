@@ -226,6 +226,7 @@ pub fn config_dir_variable(id: HarnessId) -> Option<&'static str> {
         HarnessId::ClaudeCode => Some("CLAUDE_CONFIG_DIR"),
         HarnessId::Codex => Some("CODEX_HOME"),
         HarnessId::Grok => Some("GROK_HOME"),
+        HarnessId::Hermes => Some("HERMES_HOME"),
         _ => None,
     }
 }

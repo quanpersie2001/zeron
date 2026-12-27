@@ -260,6 +260,7 @@ impl AgentAccounts {
         name: Option<&str>,
         base_url: Option<&str>,
     ) -> Result<AgentAccountsSnapshot, EngineError> {
+        self.check_config_dir(harness)?;
         let base_url = crate::cloud_client::claude_base_url(harness == HarnessId::ClaudeCode, base_url)?;
         let key = key.trim();
         let Some(option) = api_key_option(harness, provider) else {
@@ -402,7 +403,7 @@ impl AgentAccounts {
         let mut command = self.cli_command(HarnessId::Hermes, &args).await?;
         command.kill_on_drop(true);
         command
-            .env("HERMES_HOME", &self.inner.config.hermes_home)
+            .env("HERMES_HOME", self.config().hermes_dir())
             .stdin(zeron_harness::process::Stdio::piped())
             .stdout(zeron_harness::process::Stdio::piped())
             .stderr(zeron_harness::process::Stdio::piped());

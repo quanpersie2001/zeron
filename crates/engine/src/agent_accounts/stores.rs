@@ -993,7 +993,11 @@ impl AgentAccounts {
     pub(super) fn hermes_slots(&self) -> (Vec<Slot>, HashSet<String>) {
         let mut slots = Vec::new();
         let mut active = HashSet::new();
-        let Some(auth) = read_json(&self.inner.config.hermes_home.join("auth.json")) else {
+        if self.check_config_dir(HarnessId::Hermes).is_err() {
+            return (slots, active);
+        }
+        let home = self.config().hermes_dir();
+        let Some(auth) = read_json(&home.join("auth.json")) else {
             return (slots, active);
         };
         let Some(pool) = auth.get("credential_pool").and_then(|p| p.as_object()) else {
@@ -1009,7 +1013,7 @@ impl AgentAccounts {
             let mut entries: Vec<&serde_json::Value> = entries
                 .iter()
                 .filter(|e| str_field(e, "id").is_some())
-                .filter(|e| hermes_entry_is_explicit(e, &self.inner.config.hermes_home))
+                .filter(|e| hermes_entry_is_explicit(e, &home))
                 .collect();
             entries.sort_by_key(|e| {
                 e.get("priority")
@@ -1149,8 +1153,10 @@ impl AgentAccounts {
                 return Err(err);
             }
         };
+        let accounts = self.scoped();
+        accounts.check_config_dir(HarnessId::Hermes)?;
         command
-            .env("HERMES_HOME", &self.inner.config.hermes_home)
+            .env("HERMES_HOME", accounts.config().hermes_dir())
             .env("HERMES_SHARED_AUTH_DIR", home.join("shared"));
         self.spawn_login_child(
             login_id,

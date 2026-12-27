@@ -106,7 +106,8 @@ fn context_with(
             vec![root.join("auth.json"), root.join("config.toml")]
         }
         HarnessId::Hermes => {
-            let root = root("HERMES_HOME", home.join(".hermes"));
+            let root = crate::agent_launch::config_dir(HarnessId::Hermes)
+                .unwrap_or_else(|| home.join(".hermes"));
             vec![
                 root.join("auth.json"),
                 root.join(".env"),

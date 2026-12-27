@@ -201,8 +201,8 @@ fn discover_with(
             String::new(),
         )),
         HarnessId::Hermes => roots.push((
-            std::env::var_os("HERMES_HOME")
-                .map(PathBuf::from)
+            configured
+                .clone()
                 .unwrap_or_else(|| home.join(".hermes"))
                 .join("skills"),
             String::new(),

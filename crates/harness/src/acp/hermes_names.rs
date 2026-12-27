@@ -92,10 +92,8 @@ async fn active_provider_in(home: &Path) -> Option<String> {
 const MAX_AUTH_BYTES: usize = 4 << 20;
 
 fn hermes_home() -> std::path::PathBuf {
-    crate::model_context::root(
-        "HERMES_HOME",
-        crate::executable::home_or_current_dir().join(".hermes"),
-    )
+    crate::agent_launch::config_dir(zeron_proto::HarnessId::Hermes)
+        .unwrap_or_else(|| crate::executable::home_or_current_dir().join(".hermes"))
 }
 
 pub(super) fn fold_context_variants(models: &mut Vec<Model>) {

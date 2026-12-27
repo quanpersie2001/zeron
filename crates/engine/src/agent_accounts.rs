@@ -208,6 +208,7 @@ impl AgentAccountsConfig {
                     }
                     HarnessId::Codex => config.codex_home = real,
                     HarnessId::Grok => config.grok_home = real,
+                    HarnessId::Hermes => config.hermes_home = real,
                     _ => {}
                 }
             }
@@ -250,6 +251,11 @@ impl AgentAccountsConfig {
     pub fn grok_dir(&self) -> PathBuf {
         self.launch_dir(HarnessId::Grok)
             .unwrap_or_else(|| self.grok_home.clone())
+    }
+
+    pub fn hermes_dir(&self) -> PathBuf {
+        self.launch_dir(HarnessId::Hermes)
+            .unwrap_or_else(|| self.hermes_home.clone())
     }
 
     fn claude_creds_file(&self) -> PathBuf {

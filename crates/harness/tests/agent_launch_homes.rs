@@ -9,7 +9,10 @@ use zeron_proto::HarnessId;
 
 /// The home variable each agent reads, and how to make it start a process.
 fn cases() -> Vec<(HarnessId, &'static str, Box<dyn Harness>)> {
-    vec![(HarnessId::Grok, "GROK_HOME", Box::new(AcpHarness::grok()))]
+    vec![
+        (HarnessId::Grok, "GROK_HOME", Box::new(AcpHarness::grok())),
+        (HarnessId::Hermes, "HERMES_HOME", Box::new(AcpHarness::hermes())),
+    ]
 }
 
 /// An agent program that records its home variable and gives up.

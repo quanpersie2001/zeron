@@ -4122,3 +4122,60 @@ async fn grok_sign_in_lands_in_the_configured_folder() {
     assert!(dir.join("auth.json").exists());
     assert!(!config.grok_home.join("auth.json").exists());
 }
+
+/// Hermes keeps its own pool, so Accounts only lists it, adds to it and signs in.
+#[cfg(unix)]
+#[tokio::test]
+async fn hermes_accounts_stay_in_the_configured_folder() {
+    let _table = crate::agent_launch::test_table();
+    let server = MockServer::start(|_, _, _| (200, "{}".into())).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let config = AgentAccountsConfig {
+        follow_agent_launch: true,
+        ..AgentAccountsConfig::isolated(tmp.path())
+    };
+    let accounts =
+        AgentAccounts::with_endpoints(config.clone(), mocked(&server.base), Default::default());
+    let pool = |label: &str| {
+        serde_json::json!({ "credential_pool": { "nous": [
+            { "id": label, "label": label, "source": "device_code", "access_token": "at" },
+        ] } })
+        .to_string()
+    };
+    let machine = config.hermes_home.join("auth.json");
+    write(&machine, &pool("machine"));
+    let dir = tmp.path().join("zeron-home");
+    std::fs::create_dir_all(&dir).unwrap();
+    write(&dir.join("auth.json"), &pool("configured"));
+    set_config_dir(HarnessId::Hermes, &dir);
+
+    let listed = rows(&accounts.list(false).await.unwrap(), HarnessId::Hermes);
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0].email.as_deref(), Some("configured"));
+
+    let seen = tmp.path().join("seen");
+    let cli = script(
+        tmp.path(),
+        "hermes",
+        &format!(
+            "#!/bin/sh\ncat >/dev/null &\n\
+             printf '%s %s\\n' \"$2\" \"$HERMES_HOME\" >> '{}'\n\
+             echo 'https://portal.nousresearch.com/device'\n",
+            seen.display()
+        ),
+    );
+    accounts.override_cli(HarnessId::Hermes, cli);
+    accounts
+        .add_api_key(HarnessId::Hermes, "openrouter", "sk-or-0123456789", None)
+        .await
+        .unwrap();
+    let start = accounts
+        .start_login_with(HarnessId::Hermes, Some("nous"), None)
+        .await
+        .unwrap();
+    settle(&accounts, &start.login_id).await;
+    let real = std::fs::canonicalize(&dir).unwrap();
+    let expected = format!("add {}\n", real.display()).repeat(2);
+    assert_eq!(std::fs::read_to_string(&seen).unwrap(), expected);
+    assert_eq!(std::fs::read_to_string(&machine).unwrap(), pool("machine"));
+}
