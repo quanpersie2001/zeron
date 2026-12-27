@@ -2,7 +2,12 @@ local ds = require("@ds")
 ds.setup()
 local consent = require("@screens/templates/provider_consent")
 local answer = ui.state("answer", "")
-local item = ui.state("item", { provider = "Codex", kind = "config_dir", value = "~/.zeron/codex" } :: any)
+local item = ui.state("item", {
+	provider = "Codex",
+	kind = "config_dir",
+	value = "~/.zeron/codex",
+	requester = { chatId = "chat", title = "Build tools" },
+} :: any)
 ui.actions {
 	["providers.decide"] = function(allow)
 		answer:set(tostring(allow))

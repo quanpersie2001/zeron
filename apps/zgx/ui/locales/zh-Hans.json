@@ -1588,7 +1588,10 @@
       "terms": "提供方 智能体 命令行 安装 启用 停用 账户 登录 harnesses agents cli claude code codex cursor devin grok hermes pi opencode antigravity muse omp oh my pi install enable disable accounts sign in login",
       "agent_settings": "智能体设置",
       "consent": {
-        "source": "来自命令行的提供方变更",
+        "source": "提供方变更",
+        "cli": "来自命令行的请求",
+        "chat": "由「{title}」发起",
+        "agent": "由智能体发起",
         "change": "更改",
         "config_dir": "将 {provider} 的配置文件夹更改为 {value}？",
         "create": "如果该文件夹不存在，Zeron 会创建它。",

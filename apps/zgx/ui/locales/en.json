@@ -1588,7 +1588,10 @@
       "terms": "harnesses agents cli claude code codex cursor devin grok hermes pi opencode antigravity muse omp oh my pi install enable disable accounts sign in login",
       "agent_settings": "Agent settings",
       "consent": {
-        "source": "Provider change from the CLI",
+        "source": "Provider change",
+        "cli": "Requested from the command line",
+        "chat": "Requested by {title}",
+        "agent": "Requested by an agent",
         "change": "Change",
         "config_dir": "Change {provider}'s config folder to {value}?",
         "create": "Zeron will create this folder if it doesn't exist.",

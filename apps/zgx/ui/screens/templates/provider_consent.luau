@@ -11,6 +11,10 @@ function M.View(item: any): Node
 	elseif key ~= "unset" and type(item.value) ~= "string" then
 		key = `reset_{key}`
 	end
+	local requester = item.requester
+	local source = if not requester then ui.t("settings.providers.consent.cli")
+		elseif type(requester.title) == "string" then ui.t("settings.providers.consent.chat", { title = requester.title })
+		else ui.t("settings.providers.consent.agent")
 	local question = ui.t(`settings.providers.consent.{key}`, {
 		provider = item.provider,
 		name = item.name,
@@ -41,6 +45,14 @@ function M.View(item: any): Node
 						min_w = 0,
 						wrap = true,
 					} else nil,
+				},
+				ui.text {
+					source,
+					literal = true,
+					text_size = "$font.size.sm",
+					line_height = "$font.line.sm",
+					color = "$text.secondary",
+					wrap = true,
 				},
 				ui.text {
 					question,
