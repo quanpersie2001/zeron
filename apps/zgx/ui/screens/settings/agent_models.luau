@@ -4,6 +4,7 @@ local host = require("@app/screens/settings/host")
 local ds = require("@ds")
 local search_card = require("@ds/search_card")
 local Icon = require("@ds/icon")
+local Menu = require("@ds/menu")
 local store = require("@app/screens/chat/store")
 local hidden = require("@account/hidden_models")
 local favorite_migration = require("@account/model_favorites")
@@ -960,59 +961,56 @@ local function model_row(id: string, c: Context, rows: any, m: any, now: State<a
 	}
 end
 
-local function choose_all(id: string, c: Context, rows: any)
-	local touched: { string } = {}
-	local touched_hidden = false
-	save(id, c, function(): { [string]: any }?
-		touched = {}
-		local view = view_of(id, c)
-		local list = rows:peek()
-		if not view then
-			return nil
-		end
-		local first, default, chosen
-		for _, m in list do
-			if not m.missing then
-				first = first or m.value
-				if m.default then
-					default = default or m.value
+local function visibility_menu(id: string, c: Context, counts: any): Node
+	local open = ui.use_state(false)
+	local function item(hide: boolean): Node
+		local key = if hide then "to_hide" else "to_show"
+		local function choose()
+			open:set(false)
+			local touched: { string } = {}
+			save(id, c, function()
+				touched = counts:peek()[key]
+				return if #touched > 0 then { hidden = if hide then { add = touched } else { remove = touched } } else nil
+			end, function(code: string?, field: string?)
+				if code then
+					toast.show { title = error_text(code, field), tone = "danger" }
+					return
 				end
-				if is_default(m, view) then
-					chosen = m.value
+				local changes = {}
+				for _, mid in touched do
+					changes[`{id}/{mid}`] = hide
 				end
-				if is_hidden(m, view) then
-					table.insert(touched, model_id(m.value))
-				end
-			end
+				writes.apply_catalog(id, c.shown_device(), "hidden", changes)
+			end)
 		end
-		if #touched > 0 then
-			touched_hidden = false
-			return { hidden = { remove = touched } }
+		local function row(disabled: boolean): Node
+			return Menu.Row {
+				icon = if hide then "eye-closed" else "eye",
+				label = ui.t(if hide then "settings.providers.models.hide_all" else "settings.providers.models.show_all"),
+				role = "menuitem",
+				disabled = disabled,
+				on_click = choose,
+			}
 		end
-		local keep = chosen or default or first
-		local hide = {}
-		for _, m in list do
-			if not m.missing and m.value ~= keep and not m.custom then
-				table.insert(hide, model_id(m.value))
-			end
-		end
-		if #hide == 0 then
-			return nil
-		end
-		touched = hide
-		touched_hidden = true
-		return { hidden = { add = hide } }
-	end, function(code: string?, field: string?)
-		if code then
-			toast.show { title = error_text(code, field), tone = "danger" }
-		else
-			local changes = {}
-			for _, mid in touched do
-				changes[`{id}/{mid}`] = touched_hidden
-			end
-			writes.apply_catalog(id, c.shown_device(), "hidden", changes)
-		end
-	end)
+		return ui.show(function()
+			return #counts:get()[key] > 0
+		end, row(false), row(true))
+	end
+	return ui.menu(Menu.panel {
+		open = open,
+		anchor = ds.IconButton {
+			icon = "more-horizontal",
+			label = ui.t("settings.providers.models.more"),
+			size = "sm",
+			tone = "quiet",
+			on_click = function()
+				open:toggle()
+			end,
+		},
+		placement = { side = "bottom", align = "end", offset = 4 },
+		w = 200,
+		Menu.Group { item(false), item(true) },
+	})
 end
 
 local function default_select(id: string, c: Context, rows: any): Node
@@ -1052,7 +1050,7 @@ local function default_select(id: string, c: Context, rows: any): Node
 	}
 end
 
-local function footer(id: string, c: Context, rows: any, counts: any): Node
+local function footer(id: string, c: Context, rows: any): Node
 	local adding = ui.use_state(false)
 	local function custom(): boolean
 		local v = view_of(id, c)
@@ -1126,15 +1124,11 @@ local function footer(id: string, c: Context, rows: any, counts: any): Node
 		}
 	end
 	local later = ds.Settings.Later or search_card.Later
-	return later(function()
-		return custom() or counts:get().total > 0
-	end, ui.show(function()
-		return custom() and adding:get()
-	end, editor, ui.row {
+	return later(custom, ui.show(adding, editor, ui.row {
 		w_full = true,
 		p = "$space.2",
 		items = "center",
-		ui.show(custom, ds.Button {
+		ds.Button {
 			tone = "ghost",
 			size = "sm",
 			label = ui.t("settings.providers.models.add_custom"),
@@ -1143,23 +1137,7 @@ local function footer(id: string, c: Context, rows: any, counts: any): Node
 			end,
 			ds.Icon { name = "plus", size = 14 },
 			ui.t("settings.providers.models.add_custom"),
-		}),
-		ui.div { grow = 1 },
-		ui.show(function()
-			return counts:get().total > 0
-		end, ds.Button {
-			function(): string
-				return ui.t(if counts:get().hidden > 0 then "settings.providers.models.show_all" else "settings.providers.models.hide_all"):get()
-			end,
-			tone = "ghost",
-			size = "sm",
-			disabled = function(): boolean
-				return not editable(id, c)
-			end,
-			on_click = function()
-				choose_all(id, c, rows)
-			end,
-		}),
+		},
 	}))
 end
 
@@ -1232,7 +1210,7 @@ local function update_required_section(id: string, c: Context, catalog: any): No
 	})
 end
 
-local function search_actions(id: string, counts: any, show_hidden: State<boolean>, refresh: () -> ()): Node
+local function search_actions(id: string, c: Context, counts: any, show_hidden: State<boolean>, refresh: () -> ()): Node
 	local refresh_label = ui.t("settings.providers.models.refresh")
 	local hidden_count = ui.t("settings.providers.models.hidden_count", { n = function()
 		return counts:get().hidden
@@ -1269,6 +1247,7 @@ local function search_actions(id: string, counts: any, show_hidden: State<boolea
 			on_click = refresh,
 			ds.Icon { name = "refresh", size = 16 },
 		},
+		visibility_menu(id, c, counts),
 	}
 end
 
@@ -1327,15 +1306,29 @@ function M.view(id: string, c: Context): Node
 	local show_hidden = ui.use_state(false)
 	local counts = ui.computed(function(): any
 		local view = view_of(id, c)
-		local total, visible = 0, 0
+		local visible = 0
+		local to_hide, to_show = {}, {}
+		local fallback, default, chosen
 		local any_reasoning = false
 		local first, last = {}, {}
 		for _, m in rows:get() do
 			if not m.missing then
-				total += 1
 				local muted = is_hidden(m, view)
-				if not muted then
+				if muted then
+					table.insert(to_show, model_id(m.value))
+				else
 					visible += 1
+					local mid = model_id(m.value)
+					fallback = fallback or mid
+					if m.default then
+						default = default or mid
+					end
+					if view and view.default == mid then
+						chosen = mid
+					end
+					if view and not m.custom then
+						table.insert(to_hide, mid)
+					end
 				end
 				if not muted or show_hidden:get() then
 					local rank = if is_favorite(m, view) then "starred" else "other"
@@ -1345,7 +1338,16 @@ function M.view(id: string, c: Context): Node
 				any_reasoning = any_reasoning or has_reasoning(m)
 			end
 		end
-		return { total = total, visible = visible, hidden = total - visible, any_reasoning = any_reasoning, first = first, last = last }
+		-- Hide all protects the visible default or first visible model, even
+		-- with an active search or a partly hidden catalog.
+		local keep = fallback and table.find(to_hide, chosen or default or fallback)
+		if keep then
+			table.remove(to_hide, keep)
+		end
+		return {
+			visible = visible, hidden = #to_show, to_hide = to_hide, to_show = to_show,
+			any_reasoning = any_reasoning, first = first, last = last,
+		}
 	end)
 	ui.effect(function()
 		if counts:get().hidden == 0 then
@@ -1390,7 +1392,7 @@ function M.view(id: string, c: Context): Node
 				search = {
 					value = query(id),
 					placeholder = ui.t("settings.providers.models.search"),
-					trail = search_actions(id, counts, show_hidden, refresh),
+					trail = search_actions(id, c, counts, show_hidden, refresh),
 				},
 				status = function()
 					return catalog:get().state
@@ -1403,7 +1405,7 @@ function M.view(id: string, c: Context): Node
 				none = function(): Node
 					return ds.EmptyState { title = ui.t("settings.providers.models.empty"), size = "sm" }
 				end,
-				footer = footer(id, c, rows, counts),
+				footer = footer(id, c, rows),
 			},
 			ds.Hint { ui.t("settings.providers.models.note"), px = ds.Settings.inset() },
 		}
