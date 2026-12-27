@@ -151,9 +151,8 @@ function M.SearchCard(props: SearchCardProps, tab: State<string>?): Node
 			local count = #props.found:get()
 			local which = if tab then tab:get() else ""
 			if count > 0 then
-				-- Tabbed catalogs transition between tabs; a single list transitions
-				-- when its filter or membership changes, not on a row reorder.
-				return if tab then `list:{which}` else `list:{count}:{query:get()}`
+				-- ui.each owns membership changes; only switch lists across tabs.
+				return if tab then `list:{which}` else "list"
 			elseif s ~= "ready" then
 				return "loading"
 			end

@@ -658,6 +658,28 @@ test("models tab adds and removes a custom model, refusing one the agent lists",
 	clear(app)
 end)
 
+test("models tab keeps an uncommitted display name and its focus when the catalog grows", function()
+	local app = open(false)
+	local list = claude_models()
+	catalog(app, list)
+	app:set_state("settings_stub_agent_models", {
+		["|claude-code"] = { custom = { { id = "gateway", label = "Gateway" } } },
+	})
+	models_tab(app, "Claude Code")
+	app:click(`{PAGE} >> role:button "Edit Gateway"`)
+	app:frames(10)
+	local field = `{PAGE} >> role:textbox "Display name"`
+	app:fill(field, "Still typing")
+	table.insert(list, { value = "claude-code/next", label = "Next", harness = "claude-code" })
+	catalog(app, list)
+	expect(app:has(`{PAGE} >> role:switch "Show Next in the model picker"`)).to_be(true)
+	expect(app:tree(field)).to_contain("focused")
+	expect(app:text(field)).to_be("Still typing")
+	expect(saved(app).custom[1].label).to_be("Gateway")
+	expect(app:error()).to_be(nil)
+	clear(app)
+end)
+
 test("models tab edits a custom model's display name and validated presets", function()
 	local app = open(false)
 	local list = claude_models()
@@ -895,6 +917,33 @@ test("models tab quick moves build on each other", function()
 	answer(app)
 	local tree = app:tree(PAGE)
 	expect(tree:find("Haiku", 1, true) < tree:find("Opus", 1, true)).to_be(true)
+	expect(app:error()).to_be(nil)
+	clear(app)
+end)
+
+test("models tab keeps keyboard focus on the next row when a hide finishes", function()
+	local app = open(false)
+	catalog(app, claude_models())
+	models_tab(app, "Claude Code")
+	app:set_state("settings_stub_agent_models_wait", true)
+	app:click(`{PAGE} >> role:textbox "Search models"`)
+	local switch = `{PAGE} >> role:switch "Show Opus in the model picker"`
+	for _ = 1, 12 do
+		app:key("Tab")
+		app:frames(1)
+		if shows(app, switch, "focused") then
+			break
+		end
+	end
+	expect(app:tree(switch)).to_contain("focused")
+	app:key("Enter")
+	app:key("Tab")
+	app:frames(3)
+	local next_star = `{PAGE} >> role:button "Star Sonnet"`
+	expect(app:tree(next_star)).to_contain("focused")
+	answer(app)
+	expect(app:has(switch)).to_be(false)
+	expect(app:tree(next_star)).to_contain("focused")
 	expect(app:error()).to_be(nil)
 	clear(app)
 end)
