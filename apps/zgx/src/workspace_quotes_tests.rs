@@ -59,7 +59,8 @@ fn workspace_rail_overlay_tests() {
         }
     })
     .unwrap();
-    assert_eq!(report.outcomes.len(), 2, "{report:?}");
+    // Two of the panel's sessions, one of the usage card.
+    assert_eq!(report.outcomes.len(), 3, "{report:?}");
     assert_eq!(report.failed(), 0, "{report:?}");
 }
 
@@ -574,5 +575,76 @@ return ui.row {
             card.x + card.width <= pane.x + pane.width + 0.5,
             "{width}: {card:?} past {pane:?}"
         );
+    }
+}
+
+/// The box a popup's window gives the system's glass and takes the shadow of, as zgx's `panel_of`
+/// finds it: through at most four boxes that paint nothing and hold one thing.
+fn popup_panel(scene: &zgx::scene::Scene, root: zgx::scene::NodeId) -> zgx::scene::NodeId {
+    use zgx::scene::NodeKind;
+    let mut panel = scene.children(root)[0];
+    for _ in 0..4 {
+        let clear = match scene.kind(panel) {
+            NodeKind::Container(_) => true,
+            NodeKind::Quad(quad) => {
+                quad.fill.3 == 0
+                    && quad.border_width == 0.
+                    && quad.shadows().iter().all(|shadow| shadow.color.3 == 0)
+            }
+            _ => false,
+        };
+        match scene.children(panel) {
+            [only] if clear => panel = *only,
+            _ => break,
+        }
+    }
+    panel
+}
+
+/// A plugin that adds at a class makes every element a mount point, each in boxes of its own: the
+/// usage card must still be near enough its popup's root to be found, or its window has no glass
+/// and the system rims its whole soft shadow.
+#[test]
+fn workspace_rail_usage_card_is_its_popups_panel_beside_plugins() {
+    use crate::plugins::SetPlugins;
+    let root = tempfile::tempdir().unwrap();
+    let ui = composed(root.path());
+    let entry = ui.join("usage_card_fixture.luau");
+    let plugin = root.path().join("plugin/init.luau");
+    std::fs::create_dir_all(plugin.parent().unwrap()).unwrap();
+    std::fs::write(
+        &plugin,
+        r#"
+ui.contribute { target = ".session-title", after = ui.div { w = 4, h = 4 } }
+"#,
+    )
+    .unwrap();
+    for plugins in [vec![], vec![crate::plugins::Plugin { name: "badge".into(), entry: plugin }]] {
+        let beside = plugins.len();
+        let mut app = TestApp::new(|runtime| {
+            let host = ScriptHost::new(runtime, entry.clone());
+            host.set_plugins(plugins);
+            host
+        });
+        app.ui.scene.borrow_mut().resize(1000., 800.);
+        app.ui.set_popup_screens(vec![zgx::scene::Rect::new(0., 0., 1000., 800.)]);
+        app.frames(20);
+        assert_eq!(app.error(), None);
+        app.hover("#workspace-usage-claude-code");
+        assert!(app.wait_until(|a| !a.ui.scene.borrow().popups().is_empty()));
+        app.frames(40);
+        assert_eq!(app.error(), None);
+        {
+            use zgx::scene::NodeKind;
+            let scene = app.ui.scene.borrow();
+            let popup = scene.popups()[0];
+            let (NodeKind::Quad(quad) | NodeKind::Panel { quad, .. }) = scene.kind(popup_panel(&scene, popup)) else {
+                panic!("plugins={beside}: the popup's panel paints nothing");
+            };
+            assert!(
+                quad.shadows().iter().any(|shadow| shadow.color.3 > 0),
+                "plugins={beside}: the popup's panel isn't the card"
+            );
+        }
     }
 }
