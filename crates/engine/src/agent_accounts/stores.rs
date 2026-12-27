@@ -1011,7 +1011,7 @@ impl AgentAccounts {
         detected: &Detected,
     ) -> Result<(), EngineError> {
         let accounts = self.scoped();
-        accounts.snapshot_detected(harness, detected)?;
+        accounts.snapshot_new_login(harness, detected)?;
         let id = slot_id_for(harness, &detected.account_key);
         if let Some(slot) = accounts.read_slot(harness, &id) {
             accounts.adopt_if_live(&slot).await?;

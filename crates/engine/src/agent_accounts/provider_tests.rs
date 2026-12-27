@@ -4012,6 +4012,49 @@ async fn going_back_to_the_old_codex_folder_keeps_the_newer_saved_login() {
     accounts.list(false).await.unwrap();
     let saved = accounts.read_slot(HarnessId::Codex, &id).unwrap();
     assert_eq!(saved.credentials["tokens"]["refresh_token"], "r2");
+
+    // Grok says when a token ends in `expires_at`, Pi and OpenCode in `expires`.
+    for case in HOME_CASES {
+        let harness = case.harness;
+        let at = |refresh: &str, month: u32| {
+            let mut auth: serde_json::Value =
+                serde_json::from_str(&(case.auth)("ada", refresh)).unwrap();
+            for entry in auth.as_object_mut().unwrap().values_mut() {
+                if harness == HarnessId::Grok {
+                    entry["expires_at"] = format!("2030-{month:02}-01T00:00:00Z").into();
+                } else {
+                    entry["expires"] = (1_900_000_000_000_u64 + u64::from(month)).into();
+                }
+            }
+            auth.to_string()
+        };
+        let machine = (case.machine)(&config);
+        write(&machine, &at("r1", 1));
+        let id = rows(&accounts.list(false).await.unwrap(), harness)[0]
+            .id
+            .clone();
+        let other = tmp.path().join(format!("zeron-{harness:?}"));
+        write(&(case.configured)(&other), &at("r2", 2));
+        set_config_dir(harness, &other);
+        accounts.list(false).await.unwrap();
+        zeron_harness::agent_launch::set(harness, Default::default());
+        accounts.list(false).await.unwrap();
+        let refresh = |accounts: &AgentAccounts| {
+            let slot = accounts.read_slot(harness, &id).unwrap();
+            refresh_token_of(&slot.credentials).unwrap()
+        };
+        assert_eq!(refresh(&accounts), "r2", "{harness:?}");
+
+        // A sign-in is taken as it comes, even if it ends sooner.
+        let auth: serde_json::Value = serde_json::from_str(&at("r3", 1)).unwrap();
+        let (store_key, entry) = auth.as_object().unwrap().iter().next().unwrap();
+        let detected = match harness {
+            HarnessId::Grok => stores::parse_grok_auth(auth.clone()).unwrap(),
+            _ => openai_detected(store_key, entry, None).unwrap(),
+        };
+        accounts.save_new_login(harness, &detected).await.unwrap();
+        assert_eq!(refresh(&accounts), "r3", "{harness:?}");
+    }
 }
 
 /// One row per agent whose logins sit in a folder the user can point elsewhere.

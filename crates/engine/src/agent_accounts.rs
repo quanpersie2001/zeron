@@ -3695,7 +3695,7 @@ impl AgentAccounts {
                     accounts.cancel_login(&login_id);
                     return Err(error);
                 }
-                accounts.snapshot_detected(harness, &detected)?;
+                accounts.snapshot_new_login(harness, &detected)?;
                 let id = slot_id_for(harness, &detected.account_key);
                 if let Some(slot) = accounts.read_slots(harness).into_iter().find(|s| s.id == id) {
                     accounts.adopt_if_live(&slot).await?;
@@ -4484,7 +4484,27 @@ impl AgentAccounts {
         write_file_atomic(file, json.as_bytes(), true)
     }
 
+    /// A login seen in a store: an older copy of a saved one doesn't replace it.
     fn snapshot_detected(&self, harness: HarnessId, d: &Detected) -> Result<(), EngineError> {
+        if matches!(
+            harness,
+            HarnessId::Grok | HarnessId::Pi | HarnessId::Opencode
+        ) && let Some(credentials) = &d.credentials
+        {
+            let id = slot_id_for(harness, &d.account_key);
+            if self
+                .read_slot(harness, &id)
+                .is_some_and(|saved| entry_login_is_older(credentials, &saved.credentials))
+            {
+                tracing::warn!(?harness, slot = %id, "live login is older than its slot; slot kept");
+                return Ok(());
+            }
+        }
+        self.snapshot_new_login(harness, d)
+    }
+
+    /// A login a sign-in just returned, however soon it expires.
+    fn snapshot_new_login(&self, harness: HarnessId, d: &Detected) -> Result<(), EngineError> {
         let Some(credentials) = &d.credentials else {
             return Ok(());
         };
@@ -6918,6 +6938,25 @@ fn codex_login_is_older(candidate: &serde_json::Value, saved: &serde_json::Value
     match (pair(candidate), pair(saved)) {
         (Some((cand_refresh, cand_at)), Some((saved_refresh, saved_at))) => {
             cand_refresh != saved_refresh && cand_at < saved_at
+        }
+        _ => false,
+    }
+}
+
+/// The Grok, Pi and OpenCode shape: `expires_at`, or `expires` in milliseconds
+/// with 0 for unknown.
+fn entry_login_is_older(candidate: &serde_json::Value, saved: &serde_json::Value) -> bool {
+    let pair = |entry: &serde_json::Value| {
+        let refresh = refresh_token_of(entry).filter(|t| !t.is_empty())?;
+        let expires = match str_field(entry, "expires_at") {
+            Some(at) => DateTime::parse_from_rfc3339(&at).ok()?.timestamp_millis(),
+            None => entry.get("expires").and_then(|v| v.as_i64())?,
+        };
+        (expires > 0).then_some((refresh, expires))
+    };
+    match (pair(candidate), pair(saved)) {
+        (Some((cand_refresh, cand_expires)), Some((saved_refresh, saved_expires))) => {
+            cand_refresh != saved_refresh && cand_expires < saved_expires
         }
         _ => false,
     }
