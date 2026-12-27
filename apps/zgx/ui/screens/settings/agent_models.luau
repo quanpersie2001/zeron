@@ -210,24 +210,6 @@ local function is_favorite(m: any, view: any?): boolean
 	return favorites_supported(view) and has(view.favorites, model_id(m.value))
 end
 
-local function actual_group(m: any, view: any?): string
-	if is_favorite(m, view) then
-		return "favorites"
-	end
-	return if is_hidden(m, view) then "hidden" else "all"
-end
-
-local function display_group(m: any, view: any?, held: any): string
-	return held:get()[m.value] or actual_group(m, view)
-end
-
-local function hold_row(held: any, m: any, view: any?)
-	if held:peek()[m.value] ~= nil then
-		return
-	end
-	held:set_key({ m.value }, actual_group(m, view))
-end
-
 local function has_fast(m: any): boolean
 	if m.fast == true then
 		return true
@@ -755,7 +737,7 @@ local function custom_editor(id: string, c: Context, mid: string): Node
 	}
 end
 
-local function move(id: string, c: Context, rows: any, value: string, by: number)
+local function move(id: string, c: Context, rows: any, value: string, by: number, show_hidden: boolean)
 	save(id, c, function(): { [string]: any }?
 		local view = view_of(id, c)
 		if not view then
@@ -765,30 +747,37 @@ local function move(id: string, c: Context, rows: any, value: string, by: number
 		for _, mid in if type(view.order) == "table" then view.order else {} do
 			placed[mid] = true
 		end
+		-- Swap only visible neighbours of the same rank, preserving the saved
+		-- positions of filtered models and the other side of the star boundary.
+		local starred = has(view.favorites, model_id(value))
+		local slots: { number } = {}
 		local ids: { string } = {}
 		local at, last_placed = nil, 0
 		for _, m in rows:peek() do
 			if m.missing ~= true then
 				local mid = model_id(m.value)
 				table.insert(ids, mid)
-				if m.value == value then
-					at = #ids
+				if is_favorite(m, view) == starred and (show_hidden or not is_hidden(m, view)) then
+					table.insert(slots, #ids)
+					if m.value == value then
+						at = #slots
+					end
 				end
 				if placed[mid] then
 					last_placed = #ids
 				end
 			end
 		end
-		local to = if at then at + by else nil
-		if not at or not to or to < 1 or to > #ids then
+		if not at or not slots[at + by] then
 			return nil
 		end
-		ids[at], ids[to] = ids[to], ids[at]
-		return { order = table.move(ids, 1, math.max(at, to, last_placed), 1, {}) }
+		local from, to = slots[at], slots[at + by]
+		ids[from], ids[to] = ids[to], ids[from]
+		return { order = table.move(ids, 1, math.max(from, to, last_placed), 1, {}) }
 	end)
 end
 
-local function model_row(id: string, c: Context, rows: any, m: any, now: State<any>, counts: any, held: any): Node
+local function model_row(id: string, c: Context, rows: any, m: any, now: State<any>, counts: any, show_hidden: State<boolean>): Node
 	local value, mid = m.value, model_id(m.value)
 	local function view(): any?
 		return view_of(id, c)
@@ -818,7 +807,6 @@ local function model_row(id: string, c: Context, rows: any, m: any, now: State<a
 				shown:set(not is_hidden(m, prefs_now))
 				return
 			end
-			hold_row(held, m, view())
 			save(id, c, function(): { [string]: any }?
 				local v = view()
 				if not v or is_hidden(m, v) ~= on or (not on and (is_default(m, v) or visible_count(rows, v) <= 1)) then
@@ -849,7 +837,6 @@ local function model_row(id: string, c: Context, rows: any, m: any, now: State<a
 			if not favorites_supported(view()) then
 				return
 			end
-			hold_row(held, m, view())
 			local want = not favorite_on()
 			save(id, c, function(): { [string]: any }?
 				local v = view()
@@ -872,10 +859,11 @@ local function model_row(id: string, c: Context, rows: any, m: any, now: State<a
 			label = ui.t(key, { name = label_now }),
 			disabled = function(): boolean
 				local n = counts:get()
-				return disabled() or (n.total > SEARCH_THRESHOLD and query(id):get() ~= "") or value == (if by < 0 then n.first else n.last)
+				local edge = if by < 0 then n.first else n.last
+				return disabled() or (n.total > SEARCH_THRESHOLD and query(id):get() ~= "") or value == edge[if favorite_on() then "starred" else "other"]
 			end,
 			on_click = function()
-				move(id, c, rows, value, by)
+				move(id, c, rows, value, by, show_hidden:peek())
 			end,
 		}
 	end
@@ -937,6 +925,9 @@ local function model_row(id: string, c: Context, rows: any, m: any, now: State<a
 	}
 	return ui.column {
 		w_full = true,
+		opacity = function()
+			return if is_hidden(m, view()) then "$zeron.disabled" else 1
+		end,
 		ds.Settings.Row {
 			label = label_now,
 			truncate = true,
@@ -1204,56 +1195,68 @@ local function update_required_section(id: string, c: Context, catalog: any): No
 	})
 end
 
-local function toolbar(id: string, c: Context, rows: any, counts: any, held: any, refresh: () -> ()): Node
-	local function searchable(): boolean
-		return counts:get().total > SEARCH_THRESHOLD
-	end
-	local function summary(): string
-		local n = counts:get()
-		return ui.t("settings.providers.models.count_summary", { total = n.total, favorites = n.favorites, hidden = n.hidden }):get()
-	end
-	return ui.column {
+local function toolbar(id: string, c: Context, rows: any, counts: any, show_hidden: State<boolean>, refresh: () -> ()): Node
+	local refresh_label = ui.t("settings.providers.models.refresh")
+	local hidden_count = ui.t("settings.providers.models.hidden_count", { n = function()
+		return counts:get().hidden
+	end })
+	return ui.row {
+		role = "toolbar",
+		label = ui.t("settings.providers.models.tab"),
 		w_full = true,
+		items = "center",
 		gap = "$space.2",
-		ui.row {
-			role = "toolbar",
-			label = ui.t("settings.providers.models.tab"),
-			w_full = true,
-			items = "center",
-			gap = "$space.2",
-			ui.show(searchable, ds.SearchField {
-				pl = ui.theme.get("space.4") :: number?,
-				value = query(id),
-				size = "sm",
-				grow = 1,
-				name = ui.t("settings.providers.models.search"),
-				placeholder = ui.t("settings.providers.models.search"),
-			}, ds.Hint { summary, grow = 1, min_w = 0, pl = ds.Settings.inset() }),
-			ds.Button {
-				ui.t("settings.providers.models.refresh"),
-				tone = "secondary",
-				size = "sm",
-				disabled = function(): boolean
-					return refreshing(id):get()
-				end,
-				on_click = refresh,
-			},
-			ds.Button {
-				function(): string
-					return ui.t(if counts:get().hidden > 0 then "settings.providers.models.show_all" else "settings.providers.models.hide_all"):get()
-				end,
-				tone = "secondary",
-				size = "sm",
-				disabled = function(): boolean
-					return not editable(id, c)
-				end,
-				on_click = function()
-					held:set({})
-					choose_all(id, c, rows)
-				end,
-			},
+		ui.show(function()
+			return counts:get().total > SEARCH_THRESHOLD
+		end, ds.SearchField {
+			pl = ui.theme.get("space.4") :: number?,
+			value = query(id),
+			size = "sm",
+			grow = 1,
+			name = ui.t("settings.providers.models.search"),
+			placeholder = ui.t("settings.providers.models.search"),
+		}, ui.div { grow = 1 }),
+		ui.show(function()
+			return counts:get().hidden > 0
+		end, ds.Button {
+			role = "checkbox",
+			label = hidden_count,
+			checked = function()
+				return show_hidden:get()
+			end,
+			tone = "ghost",
+			size = "sm",
+			on_click = function()
+				show_hidden:toggle()
+			end,
+			ds.Icon { name = function(): Icon.Name
+				return if show_hidden:get() then "eye" else "eye-closed"
+			end, size = 14 },
+			hidden_count,
+		}),
+		ds.Button {
+			icon = true,
+			size = "sm",
+			tone = "ghost",
+			label = refresh_label,
+			tooltip = refresh_label,
+			busy = refreshing(id),
+			on_click = refresh,
+			ds.Icon { name = "refresh", size = 16 },
 		},
-		ui.show(searchable, ds.Hint { summary, px = ds.Settings.inset() }),
+		ds.Button {
+			function(): string
+				return ui.t(if counts:get().hidden > 0 then "settings.providers.models.show_all" else "settings.providers.models.hide_all"):get()
+			end,
+			tone = "secondary",
+			size = "sm",
+			disabled = function(): boolean
+				return not editable(id, c)
+			end,
+			on_click = function()
+				choose_all(id, c, rows)
+			end,
+		},
 	}
 end
 
@@ -1309,70 +1312,46 @@ function M.view(id: string, c: Context): Node
 	local rows = ui.computed(function(): { any }
 		return listed(id, catalog, view_of(id, c))
 	end)
-	local held = ui.state(`settings_agent_models_held_{id}`, {} :: { [string]: string })
-	local held_device = ui.state(`settings_agent_models_held_device_{id}`, "" :: string)
-	ui.effect(function()
-		local device = device_id(c.shown_device())
-		if held_device:peek() ~= device then
-			held_device:set(device)
-			if next(held:peek()) ~= nil then
-				held:set({})
-			end
-		end
-	end)
+	local show_hidden = ui.use_state(false)
 	local counts = ui.computed(function(): any
 		local view = view_of(id, c)
-		local total, visible, favorites = 0, 0, 0
+		local total, visible = 0, 0
 		local any_reasoning = false
-		local first, last
+		local first, last = {}, {}
 		for _, m in rows:get() do
-			if m.missing ~= true then
-				first = first or m.value
-				last = m.value
+			if not m.missing then
 				total += 1
-				if not is_hidden(m, view) then
+				local muted = is_hidden(m, view)
+				if not muted then
 					visible += 1
 				end
-				if has_reasoning(m) then
-					any_reasoning = true
+				if not muted or show_hidden:get() then
+					local rank = if is_favorite(m, view) then "starred" else "other"
+					first[rank] = first[rank] or m.value
+					last[rank] = m.value
 				end
-			end
-			if is_favorite(m, view) then
-				favorites += 1
+				any_reasoning = any_reasoning or has_reasoning(m)
 			end
 		end
-		return { total = total, visible = visible, hidden = total - visible, favorites = favorites, any_reasoning = any_reasoning, first = first, last = last }
+		return { total = total, visible = visible, hidden = total - visible, any_reasoning = any_reasoning, first = first, last = last }
+	end)
+	ui.effect(function()
+		if counts:get().hidden == 0 then
+			show_hidden:set(false)
+		end
 	end)
 	local filtered = ui.computed(function(): { any }
+		local view = view_of(id, c)
 		local q = if counts:get().total > SEARCH_THRESHOLD then fold(query(id):get()) else ""
-		local out = {}
+		local favorites, rest = {}, {}
 		for _, m in rows:get() do
-			if q == "" or matches(m, q) then
-				table.insert(out, m)
+			if (show_hidden:get() or not is_hidden(m, view)) and (q == "" or matches(m, q)) then
+				table.insert(if is_favorite(m, view) then favorites else rest, m)
 			end
 		end
-		return out
+		-- listed() already applied the saved order. Preserve it on each side of the star boundary.
+		return table.move(rest, 1, #rest, #favorites + 1, favorites)
 	end)
-	local function section(name: string): Node
-		local list = ui.computed(function(): { any }
-			local view = view_of(id, c)
-			local out = {}
-			for _, m in filtered:get() do
-				if display_group(m, view, held) == name then
-					table.insert(out, m)
-				end
-			end
-			return out
-		end)
-		return ui.show(function()
-			return #list:get() > 0
-		end, ds.Settings.Section {
-			title = ui.t(`settings.providers.models.group_{name}`),
-			ds.Settings.Each(list, function(m: any, _i: number, now: State<any>): Node
-				return model_row(id, c, rows, m, now, counts, held)
-			end, { key = by_value, wash = true }),
-		})
-	end
 	local function custom(): boolean
 		local v = view_of(id, c)
 		return v ~= nil and v.customSupported == true
@@ -1429,13 +1408,26 @@ function M.view(id: string, c: Context): Node
 					if form == "custom" then custom_row(id, c, rows) else nil,
 				}
 			end, { w_full = true }),
-			toolbar(id, c, rows, counts, held, refresh),
-			section("favorites"),
-			section("all"),
-			section("hidden"),
-			ui.show(function()
-				return #filtered:get() == 0
-			end, ds.EmptyState { icon = "search", size = "sm", title = ui.t("settings.providers.models.no_match") }),
+			ui.column {
+				w_full = true,
+				gap = "$space.2",
+				toolbar(id, c, rows, counts, show_hidden, refresh),
+				ds.Settings.Each(filtered, function(m: any, _i: number, now: State<any>): Node
+					return model_row(id, c, rows, m, now, counts, show_hidden)
+				end, { key = by_value, wash = true }),
+				ui.show(function()
+					return #filtered:get() == 0
+				end, ds.Settings.Group {
+					ds.EmptyState {
+						icon = "search",
+						size = "sm",
+						title = ui.t("settings.providers.models.no_match"),
+						action = { label = ui.t("ds.settings.catalog.clear_search"), on_click = function()
+							query(id):set("")
+						end },
+					},
+				}),
+			},
 			ds.Hint { ui.t("settings.providers.models.note"), px = ds.Settings.inset() },
 		}
 	end
