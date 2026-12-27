@@ -1675,8 +1675,8 @@ return ui.column {{ ui.text {{ id = "out", function() return out:get() end }} }}
             crate::agents::install(host);
             crate::sessions::delete_action_for_tests(host);
             super::super::set_off_action_for_tests(host);
-            crate::acp_registry::actions_for_tests(host);
-            crate::settings::engine_action_for_tests(host);
+            crate::acp_registry::actions(host);
+            crate::settings::engine_action(host);
         };
         for (action, arg) in [
             ("sessions.delete", r#""s1""#),
@@ -1689,6 +1689,9 @@ return ui.column {{ ui.text {{ id = "out", function() return out:get() end }} }}
             ("settings.engine", r#"{ method = "GetAgentModels", params = { harness = "codex" } }"#),
             ("settings.engine", r#"{ method = "SetAgentModels", params = { harness = "codex", patch = {} } }"#),
             ("settings.engine", r#"{ method = "GetAgentLaunch", params = { harness = "codex" } }"#),
+            ("settings.engine", r#"{ method = "SetAgentLaunch" }"#),
+            ("settings.engine", r#"{ method = "GetUsageFallback" }"#),
+            ("settings.engine", r#"{ method = "SetUsageFallback" }"#),
         ] {
             let body = format!(r#"ui.call("{action}", {arg}):after(function() say("ok") end, function(e) say(`rejected {{e}}`) end)"#);
             set(Some(sleek()));

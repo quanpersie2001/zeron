@@ -471,7 +471,10 @@ fn provider_groups_on(harness: zeron_proto::HarnessId, accounts: &[Json], cloud:
                 (cloud_login(&provider).or(only), keys.first().and_then(|c| c.vault.key_vendor()).map(String::from))
             } else {
                 (
-                    login_option(harness, &provider).or_else(|| (harness == zeron_proto::HarnessId::ClaudeCode || harness == zeron_proto::HarnessId::Codex).then(|| login_options(harness)[0])).map(|o| o.label.to_owned()),
+                    login_option(harness, &provider)
+                        .or_else(|| matches!(harness, zeron_proto::HarnessId::ClaudeCode | zeron_proto::HarnessId::Codex)
+                            .then(|| login_options(harness)[0]))
+                        .map(|o| o.label.to_owned()),
                     api_key_option(harness, &provider).map(|o| o.label.to_owned()),
                 )
             };
@@ -3001,19 +3004,13 @@ pub(crate) fn reload() {
 }
 
 fn harness_update_request(arg: &Value, shown: Option<&str>) -> Json {
-    let id = arg.field("id").map(text);
-    let object = id.is_some();
-    let harness = id.filter(|id| !id.is_empty()).unwrap_or_else(|| text(arg));
-    let device = arg
-        .field("device")
-        .map(text)
-        .filter(|device| !device.is_empty());
-    let target = if object {
-        device
+    // Catalog rows target their own device (missing means local); settings passes just the id.
+    if let Some(id) = arg.field("id") {
+        let device = arg.field("device").map(text).filter(|d| !d.is_empty());
+        addressed_to(device.as_deref(), json!({ "harness": text(id) }))
     } else {
-        device.or_else(|| shown.map(str::to_owned))
-    };
-    addressed_to(target.as_deref(), json!({ "harness": harness }))
+        addressed_to(shown, json!({ "harness": text(arg) }))
+    }
 }
 
 fn addressed_to(target: Option<&str>, mut params: Json) -> Json {

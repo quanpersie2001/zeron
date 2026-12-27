@@ -621,21 +621,9 @@ impl ModelRows {
     }
 }
 
-impl std::ops::Deref for ModelRows {
-    type Target = Vec<Json>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.rows
-    }
-}
-
 impl From<Vec<Json>> for ModelRows {
     fn from(rows: Vec<Json>) -> Self {
-        Self {
-            rows,
-            update_required: Vec::new(),
-            usage_fallback: None,
-        }
+        Self { rows, ..Self::default() }
     }
 }
 
@@ -1673,7 +1661,7 @@ impl Chats {
             return false;
         }
         let mut models = self.models.borrow_mut();
-        if models.get(id).is_some_and(|existing| existing.has_any()) {
+        if models.get(id).is_some_and(ModelRows::has_any) {
             return false;
         }
         models.insert(id.to_owned(), list);
@@ -2079,10 +2067,6 @@ impl Chats {
         }
         keep_known(&mut self.known_remotes.borrow_mut(), remote);
         true
-    }
-
-    fn accounts_changed(self: &Rc<Self>, device: &str, harness: &str) {
-        self.refresh_models(device, harness, true);
     }
 
     fn refresh_models(self: &Rc<Self>, device: &str, harness: &str, force: bool) {
@@ -2808,7 +2792,7 @@ impl Chats {
 
     fn label_of(&self, harness: &str, model: Option<&str>) -> Option<String> {
         let find = |by: &HashMap<String, ModelRows>| {
-            by.get(harness)?
+            by.get(harness)?.rows
                 .iter()
                 .find(|m| model.is_none() || m["id"].as_str() == model)
                 .and_then(|m| m["label"].as_str().map(Into::into))
@@ -2867,15 +2851,15 @@ fn fill_missing(row: &mut Json, from: &Json) {
 }
 
 pub(crate) fn accounts_changed(device: &str, harness: &str) {
-    CHATS.with(|c| c.clone().accounts_changed(device, harness));
+    CHATS.with(|c| c.refresh_models(device, harness, true));
 }
 
 pub(crate) fn models_changed(device: Option<&str>, harness: &str) {
-    CHATS.with(|c| c.clone().refresh_models(device.unwrap_or_default(), harness, false));
+    CHATS.with(|c| c.refresh_models(device.unwrap_or_default(), harness, false));
 }
 
 pub(crate) fn usage_fallback_changed(device: Option<&str>, fallback: Option<&Json>) {
-    CHATS.with(|c| c.clone().usage_fallback_changed(device.unwrap_or_default(), fallback));
+    CHATS.with(|c| c.usage_fallback_changed(device.unwrap_or_default(), fallback));
 }
 
 pub(crate) fn harnesses_changed(device: Option<&str>) {
@@ -3194,12 +3178,8 @@ fn catalog_of(listed: &[Json], by: &HashMap<String, ModelRows>, done: bool, devi
                 Value::Bool(h["accessModes"].as_array().is_some_and(|m| m.iter().any(|x| x == "auto"))),
             ),
         ]));
-        for m in list.iter() {
-            models.push(model_value(id, m));
-        }
-        for m in &list.update_required {
-            update_required.push(update_required_value(id, m));
-        }
+        models.extend(list.rows.iter().map(|m| model_value(id, m)));
+        update_required.extend(list.update_required.iter().map(|m| update_required_value(id, m)));
     }
     let mut fields = vec![
         ("state", Value::from(state)),
@@ -3307,19 +3287,16 @@ fn model_value(harness: &str, m: &Json) -> Value {
     if !options.is_empty() {
         fields.push(("options", Value::List(options.into())));
     }
-    if m["default"].as_bool() == Some(true) {
-        fields.push(("default", Value::Bool(true)));
-    }
-    for (wire, key) in [("userDefault", "user_default"), ("custom", "custom"), ("hidden", "hidden")] {
-        if m[wire].as_bool() == Some(true) {
+    for (wire, key) in [
+        ("default", "default"), ("userDefault", "user_default"), ("custom", "custom"),
+        ("hidden", "hidden"), ("legacy", "legacy"),
+    ] {
+        if m[wire] == true {
             fields.push((key, Value::Bool(true)));
         }
     }
     if let Some(favorite) = m["favorite"].as_bool() {
         fields.push(("favorite", Value::Bool(favorite)));
-    }
-    if m["legacy"].as_bool() == Some(true) {
-        fields.push(("legacy", Value::Bool(true)));
     }
     if let Some(badge) = m["badge"].as_str().filter(|badge| !badge.is_empty()) {
         fields.push(("badge", Value::from(badge)));
@@ -5125,7 +5102,7 @@ fn merged_config(config: &Json, args: &Value) -> Json {
             .models
             .borrow()
             .get(&harness)
-            .and_then(|l| l.iter().find(|m| m["id"].as_str() == Some(&model)).cloned());
+            .and_then(|l| l.rows.iter().find(|m| m["id"].as_str() == Some(&model)).cloned());
         found.and_then(|m| fast_option(&m))
     };
     if let Some(Value::Map(picked)) = args.field("options") {
@@ -8434,7 +8411,7 @@ mod tests {
         assert!(known["laptop"].ready);
         keep_known(&mut known, remote(true, "later"));
         keep_known(&mut known, remote(false, "later"));
-        assert_eq!(known["laptop"].models["codex"][0]["id"], "whole");
+        assert_eq!(known["laptop"].models["codex"].rows[0]["id"], "whole");
     }
 
     #[test]
@@ -8618,8 +8595,8 @@ mod tests {
         assert_eq!(calls.get(), 3);
         assert_eq!(sleeps.borrow().len(), 2);
         let list = recovered.expect("recovered claude models");
-        assert_eq!(list.len(), 1);
-        assert_eq!(list[0]["id"], "claude-opus-5-5");
+        assert_eq!(list.rows.len(), 1);
+        assert_eq!(list.rows[0]["id"], "claude-opus-5-5");
 
         let stale = Cell::new(true);
         let cancelled = run(fetch_models_with_retry(
@@ -8640,7 +8617,7 @@ mod tests {
         assert!(apply_local_models(&mut models, "claude-code".into(), Some(ModelRows::default()), false));
         assert_eq!(models["claude-code"], list, "non-forced empty reply keeps existing models");
         assert!(apply_local_models(&mut models, "claude-code".into(), Some(ModelRows::default()), true));
-        assert!(models["claude-code"].is_empty(), "forced empty reply clears models");
+        assert!(!models["claude-code"].has_any(), "forced empty reply clears models");
 
         let listed = vec![
             json!({ "id": "claude-code" }),
@@ -8859,7 +8836,7 @@ mod tests {
             "stale recovery must not overwrite newer account models"
         );
         assert_eq!(
-            chats.models.borrow()["claude-code"][0]["id"],
+            chats.models.borrow()["claude-code"].rows[0]["id"],
             "claude-new-account"
         );
 
@@ -8911,7 +8888,7 @@ mod tests {
             "older probe finishing after replacement must be discarded"
         );
         assert_eq!(
-            chats.models.borrow()["claude-code"][0]["id"],
+            chats.models.borrow()["claude-code"].rows[0]["id"],
             "claude-replacement"
         );
         chats.models.borrow_mut().remove("claude-code");
@@ -8953,7 +8930,7 @@ mod tests {
             "recovery under the failed account refresh revision must commit"
         );
         assert_eq!(
-            chats.models.borrow()["claude-code"][0]["id"],
+            chats.models.borrow()["claude-code"].rows[0]["id"],
             "claude-recovered-after-refresh"
         );
         assert!(!chats.needs_missing_recovery("claude-code", failed_refresh_rev));
@@ -8974,7 +8951,7 @@ mod tests {
             codex_rev,
             vec![json!({ "id": "gpt-recovered" })].into(),
         ));
-        assert_eq!(chats.models.borrow()["codex"][0]["id"], "gpt-recovered");
+        assert_eq!(chats.models.borrow()["codex"].rows[0]["id"], "gpt-recovered");
 
         *chats.remote.borrow_mut() = Some(Remote {
             device: "cloud-123".into(),
@@ -9138,7 +9115,7 @@ mod tests {
             "late reply from an earlier probe must not overwrite a rediscovered harness's newer models"
         );
         assert_eq!(
-            chats.remote.borrow().as_ref().unwrap().models["claude-code"][0]["id"],
+            chats.remote.borrow().as_ref().unwrap().models["claude-code"].rows[0]["id"],
             "fresh-claude"
         );
 
@@ -9154,7 +9131,7 @@ mod tests {
             "reconnect must immediately invalidate pre-reconnect remote harness probes"
         );
         assert_eq!(
-            chats.remote.borrow().as_ref().unwrap().models["claude-code"][0]["id"],
+            chats.remote.borrow().as_ref().unwrap().models["claude-code"].rows[0]["id"],
             "fresh-claude",
             "reconnect must preserve displayed remote rows until the new turn delivers replacements"
         );
@@ -9701,14 +9678,14 @@ mod tests {
         });
         let models = models_with_prefs(&answer);
         let flag = |m: &Value, k: &str| matches!(m.field(k), Some(Value::Bool(true)));
-        let rows: Vec<Value> = models.iter().map(|m| model_value("codex", m)).collect();
+        let rows: Vec<Value> = models.rows.iter().map(|m| model_value("codex", m)).collect();
         assert!(flag(&rows[0], "hidden") && flag(&rows[0], "default") && !flag(&rows[0], "user_default"));
         assert!(flag(&rows[1], "user_default") && !flag(&rows[1], "hidden"));
         assert!(flag(&rows[2], "custom") && !flag(&rows[2], "hidden") && flag(&rows[2], "favorite"));
         assert!(matches!(rows[0].field("favorite"), Some(Value::Bool(false))));
         assert_eq!(rows[2].field("value").map(text).as_deref(), Some("codex/gw/c"));
         let unmarked = json!({ "models": [{ "id": "a" }], "custom": [], "hidden": [] });
-        assert!(model_value("codex", &models_with_prefs(&unmarked)[0]).field("favorite").is_none());
+        assert!(model_value("codex", &models_with_prefs(&unmarked).rows[0]).field("favorite").is_none());
     }
 
     #[test]
@@ -9751,19 +9728,12 @@ mod tests {
         by.insert("pi".into(), vec![json!({ "id": "another" })].into());
         assert!(catalog_of(&mixed, &by, true, None).field("usage_fallback").is_none());
 
-        let mut only_updates = HashMap::new();
-        only_updates.insert(
-            "codex".to_owned(),
-            ModelRows {
-                rows: vec![],
-                update_required: vec![json!({ "id": "next", "label": "Next", "minCli": "2.1.330" })],
-                usage_fallback: None,
-            },
-        );
-        let catalog = catalog_of(&harnesses, &only_updates, true, None);
-        assert_eq!(catalog.field("harnesses").map(Value::list).map(<[Value]>::len), Some(1));
-        assert_eq!(catalog.field("models").map(Value::list).map(<[Value]>::len), Some(0));
-        assert_eq!(catalog.field("update_required").map(Value::list).map(<[Value]>::len), Some(1));
+        let updates_only = models_with_prefs(&json!({ "updateRequired": answer["updateRequired"] }));
+        let by = HashMap::from([("codex".into(), updates_only)]);
+        let catalog = catalog_of(&harnesses, &by, true, None);
+        for (key, n) in [("harnesses", 1), ("models", 0), ("update_required", 1)] {
+            assert_eq!(catalog.field(key).unwrap().list().len(), n, "{key}");
+        }
     }
 
     #[test]

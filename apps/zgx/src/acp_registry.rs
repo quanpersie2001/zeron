@@ -43,12 +43,7 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     actions(host);
 }
 
-#[cfg(test)]
-pub(crate) fn actions_for_tests(host: &ScriptHost) {
-    actions(host);
-}
-
-fn actions(host: &ScriptHost) {
+pub(crate) fn actions(host: &ScriptHost) {
     let registry = REGISTRY.with(Rc::clone);
     registry.shared.borrow_mut().push(host.shared("acp_registry", registry.value()));
 
@@ -73,14 +68,14 @@ fn actions(host: &ScriptHost) {
         let r = r.clone();
         let field = |k: &str| args.field(k).map(text).unwrap_or_default();
         let params = json!({ "name": field("name"), "command": field("command"), "env": field("env") });
-        { let allowed = crate::plugins::preview::refuse("acp_registry.add_own"); async move { allowed?; r.add_own(params).await } }
+        { let allowed = crate::plugins::preview::refuse("acp_registry.add_own"); async move { allowed?; r.save_own("AddOwnAgent", params).await } }
     });
     let r = registry;
     host.async_action("acp_registry.rename_own", move |args| {
         let r = r.clone();
         let field = |k: &str| args.field(k).map(text).unwrap_or_default();
         let params = json!({ "id": field("id"), "name": field("name") });
-        { let allowed = crate::plugins::preview::refuse("acp_registry.rename_own"); async move { allowed?; r.rename_own(params).await } }
+        { let allowed = crate::plugins::preview::refuse("acp_registry.rename_own"); async move { allowed?; r.save_own("RenameOwnAgent", params).await } }
     });
 }
 
@@ -231,41 +226,29 @@ impl Registry {
         }
     }
 
-    async fn add_own(self: Rc<Self>, params: Json) -> Result<Value, String> {
-        match engine::get().call("AddOwnAgent", self.addressed(params)).await {
-            Ok(reply) => {
-                self.take(&reply["agent"]);
-                self.publish();
-                crate::agents::reload();
-                Ok(Value::from(reply["agent"]["harness"].as_str().unwrap_or_default()))
-            }
-            Err(error) => {
-                eprintln!("zeron-zgx: acp registry: your agent wasn't added: {error}");
-                Err(reason(&error))
-            }
-        }
-    }
-
-    async fn rename_own(self: Rc<Self>, params: Json) -> Result<Value, String> {
+    async fn save_own(self: Rc<Self>, method: &str, params: Json) -> Result<Value, String> {
         let params = self.addressed(params);
         let target = params["targetDeviceId"].as_str().map(str::to_owned);
-        match engine::get().call("RenameOwnAgent", params).await {
-            Ok(reply) => {
-                self.take(&reply["agent"]);
-                self.publish();
-                crate::chat::harnesses_changed(target.as_deref());
-                crate::agents::reload();
-                Ok(Value::Nil)
+        let renaming = method == "RenameOwnAgent";
+        let reply = engine::get().call(method, params).await.map_err(|error| {
+            eprintln!("zeron-zgx: acp registry: {method} failed: {error}");
+            if renaming && error.to_ascii_lowercase().contains("unknown method") {
+                "outdated".into()
+            } else {
+                reason(&error)
             }
-            Err(error) => {
-                eprintln!("zeron-zgx: acp registry: your agent wasn't renamed: {error}");
-                if error.to_ascii_lowercase().contains("unknown method") {
-                    Err("outdated".into())
-                } else {
-                    Err(reason(&error))
-                }
-            }
+        })?;
+        self.take(&reply["agent"]);
+        self.publish();
+        if renaming {
+            crate::chat::harnesses_changed(target.as_deref());
         }
+        crate::agents::reload();
+        Ok(if renaming {
+            Value::Nil
+        } else {
+            Value::from(reply["agent"]["harness"].as_str().unwrap_or_default())
+        })
     }
 
     async fn remove(self: Rc<Self>, id: String) -> Result<Value, String> {
