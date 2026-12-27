@@ -52,6 +52,23 @@ pub const SIGN_IN_METHOD: AgentOption = AgentOption {
 
 impl AgentOption {
     pub fn check(&self, value: &Value) -> Result<Value, LaunchError> {
+        let value = self.normalize(value)?;
+        if self.kind == OptionKind::Text(TextRule::Directory)
+            && let Some(text) = value.as_str()
+        {
+            let path = std::path::Path::new(text);
+            if !path.exists() {
+                return Err(LaunchError::new("dir_not_found"));
+            }
+            if !path.is_dir() {
+                return Err(LaunchError::new("not_a_dir"));
+            }
+        }
+        Ok(value)
+    }
+
+    /// Check syntax and expand paths without requiring the directory to exist yet.
+    pub fn normalize(&self, value: &Value) -> Result<Value, LaunchError> {
         match self.kind {
             OptionKind::Text(rule) => {
                 let Some(text) = value.as_str() else {
@@ -73,7 +90,12 @@ impl AgentOption {
                             _ => Err(LaunchError::new("out_of_range")),
                         }
                     }
-                    TextRule::Directory => check_directory(text),
+                    TextRule::Directory => super::binary_path(text)
+                        .ok_or_else(|| LaunchError::new("not_absolute_dir"))?
+                        .into_os_string()
+                        .into_string()
+                        .map(Value::String)
+                        .map_err(|_| LaunchError::new("bad_value")),
                 }
             }
             OptionKind::Select(choices) => match value.as_str() {
@@ -96,22 +118,6 @@ impl AgentOption {
                 _ => Err(LaunchError::new("bad_value")),
             },
         }
-    }
-}
-
-fn check_directory(text: &str) -> Result<Value, LaunchError> {
-    let Some(path) = super::binary_path(text) else {
-        return Err(LaunchError::new("not_absolute_dir"));
-    };
-    if !path.exists() {
-        return Err(LaunchError::new("dir_not_found"));
-    }
-    if !path.is_dir() {
-        return Err(LaunchError::new("not_a_dir"));
-    }
-    match path.into_os_string().into_string() {
-        Ok(path) => Ok(Value::String(path)),
-        Err(_) => Err(LaunchError::new("bad_value")),
     }
 }
 
