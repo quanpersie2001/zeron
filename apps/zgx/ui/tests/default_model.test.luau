@@ -103,15 +103,21 @@ local function moves(app: any): number
 	return n
 end
 
-test("default model picker favorites kept on this computer move to the engine once", function()
+local LEGACY = "account/model_favorites.luau::model_favorites"
+
+local function migration_app(): any
 	local app = mount("shell_fixture.luau")
 	app:resize(1200, 900)
 	settle(app)
 	app:set_state("settings_stub_agent_models", {})
-	app:set_state("account/model_favorites.luau::model_favorites", { ["claude-code/gone"] = true, ["claude-code/opus"] = true, ["claude-code/sonnet"] = true })
+	return app
+end
+
+local function publish(app: any, device: string?)
 	app:set_state("chat.catalog", {
 		state = "ready",
 		complete = true,
+		device = device,
 		harnesses = { { id = "claude-code", label = "Claude", mark = "claude" } },
 		models = {
 			{ value = "claude-code/opus", label = "Opus", harness = "claude-code", favorite = false },
@@ -119,9 +125,15 @@ test("default model picker favorites kept on this computer move to the engine on
 		},
 	})
 	settle(app)
+end
+
+test("default model picker favorites kept on this computer move to the engine once", function()
+	local app = migration_app()
+	app:set_state(LEGACY, { ["claude-code/gone"] = true, ["claude-code/opus"] = true, ["claude-code/sonnet"] = true })
+	publish(app)
 	local calls = (app:state("settings_stub_calls") :: any) or {}
 	expect(table.find(calls, "settings.engine:SetAgentModels:claude-code:favorite-add=gone&favorite-add=opus&favorite-add=sonnet:here")).never.to_be_nil()
-	expect(next((app:state("account/model_favorites.luau::model_favorites") or {}) :: any)).to_be(nil)
+	expect(next((app:state(LEGACY) or {}) :: any)).to_be(nil)
 	local saved = ((app:state("settings_stub_agent_models") :: any) or {})["|claude-code"]
 	expect(saved.favorites[1]).to_be("gone")
 	expect(saved.favorites[2]).to_be("opus")
@@ -136,24 +148,13 @@ test("default model picker favorites kept on this computer move to the engine on
 end)
 
 test("default model picker migration does not reimport a model unstarred in a pending save", function()
-	local app = mount("shell_fixture.luau")
-	app:resize(1200, 900)
-	settle(app)
-	app:set_state("settings_stub_agent_models", {})
+	local app = migration_app()
 	app:set_state("settings_stub_agent_models_wait", true)
 	app:command("fixture.star")
 	settle(app)
 	app:command("fixture.unstar")
-	app:set_state("account/model_favorites.luau::model_favorites", { ["claude-code/sonnet"] = true })
-	app:set_state("chat.catalog", {
-		state = "ready",
-		complete = true,
-		harnesses = { { id = "claude-code", label = "Claude", mark = "claude" } },
-		models = {
-			{ value = "claude-code/sonnet", label = "Sonnet", harness = "claude-code", favorite = false },
-		},
-	})
-	settle(app)
+	app:set_state(LEGACY, { ["claude-code/sonnet"] = true })
+	publish(app)
 	expect(moves(app)).to_be(1)
 	app:command("settings_stub.answer_agent_models")
 	settle(app)
@@ -163,47 +164,34 @@ test("default model picker migration does not reimport a model unstarred in a pe
 	expect(moves(app)).to_be(2)
 	local saved = ((app:state("settings_stub_agent_models") :: any) or {})["|claude-code"]
 	expect(#saved.favorites).to_be(0)
-	expect(next((app:state("account/model_favorites.luau::model_favorites") or {}) :: any)).to_be(nil)
+	expect(next((app:state(LEGACY) or {}) :: any)).to_be(nil)
 	app:set_state("settings_stub_agent_models_wait", false)
 	app:set_state("settings_stub_agent_models", {})
 	expect(app:error()).to_be(nil)
 end)
 
 test("default model picker favorites do not migrate from another device's catalog", function()
-	local app = mount("shell_fixture.luau")
-	app:resize(1200, 900)
-	settle(app)
-	app:set_state("settings_stub_agent_models", {})
-	app:set_state("account/model_favorites.luau::model_favorites", { ["claude-code/opus"] = true })
-	app:set_state("chat.catalog", {
-		state = "ready",
-		complete = true,
-		device = "box",
-		harnesses = { { id = "claude-code", label = "Claude", mark = "claude" } },
-		models = {
-			{ value = "claude-code/opus", label = "Opus", harness = "claude-code", favorite = false },
-		},
-	})
-	settle(app)
+	local app = migration_app()
+	app:set_state(LEGACY, { ["claude-code/opus"] = true })
+	publish(app, "box")
 	expect(moves(app)).to_be(0)
-	expect((app:state("account/model_favorites.luau::model_favorites") :: any)["claude-code/opus"]).to_be(true)
+	expect((app:state(LEGACY) :: any)["claude-code/opus"]).to_be(true)
 	app:set_state("settings_stub_agent_models", {})
 	expect(app:error()).to_be(nil)
 end)
 
 test("default model picker keeps local stars when migration exceeds the limit", function()
-	local app = mount("shell_fixture.luau")
-	settle(app)
+	local app = migration_app()
 	local full = {}
 	for i = 1, 500 do
 		table.insert(full, `model-{i}`)
 	end
 	app:set_state("settings_stub_agent_models", { ["|claude-code"] = { favorites = full } })
-	app:set_state("account/model_favorites.luau::model_favorites", { ["claude-code/opus"] = true })
+	app:set_state(LEGACY, { ["claude-code/opus"] = true })
 	app:set_state("chat.catalog", { state = "ready", complete = true, harnesses = { { id = "claude-code", label = "Claude", mark = "claude" } }, models = {} })
 	settle(app)
 	expect(moves(app)).to_be(1)
-	expect((app:state("account/model_favorites.luau::model_favorites") :: any)["claude-code/opus"]).to_be(true)
+	expect((app:state(LEGACY) :: any)["claude-code/opus"]).to_be(true)
 	app:set_state("settings_stub_agent_models", {})
 	expect(app:error()).to_be(nil)
 end)

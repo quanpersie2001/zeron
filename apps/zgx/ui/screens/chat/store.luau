@@ -42,7 +42,15 @@ export type Session = {
 	tasks: { any }?,
 	notice: any?,
 }
-export type Catalog = { state: string, harnesses: { ds.Harness }, models: { ds.Model } }
+export type Catalog = {
+	state: string,
+	device: string?,
+	complete: boolean?,
+	harnesses: { ds.Harness },
+	models: { ds.Model },
+	update_required: { ds.UpdateRequired }?,
+	usage_fallback: { harness: string, model: string }?,
+}
 export type Request = {
 	session: string?,
 	text: string,
@@ -69,6 +77,10 @@ M.session = ui.shared("chat.session", nil :: Session?)
 M.messages = ui.shared("chat.messages", {} :: { Message })
 M.draft = ui.shared("chat.draft", { id = "", text = "" } :: Draft)
 M.catalog = ui.shared("chat.catalog", { state = "looking", harnesses = {}, models = {} } :: Catalog)
+
+M.model_device = ui.computed(function(): string?
+	return M.catalog:get().device
+end)
 
 function M.offers_auto(model: string?): boolean
 	if not model then

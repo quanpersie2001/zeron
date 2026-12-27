@@ -1,4 +1,7 @@
+-- Settings and the picker edit the same preferences. Build each patch after
+-- the previous reply, without making unrelated agents or devices wait.
 local sessions = require("@account/sessions")
+local store = require("@app/screens/chat/store")
 
 local M = {}
 
@@ -6,63 +9,78 @@ type Job = {
 	build: () -> { [string]: any }?,
 	run: (patch: { [string]: any }) -> any,
 	success: (reply: any) -> (),
-	failure: ((err: any) -> string?)?,
-	skip: (() -> ())?,
+	failure: (err: any) -> string?,
 	current: (() -> boolean)?,
 }
-
-local queues: { [string]: any } = {}
-local epochs: { [string]: number } = {}
+type Queue = { jobs: { Job }, after: { () -> () }, epoch: number }
+local queues: { [string]: Queue } = {}
 
 function M.canonical_device(device: string?): string
-	if device == nil or device == "" then
+	if not device or device == "" then
 		return ""
 	end
 	local now = sessions.now:peek()
-	local home = now.here
-	if home == nil then
-		for _, d in now.devices or {} do
+	if now.here == nil then
+		for _, d in now.devices do
 			if d.here then
-				home = d.id
-				break
+				return if device == d.id then "" else device
 			end
 		end
 	end
-	return if device == home then "" else device
+	return if device == now.here then "" else device
 end
 
-local function key_of(harness: string, device: string?): string
-	return `{harness}|{M.canonical_device(device)}`
-end
-
-local function queue_for(harness: string, device: string?): any
-	local key = key_of(harness, device)
-	local q = queues[key]
-	if not q then
-		q = { running = false, waiting = {}, after = {} }
-		queues[key] = q
+local function queue_for(harness: string, device: string?): Queue
+	local key = `{harness}|{M.canonical_device(device)}`
+	if not queues[key] then
+		queues[key] = { jobs = {}, after = {}, epoch = 0 }
 	end
-	return q
+	return queues[key]
 end
 
 function M.epoch(harness: string, device: string?): number
-	return epochs[key_of(harness, device)] or 0
+	return queue_for(harness, device).epoch
 end
 
 function M.running(harness: string, device: string?): boolean
-	local q = queue_for(harness, device)
-	return q.running == true or #q.waiting > 0
+	return #queue_for(harness, device).jobs > 0
 end
 
 function M.after_empty(harness: string, device: string?, fn: () -> ())
-	local q = queue_for(harness, device)
-	table.insert(q.after, fn)
+	table.insert(queue_for(harness, device).after, fn)
 end
 
-local function empty(harness: string, device: string?, q: any)
-	q.running = false
-	if #q.waiting > 0 then
-		M.run(harness, device, q)
+local function run(q: Queue)
+	while #q.jobs > 0 do
+		local job = q.jobs[1]
+		local function current(): boolean
+			return not job.current or job.current()
+		end
+		local patch = if current() then job.build() else nil
+		if not patch then
+			table.remove(q.jobs, 1)
+			continue
+		end
+		local function finish()
+			table.remove(q.jobs, 1)
+			run(q)
+		end
+		job.run(patch):after(function(v: any)
+			if current() then
+				if type(v) == "table" and v.ok == true and type(v.view) == "table" then
+					q.epoch += 1
+				end
+				job.success(v)
+			end
+			finish()
+		end, function(err: any)
+			if current() and job.failure(err) == "stop" then
+				table.clear(q.jobs)
+				run(q)
+			else
+				finish()
+			end
+		end)
 		return
 	end
 	local after = q.after
@@ -72,65 +90,35 @@ local function empty(harness: string, device: string?, q: any)
 	end
 end
 
-function M.run(harness: string, device: string?, q: any)
-	while true do
-		local job: Job? = table.remove(q.waiting, 1)
-		if not job then
-			empty(harness, device, q)
-			return
-		end
-		if job.current and not job.current() then
-			continue
-		end
-		local patch = job.build()
-		if not patch then
-			if job.skip then
-				job.skip()
-			end
-			continue
-		end
-		q.running = true
-		job.run(patch):after(function(v: any)
-			local current = not job.current or job.current()
-			if current then
-				if type(v) == "table" and v.ok == true and type(v.view) == "table" then
-					local key = key_of(harness, device)
-					epochs[key] = (epochs[key] or 0) + 1
-				end
-				job.success(v)
-			end
-			q.running = false
-			M.run(harness, device, q)
-		end, function(err: any)
-			local current = not job.current or job.current()
-			local action: string? = nil
-			if current and job.failure then
-				action = job.failure(err)
-			end
-			if action == "stop" then
-				q.waiting = {}
-			end
-			q.running = false
-			M.run(harness, device, q)
-		end)
-		return
-	end
-end
-
 function M.save(harness: string, device: string?, job: Job)
 	local q = queue_for(harness, device)
-	table.insert(q.waiting, job)
-	if not q.running then
-		M.run(harness, device, q)
+	table.insert(q.jobs, job)
+	if #q.jobs == 1 then
+		run(q)
 	end
 end
 
-function M.targeted(params: { [string]: any }, device: string?): { [string]: any }
-	local target = M.canonical_device(device)
-	if target ~= "" then
-		params.targetDeviceId = target
+-- Reflect a saved change immediately, before the host refreshes the catalog.
+function M.apply_catalog(harness: string, device: string?, field: string, changes: { [string]: boolean })
+	local catalog = store.catalog:peek()
+	if M.canonical_device(catalog.device) ~= M.canonical_device(device) then
+		return
 	end
-	return params
+	local models = nil
+	for i, row in catalog.models do
+		local on = changes[row.value]
+		if row.harness == harness and on ~= nil then
+			models = models or table.clone(catalog.models)
+			local copy = table.clone(row) :: any
+			copy[field] = if field == "hidden" and not on then nil else on
+			models[i] = copy
+		end
+	end
+	if models then
+		local updated = table.clone(catalog)
+		updated.models = models
+		store.catalog:set(updated)
+	end
 end
 
 return M
