@@ -59,8 +59,8 @@ fn workspace_rail_overlay_tests() {
         }
     })
     .unwrap();
-    // Two of the panel's sessions, one of the usage card.
-    assert_eq!(report.outcomes.len(), 3, "{report:?}");
+    // Two of the panel's sessions, two of it over settings, one of the usage card.
+    assert_eq!(report.outcomes.len(), 5, "{report:?}");
     assert_eq!(report.failed(), 0, "{report:?}");
 }
 

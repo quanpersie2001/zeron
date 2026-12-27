@@ -114,6 +114,11 @@ return function(): Node
 		return moved
 	end
 
+	-- Over settings no panel shows: nothing opens one there, to be found on the way back.
+	local function at_settings(): boolean
+		return route.current:peek().name == "settings"
+	end
+
 	local runs: { [string]: () -> ...unknown } = {}
 	runs["shell.find"] = function()
 		local panel: any = boundary.load("@app/screens/panel")
@@ -173,6 +178,9 @@ return function(): Node
 		fit.toggle_sidebar()
 	end
 	runs["shell.toggle_files"] = function()
+		if at_settings() then
+			return
+		end
 		local name = route.chat:peek().name
 		if name == "session" or name == "plugin" or name == "home" then
 			fit.toggle_panel()
@@ -221,7 +229,7 @@ return function(): Node
 		local panel: any = boundary.load("@app/screens/panel")
 		local session = owner or route.session:peek()
 		local page = if session then nil else route.page:peek()
-		if not panel or not panel.open_url or not (session or page) then
+		if at_settings() or not panel or not panel.open_url or not (session or page) then
 			return false
 		end
 		return (panel.open_url :: any)(session, url, route.project:peek(), page) == true
@@ -230,7 +238,7 @@ return function(): Node
 		return prefs.open_links:peek() == "zeron"
 	end
 	Links.panel_ready = function(owner: string?): boolean
-		return owner ~= nil or route.session:peek() ~= nil or route.page:peek() ~= nil
+		return not at_settings() and (owner ~= nil or route.session:peek() ~= nil or route.page:peek() ~= nil)
 	end
 	Links.opener = function(url: string, owner: string?): boolean
 		if plugin_links.take(owner or route.session:peek(), url) then
@@ -244,6 +252,9 @@ return function(): Node
 	Loopback.install()
 	local function panel_call(name: string): () -> ()
 		return function()
+			if at_settings() then
+				return
+			end
 			local panel: any = boundary.load("@app/screens/panel")
 			local call = panel and panel[name]
 			if call then
