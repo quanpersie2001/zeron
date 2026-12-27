@@ -27,6 +27,30 @@ fn post_error_message_redacts_a_configured_secret() {
     assert!(!message.contains(secret), "{message}");
 }
 
+#[test]
+fn errors_name_the_log_in_the_configured_folder() {
+    crate::agent_launch::set(
+        HarnessId::Opencode,
+        AgentLaunch {
+            options: std::collections::BTreeMap::from([(
+                crate::agent_launch::CONFIG_DIR.key,
+                "/zeron-data".into(),
+            )]),
+            ..Default::default()
+        },
+    );
+    let post = post_error_message("/session", reqwest::StatusCode::BAD_GATEWAY, "ref-1");
+    let stall = stall_hint();
+    crate::agent_launch::set(HarnessId::Opencode, AgentLaunch::default());
+    let log = std::path::Path::new("/zeron-data")
+        .join("opencode")
+        .join("log")
+        .display()
+        .to_string();
+    assert!(post.contains(&log), "{post}");
+    assert!(stall.contains(&log), "{stall}");
+}
+
 
 #[derive(Clone, Copy)]
 enum NativeCommandReply {

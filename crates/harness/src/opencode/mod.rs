@@ -68,9 +68,21 @@ const RETRY_ABORT_ATTEMPT: u64 = 8;
 const DEFAULT_STALL_BOUND: Duration = Duration::from_secs(60);
 const STALL_ENV: &str = "ZERON_OPENCODE_STALL_MS";
 
-const STALL_HINT: &str = "The model provider is likely unreachable or rejecting requests. \
-     Check the model/provider setup (`opencode auth list`, opencode.json) or the opencode \
-     log (~/.local/share/opencode/log).";
+fn stall_hint() -> String {
+    format!(
+        "The model provider is likely unreachable or rejecting requests. Check the \
+         model/provider setup (`opencode auth list`, opencode.json) or the opencode log ({}).",
+        log_dir()
+    )
+}
+
+/// OpenCode logs inside its data folder, which the config directory setting moves.
+fn log_dir() -> String {
+    match crate::agent_launch::config_dir(zeron_proto::HarnessId::Opencode) {
+        Some(data) => data.join("opencode").join("log").display().to_string(),
+        None => "~/.local/share/opencode/log".to_owned(),
+    }
+}
 
 fn startup_timeout() -> Duration {
     std::env::var(STARTUP_TIMEOUT_ENV)
@@ -1309,8 +1321,8 @@ fn post_error_message(path: &str, status: reqwest::StatusCode, body: &str) -> St
     );
     if status.is_server_error() {
         format!(
-            "{base} (server-side fault; the body's ref keys the cause in \
-             ~/.local/share/opencode/log/opencode.log)"
+            "{base} (server-side fault; the body's ref keys the cause in opencode.log in {})",
+            log_dir()
         )
     } else {
         base
@@ -2515,8 +2527,9 @@ async fn run_session(session: Session) {
                     break 'main;
                 }
                 let message = format!(
-                    "opencode made no progress for {}s after the prompt. {STALL_HINT}",
-                    stall.unwrap_or(DEFAULT_STALL_BOUND).as_secs()
+                    "opencode made no progress for {}s after the prompt. {}",
+                    stall.unwrap_or(DEFAULT_STALL_BOUND).as_secs(),
+                    stall_hint()
                 );
                 let _ = send(&event_tx, AgentEvent::Error { message: message.clone() }).await;
                 let _ = tokio::time::timeout(
@@ -3336,7 +3349,8 @@ async fn handle_bus_event(ctx: BusCtx<'_>) -> BusOutcome {
                             "the provider kept failing after {attempt} attempts: {message}"
                         ));
                         let msg = format!(
-                            "Giving up after {attempt} provider retries: {message}. {STALL_HINT}"
+                            "Giving up after {attempt} provider retries: {message}. {}",
+                            stall_hint()
                         );
                         if !send(event_tx, AgentEvent::Error { message: msg }).await {
                             return BusOutcome::ConsumerGone;
