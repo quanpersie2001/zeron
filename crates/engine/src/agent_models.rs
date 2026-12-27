@@ -86,13 +86,9 @@ struct CustomModel {
 pub struct ModelsPatch {
     #[serde(default, deserialize_with = "text_patch")]
     default: Option<Option<String>>,
-    #[serde(default)]
     custom: Option<CustomPatch>,
-    #[serde(default)]
     order: Option<Vec<String>>,
-    #[serde(default)]
     hidden: Option<HiddenPatch>,
-    #[serde(default)]
     favorite: Option<Vec<FavoritePatch>>,
 }
 
@@ -107,11 +103,8 @@ struct CustomPatch {
 #[derive(Clone, Debug, Deserialize)]
 struct CustomPut {
     id: String,
-    #[serde(default)]
     label: Option<String>,
-    #[serde(default)]
     efforts: Option<Vec<String>>,
-    #[serde(default)]
     options: Option<Vec<String>>,
 }
 

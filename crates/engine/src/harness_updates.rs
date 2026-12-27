@@ -3327,9 +3327,7 @@ async fn run_command_output_watched(
     zeron_harness::compose_child_path_ahead(&mut command, executable, &ahead);
     // Only agent commands inherit launch settings, never brew, npm or other installers.
     if let Some(id) = agent.filter(|id| zeron_harness::agent_launch::supports(*id)) {
-        for (key, value) in &zeron_harness::agent_launch::get(id).env {
-            command.env(key, value);
-        }
+        zeron_harness::agent_launch::get(id).apply_env(&mut command);
     }
     command
         .env("NO_COLOR", "1")

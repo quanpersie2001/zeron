@@ -73,9 +73,7 @@ pub struct LaunchPatch {
     pub binary: Option<Option<String>>,
     #[serde(default, deserialize_with = "text_patch")]
     pub args: Option<Option<String>>,
-    #[serde(default)]
     pub env: Option<EnvPatch>,
-    #[serde(default)]
     pub options: Option<BTreeMap<String, serde_json::Value>>,
 }
 
@@ -93,21 +91,12 @@ impl LaunchPatch {
 
 impl std::fmt::Debug for LaunchPatch {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let masked = |patch: &Option<Option<String>>| {
+            patch.as_ref().map(|value| value.as_ref().map(|_| "<set>"))
+        };
         f.debug_struct("LaunchPatch")
-            .field(
-                "binary",
-                &self
-                    .binary
-                    .as_ref()
-                    .map(|value| value.as_ref().map(|_| "<set>")),
-            )
-            .field(
-                "args",
-                &self
-                    .args
-                    .as_ref()
-                    .map(|value| value.as_ref().map(|_| "<set>")),
-            )
+            .field("binary", &masked(&self.binary))
+            .field("args", &masked(&self.args))
             .field("env", &self.env)
             .field("options", &self.options)
             .finish()
@@ -125,9 +114,7 @@ pub struct EnvPatch {
 #[derive(Clone, Default, Deserialize)]
 pub struct VarPatch {
     pub name: String,
-    #[serde(default)]
     pub was: Option<String>,
-    #[serde(default)]
     pub value: Option<String>,
     pub secret: bool,
     #[serde(default)]
@@ -144,16 +131,6 @@ impl std::fmt::Debug for VarPatch {
             .field("add", &self.add)
             .finish()
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-enum PatchError {
-    #[error("a value is needed for {0}")]
-    ValueNeeded(String),
-    #[error("duplicate environment variable {0}")]
-    Duplicate(String),
-    #[error("environment variable {0} changed elsewhere")]
-    Changed(String),
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -221,7 +198,7 @@ fn apply_patch(
     mut launch: StoredLaunch,
     patch: &LaunchPatch,
     options: BTreeMap<String, serde_json::Value>,
-) -> Result<StoredLaunch, PatchError> {
+) -> Result<StoredLaunch, FieldError> {
     apply_text(&mut launch.binary, &patch.binary);
     apply_text(&mut launch.args, &patch.args);
     for (key, value) in options {
@@ -236,7 +213,7 @@ fn apply_patch(
             let before = launch.env.len();
             launch.env.retain(|var| !same_name(&var.name, name));
             if launch.env.len() == before {
-                return Err(PatchError::Changed(name.clone()));
+                return Err(FieldError::env(name, "changed"));
             }
         }
         if patch.only_removes_env() {
@@ -245,12 +222,10 @@ fn apply_patch(
         for var_patch in &env_patch.put {
             apply_var(&mut launch.env, var_patch)?;
         }
-        for (index, var) in launch.env.iter().enumerate() {
-            if launch.env[..index]
-                .iter()
-                .any(|prior| prior.name == var.name)
-            {
-                return Err(PatchError::Duplicate(var.name.clone()));
+        let mut names = std::collections::HashSet::new();
+        for var in &launch.env {
+            if !names.insert(&var.name) {
+                return Err(FieldError::env(&var.name, "duplicate"));
             }
         }
     }
@@ -265,18 +240,18 @@ fn apply_text(current: &mut Option<String>, patch: &Option<Option<String>>) {
     }
 }
 
-fn apply_var(env: &mut Vec<StoredVar>, patch: &VarPatch) -> Result<(), PatchError> {
+fn apply_var(env: &mut Vec<StoredVar>, patch: &VarPatch) -> Result<(), FieldError> {
     let find = |name: &str| env.iter().position(|var| same_name(&var.name, name));
     let position = if let Some(was) = &patch.was {
-        let index = find(was).ok_or_else(|| PatchError::Changed(patch.name.clone()))?;
+        let index = find(was).ok_or_else(|| FieldError::env(&patch.name, "changed"))?;
         if !same_name(was, &patch.name) && find(&patch.name).is_some() {
-            return Err(PatchError::Duplicate(patch.name.clone()));
+            return Err(FieldError::env(&patch.name, "duplicate"));
         }
         Some(index)
     } else {
         let at = find(&patch.name);
         if patch.add && at.is_some() {
-            return Err(PatchError::Duplicate(patch.name.clone()));
+            return Err(FieldError::env(&patch.name, "duplicate"));
         }
         at
     };
@@ -284,7 +259,7 @@ fn apply_var(env: &mut Vec<StoredVar>, patch: &VarPatch) -> Result<(), PatchErro
         (Some(value), _) => value.clone(),
         // Unmasking must not expose a stored secret.
         (None, Some(i)) if !env[i].secret || patch.secret => std::mem::take(&mut env[i].value),
-        _ => return Err(PatchError::ValueNeeded(patch.name.clone())),
+        _ => return Err(FieldError::env(&patch.name, "value_needed")),
     };
     let var = StoredVar {
         name: patch.name.clone(),
@@ -384,7 +359,7 @@ mod tests {
         serde_json::from_value(value).unwrap()
     }
 
-    fn apply_raw(launch: StoredLaunch, patch: &LaunchPatch) -> Result<StoredLaunch, PatchError> {
+    fn apply_raw(launch: StoredLaunch, patch: &LaunchPatch) -> Result<StoredLaunch, FieldError> {
         apply_patch(launch, patch, patch.options.clone().unwrap_or_default())
     }
 
@@ -633,7 +608,7 @@ mod tests {
         #[cfg(windows)]
         assert!(result.unwrap().env.is_empty());
         #[cfg(not(windows))]
-        assert_eq!(result, Err(PatchError::Changed("Token".into())));
+        assert_eq!(result, Err(FieldError::env("Token", "changed")));
     }
 
     #[test]
@@ -686,7 +661,6 @@ mod tests {
 
     #[test]
     fn stale_renames_duplicate_names_and_missing_values_are_refused() {
-        use PatchError::*;
         let stored = launch(
             None,
             None,
@@ -696,30 +670,26 @@ mod tests {
                 var("B", "2", false),
             ],
         );
-        for (put, error) in [
-            (
-                json!({"name": "TOKEN", "secret": false}),
-                ValueNeeded("TOKEN".into()),
-            ),
-            (
-                json!({"name": "NEW", "secret": true}),
-                ValueNeeded("NEW".into()),
-            ),
+        for (put, code) in [
+            (json!({"name": "TOKEN", "secret": false}), "value_needed"),
+            (json!({"name": "NEW", "secret": true}), "value_needed"),
             (
                 json!({"name": "B", "was": "A", "secret": false}),
-                Duplicate("B".into()),
+                "duplicate",
             ),
             (
                 json!({"name": "B", "was": "gone", "value": "stale", "secret": false}),
-                Changed("B".into()),
+                "changed",
             ),
             (
                 json!({"name": "TOKEN", "value": "stale", "secret": true, "add": true}),
-                Duplicate("TOKEN".into()),
+                "duplicate",
             ),
         ] {
             let change = patch(json!({"env": {"put": [put]}}));
-            assert_eq!(apply_raw(stored.clone(), &change), Err(error));
+            let error = apply_raw(stored.clone(), &change).unwrap_err();
+            assert_eq!(error.code(), code);
+            assert_eq!(error.name(), put["name"].as_str());
         }
     }
 

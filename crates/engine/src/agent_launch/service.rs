@@ -6,9 +6,7 @@ use serde::Serialize;
 use zeron_harness::agent_launch::{self, AgentLaunch, Field, LaunchError, OptionKind, TextRule};
 use zeron_proto::HarnessId;
 
-use super::{
-    LaunchPatch, LaunchStore, PatchError, StoredLaunch, StoredVar, apply_patch, env_key, lock,
-};
+use super::{LaunchPatch, LaunchStore, StoredLaunch, StoredVar, apply_patch, env_key, lock};
 
 pub struct AgentLaunches {
     // Keep persistence and publication in the same critical section. Binary
@@ -101,8 +99,7 @@ impl AgentLaunches {
         {
             return Err(vec![FieldError::new("agent", "not_added")]);
         }
-        let next =
-            apply_patch(store.get(id), patch, options).map_err(|error| vec![patch_error(error)])?;
+        let next = apply_patch(store.get(id), patch, options).map_err(|error| vec![error])?;
         let errors = check_launch(id, &next, patch);
         if !errors.is_empty() {
             return Err(errors);
@@ -177,12 +174,10 @@ fn check_options(
     let mut errors = Vec::new();
     for (key, value) in patch.options.iter().flatten() {
         let Some(option) = agent_launch::option_field(id, key) else {
-            errors.push(FieldError {
-                field: key.chars().take(64).collect(),
-                name: None,
-                code: "unsupported".into(),
-                detail: None,
-            });
+            errors.push(FieldError::new(
+                key.chars().take(64).collect::<String>(),
+                "unsupported",
+            ));
             continue;
         };
         if value.is_null() || value.as_str().is_some_and(|text| text.trim().is_empty()) {
@@ -246,12 +241,7 @@ fn duplicate_errors(env: &[StoredVar]) -> Vec<FieldError> {
     let mut errors = Vec::new();
     for var in env {
         if !seen.insert(env_key(&var.name)) {
-            errors.push(FieldError {
-                field: "env".into(),
-                name: Some(agent_launch::name_for_error(&var.name)),
-                code: "duplicate".into(),
-                detail: None,
-            });
+            errors.push(FieldError::env(&var.name, "duplicate"));
         }
     }
     errors
@@ -421,7 +411,7 @@ fn launch_error(field: &'static str, name: Option<&str>, error: LaunchError) -> 
     FieldError {
         field: field.into(),
         name: name.map(agent_launch::name_for_error),
-        code: error.code.into(),
+        code: error.code,
         detail: if field == "env" {
             error
                 .detail
@@ -429,20 +419,6 @@ fn launch_error(field: &'static str, name: Option<&str>, error: LaunchError) -> 
         } else {
             error.detail
         },
-    }
-}
-
-fn patch_error(error: PatchError) -> FieldError {
-    let (name, code) = match error {
-        PatchError::ValueNeeded(name) => (name, "value_needed"),
-        PatchError::Duplicate(name) => (name, "duplicate"),
-        PatchError::Changed(name) => (name, "changed"),
-    };
-    FieldError {
-        field: "env".into(),
-        name: Some(agent_launch::name_for_error(&name)),
-        code: code.into(),
-        detail: None,
     }
 }
 
@@ -557,25 +533,32 @@ pub struct FieldError {
     field: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     name: Option<String>,
-    code: String,
+    code: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     detail: Option<String>,
 }
 
 impl FieldError {
     pub fn code(&self) -> &str {
-        &self.code
+        self.code
     }
 
     pub fn name(&self) -> Option<&str> {
         self.name.as_deref()
     }
 
-    pub(crate) fn new(field: &'static str, code: &'static str) -> Self {
+    pub(super) fn env(name: &str, code: &'static str) -> Self {
+        Self {
+            name: Some(agent_launch::name_for_error(name)),
+            ..Self::new("env", code)
+        }
+    }
+
+    pub(crate) fn new(field: impl Into<String>, code: &'static str) -> Self {
         Self {
             field: field.into(),
             name: None,
-            code: code.into(),
+            code,
             detail: None,
         }
     }
