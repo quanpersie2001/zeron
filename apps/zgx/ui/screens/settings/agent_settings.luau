@@ -428,7 +428,7 @@ local function settings_page(id: string, nav: add_agent.Nav, controls: Controls)
 			end, ui.presence(available, tab_bar, { w_full = true })),
 			ui.presence(function(): string
 				return selected:get()
-			end, body, add_agent.page_motion()),
+			end, body, ds.Settings.catalog_motion()),
 		},
 	}
 end

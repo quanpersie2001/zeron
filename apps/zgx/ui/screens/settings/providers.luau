@@ -819,7 +819,7 @@ local function agents_page(): Node
 		description = ui.t("settings.providers.description"),
 		trail = devices_page.picker(shown_device, choose_device, cloud_choice),
 		trail_top = true,
-		ui.presence(kind, body, add_agent.page_motion()),
+		ui.presence(kind, body, ds.Settings.catalog_motion()),
 	}
 end
 
@@ -884,7 +884,7 @@ function M.view(): Node
 			return view:get()
 		end, function(v: string): Node
 			return ui.column { w_full = true, items = "center", page_for(v) }
-		end, add_agent.page_motion()),
+		end, ds.Settings.catalog_motion()),
 		resets_dialog(),
 		sign_in_terminal.Dialog(function(id: string)
 			agents.dismiss(id)
