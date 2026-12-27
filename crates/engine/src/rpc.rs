@@ -1,5 +1,6 @@
 mod agent_gate;
 mod device_stats;
+mod provider;
 mod remote_plugins;
 mod voice_chat;
 mod voice_remote;
@@ -926,6 +927,7 @@ pub struct EngineRpc {
     diff_sync: CheckoutDiffSync,
     uploads: Uploads,
     agent_accounts: AgentAccounts,
+    provider_review: provider::Consent,
     agent_launches: std::sync::Arc<crate::agent_launch::AgentLaunches>,
     auth: Option<Auth>,
     links: Option<std::sync::Arc<LinkCache>>,
@@ -991,6 +993,7 @@ impl EngineRpc {
             diff_sync,
             uploads,
             agent_accounts,
+            provider_review: Default::default(),
             agent_launches,
             auth: None,
             links: None,
@@ -3410,7 +3413,17 @@ impl EngineRpc {
 #[async_trait]
 impl RpcService for EngineRpc {
     async fn handle(&self, method: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
-        let mut params = self.agent_gate(method, params)?;
+        let params = self.agent_gate(method, params)?;
+        let (method, mut params, _review) = match method {
+            methods::WATCH_PROVIDER_CHANGE | methods::DECIDE_PROVIDER_CHANGE => {
+                return self.provider_review.respond(method, params);
+            }
+            methods::REQUEST_PROVIDER_CHANGE => {
+                let (approved, review) = self.provider_review.confirm(params).await?;
+                (methods::SET_AGENT_LAUNCH, approved, Some(review))
+            }
+            _ => (method, params, None),
+        };
         let agent_settings = agent_settings_method(method);
         if agent_settings {
             ensure_agent_settings_not_on_cloud()?;

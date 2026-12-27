@@ -53,6 +53,9 @@ pub mod methods {
     pub const GET_ZERON_MCP_ONLY: &str = "GetZeronMcpOnly";
     pub const SET_ZERON_MCP_ONLY: &str = "SetZeronMcpOnly";
     pub const GET_AGENT_LAUNCH: &str = "GetAgentLaunch";
+    pub const REQUEST_PROVIDER_CHANGE: &str = "RequestProviderChange";
+    pub const WATCH_PROVIDER_CHANGE: &str = "WatchProviderChange";
+    pub const DECIDE_PROVIDER_CHANGE: &str = "DecideProviderChange";
     pub const SET_AGENT_LAUNCH: &str = "SetAgentLaunch";
     pub const GET_AGENT_MODELS: &str = "GetAgentModels";
     pub const SET_AGENT_MODELS: &str = "SetAgentModels";
@@ -327,6 +330,9 @@ pub fn local_only(method: &str) -> bool {
             | methods::QUIT_CHECK
             | methods::APP_QUITTING
             | methods::DELETE_ACCOUNT
+            | methods::REQUEST_PROVIDER_CHANGE
+            | methods::WATCH_PROVIDER_CHANGE
+            | methods::DECIDE_PROVIDER_CHANGE
             | methods::REVIEW_TEMPLATE
             | methods::NEW_PLUGIN
             | methods::SIGN_PLUGIN

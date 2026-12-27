@@ -249,6 +249,21 @@ async fn local_get_and_set_are_forwarded_with_their_params() {
     assert_eq!(saved["agents"]["pi"]["args"], json!("--extension remote"));
     assert!(!viewer_dir.join("agent-launch.json").exists());
 
+    let mut review = client.subscribe(methods::WATCH_PROVIDER_CHANGE, json!({})).await.unwrap();
+    assert!(review.recv().await.unwrap()["item"].is_null());
+    let request = json!({"provider":"pi", "targetDeviceId":"device-b", "change":{"args":null}});
+    let confirm = async {
+        let item = review.recv().await.unwrap()["item"].clone();
+        assert_eq!(item["device"], "device-b");
+        assert_eq!(item["kind"], "args");
+        assert_eq!(host.agent_launches.stored(HarnessId::Pi).args.as_deref(), Some("--extension remote"));
+        client.call(methods::DECIDE_PROVIDER_CHANGE, json!({"id":item["id"], "allow":true})).await.unwrap();
+    };
+    let (result, ()) = tokio::join!(client.call(methods::REQUEST_PROVIDER_CHANGE, request), confirm);
+    assert_eq!(result.unwrap()["ok"], true);
+    assert!(host.agent_launches.stored(HarnessId::Pi).args.is_none());
+    assert!(!viewer_dir.join("agent-launch.json").exists());
+
     let agents = dirs.path().join("agents");
     unsafe { std::env::set_var("ZERON_AGENTS_DIR", &agents) };
     let own = zeron_harness::acp_registry::add_own(
@@ -285,6 +300,7 @@ async fn local_get_and_set_are_forwarded_with_their_params() {
         &[
             (methods::GET_AGENT_LAUNCH.to_owned(), get_params),
             (methods::SET_AGENT_LAUNCH.to_owned(), set_params),
+            (methods::SET_AGENT_LAUNCH.to_owned(), json!({"targetDeviceId":"device-b","harness":"pi","patch":{"args":null}})),
             (methods::SET_ACP_AGENT_KEY.to_owned(), key_params),
             (methods::ADD_OWN_AGENT.to_owned(), add_own_params),
             (methods::RENAME_OWN_AGENT.to_owned(), rename_params),
