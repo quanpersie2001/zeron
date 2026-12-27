@@ -35,17 +35,17 @@ fn composed(root: &Path) -> PathBuf {
 }
 
 #[test]
-fn workspace_quotes_official_overlay_headless_integration() {
+fn workspace_rail_official_overlay_headless_integration() {
     let root = tempfile::tempdir().unwrap();
     let ui = composed(root.path());
-    let report = zgx_script::test_runner::run(&ui, Some("workspace quotes:"), |outcome| {
+    let report = zgx_script::test_runner::run(&ui, None, |outcome| {
         if let Some(failure) = &outcome.failure {
             eprintln!("{}: {failure}", outcome.name);
         }
     })
     .unwrap();
-    // Sixteen capture/render tests plus eight Transcript/side-chat regressions.
-    assert_eq!(report.outcomes.len(), 24, "{report:?}");
+    // Sixteen capture/render, eight Transcript/side-chat and three model picker tests.
+    assert_eq!(report.outcomes.len(), 27, "{report:?}");
     assert_eq!(report.failed(), 0, "{report:?}");
 }
 
