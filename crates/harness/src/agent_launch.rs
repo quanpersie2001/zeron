@@ -14,8 +14,7 @@ mod options;
 pub use args::check_args;
 pub use binary::{binary_path, check_binary, launchable_file};
 pub use env::{
-    check_common_env_name, check_env_name, check_env_value, check_registry_env_name,
-    name_for_error,
+    check_common_env_name, check_env_name, check_env_value, check_registry_env_name, name_for_error,
 };
 pub use options::{
     AUTO_COMPACT_WINDOW, AgentOption, CONFIG_DIR, OptionKind, SIGN_IN_METHOD, TextRule,
@@ -163,55 +162,57 @@ impl Field {
     }
 }
 
-const ALL_FIELDS: &[Field] = &[Field::Binary, Field::Args, Field::Env];
-const CLAUDE_FIELDS: &[Field] = &[
-    Field::Binary,
-    Field::Args,
-    Field::Env,
-    Field::Option(&CONFIG_DIR),
-    Field::Option(&AUTO_COMPACT_WINDOW),
-];
-const HOME_FIELDS: &[Field] = &[
-    Field::Binary,
-    Field::Args,
-    Field::Env,
-    Field::Option(&CONFIG_DIR),
-];
-const OWN_FIELDS: &[Field] = &[
-    Field::Binary,
-    Field::Args,
-    Field::Env,
-    Field::Option(&SIGN_IN_METHOD),
-];
-const REGISTRY_FIELDS: &[Field] = &[Field::Binary, Field::Env, Field::Option(&SIGN_IN_METHOD)];
-const ENV_ONLY: &[Field] = &[Field::Env];
+/// Only built-in CLIs have executable environment overrides. The second
+/// variable, where present, also enables the config directory setting.
+fn cli_env(id: HarnessId) -> Option<(&'static str, Option<&'static str>)> {
+    use HarnessId::*;
+    Some(match id {
+        ClaudeCode => ("CLAUDE_CODE_EXECUTABLE", Some("CLAUDE_CONFIG_DIR")),
+        Codex => ("CODEX_EXECUTABLE", Some("CODEX_HOME")),
+        Grok => ("GROK_EXECUTABLE", Some("GROK_HOME")),
+        Hermes => ("HERMES_EXECUTABLE", Some("HERMES_HOME")),
+        Pi => ("PI_EXECUTABLE", Some("PI_CODING_AGENT_DIR")),
+        Opencode => ("OPENCODE_EXECUTABLE", Some("XDG_DATA_HOME")),
+        Muse => ("MUSE_EXECUTABLE", Some("XDG_CONFIG_HOME")),
+        Devin => ("DEVIN_EXECUTABLE", None),
+        Fx => ("FX_EXECUTABLE", None),
+        _ => return None,
+    })
+}
 
 pub fn fields(id: HarnessId) -> &'static [Field] {
+    use Field::*;
     match id {
-        HarnessId::ClaudeCode => CLAUDE_FIELDS,
-        id if config_dir_variable(id).is_some() => HOME_FIELDS,
-        HarnessId::Pi
-        | HarnessId::Opencode
-        | HarnessId::Fx
-        | HarnessId::Hermes
-        | HarnessId::Devin
-        | HarnessId::Grok
-        | HarnessId::Muse => ALL_FIELDS,
-        HarnessId::Cursor | HarnessId::Antigravity => ENV_ONLY,
+        HarnessId::ClaudeCode => &[
+            Binary,
+            Args,
+            Env,
+            Option(&CONFIG_DIR),
+            Option(&AUTO_COMPACT_WINDOW),
+        ],
+        HarnessId::Cursor | HarnessId::Antigravity => &[Env],
         HarnessId::Registry(agent)
             if agent
                 .registry_id()
                 .starts_with(crate::acp_registry::OWN_PREFIX) =>
         {
-            OWN_FIELDS
+            &[Binary, Args, Env, Option(&SIGN_IN_METHOD)]
         }
-        HarnessId::Registry(_) => REGISTRY_FIELDS,
-        _ => &[],
+        HarnessId::Registry(_) => &[Binary, Env, Option(&SIGN_IN_METHOD)],
+        _ => match cli_env(id) {
+            Some((_, Some(_))) => &[Binary, Args, Env, Option(&CONFIG_DIR)],
+            Some((_, None)) => &[Binary, Args, Env],
+            None => &[],
+        },
     }
 }
 
 pub fn supports(id: HarnessId) -> bool {
     !fields(id).is_empty()
+}
+
+pub fn has_custom_binary(id: HarnessId) -> bool {
+    supports(id) && get(id).binary.is_some()
 }
 
 pub fn option_field(id: HarnessId, key: &str) -> Option<&'static AgentOption> {
@@ -222,25 +223,22 @@ pub fn option_field(id: HarnessId, key: &str) -> Option<&'static AgentOption> {
 }
 
 pub fn config_dir_variable(id: HarnessId) -> Option<&'static str> {
-    match id {
-        HarnessId::ClaudeCode => Some("CLAUDE_CONFIG_DIR"),
-        HarnessId::Codex => Some("CODEX_HOME"),
-        HarnessId::Grok => Some("GROK_HOME"),
-        HarnessId::Hermes => Some("HERMES_HOME"),
-        HarnessId::Pi => Some("PI_CODING_AGENT_DIR"),
-        HarnessId::Opencode => Some("XDG_DATA_HOME"),
-        HarnessId::Muse => Some("XDG_CONFIG_HOME"),
-        _ => None,
-    }
+    cli_env(id)?.1
+}
+
+fn env_path(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name)
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+}
+
+pub fn executable_override(id: HarnessId) -> Option<PathBuf> {
+    env_path(cli_env(id)?.0)
 }
 
 pub fn config_dir(id: HarnessId) -> Option<PathBuf> {
     let name = config_dir_variable(id)?;
-    get(id).config_dir().or_else(|| {
-        std::env::var_os(name)
-            .filter(|dir| !dir.is_empty())
-            .map(PathBuf::from)
-    })
+    get(id).config_dir().or_else(|| env_path(name))
 }
 
 pub fn config_dir_in(id: HarnessId, env: &BTreeMap<String, String>) -> Option<PathBuf> {
@@ -264,17 +262,10 @@ pub fn validate_configured_binary(
     if launchable_file(path) {
         return Ok(path.to_path_buf());
     }
-    let agent = match id {
-        HarnessId::ClaudeCode => "Claude Code",
-        HarnessId::Codex => "Codex",
-        HarnessId::Pi => "Pi",
-        HarnessId::Fx => "fx",
-        HarnessId::Hermes => "Hermes",
-        HarnessId::Devin => "Devin",
-        HarnessId::Grok => "Grok",
-        HarnessId::Muse => "Muse Code",
-        HarnessId::Opencode => "OpenCode",
-        _ => id.as_str(),
+    let agent = if cli_env(id).is_some() {
+        zeron_proto::providers::provider_name(id)
+    } else {
+        id.as_str()
     };
     Err(crate::HarnessError::NotInstalled(format!(
         "{} can't be run. Change it in Settings › Providers › {agent}.",
@@ -308,10 +299,11 @@ fn secret_values(launch: &AgentLaunch) -> impl Iterator<Item = &str> {
 
 pub fn set(id: HarnessId, launch: AgentLaunch) {
     let mut table = table().write().unwrap_or_else(PoisonError::into_inner);
+    let launch = Arc::new(launch);
     let old = if launch.is_empty() {
         table.launches.remove(&id)
     } else {
-        table.launches.insert(id, Arc::new(launch.clone()))
+        table.launches.insert(id, Arc::clone(&launch))
     };
     let Some(old) = old else {
         return;
@@ -424,7 +416,10 @@ mod tests {
         set(id, AgentLaunch::default());
         assert_eq!(redact("sk-new-51c8d2e4"), "[redacted]");
 
-        set(id, env_only(&[("PEM", "first-line-77aa\nshort\nsecond-line-88bb\n")]));
+        set(
+            id,
+            env_only(&[("PEM", "first-line-77aa\nshort\nsecond-line-88bb\n")]),
+        );
         assert_eq!(
             redact("got second-line-88bb, short"),
             "got [redacted], short"
@@ -539,7 +534,9 @@ mod tests {
 
         let mut cmd = crate::process::Command::new("codex");
         configured.apply_config_dir(id, &mut cmd).unwrap();
-        configured.apply_config_dir(HarnessId::Fx, &mut cmd).unwrap();
+        configured
+            .apply_config_dir(HarnessId::Fx, &mut cmd)
+            .unwrap();
         let envs: Vec<_> = cmd.as_std().get_envs().collect();
         assert_eq!(
             envs,
@@ -558,7 +555,10 @@ mod tests {
         for (value, problem) in [
             (file.to_string_lossy().into_owned(), Some("not_a_dir")),
             ("codex-home".to_owned(), Some("not_absolute_dir")),
-            (temp.path().join("missing").to_string_lossy().into_owned(), None),
+            (
+                temp.path().join("missing").to_string_lossy().into_owned(),
+                None,
+            ),
         ] {
             let launch = AgentLaunch {
                 options: BTreeMap::from([(CONFIG_DIR.key, value.clone().into())]),
@@ -687,6 +687,9 @@ mod tests {
             ..Default::default()
         };
         let text = format!("{launch:?}");
-        assert!(text.contains("TOKEN") && !text.contains("sk-hidden"), "{text}");
+        assert!(
+            text.contains("TOKEN") && !text.contains("sk-hidden"),
+            "{text}"
+        );
     }
 }

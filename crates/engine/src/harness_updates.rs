@@ -3217,16 +3217,6 @@ impl Drop for UpdateProcessGroup {
     }
 }
 
-fn configured_agent_env(
-    harness: HarnessId,
-) -> Result<std::collections::BTreeMap<String, String>, String> {
-    if !zeron_harness::agent_launch::supports(harness) {
-        return Ok(Default::default());
-    }
-    let launch = zeron_harness::agent_launch::get(harness);
-    Ok(launch.env.clone())
-}
-
 async fn run_agent_command_output(
     harness: HarnessId,
     executable: &Path,
@@ -3254,14 +3244,15 @@ async fn run_agent_command_output_watched_env(
     env: &[(&str, &str)],
     refusals: &[Refusal],
 ) -> Result<String, String> {
-    let agent_env = configured_agent_env(harness)?;
+    let launch = zeron_harness::agent_launch::supports(harness)
+        .then(|| zeron_harness::agent_launch::get(harness));
     run_command_output_watched_impl(
         executable,
         args,
         timeout,
         env,
         refusals,
-        Some(&agent_env),
+        launch.as_ref().map(|launch| &launch.env),
     )
     .await
 }

@@ -866,17 +866,15 @@ impl HarnessRegistry {
                         probe_retry_after_ms = retry_after;
                     }
                 }
-                let configured_binary = zeron_harness::agent_launch::supports(*id)
-                    && zeron_harness::agent_launch::get(*id).binary.is_some();
-                let custom_binary_problem = configured_binary
-                    && zeron_harness::agent_launch::get(*id)
-                        .binary
-                        .as_deref()
-                        .is_some_and(|binary| !zeron_harness::agent_launch::launchable_file(binary));
+                let launch = zeron_harness::agent_launch::get(*id);
+                let custom = launch.binary.as_deref()
+                    .filter(|_| zeron_harness::agent_launch::supports(*id));
+                let custom_binary_problem =
+                    custom.is_some_and(|binary| !zeron_harness::agent_launch::launchable_file(binary));
                 let registry_record = id.registry().and_then(zeron_harness::acp_registry::record);
                 let mut problem = custom_binary_problem.then(|| "custom_binary".to_string());
                 if problem.is_none()
-                    && !configured_binary
+                    && custom.is_none()
                     && let Some(agent) = id.registry()
                     && let Some(record) = registry_record.as_ref()
                 {
@@ -896,7 +894,7 @@ impl HarnessRegistry {
                     descriptor.probe_inconclusive.then_some(probe_retry_after_ms).flatten();
                 descriptor.can_install = zeron_harness::install::can_install(*id);
                 descriptor.problem = problem;
-                descriptor.custom_binary = configured_binary;
+                descriptor.custom_binary = custom.is_some();
                 descriptor.can_rename = registry_record
                     .as_ref()
                     .is_some_and(|record| record.kind == zeron_harness::acp_registry::Kind::Own);

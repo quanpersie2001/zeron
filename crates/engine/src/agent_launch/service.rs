@@ -148,7 +148,7 @@ impl AgentLaunches {
 fn resolve(id: HarnessId, launch: &AgentLaunch, found: Option<PathBuf>) -> Option<ResolvedLaunch> {
     let (path, source) = if let Some(path) = launch.binary.clone() {
         (path, LaunchSource::Custom)
-    } else if let Some(path) = executable_override(id) {
+    } else if let Some(path) = agent_launch::executable_override(id) {
         (path, LaunchSource::Environment)
     } else {
         (found?, LaunchSource::Found)
@@ -176,27 +176,6 @@ fn stored_args_problem(id: HarnessId, stored: &StoredLaunch) -> Option<ArgsProbl
             code: error.code.into(),
             detail: error.detail,
         })
-}
-
-fn executable_override(id: HarnessId) -> Option<PathBuf> {
-    std::env::var_os(executable_override_name(id)?)
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-}
-
-fn executable_override_name(id: HarnessId) -> Option<&'static str> {
-    Some(match id {
-        HarnessId::ClaudeCode => "CLAUDE_CODE_EXECUTABLE",
-        HarnessId::Codex => "CODEX_EXECUTABLE",
-        HarnessId::Pi => "PI_EXECUTABLE",
-        HarnessId::Fx => "FX_EXECUTABLE",
-        HarnessId::Hermes => "HERMES_EXECUTABLE",
-        HarnessId::Devin => "DEVIN_EXECUTABLE",
-        HarnessId::Grok => "GROK_EXECUTABLE",
-        HarnessId::Muse => "MUSE_EXECUTABLE",
-        HarnessId::Opencode => "OPENCODE_EXECUTABLE",
-        _ => return None,
-    })
 }
 
 fn unsupported_fields(fields: &[Field], patch: &LaunchPatch) -> Vec<FieldError> {

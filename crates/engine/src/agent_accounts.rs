@@ -2001,10 +2001,8 @@ impl AgentAccounts {
         self.check_config_dir(harness)?;
         self.sweep_flows();
         self.reap_installing_flows(harness);
-        let custom_binary_configured = zeron_harness::agent_launch::supports(harness)
-            && zeron_harness::agent_launch::get(harness).binary.is_some();
         if sign_in_runs_cli(harness)
-            && !custom_binary_configured
+            && !zeron_harness::agent_launch::has_custom_binary(harness)
             && !self.agent_installed(harness)
         {
             if harness == HarnessId::Antigravity {

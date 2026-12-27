@@ -2560,9 +2560,7 @@ where
             "{harness:?} is not available on this device"
         )));
     }
-    if zeron_harness::agent_launch::supports(harness)
-        && zeron_harness::agent_launch::get(harness).binary.is_some()
-    {
+    if zeron_harness::agent_launch::has_custom_binary(harness) {
         return Err(RpcError::Failed("custom_binary".into()));
     }
     if !zeron_harness::install::can_install(harness) {

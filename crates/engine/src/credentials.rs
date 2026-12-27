@@ -1658,9 +1658,7 @@ impl CredentialBroker {
         {
             return Ok(());
         }
-        if zeron_harness::agent_launch::supports(harness)
-            && zeron_harness::agent_launch::get(harness).binary.is_some()
-        {
+        if zeron_harness::agent_launch::has_custom_binary(harness) {
             let name = zeron_proto::providers::provider_name(harness);
             return Err(format!(
                 "{name} uses a binary set in Settings › Providers, so Zeron won't install one. \

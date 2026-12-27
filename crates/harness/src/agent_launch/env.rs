@@ -40,20 +40,19 @@ pub fn check_registry_env_name(name: &str) -> Result<(), LaunchError> {
 /// agent. Another agent may use them, e.g. to get its own home folder.
 fn own_names(id: HarnessId) -> &'static [&'static str] {
     match id {
-        HarnessId::Pi | HarnessId::Omp => &["PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR"],
-        HarnessId::Hermes => &["HERMES_HOME", "HERMES_SHARED_AUTH_DIR"],
-        HarnessId::Grok => &["GROK_HOME", "BROWSER"],
+        HarnessId::Pi => &["PI_CODING_AGENT_SESSION_DIR"],
+        HarnessId::Omp => &["PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR"],
+        HarnessId::Hermes => &["HERMES_SHARED_AUTH_DIR"],
+        HarnessId::Grok => &["BROWSER"],
         // Accounts reads and writes Devin's login where Zeron's own environment points.
         HarnessId::Devin if cfg!(windows) => &["XDG_DATA_HOME", "APPDATA"],
         HarnessId::Devin => &["XDG_DATA_HOME"],
         HarnessId::Muse => &[
-            "XDG_CONFIG_HOME",
             "MUSE_AUTH_PATH",
             "MUSE_NO_AUTO_UPDATE",
             "TBH_CREDENTIAL_BACKEND",
         ],
         HarnessId::Opencode => &[
-            "XDG_DATA_HOME",
             "OPENCODE_CONFIG_CONTENT",
             "OPENCODE_PERMISSION",
             "OPENCODE_PASSWORD",
