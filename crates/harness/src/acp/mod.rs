@@ -14,6 +14,7 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::acp_registry::RegistryLaunch;
 use crate::process::{ChildStdin, ChildStdout};
 use async_trait::async_trait;
 use futures::StreamExt;
@@ -2168,8 +2169,6 @@ struct ChildGuards {
 }
 
 type Spawned = (ChildGuards, Child, crate::StderrTail, CancellationToken);
-
-type RegistryLaunch = (PathBuf, Vec<String>, Vec<(String, String)>);
 
 #[derive(Clone, Copy)]
 enum SpawnKind {
@@ -5278,11 +5277,11 @@ fn is_user_question(options: &[Value]) -> bool {
     })
 }
 
+type PendingQuestion = (Value, Value, tokio::sync::oneshot::Sender<()>);
+
 #[derive(Default)]
 struct PendingQuestions {
-    unanswered: std::sync::Arc<
-        std::sync::Mutex<Vec<(Value, Value, tokio::sync::oneshot::Sender<()>)>>,
-    >,
+    unanswered: std::sync::Arc<std::sync::Mutex<Vec<PendingQuestion>>>,
     tasks: tokio::task::JoinSet<()>,
 }
 
@@ -5339,9 +5338,7 @@ impl PendingQuestions {
         self.lock().is_empty()
     }
 
-    fn lock(
-        &self,
-    ) -> std::sync::MutexGuard<'_, Vec<(Value, Value, tokio::sync::oneshot::Sender<()>)>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<PendingQuestion>> {
         self.unanswered
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

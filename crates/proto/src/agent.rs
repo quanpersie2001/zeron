@@ -1059,10 +1059,10 @@ pub fn acp_url_elicitation_host(url: &str) -> Option<&str> {
         }
         (host, port)
     };
-    if let Some(port) = port {
-        if !port.bytes().all(|b| b.is_ascii_digit()) || port.parse::<u16>().is_err() {
-            return None;
-        }
+    if let Some(port) = port
+        && (!port.bytes().all(|b| b.is_ascii_digit()) || port.parse::<u16>().is_err())
+    {
+        return None;
     }
     Some(host)
 }

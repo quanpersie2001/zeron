@@ -1647,7 +1647,7 @@ impl SessionsEngine {
                     questions[0]
                         .prefill
                         .as_deref()
-                        .filter(|url| valid_acp_url_elicitation(*url))
+                        .filter(|url| valid_acp_url_elicitation(url))
                         .map(str::to_owned)
                 } else {
                     None

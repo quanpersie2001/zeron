@@ -173,14 +173,13 @@ impl PiHarness {
         launch: &AgentLaunch,
     ) -> Result<Process, HarnessError> {
         let exe = self.resolve_executable_with_launch(launch)?;
-        if self.executable.is_none() {
-            if let Some(version) = crate::executable::binary_version_for(HarnessId::Pi, &exe) {
-                if version < semver::Version::new(0, 85, 1) {
-                    return Err(HarnessError::Protocol(format!(
-                        "Pi {version} is unsupported; update Pi to 0.85.1 or newer"
-                    )));
-                }
-            }
+        if self.executable.is_none()
+            && let Some(version) = crate::executable::binary_version_for(HarnessId::Pi, &exe)
+            && version < semver::Version::new(0, 85, 1)
+        {
+            return Err(HarnessError::Protocol(format!(
+                "Pi {version} is unsupported; update Pi to 0.85.1 or newer"
+            )));
         }
         let mut all = vec!["--mode".into(), "rpc".into(), "--no-themes".into()];
         all.extend_from_slice(args);

@@ -1674,7 +1674,7 @@ impl AgentAccounts {
 
     fn activate_codex(&self, slot: &Slot) -> Result<(), EngineError> {
         self.check_config_dir(HarnessId::Codex)?;
-        std::fs::create_dir_all(&self.config().codex_dir())?;
+        std::fs::create_dir_all(self.config().codex_dir())?;
         let json = serde_json::to_string_pretty(&slot.credentials)
             .map_err(|e| EngineError::Other(format!("serialize codex auth: {e}")))?;
         write_file_atomic(&self.config().codex_auth_file(), json.as_bytes(), true)
@@ -5060,7 +5060,7 @@ impl AgentAccounts {
                 CredentialSource::UnreadableFile => unreachable!(),
             }
         }
-        std::fs::create_dir_all(&self.config().claude_dir())
+        std::fs::create_dir_all(self.config().claude_dir())
             .map_err(|e| StoreWriteError::Failed(e.into()))?;
         let file = self.config().claude_creds_file();
         if matches!(source, CredentialSource::Missing) {

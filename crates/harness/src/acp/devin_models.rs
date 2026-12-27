@@ -85,10 +85,11 @@ struct Member {
 }
 
 type Key = (PathBuf, [u8; 32]);
+type CachedCatalog = (Key, Instant, Vec<Model>, Vec<Group>);
 
 #[derive(Default)]
 pub(super) struct Catalog {
-    latest: Mutex<Option<(Key, Instant, Vec<Model>, Vec<Group>)>>,
+    latest: Mutex<Option<CachedCatalog>>,
 }
 
 fn key(exe: &Path, launch: &crate::agent_launch::AgentLaunch) -> Key {

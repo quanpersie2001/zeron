@@ -481,10 +481,10 @@ impl Choice<'_> {
     }
 }
 
-fn target_candidates<'a>(
-    platform: Option<&'a str>,
+fn target_candidates(
+    platform: Option<&str>,
     explicit_executable_override: bool,
-) -> impl Iterator<Item = &'a str> {
+) -> impl Iterator<Item = &str> {
     let windows_fallback = (platform == Some("windows-aarch64")).then_some("windows-x86_64");
     let glibc_fallback = if explicit_executable_override {
         platform.and_then(|p| p.strip_suffix("-musl"))
@@ -657,7 +657,9 @@ pub fn installed(agent: RegistryAgent) -> bool {
     })
 }
 
-pub fn launch(agent: RegistryAgent) -> Result<(PathBuf, Vec<String>, Vec<(String, String)>), HarnessError> {
+pub(crate) type RegistryLaunch = (PathBuf, Vec<String>, Vec<(String, String)>);
+
+pub fn launch(agent: RegistryAgent) -> Result<RegistryLaunch, HarnessError> {
     launch_with(agent, &agent_launch::get(HarnessId::Registry(agent)), true)
 }
 
@@ -665,7 +667,7 @@ pub fn launch_with(
     agent: RegistryAgent,
     settings: &AgentLaunch,
     user_args: bool,
-) -> Result<(PathBuf, Vec<String>, Vec<(String, String)>), HarnessError> {
+) -> Result<RegistryLaunch, HarnessError> {
     let record = record(agent).ok_or_else(|| {
         HarnessError::NotInstalled(format!("{} isn't added on this device", agent.registry_id()))
     })?;

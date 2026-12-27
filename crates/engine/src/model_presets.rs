@@ -103,7 +103,7 @@ pub fn canonical_options(id: HarnessId, names: &[String]) -> Vec<String> {
         .iter()
         .filter(|(preset, _)| names.iter().any(|name| name.as_str() == *preset))
         .filter(|(preset, _)| {
-            option(*preset).is_some_and(|mapped| option_ids.insert(mapped.id))
+            option(preset).is_some_and(|mapped| option_ids.insert(mapped.id))
         })
         .map(|(preset, _)| (*preset).to_string())
         .collect()

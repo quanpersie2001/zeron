@@ -26,9 +26,9 @@ fn effort_preset_views(id: HarnessId) -> Vec<PresetView> {
     }
     model_presets::effort_presets()
         .iter()
-        .map(|(id, label)| PresetView {
-            id: *id,
-            label: *label,
+        .map(|&(id, label)| PresetView {
+            id,
+            label,
             option_id: None,
         })
         .collect()
@@ -37,10 +37,10 @@ fn effort_preset_views(id: HarnessId) -> Vec<PresetView> {
 fn option_preset_views(id: HarnessId) -> Vec<PresetView> {
     model_presets::option_presets(id)
         .iter()
-        .map(|(id, label)| PresetView {
-            id: *id,
-            label: *label,
-            option_id: model_presets::option(*id).map(|option| option.id),
+        .map(|&(id, label)| PresetView {
+            id,
+            label,
+            option_id: model_presets::option(id).map(|option| option.id),
         })
         .collect()
 }
