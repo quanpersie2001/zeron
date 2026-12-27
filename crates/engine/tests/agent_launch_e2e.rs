@@ -1,64 +1,14 @@
 #![cfg(unix)]
 
-use std::collections::BTreeMap;
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::Arc;
 use std::time::Duration;
 
-use serde_json::{Value, json};
+use serde_json::json;
 use zeron_engine::registry::RunEnvironment;
 use zeron_engine::{EngineCore, HarnessRegistry};
-use zeron_proto::{AgentEvent, DoneStatus, HarnessId, RunRequest, SandboxLevel};
+use zeron_proto::{AgentEvent, DoneStatus, HarnessId};
 use zeron_rpc::methods;
-
-static TABLE_LOCK: Mutex<()> = Mutex::new(());
-
-struct TableGuard<'a> {
-    _guard: MutexGuard<'a, ()>,
-    env: Vec<(&'static str, Option<OsString>)>,
-}
-
-impl Drop for TableGuard<'_> {
-    fn drop(&mut self) {
-        reset_table();
-        for (name, value) in &self.env {
-            unsafe {
-                match value {
-                    Some(value) => std::env::set_var(name, value),
-                    None => std::env::remove_var(name),
-                }
-            }
-        }
-    }
-}
-
-fn reset_table() {
-    for id in HarnessId::ALL {
-        if zeron_harness::agent_launch::supports(id) {
-            zeron_harness::agent_launch::set(id, Default::default());
-        }
-    }
-}
-
-fn table_guard() -> TableGuard<'static> {
-    let guard = TABLE_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    reset_table();
-    let env = [
-        "CLAUDE_CODE_EXECUTABLE",
-        "CODEX_EXECUTABLE",
-        "PI_EXECUTABLE",
-    ]
-    .into_iter()
-    .map(|name| {
-        let value = std::env::var_os(name);
-        unsafe { std::env::remove_var(name) };
-        (name, value)
-    })
-    .collect();
-    TableGuard { _guard: guard, env }
-}
 
 struct ChildDirs {
     home: PathBuf,
@@ -113,30 +63,19 @@ fn fake_claude(binary: &Path, records: &Path) {
     std::fs::create_dir_all(records).unwrap();
     let script = r#"#!/bin/sh
 record=__RECORD__
-mode=run
 for arg in "$@"; do
     if [ "$arg" = "--version" ]; then
-        mode=version
+        echo "claude 2.1.400"
+        exit 0
     fi
 done
 capture="$record/invocation.$$"
-tmp="$capture.tmp"
 {
-    echo "mode=$mode"
-    echo "argc=$#"
-    i=0
-    for arg in "$@"; do
-        i=$((i + 1))
-        printf 'arg%s=%s\n' "$i" "$arg"
-    done
     printf 'foo=%s\n' "${FOO-}"
     printf 'shared=%s\n' "${ZT_SHARED-}"
-} > "$tmp"
-mv "$tmp" "$capture"
-if [ "$mode" = "version" ]; then
-    echo "claude 2.1.400"
-    exit 0
-fi
+    printf 'arg=%s\n' "$@"
+} > "$capture.tmp"
+mv "$capture.tmp" "$capture"
 started=0
 while IFS= read -r line; do
     case "$line" in
@@ -170,103 +109,36 @@ done
     std::fs::set_permissions(binary, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-#[derive(Debug)]
-struct Invocation {
-    mode: String,
-    args: Vec<String>,
-    foo: String,
-    shared: String,
+fn chat_runs(records: &Path) -> Vec<String> {
+    std::fs::read_dir(records)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| !path.to_string_lossy().ends_with(".tmp"))
+        .map(|path| std::fs::read_to_string(path).unwrap())
+        .filter(|text| {
+            let mut args = text.lines().filter_map(|line| line.strip_prefix("arg="));
+            args.clone().any(|arg| arg == "--permission-prompt-tool")
+                && !args.any(|arg| arg == "--system-prompt")
+        })
+        .collect()
 }
 
-fn invocations(records: &Path) -> Vec<Invocation> {
-    let mut paths: Vec<PathBuf> = std::fs::read_dir(records)
-        .map(|entries| {
-            entries
-                .flatten()
-                .map(|entry| entry.path())
-                .filter(|path| {
-                    let name = path
-                        .file_name()
-                        .and_then(|name| name.to_str())
-                        .unwrap_or("");
-                    name.starts_with("invocation.") && !name.ends_with(".tmp")
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    paths.sort_by_key(|path| {
-        std::fs::metadata(path)
-            .and_then(|metadata| metadata.modified())
-            .ok()
-    });
-    paths
-        .into_iter()
-        .map(|path| {
-            let text = std::fs::read_to_string(path).unwrap();
-            let mut mode = String::new();
-            let mut args = BTreeMap::new();
-            let mut foo_value = String::new();
-            let mut shared = String::new();
-            for line in text.lines() {
-                let Some((key, value)) = line.split_once('=') else {
-                    continue;
-                };
-                if key == "mode" {
-                    mode = value.to_owned();
-                } else if key == "foo" {
-                    foo_value = value.to_owned();
-                } else if key == "shared" {
-                    shared = value.to_owned();
-                } else if let Some(index) = key
-                    .strip_prefix("arg")
-                    .and_then(|n| n.parse::<usize>().ok())
-                {
-                    args.insert(index, value.to_owned());
+fn completed(core: &EngineCore, chat: &str) -> bool {
+    core.sessions.subscribe(chat, 0).is_ok_and(|(events, _)| {
+        events.iter().any(|event| {
+            matches!(
+                event.event,
+                AgentEvent::Done {
+                    status: DoneStatus::Completed,
+                    ..
                 }
-            }
-            Invocation {
-                mode,
-                args: args.into_values().collect(),
-                foo: foo_value,
-                shared,
-            }
+            )
         })
-        .collect()
+    })
 }
 
-fn chat_runs(records: &Path) -> Vec<Invocation> {
-    invocations(records)
-        .into_iter()
-        .filter(|invocation| {
-            invocation.mode == "run"
-                && invocation
-                    .args
-                    .iter()
-                    .any(|arg| arg == "--permission-prompt-tool")
-                && !invocation.args.iter().any(|arg| arg == "--system-prompt")
-        })
-        .collect()
-}
-
-fn args_end_with(invocation: &Invocation, expected: &[&str]) -> bool {
-    invocation.args.len() >= expected.len()
-        && invocation.args[invocation.args.len() - expected.len()..]
-            .iter()
-            .map(String::as_str)
-            .eq(expected.iter().copied())
-}
-
-struct Rig {
-    core: EngineCore,
-    client: zeron_rpc::RpcClient,
-    _root: tempfile::TempDir,
-    project: PathBuf,
-    binary: PathBuf,
-    records: PathBuf,
-    messages: AtomicUsize,
-}
-
-fn rig() -> Rig {
+#[tokio::test]
+async fn binary_args_and_env_reach_the_real_claude_process_but_account_env_wins() {
     let root = tempfile::tempdir().unwrap();
     let data = root.path().join("engine");
     std::fs::create_dir_all(&data).unwrap();
@@ -285,203 +157,82 @@ fn rig() -> Rig {
     registry.register(Arc::new(zeron_harness::ClaudeHarness::new()));
     registry.set_run_environment(Arc::new(ChildDirs {
         home,
-        claude_config: claude_config.clone(),
+        claude_config,
     }));
     let core =
         EngineCore::assemble(&data, Arc::new(registry), HarnessId::ClaudeCode, None).unwrap();
     core.sessions.set_no_ipc_port();
     let client = zeron_rpc::memory_client(core.rpc_service());
-    Rig {
-        core,
-        client,
-        _root: root,
-        project,
-        binary,
-        records,
-        messages: AtomicUsize::new(1),
-    }
-}
-
-async fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
-    for _ in 0..500 {
-        if done() {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    panic!("never: {what}");
-}
-
-fn journal(core: &EngineCore, chat: &str) -> Vec<AgentEvent> {
-    core.sessions
-        .subscribe(chat, 0)
-        .map(|(events, _)| events.into_iter().map(|event| event.event).collect())
-        .unwrap_or_default()
-}
-
-fn completed(core: &EngineCore, chat: &str) -> usize {
-    journal(core, chat)
-        .into_iter()
-        .filter(|event| {
-            matches!(
-                event,
-                AgentEvent::Done {
-                    status: DoneStatus::Completed,
-                    ..
-                }
-            )
-        })
-        .count()
-}
-
-fn request(project: &Path, prompt: &str) -> RunRequest {
-    RunRequest {
-        prompt: prompt.into(),
-        harness: Some(HarnessId::ClaudeCode),
-        model: None,
-        reasoning: None,
-        model_options: Default::default(),
-        cwd: project.to_string_lossy().into_owned(),
-        sandbox: SandboxLevel::DangerFullAccess,
-        auto_approve: true,
-        access: Default::default(),
-        plan: false,
-        code_mode: false,
-        zeron_mcp_only: false,
-        resume: None,
-        attachments: vec![],
-        worktree: None,
-        mcp: None,
-        extra_mcp: vec![],
-        env: Default::default(),
-        system_instructions: None,
-        disable_native_subagents: false,
-    }
-}
-
-impl Rig {
-    async fn rpc(&self, method: &str, params: Value) -> Value {
-        self.client.call(method, params).await.expect(method)
-    }
-
-    async fn create_chat(&self, chat: &str, title: &str) {
-        self.rpc(
+    let chat = "e2e-launch";
+    client
+        .call(
             methods::MUTATE,
             json!({
-                "op": "createChat",
-                "chatId": chat,
-                "deviceId": self.core.device_id,
-                "cwd": self.project.to_string_lossy(),
+                "op": "createChat", "chatId": chat, "deviceId": core.device_id, "cwd": project,
             }),
         )
-        .await;
-        self.rpc(
+        .await
+        .unwrap();
+    client
+        .call(
             methods::MUTATE,
-            json!({"op": "renameChat", "chatId": chat, "title": title}),
-        )
-        .await;
-    }
-
-    async fn set_launch(&self, patch: Value) -> Value {
-        self.rpc(
-            methods::SET_AGENT_LAUNCH,
-            json!({"harness": "claude-code", "patch": patch}),
+            json!({"op": "renameChat", "chatId": chat, "title": "basic"}),
         )
         .await
-    }
-
-    async fn queue(&self, chat: &str, prompt: &str) {
-        let id = self.messages.fetch_add(1, Ordering::Relaxed);
-        self.rpc(
+        .unwrap();
+    core.registry
+        .set_account_environment(Arc::new(SharedAccountEnv));
+    let set = client
+        .call(
+            methods::SET_AGENT_LAUNCH,
+            json!({
+                "harness": "claude-code",
+                "patch": {
+                    "binary": binary,
+                    "args": "--chrome --disallowedTools WebSearch",
+                    "env": {"put": [
+                        {"name": "FOO", "value": "1", "secret": false},
+                        {"name": "ZT_SHARED", "value": "person", "secret": false}
+                    ]}
+                }
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(set["ok"], true, "{set}");
+    client
+        .call(
             methods::QUEUE_COMMAND,
             json!({
                 "chatId": chat,
                 "command": {
-                    "kind": "run",
-                    "messageId": format!("m-{id}"),
-                    "request": serde_json::to_value(request(&self.project, prompt)).unwrap(),
-                }
+                    "kind": "run", "messageId": "m-1",
+                    "request": {
+                        "prompt": "hello", "harness": HarnessId::ClaudeCode, "cwd": project,
+                        "sandbox": "danger-full-access", "autoApprove": true,
+                    },
+                },
             }),
         )
-        .await;
-    }
-
-    async fn send(&self, chat: &str, prompt: &str) {
-        let before = completed(&self.core, chat);
-        self.queue(chat, prompt).await;
-        wait_for("the fake claude reply", || {
-            completed(&self.core, chat) > before
-                && !self.core.sessions.turn_in_flight(chat)
-                && self.core.sessions.live_run_steerable(chat)
-        })
-        .await;
-    }
-
-    async fn shutdown(self) {
-        let Self { core, client, .. } = self;
-        core.shutdown().await;
-        drop(client);
-        drop(core);
-    }
-}
-
-fn launch_patch(binary: &Path, args: &str, env: Value) -> Value {
-    json!({
-        "binary": binary.to_string_lossy(),
-        "args": args,
-        "env": env,
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !completed(&core, chat)
+            || core.sessions.turn_in_flight(chat)
+            || !core.sessions.live_run_steerable(chat)
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     })
-}
-
-#[tokio::test]
-async fn binary_args_and_env_reach_the_real_claude_process() {
-    let _test = table_guard();
-    let rig = rig();
-    let chat = "e2e-launch-basic";
-    rig.create_chat(chat, "basic").await;
-
-    let set = rig
-        .set_launch(launch_patch(
-            &rig.binary,
-            "--chrome --disallowedTools WebSearch",
-            json!({"put": [{"name": "FOO", "value": "1", "secret": false}]}),
-        ))
-        .await;
-    assert_eq!(set["ok"], json!(true), "{set}");
-    rig.send(chat, "hello").await;
-
-    let runs = chat_runs(&rig.records);
+    .await
+    .expect("the fake Claude reply");
+    let runs = chat_runs(&records);
     assert_eq!(runs.len(), 1, "{runs:?}");
+    let run = &runs[0];
+    assert!(run.starts_with("foo=1\nshared=account\n"), "{run}");
     assert!(
-        args_end_with(&runs[0], &["--chrome", "--disallowedTools", "WebSearch"]),
-        "{runs:?}"
+        run.ends_with("arg=--chrome\narg=--disallowedTools\narg=WebSearch\n"),
+        "{run}"
     );
-    assert_eq!(runs[0].foo, "1");
-    rig.shutdown().await;
-}
-
-#[tokio::test]
-async fn the_account_environment_wins_over_settings_env() {
-    let _test = table_guard();
-    let rig = rig();
-    let chat = "e2e-launch-account";
-    rig.create_chat(chat, "account").await;
-    rig.core
-        .registry
-        .set_account_environment(Arc::new(SharedAccountEnv));
-    let set = rig
-        .set_launch(launch_patch(
-            &rig.binary,
-            "--chrome",
-            json!({"put": [{"name": "ZT_SHARED", "value": "person", "secret": false}]}),
-        ))
-        .await;
-    assert_eq!(set["ok"], json!(true), "{set}");
-
-    rig.send(chat, "hello").await;
-
-    let runs = chat_runs(&rig.records);
-    assert_eq!(runs.len(), 1, "{runs:?}");
-    assert_eq!(runs[0].shared, "account");
-    rig.shutdown().await;
+    core.shutdown().await;
 }

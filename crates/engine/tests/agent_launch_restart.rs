@@ -7,10 +7,9 @@ use futures::stream::BoxStream;
 use tokio::sync::mpsc;
 
 use zeron_engine::{EngineCore, HarnessRegistry};
-use zeron_harness::{Harness, HarnessError, RunControls, TurnControl};
+use zeron_harness::{Harness, HarnessError, RunControls};
 use zeron_proto::{
-    AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SandboxLevel,
-    SteeringMode,
+    AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SteeringMode,
 };
 
 static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -19,18 +18,8 @@ struct ResetLaunch;
 
 impl Drop for ResetLaunch {
     fn drop(&mut self) {
-        for id in [
-            HarnessId::ClaudeCode,
-            HarnessId::Codex,
-            HarnessId::Pi,
-            HarnessId::Fx,
-            HarnessId::Devin,
-            HarnessId::Opencode,
-        ] {
-            zeron_harness::agent_launch::set(
-                id,
-                zeron_harness::agent_launch::AgentLaunch::default(),
-            );
+        for id in [HarnessId::Codex, HarnessId::Opencode] {
+            zeron_harness::agent_launch::set(id, Default::default());
         }
     }
 }
@@ -47,18 +36,16 @@ fn set_args(id: HarnessId, args: &[&str]) {
 
 #[derive(Default)]
 struct Seen {
-    prewarms: Vec<(String, RunRequest)>,
+    prewarms: Vec<String>,
     discarded: Vec<String>,
     runs: Vec<(String, RunRequest)>,
     steers: Vec<String>,
     interruptions: usize,
-    turns: Vec<TurnControl>,
 }
 
 struct Agent {
     id: HarnessId,
     seen: Arc<Mutex<Seen>>,
-    parked: Mutex<std::collections::HashMap<String, RunRequest>>,
     release: tokio::sync::watch::Sender<u64>,
 }
 
@@ -71,19 +58,6 @@ fn done() -> AgentEvent {
     }
 }
 
-fn launches_alike(a: &RunRequest, b: &RunRequest) -> bool {
-    a.model == b.model
-        && a.reasoning == b.reasoning
-        && a.model_options == b.model_options
-        && a.cwd == b.cwd
-        && a.access == b.access
-        && a.plan == b.plan
-        && a.auto_approve == b.auto_approve
-        && a.mcp == b.mcp
-        && a.env == b.env
-        && a.resume == b.resume
-}
-
 impl Agent {
     fn process(
         &self,
@@ -93,108 +67,66 @@ impl Agent {
         let id = self.id;
         let seen = self.seen.clone();
         let mut released = self.release.subscribe();
-        let (tx, rx) = mpsc::channel::<Result<AgentEvent, HarnessError>>(64);
-        let turn = controls.turn.clone();
-        seen.lock().unwrap().turns.push(turn.clone());
+        let (tx, rx) = mpsc::unbounded_channel();
         tokio::spawn(async move {
-            let send = |event: AgentEvent| {
-                let tx = tx.clone();
-                async move { tx.send(Ok(event)).await.is_ok() }
+            let send = |event| tx.send(Ok(event)).is_ok();
+            let text = |prompt: &str| AgentEvent::TextDelta {
+                text: format!("on it: {prompt}"),
+            };
+            let steered = |prompt: &str| {
+                send(AgentEvent::Steered {
+                    assistant_message_id: None,
+                    next_assistant_message_id: None,
+                }) && send(text(prompt))
+                    && send(done())
             };
             if !send(AgentEvent::SessionStarted {
                 harness: id,
                 model: "agent".into(),
                 tools: vec![],
-                cwd: request.cwd.clone(),
+                cwd: request.cwd,
                 session_id: "provider-session".into(),
                 assistant_message_id: "a0".into(),
-            })
-            .await
+            }) || !send(text(&request.prompt))
             {
                 return;
             }
-            if !send(AgentEvent::TextDelta {
-                text: format!("on it: {}", request.prompt),
-            })
-            .await
-            {
+
+            // Keep receiving steers during a held turn, but acknowledge them
+            // only once the test lets that turn finish.
+            let mut holding = request.prompt.contains("hold");
+            let mut pending = Vec::<String>::new();
+            if !holding && !send(done()) {
                 return;
-            }
-            let mut held = Vec::new();
-            if request.prompt.contains("hold") {
-                loop {
-                    tokio::select! {
-                        biased;
-                        _ = controls.interrupt.cancelled() => {
-                            seen.lock().unwrap().interruptions += 1;
-                            let _ = send(AgentEvent::Done {
-                                status: DoneStatus::Interrupted,
-                                result: None,
-                                error: None,
-                                session_id: None,
-                            }).await;
-                            return;
-                        }
-                        changed = released.changed() => {
-                            if changed.is_err() {
-                                return;
-                            }
-                            break;
-                        }
-                        steer = controls.steering.recv() => {
-                            let Some(steer) = steer else { return };
-                            seen.lock().unwrap().steers.push(steer.prompt.clone());
-                            held.push(steer.prompt);
-                        }
-                    }
-                }
-            }
-            if request.prompt.contains("bgwork") {
-                turn.set_background(1);
-            }
-            if !send(done()).await {
-                return;
-            }
-            for prompt in held {
-                if !send(AgentEvent::Steered {
-                    assistant_message_id: None,
-                    next_assistant_message_id: None,
-                })
-                .await
-                    || !send(AgentEvent::TextDelta {
-                        text: format!("on it: {prompt}"),
-                    })
-                    .await
-                    || !send(done()).await
-                {
-                    return;
-                }
             }
             loop {
                 tokio::select! {
                     biased;
                     _ = controls.interrupt.cancelled() => {
                         seen.lock().unwrap().interruptions += 1;
-                        let _ = send(AgentEvent::Done {
+                        send(AgentEvent::Done {
                             status: DoneStatus::Interrupted,
                             result: None,
                             error: None,
                             session_id: None,
-                        }).await;
+                        });
                         return;
+                    }
+                    changed = released.changed(), if holding => {
+                        if changed.is_err() || !send(done()) {
+                            return;
+                        }
+                        holding = false;
+                        for prompt in pending.drain(..) {
+                            if !steered(&prompt) { return; }
+                        }
                     }
                     steer = controls.steering.recv() => {
                         let Some(steer) = steer else { return };
                         seen.lock().unwrap().steers.push(steer.prompt.clone());
-                        if !send(AgentEvent::Steered {
-                            assistant_message_id: None,
-                            next_assistant_message_id: None,
-                        }).await
-                            || !send(AgentEvent::TextDelta {
-                                text: format!("on it: {}", steer.prompt),
-                            }).await
-                            || !send(done()).await
-                        {
+                        if holding {
+                            pending.push(steer.prompt);
+                        } else if !steered(&steer.prompt) {
                             return;
                         }
                     }
@@ -232,13 +164,8 @@ impl Harness for Agent {
     fn prewarms(&self) -> bool {
         true
     }
-    async fn prewarm(&self, key: &str, request: RunRequest) -> Result<(), HarnessError> {
-        self.seen
-            .lock()
-            .unwrap()
-            .prewarms
-            .push((key.to_owned(), request.clone()));
-        self.parked.lock().unwrap().insert(key.to_owned(), request);
+    async fn prewarm(&self, key: &str, _: RunRequest) -> Result<(), HarnessError> {
+        self.seen.lock().unwrap().prewarms.push(key.to_owned());
         Ok(())
     }
     async fn run_warm(
@@ -247,36 +174,22 @@ impl Harness for Agent {
         request: RunRequest,
         controls: RunControls,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
-        let parked = self.parked.lock().unwrap().remove(key);
-        match parked {
-            Some(warm) if launches_alike(&warm, &request) => {
-                self.seen
-                    .lock()
-                    .unwrap()
-                    .runs
-                    .push((key.to_owned(), request.clone()));
-                Ok(self.process(request, controls))
-            }
-            Some(_) => {
-                self.seen.lock().unwrap().discarded.push(key.to_owned());
-                self.run(request, controls).await
-            }
-            None => self.run(request, controls).await,
-        }
+        // Only the engine should decide a launch changed, not this fixture.
+        self.seen
+            .lock()
+            .unwrap()
+            .runs
+            .push((key.to_owned(), request.clone()));
+        Ok(self.process(request, controls))
     }
     async fn discard_warm(&self, key: &str) {
-        if self.parked.lock().unwrap().remove(key).is_some() {
-            self.seen.lock().unwrap().discarded.push(key.to_owned());
-        }
+        self.seen.lock().unwrap().discarded.push(key.to_owned());
     }
     async fn run(
         &self,
         request: RunRequest,
         controls: RunControls,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
-        if self.id == HarnessId::Codex && request.prompt == "change while starting" {
-            set_args(HarnessId::Codex, &["--changed-while-starting"]);
-        }
         self.seen
             .lock()
             .unwrap()
@@ -304,31 +217,6 @@ impl Harness for Agent {
     }
 }
 
-fn ask(cwd: &str) -> RunRequest {
-    RunRequest {
-        prompt: String::new(),
-        harness: Some(HarnessId::Codex),
-        model: Some("gpt-5.4".into()),
-        reasoning: None,
-        model_options: Default::default(),
-        cwd: cwd.into(),
-        sandbox: SandboxLevel::WorkspaceWrite,
-        auto_approve: false,
-        access: Default::default(),
-        plan: false,
-        code_mode: false,
-        zeron_mcp_only: false,
-        resume: None,
-        attachments: vec![],
-        worktree: None,
-        mcp: None,
-        extra_mcp: vec![],
-        env: Default::default(),
-        system_instructions: None,
-        disable_native_subagents: false,
-    }
-}
-
 struct Rig {
     core: EngineCore,
     seen: Arc<Mutex<Seen>>,
@@ -337,40 +225,22 @@ struct Rig {
     release: tokio::sync::watch::Sender<u64>,
 }
 
-fn assemble(
-    data: &std::path::Path,
-    seen: &Arc<Mutex<Seen>>,
-    release: &tokio::sync::watch::Sender<u64>,
-) -> EngineCore {
-    let registry = HarnessRegistry::new();
-    for id in [
-        HarnessId::Mock,
-        HarnessId::Pi,
-        HarnessId::ClaudeCode,
-        HarnessId::Codex,
-        HarnessId::Fx,
-        HarnessId::Devin,
-        HarnessId::Opencode,
-    ] {
-        registry.register(Arc::new(Agent {
-            id,
-            seen: seen.clone(),
-            parked: Mutex::default(),
-            release: release.clone(),
-        }));
-    }
-    let core = EngineCore::assemble(data, Arc::new(registry), HarnessId::Mock, None)
-        .expect("engine core assembles");
-    core.sessions.set_no_ipc_port();
-    core
-}
-
 fn rig() -> Rig {
     let data = tempfile::tempdir().unwrap();
     let project = tempfile::tempdir().unwrap();
     let seen = Arc::new(Mutex::new(Seen::default()));
     let (release, _) = tokio::sync::watch::channel(0u64);
-    let core = assemble(data.path(), &seen, &release);
+    let registry = HarnessRegistry::new();
+    for id in [HarnessId::Mock, HarnessId::Codex, HarnessId::Opencode] {
+        registry.register(Arc::new(Agent {
+            id,
+            seen: seen.clone(),
+            release: release.clone(),
+        }));
+    }
+    let core = EngineCore::assemble(data.path(), Arc::new(registry), HarnessId::Mock, None)
+        .expect("engine core assembles");
+    core.sessions.set_no_ipc_port();
     Rig {
         core,
         seen,
@@ -391,8 +261,15 @@ async fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
 }
 
 impl Rig {
-    fn cwd(&self) -> String {
-        self.project.path().to_string_lossy().into_owned()
+    fn request(&self, harness: HarnessId, prompt: &str) -> RunRequest {
+        serde_json::from_value(serde_json::json!({
+            "prompt": prompt,
+            "harness": harness,
+            "model": (harness == HarnessId::Codex).then_some("gpt-5.4"),
+            "cwd": self.project.path(),
+            "sandbox": "workspace-write",
+        }))
+        .unwrap()
     }
 
     async fn rpc(&self, method: &str, params: serde_json::Value) -> serde_json::Value {
@@ -401,10 +278,6 @@ impl Rig {
     }
 
     async fn warm(&self, chat: &str, request: RunRequest) -> serde_json::Value {
-        let mut request = serde_json::to_value(request).unwrap();
-        if request["harness"].is_null() {
-            request["harness"] = serde_json::to_value(HarnessId::Codex).unwrap();
-        }
         self.rpc(
             "WarmStart",
             serde_json::json!({ "chatId": chat, "request": request, "typed": true }),
@@ -413,8 +286,7 @@ impl Rig {
     }
 
     async fn queue(&self, chat: &str, request: RunRequest) {
-        let prompt = request.prompt.clone();
-        let request = serde_json::to_value(request).unwrap();
+        let prompt = &request.prompt;
         self.rpc(
             "QueueCommand",
             serde_json::json!({ "chatId": chat, "command": { "kind": "run", "messageId": format!("m-{}", prompt.len()), "request": request } }),
@@ -422,8 +294,7 @@ impl Rig {
         .await;
         wait_for(&format!("the provider saw {prompt:?}"), || {
             let seen = self.seen.lock().unwrap();
-            seen.runs.iter().any(|(_, r)| r.prompt == prompt)
-                || seen.steers.iter().any(|p| p == &prompt)
+            seen.runs.iter().any(|(_, r)| &r.prompt == prompt) || seen.steers.contains(prompt)
         })
         .await;
     }
@@ -436,12 +307,6 @@ impl Rig {
         )
         .await;
         self.queue(chat, request).await;
-    }
-
-    async fn send(&self, chat: &str, prompt: &str) {
-        let mut request = ask(&self.cwd());
-        request.prompt = prompt.into();
-        self.send_with(chat, request).await;
     }
 
     async fn wait_parked(&self, chat: &str) {
@@ -463,13 +328,14 @@ async fn a_warm_start_made_before_the_change_is_discarded() {
     let _serial = SERIAL.lock().await;
     let _reset = ResetLaunch;
     let rig = rig();
-    let mut request = ask(&rig.cwd());
+    let mut request = rig.request(HarnessId::Codex, "");
     assert_eq!(rig.warm(CHAT, request.clone()).await["outcome"], "started");
     set_args(HarnessId::Codex, &["--launch-change"]);
     request.prompt = "after the launch change".into();
     rig.send_with(CHAT, request).await;
     let seen = rig.seen.lock().unwrap();
-    assert_eq!(seen.discarded, vec![seen.prewarms[0].0.clone()]);
+    assert_eq!(seen.prewarms.len(), 1);
+    assert_eq!(seen.discarded, seen.prewarms);
     assert_eq!(seen.runs[0].0, "", "a runtime of its own");
 }
 
@@ -478,14 +344,14 @@ async fn an_idle_chat_starts_a_new_process_that_resumes_the_same_session() {
     let _serial = SERIAL.lock().await;
     let _reset = ResetLaunch;
     let rig = rig();
-    rig.send(CHAT, "first").await;
+    rig.send_with(CHAT, rig.request(HarnessId::Codex, "first"))
+        .await;
     rig.wait_parked(CHAT).await;
     set_args(HarnessId::Codex, &["--launch-change"]);
-    rig.queue(CHAT, {
-        let mut request = ask(&rig.cwd());
-        request.prompt = "after the launch change".into();
-        request
-    })
+    rig.queue(
+        CHAT,
+        rig.request(HarnessId::Codex, "after the launch change"),
+    )
     .await;
     let seen = rig.seen.lock().unwrap();
     assert_eq!(seen.runs.len(), 2, "a new process starts");
@@ -502,65 +368,34 @@ async fn an_idle_chat_starts_a_new_process_that_resumes_the_same_session() {
 #[tokio::test]
 async fn a_change_during_a_turn_waits_and_applies_on_the_message_after() {
     let _serial = SERIAL.lock().await;
-    let _reset = ResetLaunch;
-    let rig = rig();
-    rig.send(CHAT, "hold first").await;
-    assert!(rig.core.sessions.turn_in_flight(CHAT));
-    set_args(HarnessId::Codex, &["--launch-change"]);
-    rig.queue(CHAT, {
-        let mut request = ask(&rig.cwd());
-        request.prompt = "while it is running".into();
-        request
-    })
-    .await;
-    {
+    for (harness, args) in [
+        (HarnessId::Codex, &["--launch-change"][..]),
+        (HarnessId::Opencode, &["--log-level", "DEBUG"][..]),
+    ] {
+        let _reset = ResetLaunch;
+        let rig = rig();
+        rig.send_with(CHAT, rig.request(harness, "hold first"))
+            .await;
+        assert!(rig.core.sessions.turn_in_flight(CHAT));
+        set_args(harness, args);
+        rig.queue(CHAT, rig.request(harness, "while it is running"))
+            .await;
+        {
+            let seen = rig.seen.lock().unwrap();
+            assert_eq!(seen.runs.len(), 1, "{harness:?}: running turn was replaced");
+            assert_eq!(seen.steers, ["while it is running"]);
+            assert_eq!(seen.interruptions, 0, "{harness:?}: turn was interrupted");
+        }
+        rig.release();
+        rig.wait_parked(CHAT).await;
+        rig.queue(CHAT, rig.request(harness, "after the turn"))
+            .await;
         let seen = rig.seen.lock().unwrap();
-        assert_eq!(seen.runs.len(), 1, "the running process is not replaced");
-        assert_eq!(seen.steers, vec!["while it is running".to_string()]);
-        assert_eq!(seen.interruptions, 0, "the running turn is not interrupted");
+        assert_eq!(seen.runs.len(), 2, "{harness:?}: no new process");
+        let next = &seen.runs[1].1;
+        assert_eq!(next.harness, Some(harness));
+        assert_eq!(next.prompt, "after the turn");
+        assert_eq!(next.resume.as_deref(), Some("provider-session"));
+        assert_eq!(seen.steers, ["while it is running"]);
     }
-    rig.release();
-    rig.wait_parked(CHAT).await;
-    rig.queue(CHAT, {
-        let mut request = ask(&rig.cwd());
-        request.prompt = "after the turn".into();
-        request
-    })
-    .await;
-    let seen = rig.seen.lock().unwrap();
-    assert_eq!(seen.runs.len(), 2, "the message after starts a new process");
-    assert_eq!(seen.runs[1].1.prompt, "after the turn");
-    assert_eq!(seen.runs[1].1.resume.as_deref(), Some("provider-session"));
-    assert!(!seen.steers.iter().any(|prompt| prompt == "after the turn"));
-}
-
-#[tokio::test]
-async fn an_opencode_server_is_replaced_after_its_settings_change_but_never_mid_turn() {
-    let _serial = SERIAL.lock().await;
-    let _reset = ResetLaunch;
-    let rig = rig();
-    let opencode = |prompt: &str| {
-        let mut request = ask(&rig.cwd());
-        request.harness = Some(HarnessId::Opencode);
-        request.model = None;
-        request.prompt = prompt.into();
-        request
-    };
-    rig.send_with(CHAT, opencode("hold first")).await;
-    assert!(rig.core.sessions.turn_in_flight(CHAT));
-    set_args(HarnessId::Opencode, &["--log-level", "DEBUG"]);
-    rig.queue(CHAT, opencode("while it is running")).await;
-    {
-        let seen = rig.seen.lock().unwrap();
-        assert_eq!(seen.runs.len(), 1, "the running server is not replaced");
-        assert_eq!(seen.steers, vec!["while it is running".to_string()]);
-        assert_eq!(seen.interruptions, 0, "the running turn is not interrupted");
-    }
-    rig.release();
-    rig.wait_parked(CHAT).await;
-    rig.queue(CHAT, opencode("after the turn")).await;
-    let seen = rig.seen.lock().unwrap();
-    assert_eq!(seen.runs.len(), 2, "the next message starts a new server");
-    assert_eq!(seen.runs[1].1.harness, Some(HarnessId::Opencode));
-    assert_eq!(seen.runs[1].1.resume.as_deref(), Some("provider-session"));
 }
