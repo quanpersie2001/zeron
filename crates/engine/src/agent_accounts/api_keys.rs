@@ -113,7 +113,7 @@ pub(super) fn name_key_profile(
     profile.display_name = name.map(str::to_string);
 }
 
-pub(crate) const HERMES_KEY_TIMEOUT: Duration = Duration::from_secs(60);
+pub(crate) const ADD_KEY_CLI_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub(crate) fn key_name(name: &str) -> Result<Option<String>, EngineError> {
     let name = name.trim();
@@ -418,7 +418,7 @@ impl AgentAccounts {
             let _ = stdin.write_all(line.0.as_bytes()).await;
             let _ = stdin.shutdown().await;
         }
-        let output = tokio::time::timeout(HERMES_KEY_TIMEOUT, child.wait_with_output())
+        let output = tokio::time::timeout(ADD_KEY_CLI_TIMEOUT, child.wait_with_output())
             .await
             .map_err(|_| EngineError::Other("hermes didn't finish adding the key.".into()))?
             .map_err(|e| EngineError::Other(format!("hermes failed: {e}")))?;
@@ -470,7 +470,7 @@ impl AgentAccounts {
             let _ = stdin.write_all(line.0.as_bytes()).await;
             let _ = stdin.shutdown().await;
         }
-        let output = tokio::time::timeout(HERMES_KEY_TIMEOUT, child.wait_with_output())
+        let output = tokio::time::timeout(ADD_KEY_CLI_TIMEOUT, child.wait_with_output())
             .await
             .map_err(|_| EngineError::Other("codex didn't finish adding the key.".into()))?
             .map_err(|e| EngineError::Other(format!("codex failed: {e}")))?;

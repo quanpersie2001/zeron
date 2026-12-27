@@ -3986,7 +3986,7 @@ fn with_refresh(email: &str, account_id: &str, refresh: &str) -> String {
 }
 
 #[tokio::test]
-async fn going_back_to_the_old_codex_folder_keeps_the_newer_saved_login() {
+async fn returning_to_the_default_folder_keeps_the_newer_saved_login() {
     let _table = crate::agent_launch::test_table();
     let tmp = tempfile::tempdir().unwrap();
     let (accounts, config) = configured_accounts(tmp.path(), ProbeEndpoints::default());

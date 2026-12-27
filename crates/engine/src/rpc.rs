@@ -2573,7 +2573,7 @@ fn forward_deadline(method: &str) -> std::time::Duration {
         }
         methods::INSTALL_HARNESS | methods::ADD_ACP_AGENT => Duration::from_secs(15 * 60),
         methods::LIST_ACP_REGISTRY => Duration::from_secs(60),
-        methods::ADD_AGENT_API_KEY => crate::agent_accounts::HERMES_KEY_TIMEOUT * 2,
+        methods::ADD_AGENT_API_KEY => crate::agent_accounts::ADD_KEY_CLI_TIMEOUT * 2,
         methods::GET_ACP_AGENT_SIGN_IN | methods::SIGN_OUT_ACP_AGENT => Duration::from_secs(90),
         methods::CHECK_HARNESS_UPDATES => Duration::from_secs(4 * 60),
         methods::APPLY_HARNESS_UPDATE => crate::harness_updates::APPLY_REPLY_DEADLINE,
@@ -7735,8 +7735,8 @@ mod tests {
     fn forward_deadlines_are_tiered_and_bounded() {
         assert!(
             forward_deadline(methods::ADD_AGENT_API_KEY)
-                >= crate::agent_accounts::HERMES_KEY_TIMEOUT + std::time::Duration::from_secs(30),
-            "a remote Hermes key has time to save and list"
+                >= crate::agent_accounts::ADD_KEY_CLI_TIMEOUT + std::time::Duration::from_secs(30),
+            "a remote API key has time to save and list"
         );
         for method in [methods::LIST_MODELS, methods::LIST_COMMANDS] {
             assert_eq!(

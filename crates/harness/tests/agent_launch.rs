@@ -78,7 +78,7 @@ fn script(dir: &Path, name: &str) -> (PathBuf, PathBuf) {
         &path,
         format!(
             r#"#!/bin/sh
-[ "$1" = "--version" ] && echo "codex-cli 99.0.0" && exit 0
+[ "$1" = "--version" ] && echo "agent-cli 99.0.0" && exit 0
 printf 'argv=%s\nshared=%s\nsetting=%s\n' "$*" "${{ZERON_T_SHARED-}}" "${{ZERON_T_SETTING-}}" >> '{}'
 echo "agent could not start: ${{ZERON_T_SECRET-}}" >&2
 exit 3
