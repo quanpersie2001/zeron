@@ -1,11 +1,12 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures::stream::BoxStream;
 use futures::StreamExt;
 use serde_json::{Value, json};
+use tokio::sync::{Mutex as AsyncMutex, MutexGuard};
 use zeron_engine::{EngineCore, HarnessRegistry};
 use zeron_harness::{Harness, HarnessError, RunControls};
 use zeron_proto::{AgentEvent, HarnessId, Model, ReasoningLevel, RunRequest, SteeringMode};
@@ -14,14 +15,14 @@ use zeron_rpc::{RpcError, RpcService, methods};
 #[path = "support/voice_relay.rs"]
 mod voice_relay;
 
-static TABLE_LOCK: Mutex<()> = Mutex::new(());
+static TABLE_LOCK: AsyncMutex<()> = AsyncMutex::const_new(());
 
-struct TableGuard<'a> {
-    _guard: MutexGuard<'a, ()>,
+struct TableGuard {
+    _guard: MutexGuard<'static, ()>,
     env: Vec<(&'static str, Option<OsString>)>,
 }
 
-impl Drop for TableGuard<'_> {
+impl Drop for TableGuard {
     fn drop(&mut self) {
         reset_table();
         for (name, value) in &self.env {
@@ -43,13 +44,14 @@ fn reset_table() {
     }
 }
 
-fn table_guard() -> TableGuard<'static> {
-    let guard = TABLE_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+async fn table_guard() -> TableGuard {
+    let guard = TABLE_LOCK.lock().await;
     reset_table();
     let env = [
         "CLAUDE_CODE_EXECUTABLE",
         "CODEX_EXECUTABLE",
         "PI_EXECUTABLE",
+        "ZERON_AGENTS_DIR",
     ]
     .into_iter()
     .map(|name| {
@@ -120,11 +122,7 @@ fn executable(dir: &Path, name: &str) -> PathBuf {
     path
 }
 
-fn assemble(dir: &Path, found: PathBuf) -> EngineCore {
-    assemble_on(dir, found, "device-a")
-}
-
-fn assemble_on(dir: &Path, found: PathBuf, device: &str) -> EngineCore {
+fn assemble(dir: &Path, found: PathBuf, device: &str) -> EngineCore {
     std::fs::create_dir_all(dir).unwrap();
     std::fs::write(dir.join("device-id"), device).unwrap();
     let registry = HarnessRegistry::new();
@@ -139,13 +137,15 @@ async fn shutdown(core: EngineCore) {
 
 async fn peer_call(
     core: &EngineCore,
-    device: Option<&str>,
+    device: &str,
     method: &str,
     params: Value,
 ) -> Result<zeron_rpc::RpcReply, RpcError> {
     let service = core.rpc_service();
     zeron_rpc::with_caller(
-        zeron_rpc::Caller::Peer { device: device.map(str::to_owned) },
+        zeron_rpc::Caller::Peer {
+            device: Some(device.into()),
+        },
         service.handle(method, params),
     )
     .await
@@ -180,14 +180,14 @@ impl RpcService for RecordingService {
 
 #[tokio::test]
 async fn local_get_and_set_are_forwarded_with_their_params() {
-    let _test = table_guard();
+    let _test = table_guard().await;
     let dirs = tempfile::tempdir().unwrap();
     let host_dir = dirs.path().join("host");
     let viewer_dir = dirs.path().join("viewer");
     std::fs::create_dir_all(&host_dir).unwrap();
     let host_found = executable(&host_dir, "host-pi");
     let custom = executable(&host_dir, "custom-pi");
-    let host = assemble_on(&host_dir, host_found.clone(), "device-b");
+    let host = assemble(&host_dir, host_found.clone(), "device-b");
     let calls = Arc::new(Mutex::new(Vec::new()));
     let host_service: Arc<dyn RpcService> = Arc::new(RecordingService {
         inner: host.rpc_service(),
@@ -209,7 +209,7 @@ async fn local_get_and_set_are_forwarded_with_their_params() {
 
     std::fs::create_dir_all(&viewer_dir).unwrap();
     let viewer_found = executable(&viewer_dir, "viewer-pi");
-    let viewer = assemble_on(&viewer_dir, viewer_found, "device-a");
+    let viewer = assemble(&viewer_dir, viewer_found, "device-a");
     let mut links = zeron_rpc::LinkCacheConfig::new(
         url,
         Arc::new(zeron_rpc::StaticToken("test".into())),
@@ -268,16 +268,10 @@ async fn local_get_and_set_are_forwarded_with_their_params() {
     let rename_params = json!({"targetDeviceId": "device-b", "id": own.id, "name": "Remote renamed"});
     let renamed = client.call(methods::RENAME_OWN_AGENT, rename_params.clone()).await;
     let login_params = json!({"targetDeviceId": "device-b", "harness": format!("acp.{}", own.id)});
-    let viewer_service = viewer.rpc_service();
-    let _ = zeron_rpc::with_caller(
-        zeron_rpc::Caller::Peer { device: Some("device-c".into()) },
-        viewer_service.handle(methods::START_AGENT_LOGIN, login_params.clone()),
-    )
-    .await;
+    let _ = peer_call(&viewer, "device-c", methods::START_AGENT_LOGIN, login_params.clone()).await;
     let _ = client.call(methods::START_AGENT_LOGIN, login_params.clone()).await;
     let remove_params = json!({"targetDeviceId": "device-b", "id": own.id});
     let removed = client.call(methods::REMOVE_ACP_AGENT, remove_params.clone()).await;
-    unsafe { std::env::remove_var("ZERON_AGENTS_DIR") };
     assert_eq!(set_key.unwrap()["ok"], json!(true));
     assert_eq!(added.unwrap()["agent"]["name"], json!("Remote added"));
     assert_eq!(renamed.unwrap()["agent"]["name"], json!("Remote renamed"));
@@ -307,12 +301,12 @@ async fn local_get_and_set_are_forwarded_with_their_params() {
 }
 
 #[tokio::test]
-async fn set_then_get_and_a_secrets_value_is_in_no_reply() {
-    let _test = table_guard();
+async fn launch_settings_survive_restart_without_exposing_secrets_in_any_reply() {
+    let _test = table_guard().await;
     let dir = tempfile::tempdir().unwrap();
     let found = executable(dir.path(), "found-pi");
     let custom = executable(dir.path(), "custom-pi");
-    let core = assemble(dir.path(), found);
+    let core = assemble(dir.path(), found.clone(), "device-a");
     let client = zeron_rpc::memory_client(core.rpc_service());
     let secret = "agent-launch-test-secret";
     let plain = "agent-launch-test-plain";
@@ -348,31 +342,43 @@ async fn set_then_get_and_a_secrets_value_is_in_no_reply() {
     );
     #[cfg(unix)]
     assert_eq!(set["warnings"], json!([]), "{set}");
-    let table = zeron_harness::agent_launch::get(HarnessId::Pi);
-    assert_eq!(table.binary.as_deref(), Some(custom.as_path()));
-    assert_eq!(table.args, ["--extension", "test"]);
-    assert_eq!(table.env.get("TOKEN").map(String::as_str), Some(secret));
+    let check_table = || {
+        let table = zeron_harness::agent_launch::get(HarnessId::Pi);
+        assert_eq!(table.binary.as_deref(), Some(custom.as_path()));
+        assert_eq!(table.args, ["--extension", "test"]);
+        assert_eq!(table.env.get("TOKEN").map(String::as_str), Some(secret));
+        assert_eq!(table.env.get("PLAIN").map(String::as_str), Some(plain));
+    };
+    check_table();
+    let get = || json!({"harness": "pi"});
+    let got = client.call(methods::GET_AGENT_LAUNCH, get()).await.unwrap();
+    assert_eq!(got, set["view"]);
+    drop(client);
+    shutdown(core).await;
 
-    let got = client
-        .call(methods::GET_AGENT_LAUNCH, json!({"harness": "pi"}))
+    reset_table();
+    assert!(zeron_harness::agent_launch::get(HarnessId::Pi).is_empty());
+    let reopened = assemble(dir.path(), found, "device-a");
+    check_table();
+    let restored = zeron_rpc::memory_client(reopened.rpc_service())
+        .call(methods::GET_AGENT_LAUNCH, get())
         .await
         .unwrap();
-    assert_eq!(got, set["view"]);
-    for reply in [set, got] {
+    assert_eq!(restored, got);
+    for reply in [set, got, restored] {
         let text = reply.to_string();
         assert!(text.contains(plain), "{text}");
         assert!(!text.contains(secret), "{text}");
     }
-    shutdown(core).await;
+    shutdown(reopened).await;
 }
 
 #[tokio::test]
 async fn agent_settings_are_closed_to_agents_cloud_and_forwarding_peers() {
-    let _test = table_guard();
+    let _test = table_guard().await;
     let dir = tempfile::tempdir().unwrap();
     let found = executable(dir.path(), "found-pi");
-    let core = assemble(dir.path(), found);
-    let service = core.rpc_service();
+    let core = assemble(dir.path(), found, "device-a");
     let agent = zeron_rpc::memory_client(zeron_rpc::agent_service(core.rpc_service(), "chat-1".into()));
     let local = zeron_rpc::memory_client(core.rpc_service());
     let cloud = "Cloud machines have no agent settings.";
@@ -403,8 +409,7 @@ async fn agent_settings_are_closed_to_agents_cloud_and_forwarding_peers() {
                 Some(target) => json!({"targetDeviceId": target}),
                 None => json!({}),
             };
-            let peer = zeron_rpc::Caller::Peer { device: Some(sender.into()) };
-            let error = zeron_rpc::with_caller(peer, service.handle(method, params))
+            let error = peer_call(&core, sender, method, params)
                 .await
                 .err()
                 .unwrap();
@@ -414,49 +419,8 @@ async fn agent_settings_are_closed_to_agents_cloud_and_forwarding_peers() {
         assert_eq!(error.to_string(), cloud, "{method}");
     }
     // Another of the owner's devices may read them.
-    peer_call(&core, Some("device-b"), methods::GET_AGENT_LAUNCH, json!({"harness": "pi"}))
+    peer_call(&core, "device-b", methods::GET_AGENT_LAUNCH, json!({"harness": "pi"}))
         .await
         .unwrap();
     shutdown(core).await;
-}
-
-#[tokio::test]
-async fn settings_are_in_force_again_after_a_second_engine_opens_the_folder() {
-    let _test = table_guard();
-    let dir = tempfile::tempdir().unwrap();
-    let found = executable(dir.path(), "found-pi");
-    let first = assemble(dir.path(), found.clone());
-    let client = zeron_rpc::memory_client(first.rpc_service());
-    client
-        .call(
-            methods::SET_AGENT_LAUNCH,
-            json!({
-                "harness": "pi",
-                "patch": {
-                    "args": "--extension persisted",
-                    "env": {"put": [{"name": "PLAIN", "value": "persisted", "secret": false}]}
-                }
-            }),
-        )
-        .await
-        .unwrap();
-    shutdown(first).await;
-    reset_table();
-    assert!(zeron_harness::agent_launch::get(HarnessId::Pi).is_empty());
-
-    let second = assemble(dir.path(), found);
-    let table = zeron_harness::agent_launch::get(HarnessId::Pi);
-    assert_eq!(table.args, ["--extension", "persisted"]);
-    assert_eq!(table.env.get("PLAIN").map(String::as_str), Some("persisted"));
-    let client = zeron_rpc::memory_client(second.rpc_service());
-    let view = client
-        .call(methods::GET_AGENT_LAUNCH, json!({"harness": "pi"}))
-        .await
-        .unwrap();
-    assert_eq!(view["args"], json!("--extension persisted"));
-    assert_eq!(
-        view["env"],
-        json!([{"name": "PLAIN", "secret": false, "value": "persisted"}])
-    );
-    shutdown(second).await;
 }

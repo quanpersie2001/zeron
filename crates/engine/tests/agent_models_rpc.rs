@@ -63,14 +63,10 @@ fn assemble(dir: &Path) -> EngineCore {
     std::fs::create_dir_all(dir).unwrap();
     std::fs::write(dir.join("device-id"), "device-a").unwrap();
     let registry = HarnessRegistry::new();
-    registry.register(Arc::new(ListHarness { id: HarnessId::Codex }));
-    registry.register(Arc::new(ListHarness { id: HarnessId::Pi }));
+    for id in [HarnessId::Codex, HarnessId::Pi] {
+        registry.register(Arc::new(ListHarness { id }));
+    }
     EngineCore::assemble(dir, Arc::new(registry), HarnessId::Mock, None).unwrap()
-}
-
-async fn shutdown(core: EngineCore) {
-    core.shutdown().await;
-    drop(core);
 }
 
 fn ids(models: &Value) -> Vec<&str> {
@@ -142,35 +138,30 @@ async fn set_then_get_and_errors_are_values_that_change_nothing() {
         }])
     );
     assert_eq!(set["view"]["favorites"], json!(["gateway/next", "gone"]));
-    let saved: Value =
-        serde_json::from_slice(&std::fs::read(dir.path().join("agent-models.json")).unwrap()).unwrap();
-    assert_eq!(saved["version"], json!(1));
-    assert_eq!(saved["agents"]["codex"]["default"], json!("listed-b"));
-    let before = std::fs::read(dir.path().join("agent-models.json")).unwrap();
+    let path = dir.path().join("agent-models.json");
+    let before = std::fs::read(&path).unwrap();
+    let saved: Value = serde_json::from_slice(&before).unwrap();
+    assert_eq!(saved["version"], 1);
+    assert_eq!(saved["agents"]["codex"]["default"], "listed-b");
 
-    let refused = client
-        .call(
-            methods::SET_AGENT_MODELS,
-            json!({"harness": "pi", "patch": {"custom": {"put": [{"id": "x"}]}}}),
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        refused,
-        json!({"ok": false, "errors": [{"field": "custom", "code": "unsupported"}]})
-    );
-    let refused = client
-        .call(
-            methods::SET_AGENT_MODELS,
-            json!({"harness": "codex", "patch": {"custom": {"put": [{"id": "-x"}]}}}),
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        refused,
-        json!({"ok": false, "errors": [{"field": "custom", "id": "-x", "code": "dash"}]})
-    );
-    assert_eq!(std::fs::read(dir.path().join("agent-models.json")).unwrap(), before);
+    for (harness, id, error) in [
+        ("pi", "x", json!({"field": "custom", "code": "unsupported"})),
+        (
+            "codex",
+            "-x",
+            json!({"field": "custom", "id": "-x", "code": "dash"}),
+        ),
+    ] {
+        let refused = client
+            .call(
+                methods::SET_AGENT_MODELS,
+                json!({"harness": harness, "patch": {"custom": {"put": [{"id": id}]}}}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(refused, json!({"ok": false, "errors": [error]}));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
 
     let error = core
         .rpc_service()
@@ -206,7 +197,7 @@ async fn set_then_get_and_errors_are_values_that_change_nothing() {
     assert_eq!(pi["default"], Value::Null);
     assert_eq!(pi["custom"], json!([]));
     assert_eq!(pi["favorites"], json!([]));
-    shutdown(core).await;
+    core.shutdown().await;
 }
 
 #[tokio::test]
@@ -222,22 +213,20 @@ async fn usage_fallback_round_trips_through_rpc_and_model_preferences() {
         "{error}"
     );
 
+    let fallback = json!({"harness": "pi", "model": "openai/gpt"});
     let set = client
-        .call(
-            methods::SET_USAGE_FALLBACK,
-            json!({"fallback": {"harness": "pi", "model": "openai/gpt"}}),
-        )
+        .call(methods::SET_USAGE_FALLBACK, json!({"fallback": fallback}))
         .await
         .unwrap();
     assert_eq!(set["ok"], json!(true), "{set}");
-    assert_eq!(set["view"]["usageFallback"], json!({"harness": "pi", "model": "openai/gpt"}));
+    assert_eq!(set["view"]["usageFallback"], fallback);
     let got = client.call(methods::GET_USAGE_FALLBACK, json!({})).await.unwrap();
-    assert_eq!(got["usageFallback"], json!({"harness": "pi", "model": "openai/gpt"}));
+    assert_eq!(got["usageFallback"], fallback);
     let models = client
         .call(methods::LIST_MODELS, json!({"harness": "codex", "withPrefs": true}))
         .await
         .unwrap();
-    assert_eq!(models["usageFallback"], json!({"harness": "pi", "model": "openai/gpt"}));
+    assert_eq!(models["usageFallback"], fallback);
 
     let refused = client
         .call(
@@ -251,7 +240,7 @@ async fn usage_fallback_round_trips_through_rpc_and_model_preferences() {
         json!({"ok": false, "errors": [{"field": "fallback", "id": "bad/agent", "code": "slash"}]})
     );
     let got = client.call(methods::GET_USAGE_FALLBACK, json!({})).await.unwrap();
-    assert_eq!(got["usageFallback"], json!({"harness": "pi", "model": "openai/gpt"}));
+    assert_eq!(got["usageFallback"], fallback);
 
     let cleared = client
         .call(methods::SET_USAGE_FALLBACK, json!({"fallback": null}))
@@ -264,5 +253,5 @@ async fn usage_fallback_round_trips_through_rpc_and_model_preferences() {
         .await
         .unwrap();
     assert!(models.get("usageFallback").is_none());
-    shutdown(core).await;
+    core.shutdown().await;
 }

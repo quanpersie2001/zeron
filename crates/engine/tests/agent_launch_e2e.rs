@@ -7,7 +7,7 @@ use std::time::Duration;
 use serde_json::json;
 use zeron_engine::registry::RunEnvironment;
 use zeron_engine::{EngineCore, HarnessRegistry};
-use zeron_proto::{AgentEvent, DoneStatus, HarnessId};
+use zeron_proto::{AgentEvent, DoneStatus, HarnessId, RunRequest};
 use zeron_rpc::methods;
 
 struct ChildDirs {
