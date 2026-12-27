@@ -21,6 +21,7 @@ pub mod official;
 pub mod tokens;
 pub mod looks;
 pub mod template_consent;
+mod provider_consent;
 pub mod preview;
 pub mod host_bar;
 pub mod locales;
@@ -419,6 +420,12 @@ fn connect(b: &Rc<Bridge>, rpc: &Rpc) {
         }
     };
     let mut watches = Vec::new();
+    watches.push(rpc.watch_set_up(
+        "WatchProviderChange",
+        json!({}),
+        provider_consent::watch(b.windows.clone()),
+        wait(b),
+    ));
     let me = Rc::downgrade(b);
     watches.push(rpc.watch_set_up(
         "ServePluginTools",

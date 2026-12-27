@@ -153,14 +153,7 @@ fn options() -> WindowOptions {
     }
 }
 
-fn host(
-    cx: &mut WindowContext,
-    bridge: &Rc<Bridge>,
-    pending: Rc<RefCell<String>>,
-    slot: Rc<RefCell<Option<Shared>>>,
-    generation: Rc<Cell<u64>>,
-    last: Last,
-) -> ScriptHost {
+pub(super) fn sheet_host(cx: &mut WindowContext) -> ScriptHost {
     let host = ScriptHost::new(&cx.ui.runtime, crate::ui_dir().join("template_consent.luau"))
         .app_id(crate::APP_ID)
         .large_heap_goal(150)
@@ -168,9 +161,6 @@ fn host(
     host.window_chrome(cx.window_info.titlebar_area.clone(), cx.window_info.controls.clone());
     host.window_zoom(&cx.ui);
     crate::transparency::install(cx, &host);
-    let shared = host.shared("template_consent", record(None, true, None));
-    *slot.borrow_mut() = Some(shared.clone());
-    fetch(shared.clone(), last.clone(), pending.borrow().clone(), generation.clone(), None);
     let window = cx.window.clone();
     host.action("appearance", move |value| {
         crate::set_appearance(
@@ -183,7 +173,21 @@ fn host(
     });
     let window = cx.window.clone();
     host.action("close", move |_| window.close());
+    host
+}
 
+fn host(
+    cx: &mut WindowContext,
+    bridge: &Rc<Bridge>,
+    pending: Rc<RefCell<String>>,
+    slot: Rc<RefCell<Option<Shared>>>,
+    generation: Rc<Cell<u64>>,
+    last: Last,
+) -> ScriptHost {
+    let host = sheet_host(cx);
+    let shared = host.shared("template_consent", record(None, true, None));
+    *slot.borrow_mut() = Some(shared.clone());
+    fetch(shared.clone(), last.clone(), pending.borrow().clone(), generation.clone(), None);
     let (weak, window, out) = (Rc::downgrade(bridge), cx.window.clone(), shared);
     host.action("templates.decide", move |arg| {
         let allow = arg.field("allow").is_some_and(Value::truthy);

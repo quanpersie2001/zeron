@@ -1587,6 +1587,20 @@
       "title": "提供方",
       "terms": "提供方 智能体 命令行 安装 启用 停用 账户 登录 harnesses agents cli claude code codex cursor devin grok hermes pi opencode antigravity muse omp oh my pi install enable disable accounts sign in login",
       "agent_settings": "智能体设置",
+      "consent": {
+        "source": "来自命令行的提供方变更",
+        "change": "更改",
+        "config_dir": "将 {provider} 的配置文件夹更改为 {value}？",
+        "create": "如果该文件夹不存在，Zeron 会创建它。",
+        "reset_config_dir": "使用 {provider} 的默认配置文件夹？",
+        "binary": "将 {provider} 的可执行文件更改为 {value}？",
+        "reset_binary": "使用 {provider} 的默认可执行文件？",
+        "args": "将 {provider} 的启动参数更改为 {value}？",
+        "reset_args": "移除 {provider} 的额外启动参数？",
+        "set": "为 {provider} 将 {name} 设为“{value}”？",
+        "secret": "为 {provider} 将 {name} 设为密文变量？",
+        "unset": "从 {provider} 的环境中移除 {name}？"
+      },
       "runtime": {
         "tabs": "智能体设置分区",
         "general": "常规",

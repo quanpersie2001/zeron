@@ -1587,6 +1587,20 @@
       "title": "Providers",
       "terms": "harnesses agents cli claude code codex cursor devin grok hermes pi opencode antigravity muse omp oh my pi install enable disable accounts sign in login",
       "agent_settings": "Agent settings",
+      "consent": {
+        "source": "Provider change from the CLI",
+        "change": "Change",
+        "config_dir": "Change {provider}'s config folder to {value}?",
+        "create": "Zeron will create this folder if it doesn't exist.",
+        "reset_config_dir": "Use {provider}'s default config folder?",
+        "binary": "Change {provider}'s binary to {value}?",
+        "reset_binary": "Use {provider}'s default binary?",
+        "args": "Change {provider}'s launch arguments to {value}?",
+        "reset_args": "Remove {provider}'s extra launch arguments?",
+        "set": "Set {name} to “{value}” for {provider}?",
+        "secret": "Set {name} as a secret for {provider}?",
+        "unset": "Remove {name} from {provider}’s environment?"
+      },
       "runtime": {
         "tabs": "Agent settings sections",
         "general": "General",

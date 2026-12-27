@@ -3,7 +3,7 @@ local ds = require("@ds")
 local material = require("@ds/material")
 ds.setup()
 
-local consent = require("@screens/templates/consent")
+local provider = ui.shared("provider_consent", {} :: any):peek()
 
 local onboarding = require("@screens/onboarding/state")
 local actions = require("@screens/onboarding/actions")
@@ -16,6 +16,6 @@ return ui.column {
 	bg = function(): string
 		return if material.frosted:get() then "$zeron.window" else "$background"
 	end,
-	consent.View(),
+	if provider.kind then require("@screens/templates/provider_consent").View(provider) else require("@screens/templates/consent").View(),
 	ui.div { absolute = true, left = 0, right = 0, top = 0, h = "$space.7", window_drag = true },
 }
