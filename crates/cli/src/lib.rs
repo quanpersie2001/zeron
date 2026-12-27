@@ -90,7 +90,7 @@ enum Command {
         #[command(subcommand)]
         command: TemplateCommand,
     },
-    /// Inspect provider launch settings. Changes require approval in the Zeron app.
+    /// Show or change how Zeron launches each provider. Changes apply right away.
     Provider(Provider),
     #[command(about = "Manage `zeron headless` as a background service (launchd / systemd --user).")]
     Daemon {

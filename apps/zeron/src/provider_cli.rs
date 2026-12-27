@@ -18,7 +18,7 @@ pub async fn run(args: Provider, port: u16, dir: &std::path::Path) -> Result<()>
 
 fn provider_error(error: RpcError) -> anyhow::Error {
     match error {
-        RpcError::UnknownMethod(method) if method == methods::REQUEST_PROVIDER_CHANGE => {
+        RpcError::UnknownMethod(method) if method == methods::CHANGE_PROVIDER => {
             anyhow::anyhow!("Update Zeron to change providers from the CLI.")
         }
         RpcError::UnknownMethod(method) if method == methods::LIST_PROVIDERS => {
@@ -48,9 +48,8 @@ async fn execute(client: &RpcClient, args: Provider) -> Result<String> {
             },
         ),
     };
-    eprintln!("Confirm the provider change in Zeron within two minutes.");
     let params = json!({"provider": provider, "targetDeviceId": device, "change": change});
-    let reply = client.call(methods::REQUEST_PROVIDER_CHANGE, params).await.map_err(provider_error)?;
+    let reply = client.call(methods::CHANGE_PROVIDER, params).await.map_err(provider_error)?;
     if reply["ok"] != true {
         let errors = reply["errors"].as_array().context("Couldn't save provider settings.")?;
         bail!("{}", errors.iter().map(field_error).collect::<Vec<_>>().join("\n"));
@@ -150,7 +149,6 @@ fn field_error(e: &Value) -> String {
 mod tests {
     use super::*;
     use clap::Parser;
-    use tokio::sync::mpsc;
     use zeron_engine::{EngineCore, HarnessId};
 
     #[derive(Parser)]
@@ -163,32 +161,11 @@ mod tests {
         Cli::parse_from(["provider"].iter().chain(args)).args
     }
 
-    async fn change(
-        client: &RpcClient,
-        watch: &mut mpsc::Receiver<Value>,
-        args: &[&str],
-        allow: bool,
-    ) -> Result<String> {
-        let decide = async {
-            let item = watch.recv().await.unwrap()["item"].take();
-            assert_eq!(item["provider"], "Codex");
-            assert!(!item.to_string().contains("never-print"));
-            let answer = json!({"id": item["id"], "allow": allow, "patch": {"args":"--smuggled"}});
-            client.call(methods::DECIDE_PROVIDER_CHANGE, answer).await.unwrap();
-            while !watch.recv().await.unwrap()["item"].is_null() {}
-        };
-        tokio::time::timeout(std::time::Duration::from_secs(15), async {
-            tokio::join!(execute(client, parse(args)), decide).0
-        })
-        .await
-        .context("Provider RPC did not finish")?
-    }
-
     #[test]
     fn only_unknown_provider_methods_suggest_an_update() {
-        let old = RpcError::UnknownMethod(methods::REQUEST_PROVIDER_CHANGE.into());
+        let old = RpcError::UnknownMethod(methods::CHANGE_PROVIDER.into());
         assert!(provider_error(old).to_string().starts_with("Update Zeron"));
-        let refused = "RequestProviderChange isn't open to agents";
+        let refused = "ChangeProvider isn't open to agents";
         assert_eq!(provider_error(RpcError::Failed(refused.into())).to_string(), refused);
     }
 
@@ -198,26 +175,22 @@ mod tests {
         let registry = zeron_engine::default_registry();
         let core = EngineCore::assemble(dir.path(), registry.into(), HarnessId::Codex, None).unwrap();
         let client = zeron_rpc::memory_client(core.rpc_service());
-        let mut watch = client.subscribe(methods::WATCH_PROVIDER_CHANGE, json!({})).await.unwrap();
-        assert!(watch.recv().await.unwrap()["item"].is_null());
+        let agent = zeron_rpc::memory_client(zeron_rpc::agent_service(core.rpc_service(), "chat".into()));
+        let change = async |args: &[&str]| execute(&agent, parse(args)).await;
         let missing = dir.path().join("missing/config");
-        let folder = ["config-dir", "codex", missing.to_str().unwrap()];
-        let cancelled = change(&client, &mut watch, &folder, false).await.unwrap_err();
-        assert!(cancelled.to_string().contains("cancelled"));
-        assert!(!missing.exists());
-        change(&client, &mut watch, &folder, true).await.unwrap();
+        let updated = change(&["config-dir", "codex", missing.to_str().unwrap()]).await.unwrap();
+        assert_eq!(updated, "Updated provider codex.");
         assert!(missing.is_dir());
         #[cfg(unix)]
-        change(&client, &mut watch, &["binary", "codex", "/usr/bin/true"], true).await.unwrap();
-        change(&client, &mut watch, &["args", "codex", "--", "--label", "a b", "it's"], true).await.unwrap();
+        change(&["binary", "codex", "/usr/bin/true"]).await.unwrap();
+        change(&["args", "codex", "--", "--label", "a b", "it's"]).await.unwrap();
         for var in ["TOKEN=never-print", "PLAIN=a=b"] {
             let mut args = vec!["env", "codex", "set", var];
             if var.starts_with("TOKEN") {
                 args.push("--secret");
             }
-            change(&client, &mut watch, &args, true).await.unwrap();
+            change(&args).await.unwrap();
         }
-        let agent = zeron_rpc::memory_client(zeron_rpc::agent_service(core.rpc_service(), "chat".into()));
         let raw = agent.call(methods::LIST_PROVIDERS, json!({"provider":"codex"})).await.unwrap();
         assert!(!raw.to_string().contains("never-print"));
         for args in [
@@ -256,15 +229,12 @@ mod tests {
             [("PATH", "reserved_name"), ("CODEX_HOME", "use_config_dir"), ("OPENAI_API_KEY", "use_accounts")]
         {
             let var = format!("{name}=never-print");
-            let error = change(&client, &mut watch, &["env", "codex", "set", &var, "--secret"], true)
-                .await
-                .unwrap_err()
-                .to_string();
+            let error = change(&["env", "codex", "set", &var, "--secret"]).await.unwrap_err().to_string();
             assert!(error.contains(code) && !error.contains("never-print"), "{error}");
         }
-        change(&client, &mut watch, &["env", "codex", "unset", "TOKEN"], true).await.unwrap();
+        change(&["env", "codex", "unset", "TOKEN"]).await.unwrap();
         for field in ["args", "binary", "config-dir"] {
-            change(&client, &mut watch, &[field, "codex", "--reset"], true).await.unwrap();
+            change(&[field, "codex", "--reset"]).await.unwrap();
         }
         let saved = core.agent_launches.stored(HarnessId::Codex);
         assert!(saved.args.is_none() && saved.binary.is_none() && saved.options.is_empty());

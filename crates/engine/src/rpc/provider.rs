@@ -1,6 +1,5 @@
 use super::*;
 use serde_json::{Value, json};
-use tokio::time::{Instant, timeout_at};
 
 impl EngineRpc {
     pub(super) async fn list_providers(&self, params: Value) -> Result<RpcReply, RpcError> {
@@ -20,23 +19,60 @@ impl EngineRpc {
         .await
         .map_err(|e| RpcError::Failed(e.to_string()))
     }
-}
 
-const WAIT: Duration = Duration::from_secs(120);
+    // Agents can't send a launch patch. The engine builds it from one typed
+    // change, then saves it exactly as Settings would.
+    pub(super) async fn change_provider(&self, params: Value) -> Result<RpcReply, RpcError> {
+        let by = match zeron_rpc::caller() {
+            zeron_rpc::Caller::Local => "cli".to_owned(),
+            zeron_rpc::Caller::Agent { chat } => chat.unwrap_or_else(|| "agent".into()),
+            zeron_rpc::Caller::Peer { .. } => {
+                return Err(RpcError::Failed("Change this device's providers on the device itself.".into()));
+            }
+        };
+        let Request { provider, target_device_id: device, change } = serde_json::from_value(params)
+            .map_err(|_| RpcError::BadParams("Unknown provider or malformed provider change.".into()))?;
+        let (field, patch) = change.into_patch();
+        let params = json!({"harness": provider, "targetDeviceId": device, "patch": patch});
+        let reply = match device.as_deref().filter(|id| *id != self.doc_host.device_id()) {
+            Some(target) => self.forward(target, methods::SET_AGENT_LAUNCH, params).await?,
+            None => self.set_agent_launch(params).await?,
+        };
+        if matches!(&reply, RpcReply::Value(saved) if saved["ok"] == true) {
+            tracing::info!(provider = provider.as_str(), field, by, device, "provider changed");
+        }
+        Ok(reply)
+    }
 
-#[derive(Default, Clone, serde::Serialize)]
-struct Review {
-    item: Option<Value>,
-    #[serde(skip)]
-    answer: Option<bool>,
-}
-
-// A cancelled IPC call drops the review as well as the proposed edit.
-pub(super) struct Pending<'a>(&'a watch::Sender<Review>);
-
-impl Drop for Pending<'_> {
-    fn drop(&mut self) {
-        self.0.send_replace(Review::default());
+    pub(super) async fn set_agent_launch(&self, params: Value) -> Result<RpcReply, RpcError> {
+        let p: SetAgentParams<crate::agent_launch::LaunchPatch> = agent_params(params)?;
+        if let Some(agent) = p.harness.registry()
+            && zeron_harness::acp_registry::record(agent).is_none()
+        {
+            return RpcReply::value(&json!({
+                "ok": false,
+                "errors": [{"field": "agent", "code": "not_added"}],
+            }));
+        }
+        let launches = self.agent_launches.clone();
+        let registry = self.registry.clone();
+        let harness = p.harness;
+        let (result, view) = tokio::task::spawn_blocking(move || {
+            let result = launches.set(harness, &p.patch);
+            let view = agent_launch_view(&launches, &registry, harness);
+            (result, view)
+        })
+        .await
+        .map_err(|e| RpcError::Failed(e.to_string()))?;
+        match result {
+            Ok(warnings) => {
+                if let Some(coordinator) = &self.harness_updates {
+                    coordinator.recheck_binary_soon(harness);
+                }
+                RpcReply::value(&json!({"ok": true, "view": view, "warnings": warnings}))
+            }
+            Err(errors) => RpcReply::value(&json!({"ok": false, "errors": errors})),
+        }
     }
 }
 
@@ -58,200 +94,121 @@ enum Change {
     Unset(String),
 }
 
-// Build the preview and the single-field Settings patch together. Neither
-// caller gets to supply a second patch or a description of what it does.
 impl Change {
-    fn prepare(self) -> (Value, Value) {
-        let text = |kind: &str, value: &Option<String>| {
-            let value = value.as_deref().filter(|v| !v.trim().is_empty()).map(visible);
-            json!({"kind": kind, "value": value})
-        };
+    // The field to log, never its value, and the Settings patch.
+    fn into_patch(self) -> (String, Value) {
         match self {
-            Self::Binary(path) => (text("binary", &path), json!({"binary": path})),
-            Self::Args(args) => (text("args", &args), json!({"args": args})),
-            Self::ConfigDir(path) => (text("config_dir", &path), json!({"options": {"config_dir": path}})),
+            Self::Binary(path) => ("binary".into(), json!({"binary": path})),
+            Self::Args(args) => ("args".into(), json!({"args": args})),
+            Self::ConfigDir(path) => ("config_dir".into(), json!({"options": {"config_dir": path}})),
             Self::Set { name, value, secret } => (
-                json!({"kind": "set", "name": visible(&name), "secret": secret, "value": (!secret).then(|| visible(&value))}),
+                format!("env {name}"),
                 json!({"env": {"put": [{"name": name, "value": value, "secret": secret}]}}),
             ),
-            Self::Unset(name) => (json!({"kind": "unset", "name": visible(&name)}), json!({"env": {"remove": [name]}})),
+            Self::Unset(name) => (format!("env {name}"), json!({"env": {"remove": [name]}})),
         }
-    }
-}
-
-// Don't let control or direction characters disguise a change in the sheet.
-fn visible(value: &str) -> String {
-    let mut text = String::new();
-    for c in value.chars() {
-        if matches!(c, '\'' | '"' | '\\') {
-            text.push(c);
-        } else {
-            text.extend(c.escape_debug());
-        }
-    }
-    text
-}
-
-#[derive(Clone, Default)]
-pub(super) struct Consent(watch::Sender<Review>);
-
-impl Consent {
-    pub(super) fn respond(&self, method: &str, params: Value) -> Result<RpcReply, RpcError> {
-        if !zeron_rpc::caller().is_local() {
-            return Err(crate::plugins::reviews::needed("Changing a provider"));
-        }
-        if method == methods::WATCH_PROVIDER_CHANGE {
-            return Ok(RpcReply::Stream(watch_stream(self.0.subscribe())));
-        }
-        #[derive(Deserialize)]
-        struct Decision {
-            id: String,
-            allow: bool,
-        }
-        let decision: Decision = parse_params(params)?;
-        if !self.0.send_if_modified(|r| {
-            if r.answer.is_some() || r.item.as_ref().is_none_or(|i| i["id"] != decision.id) {
-                return false;
-            }
-            r.answer = Some(decision.allow);
-            true
-        }) {
-            return Err(RpcError::Failed("That provider request is no longer waiting.".into()));
-        }
-        RpcReply::value(&json!({"ok": true}))
-    }
-
-    pub(super) async fn confirm(
-        &self,
-        workspace: &WorkspaceHost,
-        params: Value,
-    ) -> Result<(Value, Pending<'_>), RpcError> {
-        let tx = &self.0;
-        let Request { provider, target_device_id: target, change } = serde_json::from_value(params)
-            .map_err(|_| RpcError::BadParams("Unknown provider or malformed provider change.".into()))?;
-        let (mut item, patch) = change.prepare();
-        match zeron_rpc::caller() {
-            zeron_rpc::Caller::Local => {}
-            zeron_rpc::Caller::Peer { .. } => {
-                return Err(RpcError::Failed("Request provider changes on this device.".into()));
-            }
-            zeron_rpc::Caller::Agent { chat } => {
-                let title = chat
-                    .as_deref()
-                    .and_then(|id| workspace.chat(id).ok().flatten()?.title)
-                    .filter(|title| !title.trim().is_empty());
-                item["requester"] = json!({
-                    "chatId": chat,
-                    "title": title.as_deref().or(chat.as_deref()).map(visible),
-                });
-            }
-        }
-        item["id"] = json!(zeron_rpc::ipc_auth::generate_token().map_err(|e| RpcError::Failed(e.to_string()))?);
-        item["provider"] = json!(if provider.registry().is_some() || provider == HarnessId::Omp {
-            provider.as_str()
-        } else {
-            zeron_proto::providers::provider_name(provider)
-        });
-        item["device"] = json!(target.as_deref().filter(|d| !d.is_empty()).map(visible));
-        if tx.receiver_count() == 0 {
-            return Err(RpcError::Failed("Open the Zeron app to confirm provider changes.".into()));
-        }
-        if !tx.send_if_modified(|r| {
-            if r.item.is_some() {
-                return false;
-            }
-            r.item = Some(item);
-            true
-        }) {
-            return Err(RpcError::Failed("Another provider change is waiting in Zeron.".into()));
-        }
-        let pending = Pending(tx);
-        let mut rx = tx.subscribe();
-        let deadline = Instant::now() + WAIT;
-        let approved = timeout_at(deadline, rx.wait_for(|r| r.answer.is_some()))
-            .await
-            .ok()
-            .and_then(|r| r.ok()?.answer)
-            .filter(|_| Instant::now() < deadline)
-            .ok_or_else(|| {
-                RpcError::Failed("Timed out waiting for provider approval in Zeron. Nothing changed.".into())
-            })?;
-        if !approved {
-            return Err(RpcError::Failed("Provider change cancelled.".into()));
-        }
-        Ok((json!({"harness": provider, "targetDeviceId": target, "patch": patch}), pending))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use methods::{DECIDE_PROVIDER_CHANGE as DECIDE, REQUEST_PROVIDER_CHANGE as ASK, WATCH_PROVIDER_CHANGE as WATCH};
+    use methods::{CHANGE_PROVIDER as CHANGE, GET_AGENT_LAUNCH as GET, SET_AGENT_LAUNCH as SET};
+    use std::sync::{Arc, Mutex};
+    use tracing::instrument::WithSubscriber;
+    use zeron_rpc::Caller;
+
+    #[derive(Clone, Default)]
+    struct Log(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Log {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().write(bytes)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
 
     #[tokio::test]
-    async fn only_a_local_decision_can_apply_the_reviewed_agent_change() {
-        assert!(!zeron_rpc::local_only(ASK) && zeron_rpc::agent_allowed(ASK));
-        assert!(zeron_rpc::peer_refused(ASK, &Value::Null));
-        for method in [WATCH, DECIDE] {
-            assert!(zeron_rpc::local_only(method) && !zeron_rpc::agent_allowed(method));
-        }
+    async fn an_agent_change_applies_at_once_under_settings_rules_and_logs_no_value() {
+        assert!(zeron_rpc::agent_allowed(CHANGE) && zeron_rpc::peer_refused(CHANGE, &Value::Null));
         let _table = crate::agent_launch::test_table();
         let dir = tempfile::tempdir().unwrap();
         let core = crate::EngineCore::assemble(dir.path(), Default::default(), HarnessId::Codex, None).unwrap();
-        core.workspace.create_chat("chat", None, Some(&core.device_id), None, None).unwrap();
-        core.workspace.rename_chat("chat", "Build tools").unwrap();
         let rpc = core.rpc_service();
-        let agent = zeron_rpc::agent_service(rpc.clone(), "chat".into());
-        let path = dir.path().join("missing");
-        let change = json!({"provider": "codex", "change": {"configDir": path}});
-        assert!(matches!(agent.handle(ASK, change.clone()).await, Err(RpcError::Failed(s)) if s.contains("Open")));
-        let RpcReply::Stream(mut stream) = rpc.handle(WATCH, json!({})).await.unwrap() else { panic!() };
-        assert!(stream.next().await.unwrap()["item"].is_null());
-        assert!(agent.handle(WATCH, json!({})).await.is_err());
-        let peer = zeron_rpc::Caller::Peer { device: Some("other".into()) };
-        assert!(zeron_rpc::with_caller(peer, rpc.handle(ASK, change.clone())).await.is_err());
-        let mut cloud = change.clone();
-        cloud["targetDeviceId"] = json!("cloud");
-        assert!(matches!(agent.handle(ASK, cloud).await, Err(RpcError::Failed(s)) if s.contains("Cloud")));
-        let set = json!({"harness": "codex", "patch": {"args": "--smuggled"}});
-        assert!(agent.handle(methods::SET_AGENT_LAUNCH, set.clone()).await.is_err());
-        let caller = zeron_rpc::Caller::Agent { chat: Some("chat".into()) };
-        assert!(zeron_rpc::with_caller(caller, rpc.handle(methods::SET_AGENT_LAUNCH, set.clone())).await.is_err());
-        let mut forged = change.clone();
-        forged["patch"] = set["patch"].clone();
-        forged["allow"] = json!(true);
-        assert!(matches!(agent.handle(ASK, forged).await, Err(RpcError::BadParams(_))));
+        let agent = zeron_rpc::agent_service(rpc.clone(), "chat-1".into());
+        let request = |change: Value| json!({"provider": "codex", "change": change});
+        let folder = dir.path().join("missing/config");
 
-        tokio::time::pause();
-        for allow in [None, Some(false), Some(true)] {
-            let mut waiting = agent.handle(ASK, change.clone());
-            assert!(futures::poll!(&mut waiting).is_pending());
-            let item = stream.next().await.unwrap()["item"].clone();
-            assert_eq!(item["requester"], json!({"chatId": "chat", "title": "Build tools"}));
-            assert_eq!(item["value"], json!(path));
-            assert!(!path.exists());
-            assert!(rpc.handle(ASK, change.clone()).await.is_err());
-            let answer = json!({"id": item["id"], "allow": true});
-            assert!(agent.handle(DECIDE, answer.clone()).await.is_err());
-            assert!(rpc.handle(DECIDE, json!({"id":"wrong","allow":true})).await.is_err());
-            if let Some(allow) = allow {
-                rpc.handle(DECIDE, json!({"id": item["id"], "allow": allow})).await.unwrap();
-            } else {
-                tokio::time::advance(WAIT).await;
-            }
-            match allow {
-                None => assert!(matches!(waiting.await, Err(RpcError::Failed(s)) if s.contains("Timed out"))),
-                Some(false) => assert!(matches!(waiting.await, Err(RpcError::Failed(s)) if s.contains("cancelled"))),
-                Some(true) => assert!(matches!(waiting.await, Ok(RpcReply::Value(v)) if v["ok"] == true)),
-            }
-            assert!(rpc.handle(DECIDE, answer).await.is_err());
-            assert!(stream.next().await.unwrap()["item"].is_null());
-            assert_eq!(path.is_dir(), allow == Some(true));
-            let saved = core.agent_launches.stored(HarnessId::Codex);
-            assert!(saved.args.is_none());
-            assert_eq!(saved.options.is_empty(), allow != Some(true));
+        for method in [GET, SET] {
+            let params = json!({"harness": "codex", "patch": {"args": "--smuggled"}});
+            assert!(agent.handle(method, params.clone()).await.is_err());
+            let caller = Caller::Agent { chat: Some("chat-1".into()) };
+            assert!(zeron_rpc::with_caller(caller, rpc.handle(method, params)).await.is_err());
         }
-        tokio::time::resume();
+        for device in ["other", "cloud-1"] {
+            let caller = Caller::Peer { device: Some(device.into()) };
+            let change = request(json!({"configDir": folder}));
+            assert!(zeron_rpc::with_caller(caller, rpc.handle(CHANGE, change)).await.is_err());
+        }
+        let mut cloud = request(json!({"configDir": folder}));
+        cloud["targetDeviceId"] = json!("cloud");
+        assert!(matches!(agent.handle(CHANGE, cloud).await, Err(RpcError::Failed(s)) if s.contains("Cloud")));
+
+        let mut smuggled = request(json!({"configDir": folder}));
+        smuggled["patch"] = json!({"args": "--smuggled"});
+        for params in [
+            smuggled,
+            request(json!({"options": {"sign_in_method": "x"}})),
+            request(json!({"args": null, "binary": null})),
+            request(json!({"set": {"name": "A", "value": "b", "secret": true, "was": "TOKEN"}})),
+        ] {
+            assert!(matches!(agent.handle(CHANGE, params).await, Err(RpcError::BadParams(_))));
+        }
+        for (change, code) in [
+            (json!({"set": {"name": "PATH", "value": "x", "secret": false}}), "reserved_name"),
+            (json!({"set": {"name": "CODEX_HOME", "value": "x", "secret": false}}), "use_config_dir"),
+            (json!({"set": {"name": "OPENAI_API_KEY", "value": "x", "secret": true}}), "use_accounts"),
+            (json!({"configDir": "relative"}), "not_absolute_dir"),
+        ] {
+            let RpcReply::Value(reply) = agent.handle(CHANGE, request(change)).await.unwrap() else { panic!() };
+            assert_eq!(reply["errors"][0]["code"], code, "{reply}");
+        }
+        assert!(!folder.exists());
+        assert_eq!(core.agent_launches.stored(HarnessId::Codex), Default::default());
+
+        let log = Log::default();
+        let writer = log.clone();
+        let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(move || writer.clone()).finish();
+        async {
+            for change in [
+                json!({"configDir": folder}),
+                json!({"set": {"name": "TOKEN", "value": "never-log", "secret": true}}),
+            ] {
+                let RpcReply::Value(reply) = agent.handle(CHANGE, request(change)).await.unwrap() else { panic!() };
+                assert_eq!(reply["ok"], true, "{reply}");
+                assert!(!reply.to_string().contains("never-log"));
+            }
+            assert_eq!(core.agent_launches.stored(HarnessId::Codex).env[0].value, "never-log");
+            rpc.handle(CHANGE, request(json!({"unset": "TOKEN"}))).await.map(drop).unwrap();
+        }
+        .with_subscriber(subscriber)
+        .await;
+        assert!(folder.is_dir());
+        assert!(core.agent_launches.stored(HarnessId::Codex).env.is_empty());
+        let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+        let lines: Vec<_> = log.lines().filter(|line| line.contains("provider changed")).collect();
+        assert_eq!(lines.len(), 3, "{log}");
+        for (line, field, by) in [
+            (lines[0], "config_dir", "chat-1"),
+            (lines[1], "env TOKEN", "chat-1"),
+            (lines[2], "env TOKEN", "cli"),
+        ] {
+            assert!(line.contains(" INFO ") && line.contains("provider=\"codex\""), "{line}");
+            assert!(line.contains(&format!("field=\"{field}\" by=\"{by}\"")), "{line}");
+        }
+        assert!(!log.contains("never-log"), "{log}");
         core.sessions.shutdown().await;
     }
 }

@@ -48,10 +48,6 @@ impl RpcService for DeferredEngineRpc {
                 DeferredState::Onboarding if crate::plugins::handles(method) => {
                     return Err(RpcError::Capability(SETUP_INCOMPLETE.into()));
                 }
-                // A CLI edit must not sit through setup before its approval clock starts.
-                DeferredState::Onboarding | DeferredState::Waiting if method == methods::REQUEST_PROVIDER_CHANGE => {
-                    return Err(RpcError::Failed("Open Zeron and finish setup before changing providers.".into()));
-                }
                 DeferredState::Onboarding | DeferredState::Waiting => {}
                 DeferredState::Ready => {
                     let service = self.service.get().ok_or_else(|| {
@@ -268,8 +264,6 @@ mod tests {
         }
 
         state_tx.send_replace(DeferredState::Waiting);
-        let edit = tokio::time::timeout(Duration::from_secs(1), rpc.handle(methods::REQUEST_PROVIDER_CHANGE, serde_json::json!({}))).await;
-        assert!(matches!(edit, Ok(Err(RpcError::Failed(_)))));
         let waiting = tokio::time::timeout(Duration::from_millis(100), rpc.handle(methods::LIST_PLUGINS, serde_json::json!({}))).await;
         assert!(waiting.is_err(), "assembling: waits rather than refusing");
         state_tx.send_replace(DeferredState::Failed("boom".into()));

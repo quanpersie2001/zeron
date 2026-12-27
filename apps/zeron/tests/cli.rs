@@ -57,26 +57,23 @@ fn a_bad_argument_exits_as_clap_does() {
 }
 
 #[tokio::test]
-async fn provider_shell_uses_agent_ipc_and_reports_the_local_decision() {
-    use serde_json::json;
+async fn provider_shell_uses_agent_ipc_and_applies_the_change() {
     use zeron_engine::{EngineCore, HarnessId};
-    use zeron_rpc::{ipc_auth, methods};
+    use zeron_rpc::ipc_auth;
 
     let dir = tempfile::tempdir().unwrap();
     let core = EngineCore::assemble(dir.path(), Default::default(), HarnessId::Codex, None).unwrap();
-    core.workspace.create_chat("chat-1", None, Some(&core.device_id), None, None).unwrap();
-    core.workspace.rename_chat("chat-1", "Build tools").unwrap();
-    let rpc = core.rpc_service();
-    let local = zeron_rpc::memory_client(rpc.clone());
-    let mut review = local.subscribe(methods::WATCH_PROVIDER_CHANGE, json!({})).await.unwrap();
-    assert!(review.recv().await.unwrap()["item"].is_null());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let tokens = ipc_auth::issue_tokens(dir.path()).unwrap();
-    let server = tokio::spawn(zeron_rpc::serve_ws_listener_scoped(listener, rpc, tokens));
+    // Only the agent token is left to connect with.
+    std::fs::remove_file(ipc_auth::token_path(dir.path())).unwrap();
+    let server = tokio::spawn(zeron_rpc::serve_ws_listener_scoped(listener, core.rpc_service(), tokens));
 
+    let folder = dir.path().join("codex-home");
     let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_zeron"));
-    command.args(["provider", "args", "codex", "--reset"])
+    command.args(["provider", "config-dir", "codex"])
+        .arg(&folder)
         .env("ZERON_DATA_DIR", dir.path())
         .env("ZERON_IPC_PORT", port.to_string())
         .env("ZERON_RUN_FILE", dir.path().join("run"))
@@ -85,18 +82,10 @@ async fn provider_shell_uses_agent_ipc_and_reports_the_local_decision() {
         .env_remove(ipc_auth::TOKEN_ENV)
         .env_remove(ipc_auth::TOKEN_FILE_ENV)
         .kill_on_drop(true);
-    let cancel = async {
-        let item = review.recv().await.unwrap()["item"].take();
-        assert_eq!(item["requester"], json!({"chatId": "chat-1", "title": "Build tools"}));
-        local.call(methods::DECIDE_PROVIDER_CHANGE, json!({"id": item["id"], "allow": false})).await.unwrap();
-    };
-    let (output, ()) = tokio::time::timeout(std::time::Duration::from_secs(15), async {
-        tokio::join!(command.output(), cancel)
-    }).await.unwrap();
-    let output = output.unwrap();
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(!output.status.success() && stderr.contains("Provider change cancelled."), "{stderr}");
-    assert!(!stderr.contains("Update Zeron"));
+    let output = tokio::time::timeout(std::time::Duration::from_secs(15), command.output()).await.unwrap().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "Updated provider codex.");
+    assert!(folder.is_dir());
     server.abort();
     core.shutdown().await;
 }

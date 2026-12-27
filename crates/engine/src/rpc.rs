@@ -931,7 +931,6 @@ pub struct EngineRpc {
     diff_sync: CheckoutDiffSync,
     uploads: Uploads,
     agent_accounts: AgentAccounts,
-    provider_review: provider::Consent,
     agent_launches: std::sync::Arc<crate::agent_launch::AgentLaunches>,
     auth: Option<Auth>,
     links: Option<std::sync::Arc<LinkCache>>,
@@ -997,7 +996,6 @@ impl EngineRpc {
             diff_sync,
             uploads,
             agent_accounts,
-            provider_review: Default::default(),
             agent_launches,
             auth: None,
             links: None,
@@ -3420,7 +3418,7 @@ impl RpcService for EngineRpc {
     async fn handle(&self, method: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
         let mut params = self.agent_gate(method, params)?;
         let agent_settings = agent_settings_method(method)
-            || matches!(method, methods::LIST_PROVIDERS | methods::REQUEST_PROVIDER_CHANGE);
+            || matches!(method, methods::LIST_PROVIDERS | methods::CHANGE_PROVIDER);
         if agent_settings {
             ensure_agent_settings_not_on_cloud()?;
         }
@@ -3444,18 +3442,9 @@ impl RpcService for EngineRpc {
         {
             return Err(no_cloud_agent_settings());
         }
-        // Gate the original call once. Only the engine-built, locally approved
-        // patch can enter the Settings dispatch (including device forwarding).
-        let (method, params, review) = match method {
-            methods::WATCH_PROVIDER_CHANGE | methods::DECIDE_PROVIDER_CHANGE => {
-                return self.provider_review.respond(method, params);
-            }
-            methods::REQUEST_PROVIDER_CHANGE => {
-                let (approved, review) = self.provider_review.confirm(&self.workspace, params).await?;
-                (methods::SET_AGENT_LAUNCH, approved, Some(review))
-            }
-            _ => (method, params, None),
-        };
+        if method == methods::CHANGE_PROVIDER {
+            return self.change_provider(params).await;
+        }
         if forwardable(method)
             && let Some(target) = params.get("targetDeviceId").and_then(|v| v.as_str())
             && target != self.doc_host.device_id()
@@ -3484,7 +3473,7 @@ impl RpcService for EngineRpc {
             if agent_settings {
                 let allowed = match zeron_rpc::caller() {
                     zeron_rpc::Caller::Local => true,
-                    zeron_rpc::Caller::Agent { .. } => method == methods::LIST_PROVIDERS || review.is_some(),
+                    zeron_rpc::Caller::Agent { .. } => method == methods::LIST_PROVIDERS,
                     zeron_rpc::Caller::Peer { .. } => false,
                 };
                 if !allowed {
@@ -3704,43 +3693,7 @@ impl RpcService for EngineRpc {
                 .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&view)
             }
-            methods::SET_AGENT_LAUNCH => {
-                let p: SetAgentParams<crate::agent_launch::LaunchPatch> = agent_params(params)?;
-                if let Some(agent) = p.harness.registry()
-                    && zeron_harness::acp_registry::record(agent).is_none()
-                {
-                    return RpcReply::value(&serde_json::json!({
-                        "ok": false,
-                        "errors": [{"field": "agent", "code": "not_added"}],
-                    }));
-                }
-                let launches = self.agent_launches.clone();
-                let registry = self.registry.clone();
-                let harness = p.harness;
-                let (result, view) = tokio::task::spawn_blocking(move || {
-                    let result = launches.set(harness, &p.patch);
-                    let view = agent_launch_view(&launches, &registry, harness);
-                    (result, view)
-                })
-                .await
-                .map_err(|e| RpcError::Failed(e.to_string()))?;
-                match result {
-                    Ok(warnings) => {
-                        if let Some(coordinator) = &self.harness_updates {
-                            coordinator.recheck_binary_soon(harness);
-                        }
-                        RpcReply::value(&serde_json::json!({
-                            "ok": true,
-                            "view": view,
-                            "warnings": warnings,
-                        }))
-                    }
-                    Err(errors) => RpcReply::value(&serde_json::json!({
-                        "ok": false,
-                        "errors": errors,
-                    })),
-                }
-            }
+            methods::SET_AGENT_LAUNCH => self.set_agent_launch(params).await,
             methods::GET_AGENT_MODELS => {
                 let p: GetAgentParams = parse_params(params)?;
                 let store = crate::agent_models::AgentModels::shared(self.repos.data_dir());
