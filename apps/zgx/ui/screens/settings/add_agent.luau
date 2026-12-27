@@ -1,12 +1,23 @@
 -- Settings → Providers → Add an agent: every agent that speaks the Agent Client Protocol (the ACP registry, account/registry), a page of its own inside Providers
 
 local ds = require("@ds")
+local motion = require("@ds/motion")
 local host = require("@app/screens/settings/host")
 local registry = require("@account/registry")
 
 local M = {}
 
 export type Nav = { go: (view: string) -> (), device: () -> string }
+
+-- The same single fade as a Settings catalog swap. The tab strip owns its spring.
+function M.page_motion(): PresenceOptions
+	return {
+		w_full = true,
+		enter = { opacity = { 0, 1 }, duration = motion.ms(motion.FADE) },
+		exit = { opacity = 0, duration = motion.ms(motion.FADE / 2) },
+		mode = "wait",
+	}
+end
 
 local function back(label: Message, to: string, nav: Nav): Node
 	return ui.row {
@@ -146,7 +157,7 @@ function M.registry_page(nav: Nav): Node
 								ui.show(function()
 									local l = listed:get()
 									return l[1] ~= nil and l[1].id ~= r:get().id
-								end, ds.Settings.Rule()),
+								end, ds.Settings.Rule),
 								row(r),
 							}
 						end, { key = by_id }),
@@ -218,7 +229,7 @@ function M.registry_page(nav: Nav): Node
 			},
 			ui.presence(function(): string
 				return registry.now:get().state
-			end, body, { w_full = true, enter = { opacity = { 0, 1 }, duration = 100 }, exit = { opacity = 0, duration = 60 }, mode = "wait" }),
+			end, body, M.page_motion()),
 		}
 	)
 end
@@ -448,7 +459,7 @@ function M.agent_page(id: string, nav: Nav): Node
 				description = a.about,
 				trail = ds.AgentMark { label = a.name, seed = a.id, icon = a.icon, size = 48 },
 				facts(a, device),
-				ui.presence(shown, outcome, { w_full = true, enter = { opacity = { 0, 1 }, duration = 120 }, exit = { opacity = 0, duration = 60 }, mode = "wait" }),
+				ui.presence(shown, outcome, M.page_motion()),
 			}
 		),
 		ds.Dialog {

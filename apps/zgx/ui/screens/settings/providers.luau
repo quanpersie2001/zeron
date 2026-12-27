@@ -19,6 +19,7 @@ local usage_fallback = require("@app/screens/settings/usage_fallback")
 
 local M = {}
 
+-- A template can still supply the Settings module from before Rule was public.
 local function settings_rule(): Node
 	if ds.Settings.Rule then
 		return ds.Settings.Rule()
@@ -739,7 +740,7 @@ local function more(): Node
 							w_full = true,
 							ui.show(function()
 								return top() ~= a.id
-							end, settings_rule()),
+							end, settings_rule),
 							ds.ProviderCard.InstallRow({
 								id = a.id,
 								name = a.name,
@@ -767,7 +768,7 @@ local function more(): Node
 					end, { key = by_id }),
 					ui.show(function()
 						return #list:get() > 0
-					end, settings_rule()),
+					end, settings_rule),
 					ds.Settings.Row {
 						label = ui.t("settings.providers.add.row_label"),
 						description = function(): string
@@ -818,7 +819,7 @@ local function agents_page(): Node
 		description = ui.t("settings.providers.description"),
 		trail = devices_page.picker(shown_device, choose_device, cloud_choice),
 		trail_top = true,
-		ui.presence(kind, body, { w_full = true, enter = { opacity = { 0, 1 }, duration = 120 }, exit = { opacity = 0, duration = 60 }, mode = "wait" }),
+		ui.presence(kind, body, add_agent.page_motion()),
 	}
 end
 
@@ -883,7 +884,7 @@ function M.view(): Node
 			return view:get()
 		end, function(v: string): Node
 			return ui.column { w_full = true, items = "center", page_for(v) }
-		end, { w_full = true, enter = { opacity = { 0, 1 }, y = { 6, 0 }, duration = 160 }, exit = { opacity = 0, duration = 80 }, mode = "wait" }),
+		end, add_agent.page_motion()),
 		resets_dialog(),
 		sign_in_terminal.Dialog(function(id: string)
 			agents.dismiss(id)
