@@ -1644,7 +1644,7 @@
             "placeholder": "The agent's default",
             "description": "Where the agent keeps its login, settings and chats. Accounts and skills use this folder too. Leave it empty for the agent's default.",
             "muse_description": "Sets XDG_CONFIG_HOME: Muse Code reads its settings, skills and own login from the muse folder inside this one. The tools it runs keep their usual settings. Accounts added in Zeron keep their own login. Leave it empty for the default.",
-            "opencode_description": "Sets XDG_DATA_HOME: OpenCode keeps its login and chats in the opencode folder inside this one, and the tools it runs see the same value. Accounts uses it too. Leave it empty for the default."
+            "opencode_description": "Sets XDG_DATA_HOME: OpenCode keeps its login and chats in the opencode folder inside this one, and the tools it runs see the same value: some, such as uv, pnpm and mise, keep their downloads there and won't find the ones they had. Accounts uses it too. Leave it empty for the default."
           },
           "auto_compact_window": {
             "label": "Auto-compact window",
