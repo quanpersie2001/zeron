@@ -4325,3 +4325,41 @@ async fn muse_accounts_mirror_the_configured_folder() {
     set_config_dir(HarnessId::Muse, &machine.join("settings.json"));
     assert!(accounts.muse_env("ada").is_err());
 }
+
+/// `XDG_CONFIG_HOME` is read by `gh`, `git` and others too: a Muse folder only
+/// moves Muse's own part of it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_muse_folder_keeps_the_other_tools_settings() {
+    let _table = crate::agent_launch::test_table();
+    let tmp = tempfile::tempdir().unwrap();
+    let config = AgentAccountsConfig {
+        follow_agent_launch: true,
+        ..AgentAccountsConfig::isolated(tmp.path())
+    };
+    let accounts = AgentAccounts::with_endpoints(
+        config.clone(),
+        ProbeEndpoints::default(),
+        Default::default(),
+    );
+    write(&config.muse_config_root.join("gh/hosts.yml"), "hosts");
+    write(&config.muse_config_root.join("muse/auth.json"), "machine login");
+    let dir = tmp.path().join("zeron-home");
+    std::fs::create_dir_all(&dir).unwrap();
+    assert!(accounts.muse_run_env().unwrap().0.is_none());
+
+    set_config_dir(HarnessId::Muse, &dir);
+    let (env, _) = accounts.muse_run_env().unwrap();
+    let own = PathBuf::from(&env.unwrap()["XDG_CONFIG_HOME"]);
+    let read = |file: PathBuf| std::fs::read_to_string(file).unwrap();
+    assert_eq!(read(own.join("gh/hosts.yml")), "hosts");
+    assert!(!own.join("muse/auth.json").exists());
+    write(&own.join("muse/auth.json"), "configured login");
+    assert_eq!(read(dir.join("muse/auth.json")), "configured login");
+
+    write(&dir.join("muse/settings.json"), "configured");
+    let account = PathBuf::from(&accounts.muse_env("ada").unwrap()["XDG_CONFIG_HOME"]);
+    assert_eq!(read(account.join("gh/hosts.yml")), "hosts");
+    assert_eq!(read(account.join("muse/settings.json")), "configured");
+    assert!(!account.join("muse/auth.json").exists());
+}
