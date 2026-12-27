@@ -119,32 +119,30 @@ test("hidden model is skipped by a new chat's default", function()
 	expect(app:error()).to_be(nil)
 end)
 
-local function filter_app(): any
-	local app = mount("hidden_models_fixture.luau")
-	app:resize(400, 200)
-	clear(app)
-	return app
-end
+local Hidden = require("@account/hidden_models")
 
-test("hidden model filtering leaves one it doesn't mention visible", function()
-	local app = filter_app()
-	app:set_state("hidden_model_fixture_hidden", {})
-	app:command("hidden_models_filter")
-	expect(app:state("hidden_model_fixture_result")).to_be("true|claude-code/opus,claude-code/sonnet,codex/gpt-5.5")
-	app:set_state("hidden_model_fixture_hidden", { ["claude-code/opus"] = true })
-	app:command("hidden_models_filter")
-	expect(app:state("hidden_model_fixture_result")).to_be("false|claude-code/sonnet,codex/gpt-5.5")
-	app:set_state("hidden_model_fixture_hidden", {})
-	clear(app)
-end)
-
-test("hidden model filtering offers every model when a harness hides them all", function()
-	local app = filter_app()
-	app:set_state("hidden_model_fixture_hidden", { ["claude-code/opus"] = true, ["claude-code/sonnet"] = true })
-	app:command("hidden_models_filter")
-	expect(app:state("hidden_model_fixture_result")).to_be("false|claude-code/opus,claude-code/sonnet,codex/gpt-5.5")
-	app:set_state("hidden_model_fixture_hidden", {})
-	clear(app)
+test("hidden model filtering preserves unmarked and custom rows, and never empties an agent", function()
+	local opus = { harness = "claude-code", value = "claude-code/opus", hidden = false }
+	local sonnet = { harness = "claude-code", value = "claude-code/sonnet", hidden = false }
+	local gpt = { harness = "codex", value = "codex/gpt" }
+	local list = { opus, sonnet, gpt }
+	expect(Hidden.visible(list) == list).to_be(true)
+	opus.hidden = true
+	local some = Hidden.visible(list)
+	expect(#some).to_be(2)
+	expect(some[1].value).to_be(sonnet.value)
+	expect(some[2].value).to_be(gpt.value)
+	sonnet.hidden = true
+	local all = Hidden.visible(list)
+	expect(all == list).to_be(false)
+	expect(#all).to_be(3)
+	expect(all[1].value).to_be(opus.value)
+	expect(all[2].value).to_be(sonnet.value)
+	expect(all[3].value).to_be(gpt.value)
+	local custom = { harness = "claude-code", value = "claude-code/custom", hidden = true, custom = true }
+	local visible = Hidden.visible({ opus, custom, gpt })
+	expect(#visible).to_be(2)
+	expect(visible[1].value).to_be(custom.value)
 end)
 
 local PAGE = "#settings-page"

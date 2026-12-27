@@ -28,6 +28,7 @@ export type Model = {
 	fast: boolean?,
 	options: { Option }?,
 	default: boolean?,
+	user_default: boolean?,
 	custom: boolean?,
 	hidden: boolean?,
 	favorite: boolean?,
@@ -78,6 +79,7 @@ export type Props = {
 	favorites: State<{ [string]: boolean }>?,
 	favorite_store: FavoriteStore?,
 	device: State<string?>?,
+	hide_usage: boolean?,
 	open_with: State<number>?,
 	showing: State<boolean>?,
 	fold: (() -> number)?,
@@ -103,7 +105,6 @@ end
 local STARRED = "*starred"
 local FAVORITES = ui.persist("model_favorites", {} :: { [string]: boolean })
 
-
 local function read(given: any): any
 	local out: any
 	if type(given) == "function" then
@@ -118,109 +119,35 @@ local function read(given: any): any
 	return if type(out) == "table" then out else {}
 end
 
-return ui.component(function(props: Props): Node
-	local function harness_list(): { Harness }
-		local raw = read(props.harnesses) :: { Harness }
-		local n = #raw
-		if n == 0 then
-			return raw
-		end
-		if n == 1 then
-			local first = raw[1]
-			if type(first) == "table" and first.id ~= nil then
-				return raw
-			end
-		end
-		local dirty = false
-		if n <= 8 then
-			for i = 1, n do
-				local h = raw[i]
-				if type(h) ~= "table" or h.id == nil then
-					dirty = true
-					break
-				end
-				for j = 1, i - 1 do
-					if raw[j].id == h.id then
-						dirty = true
-						break
-					end
-				end
-				if dirty then
-					break
-				end
+-- Keep the original list in the common case. A partial catalog may briefly
+-- repeat a row, but a keyed ui.each must never see the same key twice.
+local function unique(raw: { any }, field: string): { any }
+	local seen: { [string]: boolean } = {}
+	local out = nil
+	for i = 1, #raw do
+		local row = raw[i]
+		local key = if type(row) == "table" then row[field] else nil
+		if key == nil or seen[key] then
+			if not out then
+				out = table.create(#raw)
+				table.move(raw, 1, i - 1, 1, out)
 			end
 		else
-			local check: { [string]: boolean } = {}
-			for i = 1, n do
-				local h = raw[i]
-				if type(h) ~= "table" or h.id == nil or check[h.id] then
-					dirty = true
-					break
-				end
-				check[h.id] = true
+			seen[key] = true
+			if out then
+				table.insert(out, row)
 			end
 		end
-		if not dirty then
-			return raw
-		end
-		local out: { Harness } = {}
-		local seen: { [string]: boolean } = {}
-		for i = 1, n do
-			local h = raw[i]
-			if type(h) == "table" and h.id ~= nil and not seen[h.id] then
-				seen[h.id] = true
-				table.insert(out, h)
-			end
-		end
-		return out
 	end
-	local model_list = ui.computed(function(): { Model }
-		local raw = read(props.models) :: { Model }
-		local n = #raw
-		if n == 0 then
-			return raw
-		end
-		if n == 1 then
-			local first = raw[1]
-			if type(first) == "table" and first.value ~= nil then
-				return raw
-			end
-		end
-		local seen: { [string]: boolean } = {}
-		local dirty = false
-		for i = 1, n do
-			local m = raw[i]
-			if type(m) ~= "table" or m.value == nil or seen[m.value] then
-				dirty = true
-				break
-			end
-			seen[m.value] = true
-		end
-		if not dirty then
-			return raw
-		end
-		table.clear(seen)
-		local out: { Model } = {}
-		for i = 1, n do
-			local m = raw[i]
-			if type(m) == "table" and m.value ~= nil and not seen[m.value] then
-				seen[m.value] = true
-				table.insert(out, m)
-			end
-		end
-		return out
+	return out or raw
+end
+
+return ui.component(function(props: Props): Node
+	local harness_list = ui.computed(function(): { Harness }
+		return unique(read(props.harnesses), "id")
 	end)
-	local update_list = ui.computed(function(): { UpdateRequired }
-		local raw = read(props.update_required) :: { UpdateRequired }
-		local out: { UpdateRequired } = {}
-		local seen: { [string]: boolean } = {}
-		for _, m in raw do
-			if type(m) == "table" and type(m.value) == "string" and m.value ~= "" and not seen[m.value] then
-				seen[m.value] = true
-				table.insert(out, m)
-			end
-		end
-		return out
+	local model_list = ui.computed(function(): { Model }
+		return unique(read(props.models), "value")
 	end)
 	local by_id = ui.computed(function(): { [string]: Model }
 		local out: { [string]: Model } = {}
@@ -231,7 +158,7 @@ return ui.component(function(props: Props): Node
 	end)
 	local agents = ui.computed(function(): { [string]: Harness }
 		local out: { [string]: Harness } = {}
-		for _, h in harness_list() do
+		for _, h in harness_list:get() do
 			out[h.id] = h
 		end
 		return out
@@ -364,7 +291,7 @@ return ui.component(function(props: Props): Node
 		if agent then
 			return agent.id
 		end
-		local first = harness_list()[1]
+		local first = harness_list:get()[1]
 		return if first then first.id else STARRED
 	end
 	local function levels(): { EffortSlider.Level }
@@ -386,46 +313,38 @@ return ui.component(function(props: Props): Node
 		props.effort:set(own_effort(m))
 	end)
 
-	local function legacy_visible(m: Model): boolean
-		if m.legacy ~= true then
-			return true
-		end
-		return shown_id() == m.value or starred(m.value) or older_open:get()[m.harness] == true
+	local function collapsible(m: Model): boolean
+		return m.legacy == true and shown_id() ~= m.value and not starred(m.value)
 	end
-	local function hidden_older(agent: string): { Model }
-		local out: { Model } = {}
-		if agent == STARRED then
-			return out
-		end
+	local older_count = ui.computed(function(): number
+		local agent = viewed()
+		local count = 0
 		for _, m in model_list:get() do
-			if m.legacy == true and m.harness == agent and shown_id() ~= m.value and not starred(m.value) then
-				table.insert(out, m)
+			if m.harness == agent and collapsible(m) then
+				count += 1
 			end
 		end
-		return out
-	end
-	local older_hidden = ui.computed(function(): { Model }
-		return hidden_older(viewed())
+		return count
 	end)
 	local updates_visible = ui.computed(function(): { UpdateRequired }
 		local agent = viewed()
 		local out: { UpdateRequired } = {}
-		if agent == STARRED then
-			return out
-		end
-		for _, m in update_list:get() do
-			if m.harness == agent then
+		for _, m in unique(read(props.update_required), "value") do
+			if m.harness == agent and type(m.value) == "string" and m.value ~= "" then
 				table.insert(out, m)
 			end
 		end
 		return out
 	end)
+	local function has_lifecycle(): boolean
+		return #updates_visible:get() > 0 or older_count:get() > 0
+	end
 
 	local items = ui.computed(function(): { Dropdown.Item }
 		local out: { Dropdown.Item } = {}
 		local by_agent = agents:get()
 		for _, m in model_list:get() do
-			if legacy_visible(m) then
+			if not collapsible(m) or older_open:get()[m.harness] then
 				local agent = by_agent[m.harness]
 				table.insert(out, {
 					value = m.value,
@@ -496,7 +415,7 @@ return ui.component(function(props: Props): Node
 			size = 16,
 		}
 	)
-	local agent_tabs = ui.each(ui.computed(harness_list), function(h: Harness): Node
+	local agent_tabs = ui.each(harness_list, function(h: Harness): Node
 		return tab_of(h.id, h.label, AgentMark { label = h.label, seed = h.id, mark = if h.icon then nil else h.mark, icon = h.icon, size = 16, bare = true })
 	end, {
 		key = function(h: Harness): string
@@ -945,7 +864,7 @@ return ui.component(function(props: Props): Node
 					if older_open:get()[viewed()] == true then
 						return locale.s("ds.model_picker.hide_older")
 					end
-					return locale.s("ds.model_picker.older_count", { n = #older_hidden:get() })
+					return locale.s("ds.model_picker.older_count", { n = older_count:get() })
 				end,
 				text_size = "$font.size.md",
 				color = "$text.primary",
@@ -961,9 +880,7 @@ return ui.component(function(props: Props): Node
 		Menu.look(row)
 		return ui.row(row)
 	end
-	local lifecycle_foot = ui.show(function(): boolean
-		return #updates_visible:get() > 0 or #older_hidden:get() > 0
-	end, ui.column {
+	local lifecycle_foot = ui.show(has_lifecycle, ui.column {
 		w_full = true,
 		gap = "$zeron.list.gap",
 		ui.show(function(): boolean
@@ -980,7 +897,7 @@ return ui.component(function(props: Props): Node
 			}),
 		}),
 		ui.show(function(): boolean
-			return #older_hidden:get() > 0
+			return older_count:get() > 0
 		end, older_button()),
 	})
 
@@ -1020,7 +937,7 @@ return ui.component(function(props: Props): Node
 			end
 			return ""
 		end,
-		trail = usage_ring(),
+		trail = if props.hide_usage then nil else usage_ring(),
 		roll_in_panel = true,
 		label = props.label or locale.t("ds.model_picker.model") :: any,
 		search = function(): string
@@ -1116,8 +1033,7 @@ return ui.component(function(props: Props): Node
 		},
 		extra_when = function(): boolean
 			local m = current()
-			return #updates_visible:get() > 0
-				or #older_hidden:get() > 0
+			return has_lifecycle()
 				or (m ~= nil
 					and ((m.efforts ~= nil and #m.efforts > 0) or (m.fast == true and fast ~= nil) or #ordered(m) > 0 or has_account_row()))
 		end,

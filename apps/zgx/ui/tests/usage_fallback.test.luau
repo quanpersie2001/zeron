@@ -21,8 +21,9 @@ test("usage fallback account evaluation is conservative and account-first", func
 	local now = 1000
 	local full = account("full", true, 1, 1100)
 	local free = account("free", false, 0.4, 1100)
-	expect(Usage.evaluate({ full, free }, now).kind).to_be("offer")
-	expect(Usage.evaluate({ full, free }, now).account.id).to_be("free")
+	local offer = Usage.evaluate({ full, free }, now)
+	expect(offer.kind).to_be("offer")
+	expect(offer.account.id).to_be("free")
 
 	local other_full = account("other", false, 1, 1100)
 	expect(Usage.evaluate({ full, other_full }, now).kind).to_be("exhausted")
@@ -61,26 +62,21 @@ local function settle(app: any)
 	app:frames(30)
 end
 
-local function catalog_with_fallback(app: any, model: string)
+local function catalog_with_fallback(app: any, model: string, device: string?)
 	local catalog = table.clone((app:state("chat.catalog") or {}) :: any)
 	catalog.complete = true
+	catalog.device = device
 	catalog.usage_fallback = { harness = "claude-code", model = model }
 	app:set_state("chat.catalog", catalog)
 end
 
-local function publish_accounts(app: any, rows: { any })
-	app:set_state("agents.on_device", {
-		[""] = {
-			["claude-code"] = rows,
-		},
-	})
+local function publish_accounts(app: any, rows: { any }, device: string?)
+	app:set_state("agents.on_device", { [device or ""] = { ["claude-code"] = rows } })
 end
 
-local function future(): number
-	return 4102444800
-end
+local FUTURE = 4102444800
 
-local function seeding_app(): any
+local function seeding_app(device: string?): (any, string, string)
 	local app = mount("chat_fixture.luau")
 	app:resize(960, 760)
 	local catalog = table.clone((app:state("chat.catalog") or {}) :: any)
@@ -90,18 +86,32 @@ local function seeding_app(): any
 	app:set_state("chat_own_notice", nil)
 	app:command("go_home")
 	app:frames(8)
-	return app
+	if device then
+		app:set_state("chat_device", device)
+		app:frames(5)
+	end
+	local current = app:state("chat_model") or "opus"
+	return app, current, if current == "sonnet" then "opus" else "sonnet"
+end
+
+local function unchanged(app: any, value: string)
+	settle(app)
+	expect(app:state("chat_model")).to_be(value)
+	expect(app:state("chat_own_notice")).to_be(nil)
+	expect(app:error()).to_be(nil)
 end
 
 test("a brand new draft falls back only when every account is known exhausted", function()
-	local app = seeding_app()
-	local current = app:state("chat_model") or "opus"
-	local target = if current == "sonnet" then "opus" else "sonnet"
+	local app, current, target = seeding_app()
 	catalog_with_fallback(app, target)
 	local remembered = ((app:state("chat_new_defaults") or {}) :: any).model
+	publish_accounts(app, { { active = true, windows = {} } })
+	unchanged(app, current)
+	publish_accounts(app, { account("full", true, 1, FUTURE), { active = false, windows = {} } })
+	unchanged(app, current)
 	publish_accounts(app, {
-		account("full", true, 1, future()),
-		account("also-full", false, 1, future()),
+		account("full", true, 1, FUTURE),
+		account("also-full", false, 1, FUTURE),
 	})
 	settle(app)
 	expect(app:state("chat_model")).to_be(target)
@@ -113,13 +123,12 @@ test("a brand new draft falls back only when every account is known exhausted", 
 end)
 
 test("a non-exhausted account is offered through the existing picker instead of falling back", function()
-	local app = seeding_app()
-	local current = app:state("chat_model") or "opus"
-	catalog_with_fallback(app, if current == "sonnet" then "opus" else "sonnet")
+	local app, current, target = seeding_app()
+	catalog_with_fallback(app, target)
 	local opened = (app:state("chat.composer.open_model") or 0) :: number
 	publish_accounts(app, {
-		account("full", true, 1, future()),
-		account("free", false, 0.2, future()),
+		account("full", true, 1, FUTURE),
+		account("free", false, 0.2, FUTURE),
 	})
 	settle(app)
 	expect(app:state("chat_model")).to_be(current)
@@ -147,122 +156,62 @@ test("usage fallback never replaces an explicit model pick", function()
 	app:frames(10)
 	expect(app:state("chat_model")).to_be("sonnet")
 	catalog_with_fallback(app, "opus")
-	publish_accounts(app, { account("full", true, 1, future()) })
-	settle(app)
-	expect(app:state("chat_model")).to_be("sonnet")
-	expect(app:state("chat_own_notice")).to_be(nil)
-	expect(app:error()).to_be(nil)
+	publish_accounts(app, { account("full", true, 1, FUTURE) })
+	unchanged(app, "sonnet")
 end)
 
-test("usage fallback leaves a draft alone once it has text", function()
-	local app = seeding_app()
-	local current = app:state("chat_model") or "opus"
-	app:type('role:textbox "Message"', "Already written")
-	app:frames(5)
-	catalog_with_fallback(app, if current == "sonnet" then "opus" else "sonnet")
-	publish_accounts(app, { account("full", true, 1, future()) })
-	settle(app)
-	expect(app:state("chat_model")).to_be(current)
-	expect(app:state("chat_own_notice")).to_be(nil)
-	expect(app:error()).to_be(nil)
-end)
-
-test("usage fallback leaves a draft alone once it carries an attachment", function()
-	local app = seeding_app()
-	local current = app:state("chat_model") or "opus"
-	app:command("attach_passage")
-	app:frames(5)
-	catalog_with_fallback(app, if current == "sonnet" then "opus" else "sonnet")
-	publish_accounts(app, { account("full", true, 1, future()) })
-	settle(app)
-	expect(app:state("chat_model")).to_be(current)
-	expect(app:state("chat_own_notice")).to_be(nil)
-	expect(app:error()).to_be(nil)
+test("usage fallback leaves drafts with text or attachments alone", function()
+	for _, attachment in { false, true } do
+		local app, current, target = seeding_app()
+		if attachment then
+			app:command("attach_passage")
+		else
+			app:type('role:textbox "Message"', "Already written")
+		end
+		app:frames(5)
+		catalog_with_fallback(app, target)
+		publish_accounts(app, { account("full", true, 1, FUTURE) })
+		unchanged(app, current)
+	end
 end)
 
 test("unknown expired and missing usage never trigger the fallback", function()
 	for _, row in {
 		account("expired", true, 1, 0),
 		account("timeless", true, 1, nil),
-		account("error", true, 1, future(), { error = "usage unavailable" }),
+		account("error", true, 1, FUTURE, { error = "usage unavailable" }),
 	} do
-		local app = seeding_app()
-		local current = app:state("chat_model") or "opus"
-		catalog_with_fallback(app, if current == "sonnet" then "opus" else "sonnet")
+		local app, current, target = seeding_app()
+		catalog_with_fallback(app, target)
 		publish_accounts(app, { row })
-		settle(app)
-		expect(app:state("chat_model")).to_be(current)
-		expect(app:state("chat_own_notice")).to_be(nil)
-		expect(app:error()).to_be(nil)
+		unchanged(app, current)
 	end
 end)
 
+test("usage fallback uses only the draft device's accounts and never applies on Cloud", function()
+	local app, current, target = seeding_app()
+	catalog_with_fallback(app, target)
+	local exhausted = { account("full", true, 1, FUTURE) }
+	publish_accounts(app, exhausted, "box")
+	unchanged(app, current)
 
-test("usage fallback uses the remote draft device's own accounts and catalog", function()
-	local app = seeding_app()
-	app:set_state("chat_device", "box")
-	app:frames(5)
-	local current = app:state("chat_model") or "opus"
-	local target = if current == "sonnet" then "opus" else "sonnet"
-	local catalog = table.clone((app:state("chat.catalog") or {}) :: any)
-	catalog.complete = true
-	catalog.device = "box"
-	catalog.usage_fallback = { harness = "claude-code", model = target }
-	app:set_state("chat.catalog", catalog)
-	app:set_state("agents.on_device", {
-		box = {
-			["claude-code"] = { account("box-full", true, 1, future()) },
-		},
-	})
-	settle(app)
-	expect(app:state("chat_model")).to_be(target)
-	local notice = app:state("chat_own_notice") :: any
-	expect(notice and notice.key).to_be("chat.composer.usage_fallback_applied")
-	expect(app:error()).to_be(nil)
-end)
+	local remote, _, other = seeding_app("box")
+	catalog_with_fallback(remote, other, "box")
+	publish_accounts(remote, exhausted, "box")
+	settle(remote)
+	expect(remote:state("chat_model")).to_be(other)
+	expect(remote:state("chat_own_notice").key).to_be("chat.composer.usage_fallback_applied")
+	expect(remote:error()).to_be(nil)
 
-
-test("usage fallback never applies on Cloud", function()
-	local app = seeding_app()
-	app:set_state("chat_device", "cloud")
-	app:frames(5)
-	local current = app:state("chat_model") or "opus"
-	local catalog = table.clone((app:state("chat.catalog") or {}) :: any)
-	catalog.complete = true
-	catalog.device = "cloud"
-	catalog.usage_fallback = { harness = "claude-code", model = if current == "sonnet" then "opus" else "sonnet" }
-	app:set_state("chat.catalog", catalog)
-	app:set_state("agents.on_device", {
-		cloud = {
-			["claude-code"] = { account("cloud-full", true, 1, future()) },
-		},
-	})
-	settle(app)
-	expect(app:state("chat_model")).to_be(current)
-	expect(app:state("chat_own_notice")).to_be(nil)
-	expect(app:error()).to_be(nil)
-end)
-
-test("usage fallback ignores accounts belonging to another device", function()
-	local app = seeding_app()
-	local current = app:state("chat_model") or "opus"
-	catalog_with_fallback(app, if current == "sonnet" then "opus" else "sonnet")
-	app:set_state("agents.on_device", {
-		box = {
-			["claude-code"] = { account("full", true, 1, future()) },
-		},
-	})
-	settle(app)
-	expect(app:state("chat_model")).to_be(current)
-	expect(app:state("chat_own_notice")).to_be(nil)
-	expect(app:error()).to_be(nil)
+	local cloud, before, fallback = seeding_app("cloud")
+	catalog_with_fallback(cloud, fallback, "cloud")
+	publish_accounts(cloud, exhausted, "cloud")
+	unchanged(cloud, before)
 end)
 
 test("usage fallback never chooses a hidden or unavailable fallback model", function()
 	for _, missing in { false, true } do
-		local app = seeding_app()
-		local current = app:state("chat_model") or "opus"
-		local target = if current == "sonnet" then "opus" else "sonnet"
+		local app, current, target = seeding_app()
 		local catalog = table.clone((app:state("chat.catalog") or {}) :: any)
 		catalog.complete = true
 		catalog.usage_fallback = { harness = "claude-code", model = if missing then "missing-model" else target }
@@ -278,11 +227,8 @@ test("usage fallback never chooses a hidden or unavailable fallback model", func
 			catalog.models = models
 		end
 		app:set_state("chat.catalog", catalog)
-		publish_accounts(app, { account("full", true, 1, future()) })
-		settle(app)
-		expect(app:state("chat_model")).to_be(current)
-		expect(app:state("chat_own_notice")).to_be(nil)
-		expect(app:error()).to_be(nil)
+		publish_accounts(app, { account("full", true, 1, FUTURE) })
+		unchanged(app, current)
 	end
 end)
 
@@ -293,9 +239,6 @@ test("usage fallback does not touch an existing chat", function()
 	app:frames(10)
 	local current = app:state("chat_model")
 	catalog_with_fallback(app, "opus")
-	publish_accounts(app, { account("full", true, 1, future()) })
-	settle(app)
-	expect(app:state("chat_model")).to_be(current)
-	expect(app:state("chat_own_notice")).to_be(nil)
-	expect(app:error()).to_be(nil)
+	publish_accounts(app, { account("full", true, 1, FUTURE) })
+	unchanged(app, current)
 end)

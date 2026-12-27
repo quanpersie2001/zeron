@@ -387,22 +387,10 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		return nil, nil, nil, nil
 	end
 	local seeded = ui.state(`chat_lane_seeded_{chat}`, {} :: { [string]: any })
-	local function first_visible(harness: string): string?
-		for _, m in Hidden.visible(store.catalog:get().models) do
-			if m.harness == harness then
-				return m.value
-			end
-		end
-		return nil
-	end
 	ui.effect(function()
 		local harness, want, eff, acc = as_made()
-		local fresh = unsent()
-		if want and harness and fresh and Hidden.is(want) then
-			want = first_visible(harness)
-		end
-		if not want and harness then
-			want = first_visible(harness)
+		if harness and (not want or unsent()) then
+			want = Hidden.seed(store.catalog:get().models, harness, want)
 		end
 		acc = acc or "full"
 		local was = seeded:peek()
@@ -605,9 +593,6 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 				return chat
 			end,
 		}
-	local catalog_model_device = ui.computed(function(): string?
-		return (store.catalog:get() :: any).device
-	end)
 	local dictation = Dictation.bind(draft, function(): string
 		local edit = editing:get()
 		return `{chat}|{name}|{if edit then edit.item else ""}`
@@ -724,7 +709,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		project = project,
 		projects = where.projects,
 		device = device,
-		model_device = catalog_model_device,
+		model_device = store.model_device,
 		devices = devices,
 		checkout = checkout,
 		branch = branch,
