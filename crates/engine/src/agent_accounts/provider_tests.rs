@@ -4281,6 +4281,50 @@ async fn hermes_accounts_stay_in_the_configured_folder() {
     assert_eq!(std::fs::read_to_string(&machine).unwrap(), pool("machine"));
 }
 
+/// A login the machine's folder can't name counts as held, without claiming it
+/// is in use there.
+#[tokio::test]
+async fn an_unidentified_default_login_is_not_reported_as_in_use() {
+    for case in HOME_CASES
+        .iter()
+        .filter(|case| case.harness != HarnessId::Grok)
+    {
+        let _table = crate::agent_launch::test_table();
+        let harness = case.harness;
+        let server = MockServer::start(|_, _, _| (401, String::new())).await;
+        let tmp = tempfile::tempdir().unwrap();
+        let config = AgentAccountsConfig {
+            follow_agent_launch: true,
+            ..AgentAccountsConfig::isolated(tmp.path())
+        };
+        let accounts =
+            AgentAccounts::with_endpoints(config.clone(), mocked(&server.base), Default::default());
+        let dir = tmp.path().join("zeron-home");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = (case.configured)(&dir);
+        set_config_dir(harness, &dir);
+        write(&file, &(case.auth)("ada", "zeron-rt"));
+        let ada = rows(&accounts.list(false).await.unwrap(), harness)[0]
+            .id
+            .clone();
+        write(&file, &(case.auth)("bob", "bob-rt"));
+        accounts.list(false).await.unwrap();
+        // Signed in where Zeron can't keep it apart: no mark of its own.
+        let mut slot = accounts.read_slot(harness, &ada).unwrap();
+        slot.source_fingerprint = None;
+        accounts.write_slot(&slot).unwrap();
+        write(&(case.machine)(&config), "not json");
+
+        let err = accounts
+            .activate(harness, &ada)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("couldn't check which login"), "{harness:?} {err}");
+        assert!(!err.contains("in use"), "{harness:?} {err}");
+    }
+}
+
 /// What every Pi and OpenCode sign-in ends in.
 #[tokio::test]
 async fn keyed_sign_ins_land_in_the_configured_folder() {

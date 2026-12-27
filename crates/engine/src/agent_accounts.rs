@@ -1014,10 +1014,20 @@ impl AgentAccounts {
             Ok(rest) => format!("~/{}", rest.display()),
             Err(_) => folder.display().to_string(),
         };
-        Err(EngineError::Other(format!(
-            "This login is in use in {folder}. Sign in again with Add account to use it in \
-             Zeron's folder."
-        )))
+        // Held only because it couldn't be named there: don't claim it is in use.
+        let known = login.has_token_of(slot)
+            || login.account.as_deref() == Some(slot.account_key.as_str());
+        Err(EngineError::Other(if known {
+            format!(
+                "This login is in use in {folder}. Sign in again with Add account to use it in \
+                 Zeron's folder."
+            )
+        } else {
+            format!(
+                "Zeron couldn't check which login {folder} uses. Try again, or sign in again \
+                 with Add account."
+            )
+        }))
     }
 
     fn check_config_dir(&self, harness: HarnessId) -> Result<(), EngineError> {
