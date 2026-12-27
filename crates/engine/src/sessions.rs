@@ -6026,30 +6026,20 @@ pub(crate) fn redact_error_text(text: &str) -> String {
     zeron_harness::agent_launch::redact(text).into_owned()
 }
 
-fn redact_agent_event_errors(event: AgentEvent) -> AgentEvent {
-    match event {
-        AgentEvent::Error { message } => AgentEvent::Error {
-            message: redact_error_text(&message),
-        },
-        AgentEvent::Done {
-            status,
-            result,
-            error,
-            session_id,
-        } => AgentEvent::Done {
-            status,
-            result,
-            error: error.map(|error| redact_error_text(&error)),
-            session_id,
-        },
-        AgentEvent::Subagent {
-            parent_tool_use_id,
-            event,
-        } => AgentEvent::Subagent {
-            parent_tool_use_id,
-            event: Box::new(redact_agent_event_errors(*event)),
-        },
-        other => other,
+fn redact_agent_event_errors(mut event: &mut AgentEvent) {
+    while let AgentEvent::Subagent { event: nested, .. } = event {
+        event = nested;
+    }
+    let message = match event {
+        AgentEvent::Error { message }
+        | AgentEvent::Done {
+            error: Some(message),
+            ..
+        } => message,
+        _ => return,
+    };
+    if let std::borrow::Cow::Owned(redacted) = zeron_harness::agent_launch::redact(message) {
+        *message = redacted;
     }
 }
 
@@ -6765,7 +6755,7 @@ async fn drive_run(
     let mut final_completed_turn = None;
     let mut final_outcome = None;
     let final_status = loop {
-        let event: AgentEvent = if let Some(event) = prepared_events.pop_front() {
+        let mut event: AgentEvent = if let Some(event) = prepared_events.pop_front() {
             event
         } else {
             let raw_event = tokio::select! {
@@ -7248,7 +7238,7 @@ async fn drive_run(
             };
             event
         };
-        let event = redact_agent_event_errors(event);
+        redact_agent_event_errors(&mut event);
         self_scheduled.observe(&event, tokio::time::Instant::now());
 
         if let AgentEvent::Subagent {

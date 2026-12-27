@@ -1778,11 +1778,12 @@ impl HarnessUpdateCoordinator {
         let applied = match plan {
             UpdatePlan::Command { executable, args } => {
                 match self.begin_install(harness, &cancel) {
-                    Ok(()) => run_agent_command_output_watched(
-                        harness,
+                    Ok(()) => run_command_output_watched(
+                        Some(harness),
                         &executable,
                         args,
                         UPDATE_TIMEOUT,
+                        &[],
                         updater_refusals(harness),
                     )
                     .await
@@ -1881,8 +1882,8 @@ impl HarnessUpdateCoordinator {
             }
             UpdatePlan::MuseLauncher(launcher) => match self.begin_install(harness, &cancel) {
                 Ok(()) => {
-                    run_agent_command_output_watched_env(
-                        harness,
+                    run_command_output_watched(
+                        Some(harness),
                         &launcher,
                         &["--version"],
                         UPDATE_TIMEOUT,
@@ -3223,38 +3224,7 @@ async fn run_agent_command_output(
     args: &[&str],
     timeout: Duration,
 ) -> Result<String, String> {
-    run_agent_command_output_watched(harness, executable, args, timeout, &[]).await
-}
-
-async fn run_agent_command_output_watched(
-    harness: HarnessId,
-    executable: &Path,
-    args: &[&str],
-    timeout: Duration,
-    refusals: &[Refusal],
-) -> Result<String, String> {
-    run_agent_command_output_watched_env(harness, executable, args, timeout, &[], refusals).await
-}
-
-async fn run_agent_command_output_watched_env(
-    harness: HarnessId,
-    executable: &Path,
-    args: &[&str],
-    timeout: Duration,
-    env: &[(&str, &str)],
-    refusals: &[Refusal],
-) -> Result<String, String> {
-    let launch = zeron_harness::agent_launch::supports(harness)
-        .then(|| zeron_harness::agent_launch::get(harness));
-    run_command_output_watched_impl(
-        executable,
-        args,
-        timeout,
-        env,
-        refusals,
-        launch.as_ref().map(|launch| &launch.env),
-    )
-    .await
+    run_command_output_watched(Some(harness), executable, args, timeout, &[], &[]).await
 }
 
 async fn run_command_output(
@@ -3271,7 +3241,7 @@ async fn run_command_output_env(
     timeout: Duration,
     env: &[(&str, &str)],
 ) -> Result<String, String> {
-    run_command_output_watched(executable, args, timeout, env, &[]).await
+    run_command_output_watched(None, executable, args, timeout, env, &[]).await
 }
 
 struct Refusal {
@@ -3335,22 +3305,12 @@ fn pending_question(tail: &[u8]) -> Option<String> {
 impl std::error::Error for Refused {}
 
 async fn run_command_output_watched(
+    agent: Option<HarnessId>,
     executable: &Path,
     args: &[&str],
     timeout: Duration,
     env: &[(&str, &str)],
     refusals: &[Refusal],
-) -> Result<String, String> {
-    run_command_output_watched_impl(executable, args, timeout, env, refusals, None).await
-}
-
-async fn run_command_output_watched_impl(
-    executable: &Path,
-    args: &[&str],
-    timeout: Duration,
-    env: &[(&str, &str)],
-    refusals: &[Refusal],
-    agent_env: Option<&std::collections::BTreeMap<String, String>>,
 ) -> Result<String, String> {
     let mut command = Command::new(executable);
     command
@@ -3365,8 +3325,9 @@ async fn run_command_output_watched_impl(
         .flat_map(|(_, value)| std::env::split_paths(value).collect::<Vec<_>>())
         .collect();
     zeron_harness::compose_child_path_ahead(&mut command, executable, &ahead);
-    if let Some(agent_env) = agent_env {
-        for (key, value) in agent_env {
+    // Only agent commands inherit launch settings, never brew, npm or other installers.
+    if let Some(id) = agent.filter(|id| zeron_harness::agent_launch::supports(*id)) {
+        for (key, value) in &zeron_harness::agent_launch::get(id).env {
             command.env(key, value);
         }
     }
@@ -6246,8 +6207,8 @@ esac
             .await
             .unwrap();
         assert_eq!(package, format!("|1|{}", std::env::var("MUSE_NO_AUTO_UPDATE").unwrap_or_default()));
-        let launcher = super::run_agent_command_output_watched_env(
-            HarnessId::Pi,
+        let launcher = super::run_command_output_watched(
+            Some(HarnessId::Pi),
             script,
             args,
             Duration::from_secs(5),
@@ -6805,6 +6766,7 @@ mod winget_tests {
         };
         let started = std::time::Instant::now();
         let error = run_command_output_watched(
+            None,
             &script,
             &["upgrade"],
             Duration::from_secs(60),
@@ -6823,7 +6785,7 @@ mod winget_tests {
             "{error}"
         );
         let error =
-            run_command_output_watched(&script, &["upgrade"], Duration::from_secs(2), &[], &[])
+            run_command_output_watched(None, &script, &["upgrade"], Duration::from_secs(2), &[], &[])
                 .await
                 .unwrap_err();
         assert!(error.contains("was still running after"), "{error}");
