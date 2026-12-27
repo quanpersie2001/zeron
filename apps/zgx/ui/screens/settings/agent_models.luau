@@ -22,6 +22,7 @@ local active: { [string]: number } = {}
 local prefs_active: { [string]: number } = {}
 local applied: { [string]: number } = {}
 local requests = 0
+local SEARCH_THRESHOLD = 8
 
 local function query(id: string): State<string>
 	return ui.state(`settings_agent_models_query_{id}`, "")
@@ -449,30 +450,22 @@ local function load(id: string, c: Context, device: string, force: boolean?)
 		params.force = true
 		refreshing(id):set(true)
 	end
+	local function current(): boolean
+		if active[id] ~= mine then
+			return false
+		end
+		active[id] = nil
+		refreshing(id):set(false)
+		return device_id(c.shown_device()) == device
+	end
 	host.call("settings.engine", { method = "ListModels", params = c.engine_params(params) }):after(function(v: any)
-		if force then
-			refreshing(id):set(false)
+		if current() then
+			into:set({ state = "ready", device = device, models = model_rows(id, v), update_required = update_rows(id, v) })
 		end
-		local current = active[id] == mine
-		if current then
-			active[id] = nil
-		end
-		if not current or device_id(c.shown_device()) ~= device then
-			return
-		end
-		into:set({ state = "ready", device = device, models = model_rows(id, v), update_required = update_rows(id, v) })
 	end, function()
-		if force then
-			refreshing(id):set(false)
+		if current() then
+			into:set({ state = "failed", device = device, models = kept, update_required = kept_updates })
 		end
-		local current = active[id] == mine
-		if current then
-			active[id] = nil
-		end
-		if not current or device_id(c.shown_device()) ~= device then
-			return
-		end
-		into:set({ state = "failed", device = device, models = kept, update_required = kept_updates })
 	end)
 end
 
@@ -487,11 +480,7 @@ local function visible_count(rows: any, view: any?): number
 end
 
 local function last_visible(m: any, view: any?, counts: any): boolean
-	return not is_hidden(m, view) and counts:get().visible == 1
-end
-
-local function locked(m: any, view: any?, counts: any): boolean
-	return last_visible(m, view, counts) or is_default(m, view)
+	return not m.missing and not is_hidden(m, view) and counts:get().visible == 1
 end
 
 local ACCENTS: { [string]: string } = {
@@ -544,17 +533,6 @@ local function matches(m: any, q: string): boolean
 	return string.find(fold(model_id(if type(m.value) == "string" then m.value else "")), q, 1, true) ~= nil
 end
 
-local function quiet(text: any): Node
-	return ui.text {
-		text,
-		literal = true,
-		text_size = "$font.size.sm",
-		line_height = "$font.line.sm",
-		color = "$text.tertiary",
-		wrap = true,
-	}
-end
-
 local function by_value(m: any): string
 	return m.value
 end
@@ -574,13 +552,6 @@ local function trimmed(text: string): string
 	return string.match(text, "^%s*(.-)%s*$") or ""
 end
 
-local function custom_put(entry: any): { [string]: any }
-	return {
-		id = entry.id,
-		label = entry.label,
-	}
-end
-
 local function same_custom(entry: any, put: { [string]: any }): boolean
 	local same_label = (if type(entry.label) == "string" then entry.label else "")
 		== (if type(put.label) == "string" then put.label else "")
@@ -597,14 +568,11 @@ local function save_custom(
 	done: ((code: string?, field: string?) -> ())?
 )
 	save(id, c, function(): { [string]: any }?
-		if not editable(id, c) then
-			return nil
-		end
 		local entry = custom_entry(view_of(id, c), mid)
 		if not entry then
 			return nil
 		end
-		local put = custom_put(entry)
+		local put: { [string]: any } = { id = entry.id, label = entry.label }
 		mutate(put, entry)
 		if same_custom(entry, put) then
 			return nil
@@ -649,30 +617,28 @@ local function toggle_preset(view: any?, entry: any, put: { [string]: any }, kin
 	put[kind] = out
 end
 
-local function custom_editor(id: string, c: Context, mid: string, editing: State<boolean>): Node
+local function custom_editor(id: string, c: Context, mid: string): Node
 	local device = device_id(c.shown_device())
-	local first = custom_entry(view_of(id, c), mid)
-	local first_label = if first and type(first.label) == "string" then first.label else ""
-	local label_text = ui.state(`settings_agent_model_label_{id}_{device}_{mid}`, first_label)
+	local function saved_label(): string
+		local entry = custom_entry(view_of(id, c), mid)
+		return if entry and type(entry.label) == "string" then entry.label else ""
+	end
+	local label_text = ui.state(`settings_agent_model_label_{id}_{device}_{mid}`, saved_label())
 	local label_error = ui.state(`settings_agent_model_label_error_{id}_{device}_{mid}`, "")
-	local label_focused = ui.state(`settings_agent_model_label_focused_{id}_{device}_{mid}`, false)
+	local label_focused = ui.use_state(false)
 	local label_dirty = ui.state(`settings_agent_model_label_dirty_{id}_{device}_{mid}`, false)
 	ui.effect(function()
-		local entry = custom_entry(view_of(id, c), mid)
-		local saved = if entry and type(entry.label) == "string" then entry.label else ""
+		local saved = saved_label()
 		if label_text:get() == saved then
 			label_dirty:set(false)
-		end
-		if not label_focused:get() and not label_dirty:get() and label_text:peek() ~= saved then
+		elseif not label_focused:get() and not label_dirty:get() then
 			label_text:set(saved)
 		end
 	end)
 	local function commit_label(text: string)
 		local want = trimmed(text)
 		label_text:set(want)
-		local entry = custom_entry(view_of(id, c), mid)
-		local saved = if entry and type(entry.label) == "string" then entry.label else ""
-		if want == saved then
+		if want == saved_label() then
 			label_dirty:set(false)
 			label_error:set("")
 			return
@@ -731,42 +697,34 @@ local function custom_editor(id: string, c: Context, mid: string, editing: State
 		end, ui.column {
 			w_full = true,
 			gap = "$zeron.space.tight",
-			quiet(ui.t(title)),
-			ui.column {
-				w_full = true,
+			ds.Hint { ui.t(title) },
+			ui.each(presets, function(preset: any): Node
+				return preset_checkbox(kind, preset)
+			end, {
+				key = function(preset: any): string
+					return preset.id
+				end,
 				gap = "$space.2",
-				ui.each(presets, function(preset: any): Node
-					return preset_checkbox(kind, preset)
-				end, {
-					key = function(preset: any): string
-						return preset.id
-					end,
-					w_full = true,
-				}),
-			},
+				w_full = true,
+			}),
 		})
 	end
-	local efforts = preset_section("efforts", effort_presets, "settings.providers.models.custom_efforts")
-	local options = preset_section("options", option_presets, "settings.providers.models.custom_options")
-	return ui.show(function(): boolean
-		return editing:get() and custom_entry(view_of(id, c), mid) ~= nil
-	end, ui.column {
-		w_full = true,
-		ds.Settings.Rule(),
-		ui.column {
+	local label = ui.t("settings.providers.models.custom_display_name")
+	return ds.Settings.Row {
+		label = label,
+		stacked = true,
+		control = ui.column {
 			w_full = true,
-			px = "$space.4",
-			py = "$space.3",
 			gap = "$space.3",
-			ui.column {
+			ui.row {
 				w_full = true,
-				gap = "$zeron.space.tight",
-				quiet(ui.t("settings.providers.models.custom_display_name")),
+				items = "start",
+				gap = "$space.2",
 				ds.TextField {
 					value = label_text,
-					name = ui.t("settings.providers.models.custom_display_name"),
+					name = label,
 					placeholder = mid,
-					w_full = true,
+					grow = 1,
 					disabled = function(): boolean
 						return not editable(id, c)
 					end,
@@ -779,35 +737,28 @@ local function custom_editor(id: string, c: Context, mid: string, editing: State
 					end,
 					on_commit = commit_label,
 				},
-				ui.row {
-					w_full = true,
-					justify = "end",
-					ds.Button {
-						ui.t("settings.providers.models.save_display_name"),
-						tone = "secondary",
-						size = "sm",
-						disabled = function(): boolean
-							local entry = custom_entry(view_of(id, c), mid)
-							local saved = if entry and type(entry.label) == "string" then entry.label else ""
-							return not editable(id, c) or trimmed(label_text:get()) == saved
-						end,
-						on_click = function()
-							commit_label(label_text:peek())
-						end,
-					},
+				ds.Button {
+					ui.t("settings.providers.models.save_display_name"),
+					tone = "secondary",
+					disabled = function(): boolean
+						return not editable(id, c) or trimmed(label_text:get()) == saved_label()
+					end,
+					on_click = function()
+						commit_label(label_text:peek())
+					end,
 				},
 			},
-			ui.show(any_presets, quiet(ui.t("settings.providers.models.custom_presets_note"))),
-			efforts,
-			options,
+			ui.show(any_presets, ds.Hint { ui.t("settings.providers.models.custom_presets_note") }),
+			preset_section("efforts", effort_presets, "settings.providers.models.custom_efforts"),
+			preset_section("options", option_presets, "settings.providers.models.custom_options"),
 		},
-	})
+	}
 end
 
 local function move(id: string, c: Context, rows: any, value: string, by: number)
 	save(id, c, function(): { [string]: any }?
 		local view = view_of(id, c)
-		if not view or not editable(id, c) then
+		if not view then
 			return nil
 		end
 		local placed: { [string]: boolean } = {}
@@ -838,12 +789,15 @@ local function move(id: string, c: Context, rows: any, value: string, by: number
 end
 
 local function model_row(id: string, c: Context, rows: any, m: any, now: State<any>, counts: any, held: any): Node
-	local value = m.value
+	local value, mid = m.value, model_id(m.value)
 	local function view(): any?
 		return view_of(id, c)
 	end
-	local function row_locked(): boolean
-		return locked(m, view(), counts)
+	local function label_now(): string
+		return now:get().label or m.label
+	end
+	local function disabled(): boolean
+		return view() == nil
 	end
 	local function favorite_on(): boolean
 		return is_favorite(m, view())
@@ -852,22 +806,22 @@ local function model_row(id: string, c: Context, rows: any, m: any, now: State<a
 	ui.effect(function()
 		shown:set(not is_hidden(m, view()))
 	end)
-	local switch = ds.Switch {
+	local switch = if m.custom then nil else ds.Switch {
 		value = shown,
-		label = ui.t("settings.providers.models.show_in_picker", { name = m.label }),
+		label = ui.t("settings.providers.models.show_in_picker", { name = label_now }),
 		disabled = function(): boolean
-			return m.missing == true or not editable(id, c)
+			return m.missing == true or disabled()
 		end,
 		on_change = function(on: boolean)
-			if not editable(id, c) or (not on and row_locked()) then
-				shown:set(not is_hidden(m, view()))
+			local prefs_now = view()
+			if not prefs_now or (not on and (last_visible(m, prefs_now, counts) or is_default(m, prefs_now))) then
+				shown:set(not is_hidden(m, prefs_now))
 				return
 			end
 			hold_row(held, m, view())
-			local mid = model_id(value)
 			save(id, c, function(): { [string]: any }?
 				local v = view()
-				if not editable(id, c) or is_hidden(m, v) ~= on or (not on and (is_default(m, v) or visible_count(rows, v) <= 1)) then
+				if not v or is_hidden(m, v) ~= on or (not on and (is_default(m, v) or visible_count(rows, v) <= 1)) then
 					shown:set(not is_hidden(m, v))
 					return nil
 				end
@@ -886,23 +840,20 @@ local function model_row(id: string, c: Context, rows: any, m: any, now: State<a
 			return if favorite_on() then "star-bold" else "star"
 		end,
 		label = function()
-			return ui.t(if favorite_on() then "settings.providers.models.unstar" else "settings.providers.models.star", { name = m.label }):get()
+			return ui.t(if favorite_on() then "settings.providers.models.unstar" else "settings.providers.models.star", { name = label_now() }):get()
 		end,
-		size = "sm",
-		tone = "quiet",
 		disabled = function(): boolean
-			return not editable(id, c) or not favorites_supported(view())
+			return not favorites_supported(view())
 		end,
 		on_click = function()
-			if not editable(id, c) or not favorites_supported(view()) then
+			if not favorites_supported(view()) then
 				return
 			end
 			hold_row(held, m, view())
-			local mid = model_id(value)
 			local want = not favorite_on()
 			save(id, c, function(): { [string]: any }?
 				local v = view()
-				if not editable(id, c) or is_favorite(m, v) == want then
+				if not favorites_supported(v) or is_favorite(m, v) == want then
 					return nil
 				end
 				return { favorite = { { id = mid, favorite = want } } }
@@ -915,105 +866,86 @@ local function model_row(id: string, c: Context, rows: any, m: any, now: State<a
 			end)
 		end,
 	}
-	local function label_now(): string
-		return now:get().label or m.label
-	end
 	local function step(icon: Icon.Name, key: string, by: number): Node
 		return ds.IconButton {
 			icon = icon,
-			label = function(): string
-				return ui.t(key, { name = label_now() }):get()
-			end,
-			size = "sm",
-			tone = "quiet",
+			label = ui.t(key, { name = label_now }),
 			disabled = function(): boolean
-				if m.missing == true or not editable(id, c) or query(id):get() ~= "" then
-					return true
-				end
-				local first, last = nil, nil
-				for _, row in rows:get() do
-					if row.missing ~= true then
-						if first == nil then
-							first = row
-						end
-						last = row
-					end
-				end
-				return (by < 0 and first ~= nil and first.value == value) or (by > 0 and last ~= nil and last.value == value)
+				local n = counts:get()
+				return disabled() or (n.total > SEARCH_THRESHOLD and query(id):get() ~= "") or value == (if by < 0 then n.first else n.last)
 			end,
 			on_click = function()
 				move(id, c, rows, value, by)
 			end,
 		}
 	end
-	local editing = ui.state(`settings_agent_model_edit_{id}_{device_id(c.shown_device())}_{value}`, false)
-	local edit: Node? = nil
+	local edit, editor
 	if m.custom then
+		local editing = ui.state(`settings_agent_model_edit_{id}_{device_id(c.shown_device())}_{value}`, false)
 		edit = ds.IconButton {
 			icon = function(): Icon.Name
 				return if editing:get() then "close" else "pen"
 			end,
 			label = function(): string
-				local key = if editing:get()
-					then "settings.providers.models.close_custom_editor"
-					else "settings.providers.models.edit_custom"
+				local key = if editing:get() then "settings.providers.models.close_custom_editor" else "settings.providers.models.edit_custom"
 				return ui.t(key, { name = label_now() }):get()
 			end,
-			size = "sm",
-			tone = "quiet",
-			disabled = function(): boolean
-				return not editable(id, c)
-			end,
+			disabled = disabled,
 			on_click = function()
-				if editable(id, c) then
-					editing:toggle()
-				end
+				editing:toggle()
 			end,
 		}
+		editor = ui.show(function(): boolean
+			return editing:get() and custom_entry(view(), mid) ~= nil
+		end, function(): Node
+			return ui.column {
+				w_full = true,
+				if ds.Settings.Rule then ds.Settings.Rule() else nil,
+				custom_editor(id, c, mid),
+			}
+		end)
 	end
 	local control = ui.row {
-		gap = "$space.1",
+		shrink = 0,
+		gap = "$space.2",
 		items = "center",
 		star,
-		if m.missing then nil else step("arrow-up", "settings.providers.models.move_up", -1),
-		if m.missing then nil else step("arrow-down", "settings.providers.models.move_down", 1),
+		if not m.missing then step("arrow-up", "settings.providers.models.move_up", -1) else nil,
+		if not m.missing then step("arrow-down", "settings.providers.models.move_down", 1) else nil,
 		edit,
 		if m.custom
 			then ds.IconButton {
 				icon = "trash-bin-minimalistic",
-				label = function(): string
-					return ui.t("settings.providers.models.remove_custom", { name = label_now() }):get()
-				end,
-				size = "sm",
-				tone = "quiet",
-				disabled = function(): boolean
-					return not editable(id, c)
-				end,
+				label = ui.t("settings.providers.models.remove_custom", { name = label_now }),
+				tone = "danger",
+				disabled = disabled,
 				on_click = function()
 					save(id, c, function(): { [string]: any }?
-						return if editable(id, c) then { custom = { remove = { model_id(value) } } } else nil
+						return if not disabled() then { custom = { remove = { mid } } } else nil
 					end, function(code: string?, field: string?)
 						if code then
 							toast.show { title = error_text(code, field), tone = "danger" }
 						else
-							favorite_migration.forget_id(id, model_id(value), c.shown_device())
+							favorite_migration.forget_id(id, mid, c.shown_device())
 							custom_changed(id, c)
 						end
 					end)
 				end,
 			}
-			else switch,
+			-- Align the arrows with custom rows, where edit and remove replace the switch.
+			else ui.row { pl = "$space.4", switch },
 	}
 	return ui.column {
 		w_full = true,
 		ds.Settings.Row {
 			label = label_now,
+			truncate = true,
 			badge = if m.custom
 				then ds.Badge { ui.t("settings.providers.models.custom"), size = "sm" }
 				elseif m.legacy then ds.Badge { ui.t("settings.providers.models.older"), size = "sm" }
 				elseif m.badge == "new" then ds.Badge { ui.t("settings.providers.models.new"), size = "sm", tone = "accent" }
 				else nil,
-			description = function(): string
+			detail = function(): string
 				local v = view()
 				local text = ""
 				if is_default(m, v) then
@@ -1026,10 +958,10 @@ local function model_row(id: string, c: Context, rows: any, m: any, now: State<a
 				end
 				if m.missing ~= true then
 					local hints: { string } = {}
-					if has_fast(m) then
+					if has_fast(now:get()) then
 						table.insert(hints, ui.t("settings.providers.models.fast_mode"):get())
 					end
-					if m.custom ~= true and model_id(m.value) ~= "default" and model_id(m.value) ~= "auto" and not has_reasoning(m) and counts:get().any_reasoning == true then
+					if m.custom ~= true and mid ~= "default" and mid ~= "auto" and not has_reasoning(now:get()) and counts:get().any_reasoning == true then
 						table.insert(hints, ui.t("settings.providers.models.no_reasoning"):get())
 					end
 					if #hints > 0 then
@@ -1041,7 +973,7 @@ local function model_row(id: string, c: Context, rows: any, m: any, now: State<a
 			end,
 			control = control,
 		},
-		if m.custom then custom_editor(id, c, model_id(value), editing) else nil,
+		editor,
 	}
 end
 
@@ -1052,42 +984,32 @@ local function choose_all(id: string, c: Context, rows: any)
 		touched = {}
 		local view = view_of(id, c)
 		local list = rows:peek()
-		if #list == 0 or not view or not editable(id, c) then
+		if not view then
 			return nil
 		end
-		local shown: { string } = {}
-		local hide: { string } = {}
+		local first, default, chosen
 		for _, m in list do
-			if m.missing ~= true and is_hidden(m, view) then
-				table.insert(shown, model_id(m.value))
-			end
-		end
-		if #shown > 0 then
-			touched = shown
-			touched_hidden = false
-			return { hidden = { remove = shown } }
-		end
-		local first = nil
-		for _, m in list do
-			if m.missing ~= true then
-				first = m
-				break
-			end
-		end
-		if not first then
-			return nil
-		end
-		local keep = first.value
-		for _, flag in { "default", "user_default" } do
-			for _, m in list do
-				if m.missing ~= true and ((flag == "user_default" and is_default(m, view)) or (flag == "default" and m.default == true)) then
-					keep = m.value
-					break
+			if not m.missing then
+				first = first or m.value
+				if m.default then
+					default = default or m.value
+				end
+				if is_default(m, view) then
+					chosen = m.value
+				end
+				if is_hidden(m, view) then
+					table.insert(touched, model_id(m.value))
 				end
 			end
 		end
+		if #touched > 0 then
+			touched_hidden = false
+			return { hidden = { remove = touched } }
+		end
+		local keep = chosen or default or first
+		local hide = {}
 		for _, m in list do
-			if m.missing ~= true and m.value ~= keep and not m.custom then
+			if not m.missing and m.value ~= keep and not m.custom then
 				table.insert(hide, model_id(m.value))
 			end
 		end
@@ -1123,7 +1045,6 @@ local function default_select(id: string, c: Context, rows: any): Node
 		control = ds.Select {
 			value = chosen,
 			name = ui.t("settings.providers.models.default_label"),
-			w = 200,
 			disabled = function(): boolean
 				return not editable(id, c)
 			end,
@@ -1183,16 +1104,14 @@ local function custom_row(id: string, c: Context, rows: any): Node
 	return ds.Settings.Row {
 		label = ui.t("settings.providers.models.add_custom"),
 		description = ui.t("settings.providers.models.custom_note"),
-		stacked = true,
 		control = ui.row {
-			w_full = true,
+			w = ui.theme.get("zeron.settings.control") :: number?,
 			gap = "$space.2",
 			items = "start",
 			ds.TextField {
 				value = custom_text(id),
 				name = ui.t("settings.providers.models.custom_id"),
 				placeholder = ui.t("settings.providers.models.custom_id"),
-				mono = true,
 				grow = 1,
 				error = function(): string?
 					local e = custom_error(id):get()
@@ -1205,7 +1124,6 @@ local function custom_row(id: string, c: Context, rows: any): Node
 			ds.Button {
 				ui.t("settings.providers.models.add"),
 				tone = "secondary",
-				size = "sm",
 				disabled = function(): boolean
 					return not editable(id, c)
 				end,
@@ -1218,43 +1136,27 @@ local function custom_row(id: string, c: Context, rows: any): Node
 end
 
 local function prefs_note(id: string, c: Context): Node
-	return ui.show(function(): boolean
+	local function state(): string
 		local now = prefs(id):get()
-		return now.device == device_id(c.shown_device()) and (now.state == "outdated" or now.state == "failed")
-	end, function(): Node
-		return ui.row {
-			w_full = true,
-			px = ds.Settings.inset(),
-			items = "center",
-			gap = "$space.3",
-			quiet(function(): string
-				if prefs(id):get().state == "outdated" then
-					return ui.t("settings.providers.runtime.outdated", { device = c.device_name() }):get()
-				end
-				return ui.t("settings.providers.models.prefs_couldnt_load"):get()
-			end),
-			ui.div { grow = 1 },
-			ui.show(function(): boolean
-				return prefs(id):get().state == "failed"
-			end, ds.Button {
-				ui.t("common.retry"),
-				tone = "secondary",
-				size = "sm",
-				on_click = function()
-					load_prefs(id, c, device_id(c.shown_device()), favorite_migration.moved:peek())
-				end,
-			}),
-		}
-	end)
-end
-
-local function custom_section(id: string, c: Context, rows: any): Node
-	return ui.show(function(): boolean
-		local v = view_of(id, c)
-		return v ~= nil and v.customSupported == true
-	end, function(): Node
-		return custom_row(id, c, rows)
-	end)
+		return if now.device == device_id(c.shown_device()) then now.state else "loading"
+	end
+	return ui.show(function()
+		return state() == "outdated"
+	end, ds.Callout {
+		tone = "neutral",
+		title = ui.t("settings.providers.runtime.outdated", { device = c.device_name }),
+	}, ui.show(function()
+		return state() == "failed"
+	end, ds.Callout {
+		tone = "danger",
+		title = ui.t("settings.providers.models.prefs_couldnt_load"),
+		action = {
+			label = ui.t("common.retry"),
+			on_click = function()
+				load_prefs(id, c, device_id(c.shown_device()), favorite_migration.moved:peek())
+			end,
+		},
+	}))
 end
 
 local function update_required_list(id: string, catalog: any): { any }
@@ -1268,65 +1170,47 @@ local function update_required_list(id: string, catalog: any): { any }
 end
 
 local function update_required_section(id: string, c: Context, catalog: any): Node
-	return ui.show(function(): boolean
-		return #update_required_list(id, catalog) > 0
-	end, function(): Node
-		local rows: { any } = {}
-		for _, m in update_required_list(id, catalog) do
-			table.insert(rows, ds.Settings.Row {
-				label = m.label,
-				badge = ds.Badge { ui.t("settings.providers.models.update_required"), size = "sm", tone = "warning" },
-				description = ui.t("settings.providers.models.update_needed", { version = m.min_cli or "" }),
-				control = ds.Button {
-					ui.t("settings.providers.models.update_agent"),
-					tone = "secondary",
-					size = "sm",
-					on_click = function()
-						host.call("agents.update", { id = id, device = c.shown_device() }):after(function() end, function(err: any)
-							toast.show {
-								title = ui.t("settings.providers.couldnt_update", { name = id }):get(),
-								body = if type(err) == "table" and err.message == "offline"
-									then ui.t("settings.providers.cant_reach", { device = c.device_name() }):get()
-									else ui.t("settings.providers.try_later"):get(),
-								tone = "danger",
-							}
-						end)
-					end,
-				},
-			})
-		end
-		return ds.Settings.Section {
-			title = ui.t("settings.providers.models.update_required_title"),
-			description = ui.t("settings.providers.models.update_required_note"),
-			table.unpack(rows),
-		}
+	local updates = ui.computed(function()
+		return update_required_list(id, catalog)
 	end)
+	local function update()
+		host.call("agents.update", { id = id, device = c.shown_device() }):after(function() end, function(err: any)
+			toast.show {
+				title = ui.t("settings.providers.couldnt_update", { name = id }):get(),
+				body = if type(err) == "table" and err.message == "offline"
+					then ui.t("settings.providers.cant_reach", { device = c.device_name() }):get()
+					else ui.t("settings.providers.try_later"):get(),
+				tone = "danger",
+			}
+		end)
+	end
+	return ui.show(function()
+		return #updates:get() > 0
+	end, ds.Settings.Section {
+		title = ui.t("settings.providers.models.update_required_title"),
+		description = ui.t("settings.providers.models.update_required_note"),
+		ds.Settings.Each(updates, function(_m: any, _i: number, now: State<any>): Node
+			return ds.Settings.Row {
+				label = function()
+					return now:get().label
+				end,
+				badge = ds.Badge { ui.t("settings.providers.models.update_required"), size = "sm", tone = "warning" },
+				description = function()
+					return ui.t("settings.providers.models.update_needed", { version = now:get().min_cli or "" }):get()
+				end,
+				control = ds.Button { ui.t("settings.providers.models.update_agent"), tone = "secondary", size = "sm", on_click = update },
+			}
+		end, { key = by_value }),
+	})
 end
 
-local function refresh_button(id: string, c: Context): Node
-	return ds.Button {
-		ui.t("settings.providers.models.refresh"),
-		tone = "secondary",
-		size = "sm",
-		disabled = function(): boolean
-			return refreshing(id):get()
-		end,
-		on_click = function()
-			load(id, c, device_id(c.shown_device()), true)
-		end,
-	}
-end
-
-local function head(id: string, c: Context, rows: any, counts: any, held: any, catalog: any): Node
+local function toolbar(id: string, c: Context, rows: any, counts: any, held: any, refresh: () -> ()): Node
 	return ui.column {
 		w_full = true,
-		gap = "$space.3",
-		prefs_note(id, c),
-		update_required_section(id, c, catalog),
-		default_select(id, c, rows),
-		custom_section(id, c, rows),
+		px = ds.Settings.inset(),
+		gap = "$space.2",
 		ui.show(function(): boolean
-			return counts:get().total > 8
+			return counts:get().total > SEARCH_THRESHOLD
 		end, ds.SearchField {
 			value = query(id),
 			size = "sm",
@@ -1336,15 +1220,25 @@ local function head(id: string, c: Context, rows: any, counts: any, held: any, c
 		}),
 		ui.row {
 			w_full = true,
-			px = ds.Settings.inset(),
 			items = "center",
-			gap = "$space.3",
-			quiet(function(): string
-				local n = counts:get()
-				return ui.t("settings.providers.models.count_summary", { total = n.total, favorites = n.favorites, hidden = n.hidden }):get()
-			end),
-			ui.div { grow = 1 },
-			refresh_button(id, c),
+			gap = "$space.2",
+			ds.Hint {
+				function(): string
+					local n = counts:get()
+					return ui.t("settings.providers.models.count_summary", { total = n.total, favorites = n.favorites, hidden = n.hidden }):get()
+				end,
+				grow = 1,
+				min_w = 0,
+			},
+			ds.Button {
+				ui.t("settings.providers.models.refresh"),
+				tone = "secondary",
+				size = "sm",
+				disabled = function(): boolean
+					return refreshing(id):get()
+				end,
+				on_click = refresh,
+			},
 			ds.Button {
 				function(): string
 					return ui.t(if counts:get().hidden > 0 then "settings.providers.models.show_all" else "settings.providers.models.hide_all"):get()
@@ -1358,81 +1252,6 @@ local function head(id: string, c: Context, rows: any, counts: any, held: any, c
 					held:set({})
 					choose_all(id, c, rows)
 				end,
-			},
-		},
-	}
-end
-
-local function list_body(id: string, c: Context, rows: any, counts: any, filtered: any, grouped: any, held: any, catalog: any): Node
-	local function section(title: string, list: any): Node
-		return ui.show(function(): boolean
-			return #list:get() > 0
-		end, function(): Node
-			return ds.Settings.Section {
-				title = ui.t(`settings.providers.models.group_{title}`),
-				ds.Settings.Each(list, function(m: any, _i: number, now: State<any>): Node
-					return model_row(id, c, rows, m, now, counts, held)
-				end, { key = by_value }),
-			}
-		end)
-	end
-	return ui.column {
-		w_full = true,
-		gap = "$space.3",
-		head(id, c, rows, counts, held, catalog),
-		ui.column {
-			w_full = true,
-			gap = "$space.3",
-			section("favorites", grouped.favorites),
-			section("all", grouped.all),
-			section("hidden", grouped.hidden),
-			ui.show(function(): boolean
-				return #filtered:get() == 0
-			end, ui.column {
-				w_full = true,
-				px = ds.Settings.inset(),
-				quiet(ui.t("settings.providers.models.no_match")),
-			}),
-		},
-		ui.column {
-			w_full = true,
-			px = ds.Settings.inset(),
-			quiet(ui.t("settings.providers.models.note")),
-		},
-	}
-end
-
-local function empty(id: string, c: Context, rows: any, catalog: any): Node
-	return ui.column {
-		w_full = true,
-		gap = "$space.3",
-		prefs_note(id, c),
-		update_required_section(id, c, catalog),
-		custom_section(id, c, rows),
-		ui.row {
-			w_full = true,
-			px = ds.Settings.inset(),
-			items = "center",
-			gap = "$space.3",
-			quiet(ui.t("settings.providers.models.empty")),
-			ui.div { grow = 1 },
-			refresh_button(id, c),
-		},
-	}
-end
-
-local function failed(retry: () -> ()): Node
-	return ui.column {
-		w_full = true,
-		px = ds.Settings.inset(),
-		gap = "$space.3",
-		quiet(ui.t("settings.providers.models.couldnt_load")),
-		ui.row {
-			ds.Button {
-				ui.t("common.retry"),
-				tone = "secondary",
-				size = "sm",
-				on_click = retry,
 			},
 		},
 	}
@@ -1505,8 +1324,11 @@ function M.view(id: string, c: Context): Node
 		local view = view_of(id, c)
 		local total, visible, favorites = 0, 0, 0
 		local any_reasoning = false
+		local first, last
 		for _, m in rows:get() do
 			if m.missing ~= true then
+				first = first or m.value
+				last = m.value
 				total += 1
 				if not is_hidden(m, view) then
 					visible += 1
@@ -1519,10 +1341,10 @@ function M.view(id: string, c: Context): Node
 				favorites += 1
 			end
 		end
-		return { total = total, visible = visible, hidden = total - visible, favorites = favorites, any_reasoning = any_reasoning }
+		return { total = total, visible = visible, hidden = total - visible, favorites = favorites, any_reasoning = any_reasoning, first = first, last = last }
 	end)
 	local filtered = ui.computed(function(): { any }
-		local q = if counts:get().total > 8 then fold(query(id):get()) else ""
+		local q = if counts:get().total > SEARCH_THRESHOLD then fold(query(id):get()) else ""
 		local out = {}
 		for _, m in rows:get() do
 			if q == "" or matches(m, q) then
@@ -1531,8 +1353,8 @@ function M.view(id: string, c: Context): Node
 		end
 		return out
 	end)
-	local function group_rows(name: string): any
-		return ui.computed(function(): { any }
+	local function section(name: string): Node
+		local list = ui.computed(function(): { any }
 			local view = view_of(id, c)
 			local out = {}
 			for _, m in filtered:get() do
@@ -1542,8 +1364,19 @@ function M.view(id: string, c: Context): Node
 			end
 			return out
 		end)
+		return ui.show(function()
+			return #list:get() > 0
+		end, ds.Settings.Section {
+			title = ui.t(`settings.providers.models.group_{name}`),
+			ds.Settings.Each(list, function(m: any, _i: number, now: State<any>): Node
+				return model_row(id, c, rows, m, now, counts, held)
+			end, { key = by_value, wash = true }),
+		})
 	end
-	local grouped = { favorites = group_rows("favorites"), all = group_rows("all"), hidden = group_rows("hidden") }
+	local function custom(): boolean
+		local v = view_of(id, c)
+		return v ~= nil and v.customSupported == true
+	end
 	local function kind(): string
 		local now = catalog:get()
 		if now.state == "failed" then
@@ -1554,19 +1387,65 @@ function M.view(id: string, c: Context): Node
 		end
 		return if now.state == "ready" then "empty" else "loading"
 	end
+	local function refresh()
+		if not refreshing(id):peek() then
+			load(id, c, device_id(c.shown_device()), true)
+		end
+	end
 	local function body(k: string): Node
 		if k == "loading" then
-			return ds.ProviderCard.Loading()
+			return ds.Settings.Group { ds.SkeletonRow { trail = 40 }, ds.SkeletonRow { trail = 40 } }
 		elseif k == "failed" then
-			return failed(function()
-				load(id, c, device_id(c.shown_device()))
-			end)
+			return ds.Callout {
+				tone = "danger",
+				title = ui.t("settings.providers.models.couldnt_load"),
+				action = {
+					label = ui.t("common.retry"),
+					on_click = function()
+						load(id, c, device_id(c.shown_device()))
+					end,
+				},
+			}
 		elseif k == "empty" then
-			return empty(id, c, rows, catalog)
+			return ui.column {
+				w_full = true,
+				gap = "$space.6",
+				ui.show(custom, ds.Settings.Group { custom_row(id, c, rows) }),
+				ds.EmptyState {
+					title = ui.t("settings.providers.models.empty"),
+					size = "sm",
+					action = { label = ui.t("settings.providers.models.refresh"), on_click = refresh },
+				},
+			}
 		end
-		return list_body(id, c, rows, counts, filtered, grouped, held, catalog)
+		return ui.column {
+			w_full = true,
+			gap = "$space.6",
+			ui.presence(function(): string
+				return if custom() then "custom" else "default"
+			end, function(form: string): Node
+				return ds.Settings.Group {
+					default_select(id, c, rows),
+					if form == "custom" then custom_row(id, c, rows) else nil,
+				}
+			end, { w_full = true }),
+			toolbar(id, c, rows, counts, held, refresh),
+			section("favorites"),
+			section("all"),
+			section("hidden"),
+			ui.show(function()
+				return #filtered:get() == 0
+			end, ds.EmptyState { icon = "search", size = "sm", title = ui.t("settings.providers.models.no_match") }),
+			ds.Hint { ui.t("settings.providers.models.note"), px = ds.Settings.inset() },
+		}
 	end
-	return ui.presence(kind, body, { w_full = true, enter = { opacity = { 0, 1 }, duration = 120 }, exit = { opacity = 0, duration = 60 }, mode = "wait" })
+	return ui.column {
+		w_full = true,
+		gap = "$space.6",
+		prefs_note(id, c),
+		update_required_section(id, c, catalog),
+		ui.presence(kind, body, { w_full = true }),
+	}
 end
 
 return M
