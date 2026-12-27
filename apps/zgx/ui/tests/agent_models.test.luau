@@ -240,7 +240,7 @@ test("models tab Show all unhides them all", function()
 	clear(app)
 end)
 
-test("models tab search filters by label or id and says when none match", function()
+test("models tab search shares the list edges and filters by label or id", function()
 	local app = open(false)
 	local list = {
 		{ value = "claude-code/opus", label = "Opus", harness = "claude-code" },
@@ -251,7 +251,19 @@ test("models tab search filters by label or id and says when none match", functi
 	end
 	catalog(app, list)
 	models_tab(app, "Claude Code")
-	expect(app:has(`{PAGE} >> role:textbox "Search models"`)).to_be(true)
+	local function frame(target: string)
+		local line = app:tree(`{PAGE} >> {target}`):match("[^\n]+") or ""
+		local x, _, w, h = line:match("(%-?[%d.]+),(%-?[%d.]+) ([%d.]+)x([%d.]+)")
+		return { x = tonumber(x) :: number, w = tonumber(w) :: number, h = tonumber(h) :: number }
+	end
+	local toolbar = 'role:toolbar "Models"'
+	local bar, group = frame(toolbar), frame('role:group "All"')
+	local action = frame(`{toolbar} >> role:button "Hide all"`)
+	expect(bar.x).to_be(group.x)
+	expect(bar.w).to_be(group.w)
+	expect(action.x + action.w).to_be(group.x + group.w)
+	expect(action.h).to_be(bar.h)
+	expect(app:has(`{PAGE} >> {toolbar} >> role:textbox "Search models"`)).to_be(true)
 	app:fill(`{PAGE} >> role:textbox "Search models"`, "opus")
 	app:frames(10)
 	expect(shows(app, PAGE, "Opus")).to_be(true)

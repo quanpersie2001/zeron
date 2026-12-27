@@ -1205,31 +1205,30 @@ local function update_required_section(id: string, c: Context, catalog: any): No
 end
 
 local function toolbar(id: string, c: Context, rows: any, counts: any, held: any, refresh: () -> ()): Node
+	local function searchable(): boolean
+		return counts:get().total > SEARCH_THRESHOLD
+	end
+	local function summary(): string
+		local n = counts:get()
+		return ui.t("settings.providers.models.count_summary", { total = n.total, favorites = n.favorites, hidden = n.hidden }):get()
+	end
 	return ui.column {
 		w_full = true,
-		px = ds.Settings.inset(),
 		gap = "$space.2",
-		ui.show(function(): boolean
-			return counts:get().total > SEARCH_THRESHOLD
-		end, ds.SearchField {
-			value = query(id),
-			size = "sm",
-			w_full = true,
-			name = ui.t("settings.providers.models.search"),
-			placeholder = ui.t("settings.providers.models.search"),
-		}),
 		ui.row {
+			role = "toolbar",
+			label = ui.t("settings.providers.models.tab"),
 			w_full = true,
 			items = "center",
 			gap = "$space.2",
-			ds.Hint {
-				function(): string
-					local n = counts:get()
-					return ui.t("settings.providers.models.count_summary", { total = n.total, favorites = n.favorites, hidden = n.hidden }):get()
-				end,
+			ui.show(searchable, ds.SearchField {
+				pl = ui.theme.get("space.4") :: number?,
+				value = query(id),
+				size = "sm",
 				grow = 1,
-				min_w = 0,
-			},
+				name = ui.t("settings.providers.models.search"),
+				placeholder = ui.t("settings.providers.models.search"),
+			}, ds.Hint { summary, grow = 1, min_w = 0, pl = ds.Settings.inset() }),
 			ds.Button {
 				ui.t("settings.providers.models.refresh"),
 				tone = "secondary",
@@ -1254,6 +1253,7 @@ local function toolbar(id: string, c: Context, rows: any, counts: any, held: any
 				end,
 			},
 		},
+		ui.show(searchable, ds.Hint { summary, px = ds.Settings.inset() }),
 	}
 end
 
@@ -1409,7 +1409,7 @@ function M.view(id: string, c: Context): Node
 		elseif k == "empty" then
 			return ui.column {
 				w_full = true,
-				gap = "$space.6",
+				gap = "$space.4",
 				ui.show(custom, ds.Settings.Group { custom_row(id, c, rows) }),
 				ds.EmptyState {
 					title = ui.t("settings.providers.models.empty"),
@@ -1420,7 +1420,7 @@ function M.view(id: string, c: Context): Node
 		end
 		return ui.column {
 			w_full = true,
-			gap = "$space.6",
+			gap = "$space.4",
 			ui.presence(function(): string
 				return if custom() then "custom" else "default"
 			end, function(form: string): Node
@@ -1441,7 +1441,7 @@ function M.view(id: string, c: Context): Node
 	end
 	return ui.column {
 		w_full = true,
-		gap = "$space.6",
+		gap = "$space.4",
 		prefs_note(id, c),
 		update_required_section(id, c, catalog),
 		ui.presence(kind, body, { w_full = true }),

@@ -567,7 +567,7 @@ local function ready(id: string, c: Context): Node
 	end
 	return ui.column {
 		w_full = true,
-		gap = "$space.6",
+		gap = "$space.4",
 		ui.show(function(): boolean
 			return settings_problem(id) ~= nil
 		end, settings_problem_note(id)),
