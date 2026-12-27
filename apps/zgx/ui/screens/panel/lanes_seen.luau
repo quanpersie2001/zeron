@@ -2,7 +2,7 @@
 
 local sessions = require("@account/sessions")
 local route = require("@app/screens/shell/route")
-local view = require("@app/screens/shell/view")
+local fit = require("@app/screens/shell/fit")
 local state = require("@app/screens/panel/state")
 
 local M = {}
@@ -107,7 +107,7 @@ local function finished(id: string): boolean
 end
 local shown = ui.computed(function(): string?
 	local session = route.session:get()
-	if not session or not view.files:get() then
+	if not session or not fit.current:get().right then
 		return nil
 	end
 	local s = state.of(state.key(session, nil))

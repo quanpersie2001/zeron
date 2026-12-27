@@ -1587,10 +1587,14 @@ M.Sidebar = ui.component(function(props: Props): Node
 		kids = kids,
 		on_open_kid = function(parent: string, kid: string, title: string)
 			route.open_session(parent)
-			local l = lanes()
-			if l then
-				l.open(parent, { kind = "side_chat", id = kid, title = title })
-			end
+			-- The panel opens for the page on screen, and the route only moves once this press is over:
+			-- opened now, it would be the panel of the page being left.
+			ui.after(0, function()
+				local l = lanes()
+				if l then
+					l.open(parent, { kind = "side_chat", id = kid, title = title })
+				end
+			end)
 		end,
 		here = function(): string?
 			local _, here = devices()

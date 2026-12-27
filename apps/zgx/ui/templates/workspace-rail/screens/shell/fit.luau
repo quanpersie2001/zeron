@@ -82,8 +82,10 @@ M.current = ui.computed(function(): Fit
 	local on_session = c.name == "session"
 	local on_page = c.name == "plugin"
 	local on_home = c.name == "home"
-	local open_panel = (on_session or on_page or on_home) and view.files:get()
-	local open_tree = on_session and view.files:get()
+	-- Settings keeps the chat it was opened from (`route.chat`), whose panel stays open but out of the way.
+	local in_settings = route.current:get().name == "settings"
+	local open_panel = (on_session or on_page or on_home) and not in_settings and view.files:get()
+	local open_tree = on_session and not in_settings and view.files:get()
 	if vw <= 0 then
 		return { sidebar = open_sidebar, right = open_panel, files = false, sidebar_limit = width }
 	end

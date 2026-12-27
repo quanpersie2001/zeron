@@ -124,6 +124,9 @@ return function(props: Props): Node
 		),
 		ui.show(
 			function(): boolean
+				if route.current:get().name == "settings" then
+					return false
+				end
 				if props.files:get() and shell_view.expanded:get() then
 					return false
 				end

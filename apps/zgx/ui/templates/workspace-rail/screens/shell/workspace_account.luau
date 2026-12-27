@@ -294,14 +294,15 @@ local function Rings(row: () -> Usage, item: Usage): Node
 end
 
 -- One account's hover card: each window with what's left, in Zeron's context-card shape.
-type CardActs = { on_hover: (inside: boolean) -> () }
+type CardActs = { on_hover: (inside: boolean) -> (), gone: () -> boolean }
 
-local function Card(row: State<Usage>, item: Usage, acts: CardActs): Node
+local function usage_card(row: State<Usage>, item: Usage, acts: CardActs): HoverCard.Props
 	local windows = ui.computed(function(): { Window }
 		return row:get().windows
 	end)
-	return HoverCard.Card {
+	return {
 		w = 232,
+		hidden = acts.gone,
 		-- The pointer inside the card counts as inside the accounts, so they don't fold under it.
 		on_hover = acts.on_hover,
 		p = "$space.1",
@@ -507,12 +508,15 @@ local Cell = ui.component(function(props: { size: number, step: number, item: Us
 			label = function(): string
 				return detail(row:get())
 			end,
-			-- Gone once clicked, so it doesn't stand over the page it opened; back on the next hover.
-			tooltip = ui.show(function(): boolean
-				return not clicked:get()
-			end, Card(row, item, {
+			-- The card itself, in no `ui.show`: its popup's window finds the box that takes its glass and
+			-- shadow only a few boxes down, and plugins add boxes round what a `ui.show` shows.
+			tooltip = HoverCard.Card(usage_card(row, item, {
 				on_hover = function(inside: boolean)
 					props.keep(`card:{item.id}`, inside)
+				end,
+				-- Once clicked, so it doesn't stand over the page it opened; back on the next hover.
+				gone = function(): boolean
+					return clicked:get()
 				end,
 			})),
 			tooltip_placement = TIP,
