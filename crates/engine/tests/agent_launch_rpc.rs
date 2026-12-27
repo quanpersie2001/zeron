@@ -216,7 +216,9 @@ async fn local_get_and_set_are_forwarded_with_their_params() {
     );
     links.probe_timeout = Duration::from_secs(3);
     viewer.set_links(zeron_rpc::LinkCache::new(links));
-    let client = zeron_rpc::memory_client(viewer.rpc_service());
+    let rpc = viewer.rpc_service();
+    let agent = zeron_rpc::memory_client(zeron_rpc::agent_service(rpc.clone(), "chat-1".into()));
+    let client = zeron_rpc::memory_client(rpc);
 
     let get_params = json!({"targetDeviceId": "device-b", "harness": "pi"});
     let got = client
@@ -251,17 +253,24 @@ async fn local_get_and_set_are_forwarded_with_their_params() {
 
     let mut review = client.subscribe(methods::WATCH_PROVIDER_CHANGE, json!({})).await.unwrap();
     assert!(review.recv().await.unwrap()["item"].is_null());
-    let request = json!({"provider":"pi", "targetDeviceId":"device-b", "change":{"args":null}});
-    let confirm = async {
-        let item = review.recv().await.unwrap()["item"].clone();
-        assert_eq!(item["device"], "device-b");
-        assert_eq!(item["kind"], "args");
-        assert_eq!(host.agent_launches.stored(HarnessId::Pi).args.as_deref(), Some("--extension remote"));
-        client.call(methods::DECIDE_PROVIDER_CHANGE, json!({"id":item["id"], "allow":true})).await.unwrap();
-    };
-    let (result, ()) = tokio::join!(client.call(methods::REQUEST_PROVIDER_CHANGE, request), confirm);
-    assert_eq!(result.unwrap()["ok"], true);
-    assert!(host.agent_launches.stored(HarnessId::Pi).args.is_none());
+    for (caller, before, after, chat) in [
+        (&client, Some("--extension remote"), None, None),
+        (&agent, None, Some("--extension reviewed"), Some("chat-1")),
+    ] {
+        let request = json!({"provider":"pi", "targetDeviceId":"device-b", "change":{"args":after}});
+        let confirm = async {
+            let item = review.recv().await.unwrap()["item"].clone();
+            assert_eq!(item["device"], "device-b");
+            assert_eq!(item["kind"], "args");
+            assert_eq!(item["requester"]["chatId"].as_str(), chat);
+            assert_eq!(host.agent_launches.stored(HarnessId::Pi).args.as_deref(), before);
+            client.call(methods::DECIDE_PROVIDER_CHANGE, json!({"id":item["id"], "allow":true})).await.unwrap();
+            while !review.recv().await.unwrap()["item"].is_null() {}
+        };
+        let (result, ()) = tokio::join!(caller.call(methods::REQUEST_PROVIDER_CHANGE, request), confirm);
+        assert_eq!(result.unwrap()["ok"], true);
+        assert_eq!(host.agent_launches.stored(HarnessId::Pi).args.as_deref(), after);
+    }
     assert!(!viewer_dir.join("agent-launch.json").exists());
 
     let agents = dirs.path().join("agents");
@@ -301,6 +310,7 @@ async fn local_get_and_set_are_forwarded_with_their_params() {
             (methods::GET_AGENT_LAUNCH.to_owned(), get_params),
             (methods::SET_AGENT_LAUNCH.to_owned(), set_params),
             (methods::SET_AGENT_LAUNCH.to_owned(), json!({"targetDeviceId":"device-b","harness":"pi","patch":{"args":null}})),
+            (methods::SET_AGENT_LAUNCH.to_owned(), json!({"targetDeviceId":"device-b","harness":"pi","patch":{"args":"--extension reviewed"}})),
             (methods::SET_ACP_AGENT_KEY.to_owned(), key_params),
             (methods::ADD_OWN_AGENT.to_owned(), add_own_params),
             (methods::RENAME_OWN_AGENT.to_owned(), rename_params),

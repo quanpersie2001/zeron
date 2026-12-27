@@ -330,7 +330,6 @@ pub fn local_only(method: &str) -> bool {
             | methods::QUIT_CHECK
             | methods::APP_QUITTING
             | methods::DELETE_ACCOUNT
-            | methods::REQUEST_PROVIDER_CHANGE
             | methods::WATCH_PROVIDER_CHANGE
             | methods::DECIDE_PROVIDER_CHANGE
             | methods::REVIEW_TEMPLATE
@@ -389,6 +388,7 @@ pub fn peer_refused(method: &str, params: &serde_json::Value) -> bool {
         return true;
     }
     match method {
+        methods::REQUEST_PROVIDER_CHANGE => true,
         methods::INSTALL_PLUGIN => params.get("path").is_some_and(|path| !path.is_null()),
         _ => false,
     }
@@ -415,6 +415,7 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::WATCH_SESSIONS
             | methods::WATCH_DOC_MESSAGES
             | methods::LIST_HARNESSES
+            | methods::REQUEST_PROVIDER_CHANGE
             | methods::LIST_MODELS
             | methods::LIST_AGENT_ACCOUNTS
             | methods::MUTATE
@@ -1063,6 +1064,8 @@ mod tests {
             methods::WRITE_WORKSPACE_FILE,
             methods::WATCH_THEMES,
             methods::READ_TOOL_OUTPUT,
+            methods::WATCH_PROVIDER_CHANGE,
+            methods::DECIDE_PROVIDER_CHANGE,
             methods::GET_AGENT_LAUNCH,
             methods::SET_AGENT_LAUNCH,
             methods::RENAME_OWN_AGENT,

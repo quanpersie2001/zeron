@@ -3413,18 +3413,8 @@ impl EngineRpc {
 #[async_trait]
 impl RpcService for EngineRpc {
     async fn handle(&self, method: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
-        let params = self.agent_gate(method, params)?;
-        let (method, mut params, _review) = match method {
-            methods::WATCH_PROVIDER_CHANGE | methods::DECIDE_PROVIDER_CHANGE => {
-                return self.provider_review.respond(method, params);
-            }
-            methods::REQUEST_PROVIDER_CHANGE => {
-                let (approved, review) = self.provider_review.confirm(params).await?;
-                (methods::SET_AGENT_LAUNCH, approved, Some(review))
-            }
-            _ => (method, params, None),
-        };
-        let agent_settings = agent_settings_method(method);
+        let mut params = self.agent_gate(method, params)?;
+        let agent_settings = agent_settings_method(method) || method == methods::REQUEST_PROVIDER_CHANGE;
         if agent_settings {
             ensure_agent_settings_not_on_cloud()?;
         }
@@ -3448,6 +3438,18 @@ impl RpcService for EngineRpc {
         {
             return Err(no_cloud_agent_settings());
         }
+        // Gate the original call once. Only the engine-built, locally approved
+        // patch can enter the Settings dispatch (including device forwarding).
+        let (method, params, review) = match method {
+            methods::WATCH_PROVIDER_CHANGE | methods::DECIDE_PROVIDER_CHANGE => {
+                return self.provider_review.respond(method, params);
+            }
+            methods::REQUEST_PROVIDER_CHANGE => {
+                let (approved, review) = self.provider_review.confirm(&self.workspace, params).await?;
+                (methods::SET_AGENT_LAUNCH, approved, Some(review))
+            }
+            _ => (method, params, None),
+        };
         if forwardable(method)
             && let Some(target) = params.get("targetDeviceId").and_then(|v| v.as_str())
             && target != self.doc_host.device_id()
@@ -3474,7 +3476,7 @@ impl RpcService for EngineRpc {
                 return self.forward_api_key(&target, params).await;
             }
             if agent_settings {
-                if !zeron_rpc::caller().is_local() {
+                if review.is_none() && !zeron_rpc::caller().is_local() {
                     return Err(RpcError::Failed(
                         "Another device's agent settings are changed only from this computer's own Zeron.".into(),
                     ));

@@ -21,7 +21,7 @@ impl Drop for Pending<'_> {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Request {
     provider: HarnessId,
     target_device_id: Option<String>,
@@ -29,7 +29,7 @@ struct Request {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 enum Change {
     Binary(Option<String>),
     Args(Option<String>),
@@ -101,11 +101,31 @@ impl Consent {
         RpcReply::value(&json!({"ok": true}))
     }
 
-    pub(super) async fn confirm(&self, params: Value) -> Result<(Value, Pending<'_>), RpcError> {
+    pub(super) async fn confirm(
+        &self,
+        workspace: &WorkspaceHost,
+        params: Value,
+    ) -> Result<(Value, Pending<'_>), RpcError> {
         let tx = &self.0;
         let Request { provider, target_device_id: target, change } = serde_json::from_value(params)
             .map_err(|_| RpcError::BadParams("Unknown provider or malformed provider change.".into()))?;
         let (mut item, patch) = change.prepare();
+        match zeron_rpc::caller() {
+            zeron_rpc::Caller::Local => {}
+            zeron_rpc::Caller::Peer { .. } => {
+                return Err(RpcError::Failed("Request provider changes on this device.".into()));
+            }
+            zeron_rpc::Caller::Agent { chat } => {
+                let title = chat
+                    .as_deref()
+                    .and_then(|id| workspace.chat(id).ok().flatten()?.title)
+                    .filter(|title| !title.trim().is_empty());
+                item["requester"] = json!({
+                    "chatId": chat,
+                    "title": title.as_deref().or(chat.as_deref()).map(visible),
+                });
+            }
+        }
         item["id"] = json!(zeron_rpc::ipc_auth::generate_token().map_err(|e| RpcError::Failed(e.to_string()))?);
         item["provider"] = json!(if provider.registry().is_some() || provider == HarnessId::Omp {
             provider.as_str()
@@ -146,39 +166,71 @@ impl Consent {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use methods::{DECIDE_PROVIDER_CHANGE as DECIDE, REQUEST_PROVIDER_CHANGE as ASK, WATCH_PROVIDER_CHANGE as WATCH};
 
     #[tokio::test]
-    async fn an_unconfirmed_request_cannot_create_a_folder_or_be_replayed() {
-        use methods::{
-            DECIDE_PROVIDER_CHANGE as DECIDE, REQUEST_PROVIDER_CHANGE as ASK, WATCH_PROVIDER_CHANGE as WATCH,
-        };
-        for method in [ASK, WATCH, DECIDE] {
+    async fn only_a_local_decision_can_apply_the_reviewed_agent_change() {
+        assert!(!zeron_rpc::local_only(ASK) && zeron_rpc::agent_allowed(ASK));
+        assert!(zeron_rpc::peer_refused(ASK, &Value::Null));
+        for method in [WATCH, DECIDE] {
             assert!(zeron_rpc::local_only(method) && !zeron_rpc::agent_allowed(method));
         }
         let _table = crate::agent_launch::test_table();
         let dir = tempfile::tempdir().unwrap();
         let core = crate::EngineCore::assemble(dir.path(), Default::default(), HarnessId::Codex, None).unwrap();
+        core.workspace.create_chat("chat", None, Some(&core.device_id), None, None).unwrap();
+        core.workspace.rename_chat("chat", "Build tools").unwrap();
         let rpc = core.rpc_service();
+        let agent = zeron_rpc::agent_service(rpc.clone(), "chat".into());
         let path = dir.path().join("missing");
-        let change = json!({"provider": "codex", "change": {"configDir": path}, "allow": true});
-        assert!(rpc.handle(ASK, change.clone()).await.is_err());
+        let change = json!({"provider": "codex", "change": {"configDir": path}});
+        assert!(matches!(agent.handle(ASK, change.clone()).await, Err(RpcError::Failed(s)) if s.contains("Open")));
         let RpcReply::Stream(mut stream) = rpc.handle(WATCH, json!({})).await.unwrap() else { panic!() };
         assert!(stream.next().await.unwrap()["item"].is_null());
+        assert!(agent.handle(WATCH, json!({})).await.is_err());
+        let peer = zeron_rpc::Caller::Peer { device: Some("other".into()) };
+        assert!(zeron_rpc::with_caller(peer, rpc.handle(ASK, change.clone())).await.is_err());
+        let mut cloud = change.clone();
+        cloud["targetDeviceId"] = json!("cloud");
+        assert!(matches!(agent.handle(ASK, cloud).await, Err(RpcError::Failed(s)) if s.contains("Cloud")));
+        let set = json!({"harness": "codex", "patch": {"args": "--smuggled"}});
+        assert!(agent.handle(methods::SET_AGENT_LAUNCH, set.clone()).await.is_err());
+        let caller = zeron_rpc::Caller::Agent { chat: Some("chat".into()) };
+        assert!(zeron_rpc::with_caller(caller, rpc.handle(methods::SET_AGENT_LAUNCH, set.clone())).await.is_err());
+        let mut forged = change.clone();
+        forged["patch"] = set["patch"].clone();
+        forged["allow"] = json!(true);
+        assert!(matches!(agent.handle(ASK, forged).await, Err(RpcError::BadParams(_))));
+
         tokio::time::pause();
-        let mut waiting = rpc.handle(ASK, change.clone());
-        assert!(futures::poll!(&mut waiting).is_pending());
-        let item = stream.next().await.unwrap()["item"].clone();
-        assert_eq!(item["value"], json!(path));
-        assert!(!path.exists());
-        assert!(rpc.handle(ASK, change).await.is_err());
-        let answer = json!({"id": item["id"], "allow": true});
-        let agent = zeron_rpc::agent_service(rpc.clone(), "chat".into());
-        assert!(agent.handle(DECIDE, answer.clone()).await.is_err());
-        assert!(rpc.handle(DECIDE, json!({"id":"wrong","allow":true})).await.is_err());
-        tokio::time::advance(WAIT).await;
-        assert!(matches!(waiting.await, Err(RpcError::Failed(s)) if s.contains("Timed out")));
-        assert!(rpc.handle(DECIDE, answer).await.is_err());
-        assert!(!path.exists());
+        for allow in [None, Some(false), Some(true)] {
+            let mut waiting = agent.handle(ASK, change.clone());
+            assert!(futures::poll!(&mut waiting).is_pending());
+            let item = stream.next().await.unwrap()["item"].clone();
+            assert_eq!(item["requester"], json!({"chatId": "chat", "title": "Build tools"}));
+            assert_eq!(item["value"], json!(path));
+            assert!(!path.exists());
+            assert!(rpc.handle(ASK, change.clone()).await.is_err());
+            let answer = json!({"id": item["id"], "allow": true});
+            assert!(agent.handle(DECIDE, answer.clone()).await.is_err());
+            assert!(rpc.handle(DECIDE, json!({"id":"wrong","allow":true})).await.is_err());
+            if let Some(allow) = allow {
+                rpc.handle(DECIDE, json!({"id": item["id"], "allow": allow})).await.unwrap();
+            } else {
+                tokio::time::advance(WAIT).await;
+            }
+            match allow {
+                None => assert!(matches!(waiting.await, Err(RpcError::Failed(s)) if s.contains("Timed out"))),
+                Some(false) => assert!(matches!(waiting.await, Err(RpcError::Failed(s)) if s.contains("cancelled"))),
+                Some(true) => assert!(matches!(waiting.await, Ok(RpcReply::Value(v)) if v["ok"] == true)),
+            }
+            assert!(rpc.handle(DECIDE, answer).await.is_err());
+            assert!(stream.next().await.unwrap()["item"].is_null());
+            assert_eq!(path.is_dir(), allow == Some(true));
+            let saved = core.agent_launches.stored(HarnessId::Codex);
+            assert!(saved.args.is_none());
+            assert_eq!(saved.options.is_empty(), allow != Some(true));
+        }
         tokio::time::resume();
         core.sessions.shutdown().await;
     }
