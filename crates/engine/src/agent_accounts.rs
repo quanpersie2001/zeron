@@ -209,6 +209,7 @@ impl AgentAccountsConfig {
                     HarnessId::Codex => config.codex_home = real,
                     HarnessId::Grok => config.grok_home = real,
                     HarnessId::Hermes => config.hermes_home = real,
+                    HarnessId::Pi => config.pi_agent_dir = real,
                     _ => {}
                 }
             }
@@ -256,6 +257,11 @@ impl AgentAccountsConfig {
     pub fn hermes_dir(&self) -> PathBuf {
         self.launch_dir(HarnessId::Hermes)
             .unwrap_or_else(|| self.hermes_home.clone())
+    }
+
+    pub fn pi_dir(&self) -> PathBuf {
+        self.launch_dir(HarnessId::Pi)
+            .unwrap_or_else(|| self.pi_agent_dir.clone())
     }
 
     fn claude_creds_file(&self) -> PathBuf {
@@ -723,6 +729,7 @@ fn refresh_token_of(credentials: &serde_json::Value) -> Option<String> {
                 .and_then(|tokens| str_field(tokens, "refresh_token"))
         })
         .or_else(|| str_field(credentials, "refresh_token"))
+        .or_else(|| str_field(credentials, "refresh"))
 }
 
 fn same_path(a: &Path, b: &Path) -> bool {
@@ -894,6 +901,7 @@ impl AgentAccounts {
             }
             HarnessId::Codex => same_path(&own.codex_dir(), &default.codex_home),
             HarnessId::Grok => same_path(&own.grok_dir(), &default.grok_home),
+            HarnessId::Pi => same_path(&own.pi_dir(), &default.pi_agent_dir),
             _ => true,
         };
         (!same).then(|| Self {
@@ -928,6 +936,9 @@ impl AgentAccounts {
                 &config.grok_dir().join("auth.json"),
                 slot,
             ));
+        }
+        if slot.harness == HarnessId::Pi {
+            return default.keyed_default_login(slot).await;
         }
         let file = config.claude_file();
         let cfg = read_json(&file);
@@ -971,6 +982,7 @@ impl AgentAccounts {
         let folder = match slot.harness {
             HarnessId::Codex => &self.inner.config.codex_home,
             HarnessId::Grok => &self.inner.config.grok_home,
+            HarnessId::Pi => &self.inner.config.pi_agent_dir,
             _ => &self.inner.config.claude_config_dir,
         };
         let folder = match folder.strip_prefix(home_dir()) {
@@ -1389,6 +1401,7 @@ impl AgentAccounts {
                 let key = slot.store_key.as_deref().ok_or_else(|| {
                     EngineError::Other("That saved login names no provider.".into())
                 })?;
+                self.refuse_to_share_machine_login(&slot).await?;
                 self.swap_keyed(harness, key, &slot).await?;
             }
             other => {

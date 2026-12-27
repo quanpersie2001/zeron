@@ -14,10 +14,8 @@ pub(super) struct Store {
 }
 pub(super) fn agent_dir(explicit: Option<PathBuf>) -> PathBuf {
     explicit.unwrap_or_else(|| {
-        crate::model_context::root(
-            "PI_CODING_AGENT_DIR",
-            crate::executable::home_or_current_dir().join(".pi/agent"),
-        )
+        crate::agent_launch::config_dir(zeron_proto::HarnessId::Pi)
+            .unwrap_or_else(|| crate::executable::home_or_current_dir().join(".pi/agent"))
     })
 }
 impl Store {

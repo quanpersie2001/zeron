@@ -152,7 +152,7 @@ local CODEX_FIELDS = { "binary", "args", "env", "config_dir" }
 local LAUNCH_FIELDS: { [string]: { string } } = {
 	["claude-code"] = CLAUDE_FIELDS,
 	codex = CODEX_FIELDS,
-	pi = ALL_FIELDS,
+	pi = CODEX_FIELDS,
 	opencode = ALL_FIELDS,
 	fx = ALL_FIELDS,
 	hermes = CODEX_FIELDS,
@@ -228,7 +228,8 @@ local launch_views: { [string]: any } = {
 	},
 	["|pi"] = {
 		supported = true,
-		fields = ALL_FIELDS,
+		fields = CODEX_FIELDS,
+		options = { { key = "config_dir", kind = "text", value = nil } },
 		binary = "",
 		args = "--no-skills",
 		env = {

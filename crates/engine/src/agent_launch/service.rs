@@ -830,7 +830,10 @@ mod tests {
         let view = service.view(HarnessId::Pi, None);
         let view_json = serde_json::to_value(&view).unwrap();
         assert_eq!(view_json["supported"], json!(true));
-        assert_eq!(view_json["fields"], json!(["binary", "args", "env"]));
+        assert_eq!(
+            view_json["fields"],
+            json!(["binary", "args", "env", "config_dir"])
+        );
         assert_eq!(view_json["binary"], json!(binary_text));
         assert_eq!(
             view_json["args"],

@@ -227,6 +227,7 @@ pub fn config_dir_variable(id: HarnessId) -> Option<&'static str> {
         HarnessId::Codex => Some("CODEX_HOME"),
         HarnessId::Grok => Some("GROK_HOME"),
         HarnessId::Hermes => Some("HERMES_HOME"),
+        HarnessId::Pi => Some("PI_CODING_AGENT_DIR"),
         _ => None,
     }
 }

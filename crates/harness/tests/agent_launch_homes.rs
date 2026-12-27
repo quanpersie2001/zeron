@@ -2,7 +2,7 @@
 
 use std::{os::unix::fs::PermissionsExt, path::Path, time::Duration};
 use zeron_harness::{
-    AcpHarness, Harness,
+    AcpHarness, Harness, PiHarness,
     agent_launch::{self, AgentLaunch},
 };
 use zeron_proto::HarnessId;
@@ -10,6 +10,11 @@ use zeron_proto::HarnessId;
 /// The home variable each agent reads, and how to make it start a process.
 fn cases() -> Vec<(HarnessId, &'static str, Box<dyn Harness>)> {
     vec![
+        (
+            HarnessId::Pi,
+            "PI_CODING_AGENT_DIR",
+            Box::new(PiHarness::new()),
+        ),
         (HarnessId::Grok, "GROK_HOME", Box::new(AcpHarness::grok())),
         (HarnessId::Hermes, "HERMES_HOME", Box::new(AcpHarness::hermes())),
     ]

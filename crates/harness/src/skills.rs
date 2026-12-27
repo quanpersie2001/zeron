@@ -189,8 +189,8 @@ fn discover_with(
             );
         }
         HarnessId::Pi => roots.push((
-            std::env::var_os("PI_CODING_AGENT_DIR")
-                .map(PathBuf::from)
+            configured
+                .clone()
                 .unwrap_or_else(|| home.join(".pi/agent"))
                 .join("skills"),
             String::new(),

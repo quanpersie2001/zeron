@@ -697,7 +697,7 @@ impl AgentAccounts {
 
     fn keyed_file(&self, harness: HarnessId) -> PathBuf {
         match harness {
-            HarnessId::Pi => self.inner.config.pi_agent_dir.join("auth.json"),
+            HarnessId::Pi => self.config().pi_dir().join("auth.json"),
             _ => self.inner.config.opencode_auth_file.clone(),
         }
     }
@@ -707,12 +707,36 @@ impl AgentAccounts {
         harness: HarnessId,
         store_key: &str,
     ) -> Option<serde_json::Value> {
+        self.check_config_dir(harness).ok()?;
         read_json(&self.keyed_file(harness))?
             .get(store_key)
             .filter(|entry| {
                 oauth_entry(entry) || api_keys::key_entry_secret(harness, entry).is_some()
             })
             .cloned()
+    }
+
+    /// What this store, the machine's own, holds of a saved login. A login it can't
+    /// name counts as held.
+    pub(super) async fn keyed_default_login(&self, slot: &Slot) -> Option<DefaultLogin> {
+        let store_key = slot.store_key.as_deref()?;
+        let file = self.keyed_file(slot.harness);
+        let unreadable = file.exists() && read_json(&file).is_none();
+        let refresh = self
+            .live_keyed_entry(slot.harness, store_key)
+            .as_ref()
+            .and_then(refresh_token_of);
+        let mut login = DefaultLogin {
+            account: None,
+            refresh,
+            unreadable,
+        };
+        match self.detect_keyed_entry(slot.harness, store_key).await {
+            Some(Some(detected)) => login.account = Some(detected.account_key),
+            Some(None) => login.unreadable = true,
+            None => {}
+        }
+        Some(login)
     }
 
     pub(super) fn swap_keyed_entry(
@@ -722,6 +746,7 @@ impl AgentAccounts {
         entry: &serde_json::Value,
         before_write: &mut dyn FnMut(Option<&serde_json::Value>) -> Result<(), EngineError>,
     ) -> Result<(), EngineError> {
+        self.check_config_dir(harness)?;
         let file = self.keyed_file(harness);
         merge_json_entry_with(
             &file,
@@ -746,6 +771,7 @@ impl AgentAccounts {
         store_key: &str,
         entry: Option<&serde_json::Value>,
     ) -> Result<(), EngineError> {
+        self.check_config_dir(harness)?;
         let file = self.keyed_file(harness);
         merge_json_entry(&file, store_key, entry, self.keyed_lock(harness))
     }
@@ -753,6 +779,9 @@ impl AgentAccounts {
     pub(super) async fn detect_keyed(&self, harness: HarnessId) -> (Vec<Detected>, Vec<Detected>) {
         let mut resolved = Vec::new();
         let mut unidentified = Vec::new();
+        if self.check_config_dir(harness).is_err() {
+            return (resolved, unidentified);
+        }
         let Some(store) = read_json(&self.keyed_file(harness)) else {
             return (resolved, unidentified);
         };

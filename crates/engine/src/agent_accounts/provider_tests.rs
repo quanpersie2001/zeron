@@ -4023,7 +4023,24 @@ struct HomeCase {
     auth: fn(who: &str, refresh: &str) -> String,
 }
 
+fn home_entry(who: &str, refresh: &str) -> serde_json::Value {
+    serde_json::json!({
+        "type": "oauth",
+        "access": chatgpt_access(&format!("{who}@example.com"), &format!("acct-{who}"), "plus"),
+        "refresh": refresh,
+        "accountId": format!("acct-{who}"),
+        "expires": 9_999_999_999_999_u64,
+    })
+}
+
 const HOME_CASES: &[HomeCase] = &[HomeCase {
+    harness: HarnessId::Pi,
+    machine: |config| config.pi_agent_dir.join("auth.json"),
+    configured: |dir| dir.join("auth.json"),
+    auth: |who, refresh| {
+        serde_json::json!({ "openai-codex": home_entry(who, refresh) }).to_string()
+    },
+}, HomeCase {
     harness: HarnessId::Grok,
     machine: |config| config.grok_home.join("auth.json"),
     configured: |dir| dir.join("auth.json"),
@@ -4179,3 +4196,32 @@ async fn hermes_accounts_stay_in_the_configured_folder() {
     assert_eq!(std::fs::read_to_string(&seen).unwrap(), expected);
     assert_eq!(std::fs::read_to_string(&machine).unwrap(), pool("machine"));
 }
+
+/// What every Pi and OpenCode sign-in ends in.
+#[tokio::test]
+async fn keyed_sign_ins_land_in_the_configured_folder() {
+    for (harness, store_key, file) in KEYED_SIGN_INS {
+        let _table = crate::agent_launch::test_table();
+        let server = MockServer::start(|_, _, _| (404, String::new())).await;
+        let tmp = tempfile::tempdir().unwrap();
+        let config = AgentAccountsConfig {
+            follow_agent_launch: true,
+            ..AgentAccountsConfig::isolated(tmp.path())
+        };
+        let accounts =
+            AgentAccounts::with_endpoints(config.clone(), mocked(&server.base), Default::default());
+        let dir = tmp.path().join("zeron-home");
+        std::fs::create_dir_all(&dir).unwrap();
+        set_config_dir(*harness, &dir);
+        let detected = openai_detected(store_key, &home_entry("new", "rt"), None).unwrap();
+        accounts.save_new_login(*harness, &detected).await.unwrap();
+        let written = std::fs::read_to_string(dir.join(file)).unwrap();
+        assert!(written.contains("acct-new") && written.contains("rt"), "{written}");
+        assert!(!config.pi_agent_dir.join("auth.json").exists());
+        assert!(!config.opencode_auth_file.exists());
+        let listed = rows(&accounts.list(false).await.unwrap(), *harness);
+        assert!(listed.len() == 1 && listed[0].active, "{harness:?} {listed:?}");
+    }
+}
+
+const KEYED_SIGN_INS: &[(HarnessId, &str, &str)] = &[(HarnessId::Pi, "openai-codex", "auth.json")];

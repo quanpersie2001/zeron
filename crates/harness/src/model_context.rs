@@ -115,7 +115,9 @@ fn context_with(
             ]
         }
         HarnessId::Pi => {
-            vec![root("PI_CODING_AGENT_DIR", home.join(".pi/agent")).join("auth.json")]
+            let root = crate::agent_launch::config_dir(HarnessId::Pi)
+                .unwrap_or_else(|| home.join(".pi/agent"));
+            vec![root.join("auth.json")]
         }
         HarnessId::Antigravity => match crate::acp::antigravity_home() {
             Ok(root) => {
