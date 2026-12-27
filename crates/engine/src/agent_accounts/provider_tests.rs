@@ -4033,30 +4033,32 @@ fn home_entry(who: &str, refresh: &str) -> serde_json::Value {
     })
 }
 
-const HOME_CASES: &[HomeCase] = &[HomeCase {
-    harness: HarnessId::Opencode,
-    machine: |config| config.opencode_auth_file.clone(),
-    configured: |dir| dir.join("opencode").join("auth.json"),
-    auth: |who, refresh| {
-        serde_json::json!({ "openai": home_entry(who, refresh) }).to_string()
+const HOME_CASES: &[HomeCase] = &[
+    HomeCase {
+        harness: HarnessId::Opencode,
+        machine: |config| config.opencode_auth_file.clone(),
+        configured: |dir| dir.join("opencode").join("auth.json"),
+        auth: |who, refresh| serde_json::json!({ "openai": home_entry(who, refresh) }).to_string(),
     },
-}, HomeCase {
-    harness: HarnessId::Pi,
-    machine: |config| config.pi_agent_dir.join("auth.json"),
-    configured: |dir| dir.join("auth.json"),
-    auth: |who, refresh| {
-        serde_json::json!({ "openai-codex": home_entry(who, refresh) }).to_string()
+    HomeCase {
+        harness: HarnessId::Pi,
+        machine: |config| config.pi_agent_dir.join("auth.json"),
+        configured: |dir| dir.join("auth.json"),
+        auth: |who, refresh| {
+            serde_json::json!({ "openai-codex": home_entry(who, refresh) }).to_string()
+        },
     },
-}, HomeCase {
-    harness: HarnessId::Grok,
-    machine: |config| config.grok_home.join("auth.json"),
-    configured: |dir| dir.join("auth.json"),
-    auth: |who, refresh| {
-        let mut auth = grok_auth(who, &format!("{who}@x.ai"), &format!("key-{refresh}"));
-        auth["https://auth.x.ai::client-1"]["refresh_token"] = refresh.into();
-        auth.to_string()
+    HomeCase {
+        harness: HarnessId::Grok,
+        machine: |config| config.grok_home.join("auth.json"),
+        configured: |dir| dir.join("auth.json"),
+        auth: |who, refresh| {
+            let mut auth = grok_auth(who, &format!("{who}@x.ai"), &format!("key-{refresh}"));
+            auth["https://auth.x.ai::client-1"]["refresh_token"] = refresh.into();
+            auth.to_string()
+        },
     },
-}];
+];
 
 #[tokio::test]
 async fn accounts_stay_in_the_configured_folder() {
@@ -4081,7 +4083,9 @@ async fn accounts_stay_in_the_configured_folder() {
         let read = |path: &Path| std::fs::read_to_string(path).unwrap();
         let ada_machine = (case.auth)("ada", "machine-rt");
         write(&machine, &ada_machine);
-        let ada = rows(&accounts.list(false).await.unwrap(), harness)[0].id.clone();
+        let ada = rows(&accounts.list(false).await.unwrap(), harness)[0]
+            .id
+            .clone();
 
         // A refresh goes to the login's own issuer: point it where the test can see one.
         if harness == HarnessId::Grok {
@@ -4092,9 +4096,20 @@ async fn accounts_stay_in_the_configured_folder() {
 
         set_config_dir(harness, &dir);
         let listed = rows(&accounts.list(true).await.unwrap(), harness);
-        assert!(listed.iter().all(|row| !row.active), "{harness:?} {listed:?}");
-        assert_eq!(server.hits("POST "), 0, "{harness:?} refreshed the machine's login");
-        let err = accounts.activate(harness, &ada).await.unwrap_err().to_string();
+        assert!(
+            listed.iter().all(|row| !row.active),
+            "{harness:?} {listed:?}"
+        );
+        assert_eq!(
+            server.hits("POST "),
+            0,
+            "{harness:?} refreshed the machine's login"
+        );
+        let err = accounts
+            .activate(harness, &ada)
+            .await
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("Sign in again"), "{harness:?} {err}");
         assert!(!file.exists(), "{harness:?}");
 
@@ -4103,14 +4118,26 @@ async fn accounts_stay_in_the_configured_folder() {
         accounts.list(false).await.unwrap();
         write(&file, &(case.auth)("bob", "bob-rt"));
         let listed = rows(&accounts.list(false).await.unwrap(), harness);
-        let bob = listed.iter().find(|row| row.active).expect("detected").id.clone();
+        let bob = listed
+            .iter()
+            .find(|row| row.active)
+            .expect("detected")
+            .id
+            .clone();
         assert_ne!(bob, ada, "{harness:?}");
         accounts.activate(harness, &ada).await.unwrap();
         assert!(read(&file).contains("zeron-rt"), "{harness:?}");
 
         accounts.forget(harness, &ada).await.unwrap();
-        assert!(!read(&file).contains("zeron-rt"), "{harness:?} still signed in");
-        assert_eq!(read(&machine), ada_machine, "{harness:?} touched the machine's folder");
+        assert!(
+            !read(&file).contains("zeron-rt"),
+            "{harness:?} still signed in"
+        );
+        assert_eq!(
+            read(&machine),
+            ada_machine,
+            "{harness:?} touched the machine's folder"
+        );
     }
 }
 
@@ -4123,8 +4150,11 @@ async fn grok_sign_in_lands_in_the_configured_folder() {
         follow_agent_launch: true,
         ..AgentAccountsConfig::isolated(tmp.path())
     };
-    let accounts =
-        AgentAccounts::with_endpoints(config.clone(), ProbeEndpoints::default(), Default::default());
+    let accounts = AgentAccounts::with_endpoints(
+        config.clone(),
+        ProbeEndpoints::default(),
+        Default::default(),
+    );
     let dir = tmp.path().join("zeron-home");
     std::fs::create_dir_all(&dir).unwrap();
     set_config_dir(HarnessId::Grok, &dir);
@@ -4140,7 +4170,11 @@ async fn grok_sign_in_lands_in_the_configured_folder() {
     accounts.override_cli(HarnessId::Grok, cli);
     let start = accounts.start_login(HarnessId::Grok).await.unwrap();
     let polls = settle(&accounts, &start.login_id).await;
-    assert_eq!(polls.last().unwrap().status, AgentLoginStatus::Done, "{polls:?}");
+    assert_eq!(
+        polls.last().unwrap().status,
+        AgentLoginStatus::Done,
+        "{polls:?}"
+    );
     let listed = rows(&accounts.list(false).await.unwrap(), HarnessId::Grok);
     assert!(listed.len() == 1 && listed[0].active, "{listed:?}");
     assert!(dir.join("auth.json").exists());
@@ -4223,11 +4257,17 @@ async fn keyed_sign_ins_land_in_the_configured_folder() {
         let detected = openai_detected(store_key, &home_entry("new", "rt"), None).unwrap();
         accounts.save_new_login(*harness, &detected).await.unwrap();
         let written = std::fs::read_to_string(dir.join(file)).unwrap();
-        assert!(written.contains("acct-new") && written.contains("rt"), "{written}");
+        assert!(
+            written.contains("acct-new") && written.contains("rt"),
+            "{written}"
+        );
         assert!(!config.pi_agent_dir.join("auth.json").exists());
         assert!(!config.opencode_auth_file.exists());
         let listed = rows(&accounts.list(false).await.unwrap(), *harness);
-        assert!(listed.len() == 1 && listed[0].active, "{harness:?} {listed:?}");
+        assert!(
+            listed.len() == 1 && listed[0].active,
+            "{harness:?} {listed:?}"
+        );
     }
 }
 
@@ -4235,3 +4275,53 @@ const KEYED_SIGN_INS: &[(HarnessId, &str, &str)] = &[
     (HarnessId::Pi, "openai-codex", "auth.json"),
     (HarnessId::Opencode, "openai", "opencode/auth.json"),
 ];
+
+/// Muse accounts keep their own login; everything else is mirrored from the folder.
+#[cfg(unix)]
+#[tokio::test]
+async fn muse_accounts_mirror_the_configured_folder() {
+    let _table = crate::agent_launch::test_table();
+    let tmp = tempfile::tempdir().unwrap();
+    let config = AgentAccountsConfig {
+        follow_agent_launch: true,
+        ..AgentAccountsConfig::isolated(tmp.path())
+    };
+    let accounts = AgentAccounts::with_endpoints(
+        config.clone(),
+        ProbeEndpoints::default(),
+        Default::default(),
+    );
+    let machine = config.muse_config_root.join("muse");
+    write(&machine.join("settings.json"), "machine");
+    write(&machine.join("auth.json"), "machine login");
+    let dir = tmp.path().join("zeron-home");
+    write(&dir.join("muse/settings.json"), "configured");
+    write(&dir.join("muse/auth.json"), "configured login");
+    let root = |accounts: &AgentAccounts| {
+        PathBuf::from(
+            accounts
+                .muse_env("ada")
+                .unwrap()
+                .remove("XDG_CONFIG_HOME")
+                .unwrap(),
+        )
+    };
+    let settings = |root: &Path| std::fs::read_to_string(root.join("muse/settings.json")).unwrap();
+
+    assert_eq!(settings(&root(&accounts)), "machine");
+    set_config_dir(HarnessId::Muse, &dir);
+    let mirrored = root(&accounts);
+    assert_eq!(settings(&mirrored), "configured");
+    assert!(!mirrored.join("muse/auth.json").exists());
+    assert_eq!(
+        std::fs::read_to_string(machine.join("auth.json")).unwrap(),
+        "machine login"
+    );
+    assert_eq!(
+        std::fs::read_to_string(machine.join("settings.json")).unwrap(),
+        "machine"
+    );
+
+    set_config_dir(HarnessId::Muse, &machine.join("settings.json"));
+    assert!(accounts.muse_env("ada").is_err());
+}

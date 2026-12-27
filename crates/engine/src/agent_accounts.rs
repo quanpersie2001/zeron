@@ -210,6 +210,7 @@ impl AgentAccountsConfig {
                     HarnessId::Grok => config.grok_home = real,
                     HarnessId::Hermes => config.hermes_home = real,
                     HarnessId::Pi => config.pi_agent_dir = real,
+                    HarnessId::Muse => config.muse_config_root = real,
                     HarnessId::Opencode => {
                         config.opencode_auth_file = real.join("opencode").join("auth.json");
                     }
@@ -273,6 +274,11 @@ impl AgentAccountsConfig {
             Some(dir) => dir.join("opencode").join("auth.json"),
             None => self.opencode_auth_file.clone(),
         }
+    }
+
+    pub fn muse_root(&self) -> PathBuf {
+        self.launch_dir(HarnessId::Muse)
+            .unwrap_or_else(|| self.muse_config_root.clone())
     }
 
     fn claude_creds_file(&self) -> PathBuf {

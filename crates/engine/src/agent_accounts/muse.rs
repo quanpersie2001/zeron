@@ -91,10 +91,11 @@ impl AgentAccounts {
     }
 
     pub(super) fn muse_env(&self, name: &str) -> Result<BTreeMap<String, String>, EngineError> {
+        self.check_config_dir(HarnessId::Muse)?;
         let home = self.muse_home(name)?;
         private_dir(&home)?;
         let root = home.join("config");
-        mirror_config(&self.inner.config.muse_config_root.clone(), &root).map_err(muse_error)?;
+        mirror_config(&self.config().muse_root(), &root).map_err(muse_error)?;
         Ok(BTreeMap::from([
             (
                 "XDG_CONFIG_HOME".into(),

@@ -446,6 +446,27 @@ test("runtime saves a config directory for Claude Code and Codex and shows its e
 	expect(asked(app, "settings.engine:SetAgentLaunch:codex:option:config_dir=/Users/me/.codex-work:here")).to_be(true)
 end)
 
+test("runtime offers a config directory for every agent with a home of its own", function()
+	local app = open(false)
+	for _, case in
+		{
+			{ "grok", "Grok", "xai", "Where the agent keeps its login" },
+			{ "hermes", "Hermes", "nous", "Where the agent keeps its login" },
+			{ "pi", "Pi", "openai", "Where the agent keeps its login" },
+			{ "opencode", "OpenCode", "openai", "Sets XDG_DATA_HOME" },
+			{ "muse", "Muse Code", "meta", "Sets XDG_CONFIG_HOME" },
+		}
+	do
+		local id, name, provider, help = case[1], case[2], case[3], case[4]
+		put_agents(app, { agent(id, name, provider, { "binary", "args", "env", "config_dir" }) })
+		runtime(app, name)
+		expect(app:has(`{PAGE} >> #setting-config_dir`)).to_be(true)
+		expect(shows(app, PAGE, help)).to_be(true)
+		app:click(`{PAGE} >> "Providers"`)
+		app:frames(30)
+	end
+end)
+
 test("runtime shows Codex's stored sign-in variable as an Accounts one", function()
 	local app = open(false)
 	app:command("settings_stub.codex_sign_in_env")

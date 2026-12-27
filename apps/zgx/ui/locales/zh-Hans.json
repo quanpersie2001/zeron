@@ -1640,9 +1640,10 @@
         "options": {
           "config_dir": {
             "label": "配置目录",
-            "terms": "config directory folder home profile claude_config_dir codex_home 配置 目录 文件夹 主目录 grok_home hermes_home pi_coding_agent_dir xdg_data_home",
+            "terms": "config directory folder home profile claude_config_dir codex_home 配置 目录 文件夹 主目录 grok_home hermes_home pi_coding_agent_dir xdg_data_home xdg_config_home",
             "placeholder": "智能体的默认目录",
             "description": "智能体在这里保存登录、设置和对话。账户和技能也会使用这个文件夹。留空则使用智能体的默认目录。",
+            "muse_description": "设置 XDG_CONFIG_HOME：Muse Code 从此文件夹内的 muse 子文件夹读取设置、技能和自身的登录，它运行的工具也会使用这个值。在 Zeron 中添加的账户保留各自的登录。留空则使用默认目录。",
             "opencode_description": "设置 XDG_DATA_HOME：OpenCode 在此文件夹内的 opencode 子文件夹中保存登录和对话，它运行的工具也会使用这个值。账户同样使用它。留空则使用默认目录。"
           },
           "auto_compact_window": {

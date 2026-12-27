@@ -2,7 +2,7 @@
 
 use std::{os::unix::fs::PermissionsExt, path::Path, time::Duration};
 use zeron_harness::{
-    AcpHarness, Harness, OpencodeHarness, PiHarness,
+    AcpHarness, Harness, MuseHarness, OpencodeHarness, PiHarness,
     agent_launch::{self, AgentLaunch},
 };
 use zeron_proto::HarnessId;
@@ -10,6 +10,11 @@ use zeron_proto::HarnessId;
 /// The home variable each agent reads, and how to make it start a process.
 fn cases() -> Vec<(HarnessId, &'static str, Box<dyn Harness>)> {
     vec![
+        (
+            HarnessId::Muse,
+            "XDG_CONFIG_HOME",
+            Box::new(MuseHarness::new()),
+        ),
         (
             HarnessId::Opencode,
             "XDG_DATA_HOME",
@@ -21,7 +26,11 @@ fn cases() -> Vec<(HarnessId, &'static str, Box<dyn Harness>)> {
             Box::new(PiHarness::new()),
         ),
         (HarnessId::Grok, "GROK_HOME", Box::new(AcpHarness::grok())),
-        (HarnessId::Hermes, "HERMES_HOME", Box::new(AcpHarness::hermes())),
+        (
+            HarnessId::Hermes,
+            "HERMES_HOME",
+            Box::new(AcpHarness::hermes()),
+        ),
     ]
 }
 
@@ -71,8 +80,8 @@ async fn each_agent_starts_with_its_configured_home_and_keeps_the_machines_other
             agent_launch::set(id, launch);
             assert_eq!(agent_launch::config_dir(id).as_ref(), Some(expected));
             let _ = tokio::time::timeout(Duration::from_secs(20), harness.models()).await;
-            let recorded = std::fs::read_to_string(&record)
-                .unwrap_or_else(|_| panic!("{id:?} never started"));
+            let recorded =
+                std::fs::read_to_string(&record).unwrap_or_else(|_| panic!("{id:?} never started"));
             let expected = expected.to_string_lossy();
             assert!(
                 recorded.lines().all(|line| line == expected),

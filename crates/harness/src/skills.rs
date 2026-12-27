@@ -208,8 +208,8 @@ fn discover_with(
             String::new(),
         )),
         HarnessId::Muse => roots.push((
-            std::env::var_os("XDG_CONFIG_HOME")
-                .map(PathBuf::from)
+            configured
+                .clone()
                 .unwrap_or_else(|| home.join(".config"))
                 .join("muse/skills"),
             String::new(),

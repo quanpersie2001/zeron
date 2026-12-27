@@ -229,6 +229,7 @@ pub fn config_dir_variable(id: HarnessId) -> Option<&'static str> {
         HarnessId::Hermes => Some("HERMES_HOME"),
         HarnessId::Pi => Some("PI_CODING_AGENT_DIR"),
         HarnessId::Opencode => Some("XDG_DATA_HOME"),
+        HarnessId::Muse => Some("XDG_CONFIG_HOME"),
         _ => None,
     }
 }

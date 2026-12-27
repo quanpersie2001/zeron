@@ -158,7 +158,7 @@ local LAUNCH_FIELDS: { [string]: { string } } = {
 	hermes = CODEX_FIELDS,
 	devin = ALL_FIELDS,
 	grok = CODEX_FIELDS,
-	muse = ALL_FIELDS,
+	muse = CODEX_FIELDS,
 }
 
 local function launch_fields(harness: string): { string }
