@@ -145,7 +145,7 @@ function M.switch(id: string, account: string): any
 	return ui.call("agents.switch", { id = id, account = account })
 end
 
-M.on_device = ui.shared("agents.on_device", {} :: { [string]: { [string]: { any } } })
+M.on_device = ui.shared("agents.on_device", {} :: { [string]: { [string]: { DeviceAccount } } })
 
 M.logins = ui.shared("agents.logins", {} :: { [string]: { [string]: { name: string, login: string?, key: string? } } })
 
@@ -169,11 +169,8 @@ function M.install(id: string)
 	ui.call("agents.install", id):after(function() end, quietly())
 end
 
-local LEGACY_RUNTIME: { [string]: { string } } = {
-	["claude-code"] = { "binary", "args", "env" },
-	codex = { "binary", "args", "env" },
-	pi = { "binary", "args", "env" },
-}
+-- Older engines don't advertise fields. An explicit empty list still wins.
+local LEGACY_RUNTIME = { "binary", "args", "env" }
 
 function M.runtime_fields(id: string): { string }
 	for _, a in (M.now:get() :: Now).list do
@@ -181,7 +178,7 @@ function M.runtime_fields(id: string): { string }
 			return a.fields
 		end
 	end
-	return LEGACY_RUNTIME[id] or {}
+	return if id == "claude-code" or id == "codex" or id == "pi" then LEGACY_RUNTIME else {}
 end
 
 function M.runtime_agent(id: string): boolean
