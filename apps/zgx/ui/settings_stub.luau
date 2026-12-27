@@ -146,19 +146,19 @@ local function copy_launch(v: any): any
 	return out
 end
 
-local ALL_FIELDS = { "binary", "args", "env" }
+local BASE_FIELDS = { "binary", "args", "env" }
 local CLAUDE_FIELDS = { "binary", "args", "env", "config_dir", "auto_compact_window" }
-local CODEX_FIELDS = { "binary", "args", "env", "config_dir" }
+local CONFIG_DIR_FIELDS = { "binary", "args", "env", "config_dir" }
 local LAUNCH_FIELDS: { [string]: { string } } = {
 	["claude-code"] = CLAUDE_FIELDS,
-	codex = CODEX_FIELDS,
-	pi = CODEX_FIELDS,
-	opencode = CODEX_FIELDS,
-	fx = ALL_FIELDS,
-	hermes = CODEX_FIELDS,
-	devin = ALL_FIELDS,
-	grok = CODEX_FIELDS,
-	muse = CODEX_FIELDS,
+	codex = CONFIG_DIR_FIELDS,
+	pi = CONFIG_DIR_FIELDS,
+	opencode = CONFIG_DIR_FIELDS,
+	fx = BASE_FIELDS,
+	hermes = CONFIG_DIR_FIELDS,
+	devin = BASE_FIELDS,
+	grok = CONFIG_DIR_FIELDS,
+	muse = CONFIG_DIR_FIELDS,
 }
 
 local function launch_fields(harness: string): { string }
@@ -218,7 +218,7 @@ local launch_views: { [string]: any } = {
 	["|codex"] = automatic_launch("codex"),
 	["box|codex"] = {
 		supported = true,
-		fields = ALL_FIELDS,
+		fields = BASE_FIELDS,
 		binary = "/opt/codex/bin/codex",
 		args = "--remote",
 		env = {
@@ -228,7 +228,7 @@ local launch_views: { [string]: any } = {
 	},
 	["|pi"] = {
 		supported = true,
-		fields = CODEX_FIELDS,
+		fields = CONFIG_DIR_FIELDS,
 		options = { { key = "config_dir", kind = "text", value = nil } },
 		binary = "",
 		args = "--no-skills",
