@@ -12,7 +12,7 @@ export type Props = {
 	key: string,
 	vars: () -> { Variable },
 	save: (patch: Patch) -> any,
-	note: (() -> string?)?,
+	note: (() -> string)?,
 }
 
 local function trim(s: string): string
@@ -26,106 +26,60 @@ local function problem(state: State<string>): () -> string?
 	end
 end
 
-local function stored_problem(v: Variable): string?
-	local code = v.problem
-	local known = {
-		bad_name = true,
-		reserved_name = true,
-		use_accounts = true,
-		use_sign_in = true,
-		use_config_dir = true,
-		duplicate = true,
-		changed = true,
-		bad_value = true,
-		value_needed = true,
-		too_many = true,
-	}
-	if type(code) ~= "string" or not known[code] then
-		return nil
+local ERRORS = {
+	bad_name = true,
+	reserved_name = true,
+	use_accounts = true,
+	use_sign_in = true,
+	use_config_dir = true,
+	duplicate = true,
+	changed = true,
+	bad_value = true,
+	value_needed = true,
+	too_many = true,
+}
+
+function M.problem_text(code: string?, name: string): string?
+	if code and ERRORS[code] then
+		return ui.t(`settings.providers.env_vars.errors.{code}`, { name = name }):get()
 	end
-	return ui.t(`settings.providers.env_vars.errors.{code}`, { name = v.name }):get()
+	return nil
 end
 
 local function variable_row(now: State<Variable>, edit: (Variable) -> (), remove: (Variable) -> ()): Node
-	local function item(): Variable
-		return now:get()
+	local function problem_text(): string?
+		local item = now:get()
+		return M.problem_text(item.problem, item.name)
 	end
-	return ui.row {
-		w_full = true,
-		px = "$space.4",
-		py = "$space.3",
-		gap = "$space.4",
-		items = "center",
-		ui.row {
-			grow = 1,
-			basis = 0,
-			min_w = 0,
-			items = "center",
-			ui.column {
-				grow = 1,
-				min_w = 0,
-				gap = "$zeron.space.hair",
-				ds.FadeText {
-					function(): string
-						return item().name
-					end,
-					grow = 1,
-					shrink = 1,
-					min_w = 0,
-					font = "$font.mono",
-					text_size = "$font.size.md",
-					line_height = "$font.line.md",
-					weight = "$font.weight.medium",
-					color = "$text.primary",
-				},
-				ds.FadeText {
-					function(): string
-						local v = item()
-						return if v.secret then ui.t("settings.providers.env_vars.masked"):get() else v.value or ""
-					end,
-					min_w = 0,
-					text_size = "$font.size.sm",
-					line_height = "$font.line.sm",
-					color = "$text.tertiary",
-				},
-				ui.show(function(): boolean
-					return stored_problem(item()) ~= nil
-				end, function(): Node
-					return ui.text {
-						function(): string
-							return stored_problem(item()) or ""
-						end,
-						literal = true,
-						wrap = true,
-						text_size = "$font.size.sm",
-						line_height = "$font.line.sm",
-						color = "$danger",
-					}
-				end),
-			},
-		},
-		ui.row {
-			shrink = 0,
-			gap = "$space.1",
+	return ds.Settings.Row {
+		label = function(): string
+			return now:get().name
+		end,
+		truncate = true,
+		description = function(): string
+			local item = now:get()
+			return if item.secret then ui.t("settings.providers.env_vars.masked"):get() else item.value or ""
+		end,
+		detail = problem_text,
+		badge = ui.show(problem_text, ds.Icon { name = "danger-triangle", size = 14, color = "$danger" }),
+		control = ui.row {
+			gap = "$space.2",
 			items = "center",
 			ds.IconButton {
 				icon = "pen",
 				label = function(): string
-					return ui.t("settings.providers.env_vars.edit", { name = item().name }):get()
+					return ui.t("settings.providers.env_vars.edit", { name = now:get().name }):get()
 				end,
-				size = "sm",
-				tone = "quiet",
 				on_click = function()
 					edit(now:peek())
 				end,
 			},
 			ds.IconButton {
 				icon = "trash-bin-minimalistic",
+				tone = "danger",
 				label = function(): string
-					return ui.t("settings.providers.env_vars.remove", { name = item().name }):get()
+					return ui.t("settings.providers.env_vars.remove", { name = now:get().name }):get()
 				end,
-				size = "sm",
-				tone = "quiet",
 				on_click = function()
 					remove(now:peek())
 				end,
@@ -148,9 +102,7 @@ function M.Section(props: Props): Node
 	local remove_open = ui.state(`{props.key}_env_remove_open`, false)
 	local remove_name = ui.state(`{props.key}_env_remove_name`, nil :: string?)
 
-	local list = ui.computed(function(): { Variable }
-		return props.vars()
-	end)
+	local list = ui.computed(props.vars)
 
 	local function clear_draft()
 		editing:set(nil)
@@ -261,6 +213,10 @@ function M.Section(props: Props): Node
 		end)
 	end
 
+	local function busy(): boolean
+		return form_busy:get()
+	end
+
 	local function value_field(secure: boolean): Node
 		return ds.TextField {
 			value = form_value,
@@ -270,9 +226,7 @@ function M.Section(props: Props): Node
 			end,
 			password = secure,
 			error = problem(value_error),
-			disabled = function(): boolean
-				return form_busy:get()
-			end,
+			disabled = busy,
 			w_full = true,
 		}
 	end
@@ -281,9 +235,7 @@ function M.Section(props: Props): Node
 		return ds.Dialog {
 			open = form_open,
 			size = "md",
-			hold = function(): boolean
-				return form_busy:get()
-			end,
+			hold = busy,
 			title = function(): string
 				return if editing:get()
 					then ui.t("settings.providers.env_vars.edit_title"):get()
@@ -292,12 +244,8 @@ function M.Section(props: Props): Node
 			confirm = {
 				label = ui.t("common.save"),
 				keep_open = true,
-				busy = function(): boolean
-					return form_busy:get()
-				end,
-				disabled = function(): boolean
-					return form_busy:get()
-				end,
+				busy = busy,
+				disabled = busy,
 				on_click = submit,
 			},
 			ds.TextField {
@@ -305,9 +253,7 @@ function M.Section(props: Props): Node
 				label = ui.t("settings.providers.env_vars.name"),
 				error = problem(name_error),
 				autofocus = true,
-				disabled = function(): boolean
-					return form_busy:get()
-				end,
+				disabled = busy,
 				w_full = true,
 			},
 			ui.show(function(): boolean
@@ -324,9 +270,7 @@ function M.Section(props: Props): Node
 					control = ds.Switch {
 						value = form_secret,
 						label = ui.t("settings.providers.env_vars.secret"),
-						disabled = function(): boolean
-							return form_busy:get()
-						end,
+						disabled = busy,
 					},
 				},
 			},
@@ -361,59 +305,27 @@ function M.Section(props: Props): Node
 		}
 	end
 
-	local function note(): string?
-		if not props.note then
-			return nil
-		end
-		local text = props.note()
-		return if text and text ~= "" then text else nil
-	end
-
-	return ui.column {
-		w_full = true,
-		gap = "$space.2",
-		ds.Settings.Group {
-			ui.column {
-				w_full = true,
-				ds.Settings.Row {
-					label = ui.t("settings.providers.env_vars.label"),
-					control = ds.Button {
-						ui.t("settings.providers.env_vars.add"),
-						tone = "secondary",
-						size = "sm",
-						on_click = function()
-							open_form(nil)
-						end,
-					},
-				},
-				ui.each(list, function(_v: Variable, _i: number, row: State<Variable>): Node
-					return ui.column {
-						w_full = true,
-						ds.Settings.Rule(),
-						variable_row(row, open_form, open_remove),
-					}
-				end, {
-					key = function(v: Variable): string
-						return v.name
-					end,
-					w_full = true,
-				}),
-			},
+	return ds.Settings.Section {
+		title = ui.t("settings.providers.env_vars.label"),
+		trail = ds.Button {
+			ui.t("settings.providers.env_vars.add"),
+			tone = "secondary",
+			size = "sm",
+			on_click = function()
+				open_form(nil)
+			end,
 		},
-		ui.show(function(): boolean
-			return note() ~= nil
-		end, function(): Node
-			return ui.div {
-				px = ds.Settings.inset(),
-				ds.Hint {
-					function(): string
-						return note() or ""
-					end,
-				},
-			}
-		end),
+		ds.Settings.Each(list, function(_v: Variable, _i: number, row: State<Variable>): Node
+			return variable_row(row, open_form, open_remove)
+		end, {
+			wash = true,
+			key = function(v: Variable): string
+				return v.name
+			end,
+		}),
 		form_dialog(),
 		remove_dialog(),
+		if props.note then ds.Hint { props.note, px = ds.Settings.inset() } else nil,
 	}
 end
 

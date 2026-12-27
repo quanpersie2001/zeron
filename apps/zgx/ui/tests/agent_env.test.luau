@@ -399,21 +399,20 @@ local function expect_add_refusal(name: string, value: string, message: string)
 	expect(app:error()).to_be_nil()
 end
 
-test("runtime variable bad name refusal uses the variable's name", function()
-	expect_add_refusal("BAD_NAME", "x", "“BAD_NAME” isn't a variable name.")
-end)
-
-test("runtime variable reserved name refusal uses the variable's name", function()
-	expect_add_refusal("RESERVED_NAME", "x", "Zeron sets RESERVED_NAME itself.")
-end)
-
-test("runtime variable sign-in name refusal uses the variable's name", function()
-	expect_add_refusal("SIGN_IN_NAME", "x", "Add SIGN_IN_NAME in Accounts instead.")
-end)
-
-test("runtime variable signed-in name refusal says the agent signs in through Accounts", function()
-	expect_add_refusal("SIGNED_IN_NAME", "x", "This agent signs in through Accounts. SIGNED_IN_NAME")
-end)
+for _, case in {
+	{ "BAD_NAME", "x", "“BAD_NAME” isn't a variable name." },
+	{ "RESERVED_NAME", "x", "Zeron sets RESERVED_NAME itself." },
+	{ "SIGN_IN_NAME", "x", "Add SIGN_IN_NAME in Accounts instead." },
+	{ "SIGNED_IN_NAME", "x", "This agent signs in through Accounts. SIGNED_IN_NAME" },
+	{ "CLAUDE_CONFIG_DIR", "/x", "Set CLAUDE_CONFIG_DIR with Config directory" },
+	{ "LONG_VALUE", "bad_value", "That value can't be used." },
+	{ "IO_ERROR", "couldnt", "Couldn't save that" },
+	{ "TOO_MANY", "x", "That's as many as an agent takes." },
+} do
+	test(`runtime variable refusal for {case[1]} stays in the dialog`, function()
+		expect_add_refusal(case[1], case[2], case[3])
+	end)
+end
 
 test("runtime variable sign-in name refusal on Codex points to Accounts", function()
 	local app = open_settings()
@@ -427,14 +426,6 @@ test("runtime variable sign-in name refusal on Codex points to Accounts", functi
 	expect(app:error()).to_be_nil()
 end)
 
-test("runtime variable for the config directory points to its field", function()
-	expect_add_refusal("CLAUDE_CONFIG_DIR", "/x", "Set CLAUDE_CONFIG_DIR with Config directory")
-end)
-
-test("runtime variable bad value refusal uses its text", function()
-	expect_add_refusal("LONG_VALUE", "bad_value", "That value can't be used.")
-end)
-
 test("runtime variable bad value refusal belongs to the value field", function()
 	local app = open_settings()
 	open_runtime(app, "Claude Code")
@@ -444,20 +435,6 @@ test("runtime variable bad value refusal belongs to the value field", function()
 	expect(dialog_open(app, "Add variable")).to_be(true)
 	expect(app:state(`{key}_env_name_error`)).to_be("")
 	expect(app:state(`{key}_env_value_error`)).to_be("That value can't be used.")
-	expect(app:error()).to_be_nil()
-end)
-
-test("runtime variable unknown refusal uses the existing save failure", function()
-	expect_add_refusal("IO_ERROR", "couldnt", "Couldn't save that")
-end)
-
-test("runtime variable too many refusal uses its text", function()
-	local app = open_settings()
-	open_runtime(app, "Claude Code")
-	local dialog = open_runtime_add(app)
-	fill_add(app, dialog, "TOO_MANY", "x")
-	expect(dialog_open(app, "Add variable")).to_be(true)
-	expect(shows(app, dialog, "That's as many as an agent takes.")).to_be(true)
 	expect(app:error()).to_be_nil()
 end)
 

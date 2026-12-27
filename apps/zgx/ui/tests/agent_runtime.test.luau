@@ -10,12 +10,7 @@ local function calls(app: any): { string }
 end
 
 local function asked(app: any, entry: string): boolean
-	for _, c in calls(app) do
-		if c == entry then
-			return true
-		end
-	end
-	return false
+	return table.find(calls(app), entry) ~= nil
 end
 
 local function call_count(app: any, entry: string): number
@@ -140,6 +135,25 @@ test("runtime tabs show for Claude on General first, and not for an unsupported 
 	expect(call_count(app, "settings.engine:GetAgentLaunch:codex:cloud")).to_be(0)
 end)
 
+test("runtime tab round trip keeps the General switches without another read", function()
+	local app = open(false)
+	settings(app, "Claude Code")
+	local switch = `{PAGE} >> role:switch "Only Zeron's MCP servers"`
+	app:click(switch)
+	app:frames(10)
+	app:click(`{PAGE} >> role:tab "Runtime"`)
+	app:frames(30)
+	app:click(`{PAGE} >> role:tab "General"`)
+	app:frames(30)
+	expect(app:tree(switch)).never.to_contain("unchecked")
+	expect(call_count(app, "settings.engine:GetZeronMcpOnly")).to_be(1)
+	app:set_state("settings_stub_refuse", true)
+	app:click(switch)
+	app:frames(10)
+	expect(app:tree(switch)).never.to_contain("unchecked")
+	expect(app:error()).to_be_nil()
+end)
+
 test("runtime shows binary, arguments after Zeron's own and variables for Fx", function()
 	local app = open(false)
 	put_agents(app, { agent("fx", "Fx", "fx", { "binary", "args", "env" }) })
@@ -211,31 +225,21 @@ test("runtime an older engine without fields still shows all three for a support
 	expect(app:has(`{PAGE} >> role:tab "Runtime"`)).to_be(false)
 end)
 
-local function cursor_without_runtime(app: any)
-	put_agents(app, { agent("cursor", "Cursor", "cursor", {}) })
-	settings(app, "Cursor")
-	expect(app:has(`{PAGE} >> role:tab "Runtime"`)).to_be(false)
-	expect(app:has(`{PAGE} >> role:tab "Models"`)).to_be(true)
-	expect(asked(app, "settings.engine:GetAgentLaunch:cursor:here")).to_be(false)
+for _, mode in { "pending", "offline", "outdated" } do
+	test(`runtime tab stays hidden for Cursor when a launch view would be {mode}`, function()
+		local app = open(false)
+		if mode == "pending" then
+			app:set_state("settings_stub_launch_get_wait", true)
+		else
+			app:set_state("settings_stub_launch_mode", mode)
+		end
+		put_agents(app, { agent("cursor", "Cursor", "cursor", {}) })
+		settings(app, "Cursor")
+		expect(app:has(`{PAGE} >> role:tab "Runtime"`)).to_be(false)
+		expect(app:has(`{PAGE} >> role:tab "Models"`)).to_be(true)
+		expect(asked(app, "settings.engine:GetAgentLaunch:cursor:here")).to_be(false)
+	end)
 end
-
-test("runtime tab does not show for Cursor while a launch view would be pending", function()
-	local app = open(false)
-	app:set_state("settings_stub_launch_get_wait", true)
-	cursor_without_runtime(app)
-end)
-
-test("runtime tab does not show for Cursor when the device is offline", function()
-	local app = open(false)
-	app:set_state("settings_stub_launch_mode", "offline")
-	cursor_without_runtime(app)
-end)
-
-test("runtime tab does not show for Cursor when the device is outdated", function()
-	local app = open(false)
-	app:set_state("settings_stub_launch_mode", "outdated")
-	cursor_without_runtime(app)
-end)
 
 test("runtime tab shows for Fx from its descriptor and loads only when opened", function()
 	local app = open(false)
