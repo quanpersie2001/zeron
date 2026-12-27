@@ -7,6 +7,7 @@ pub mod engine_commands;
 pub mod ipc_cli;
 pub mod mcp_cli;
 pub mod plugin_cli;
+mod provider_cli;
 
 pub use engine_commands::run_engine_command;
 pub use zeron_cli::{

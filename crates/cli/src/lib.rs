@@ -90,6 +90,8 @@ enum Command {
         #[command(subcommand)]
         command: TemplateCommand,
     },
+    /// Inspect provider launch settings. Changes require approval in the Zeron app.
+    Provider(Provider),
     #[command(about = "Manage `zeron headless` as a background service (launchd / systemd --user).")]
     Daemon {
         #[command(subcommand)]
@@ -177,6 +179,70 @@ fn absolute_path(text: &str) -> Result<std::path::PathBuf, String> {
         return Err("give a path".into());
     }
     std::path::absolute(text).map_err(|e| e.to_string())
+}
+
+#[derive(clap::Args)]
+pub struct Provider {
+    /// Device id from Settings (defaults to this device).
+    #[arg(long, global = true, value_name = "ID")]
+    pub device: Option<String>,
+    #[command(subcommand)]
+    pub command: ProviderCommand,
+}
+
+#[derive(Subcommand)]
+pub enum ProviderCommand {
+    /// List providers, paths, arguments and variable counts.
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show a provider's launch settings, masking secret values.
+    Show {
+        provider: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Set or reset the config folder. Saving creates missing folders.
+    ConfigDir(ProviderPath),
+    /// Set or reset the path to the provider binary.
+    Binary(ProviderPath),
+    /// Replace launch arguments after --, or reset them.
+    Args {
+        provider: String,
+        #[arg(last = true, required_unless_present = "reset", conflicts_with = "reset", num_args = 1..)]
+        args: Vec<String>,
+        #[arg(long)]
+        reset: bool,
+    },
+    /// Set or unset a provider environment variable.
+    Env {
+        provider: String,
+        #[command(subcommand)]
+        command: ProviderEnv,
+    },
+}
+
+#[derive(clap::Args)]
+pub struct ProviderPath {
+    pub provider: String,
+    #[arg(required_unless_present = "reset", conflicts_with = "reset")]
+    pub path: Option<String>,
+    #[arg(long)]
+    pub reset: bool,
+}
+
+#[derive(Subcommand)]
+pub enum ProviderEnv {
+    /// Set a variable. Use --secret to mask its value in Zeron.
+    Set {
+        #[arg(value_name = "NAME=VALUE")]
+        assignment: String,
+        #[arg(long)]
+        secret: bool,
+    },
+    /// Remove a variable.
+    Unset { name: String },
 }
 
 #[derive(Subcommand)]
@@ -397,6 +463,7 @@ pub enum EngineCommand {
     Tool(Vec<String>),
     Plugin(PluginCommand),
     Template(TemplateCommand),
+    Provider(Provider),
     DiscoverModels(String),
 }
 
@@ -468,6 +535,7 @@ pub fn run(version: &'static str, engines: Engines) -> Launch {
                         | Command::Tool { .. }
                         | Command::Plugin { .. }
                         | Command::Template { .. }
+                        | Command::Provider(_)
                         | Command::DiscoverModels { .. }
                 )
             ),
@@ -514,6 +582,7 @@ pub fn run(version: &'static str, engines: Engines) -> Launch {
         Some(Command::Tool { args }) => engine(EngineCommand::Tool(args)),
         Some(Command::DiscoverModels { harness }) => engine(EngineCommand::DiscoverModels(harness)),
         Some(Command::Plugin { command }) => engine(EngineCommand::Plugin(command)),
+        Some(Command::Provider(args)) => engine(EngineCommand::Provider(args)),
         Some(Command::Template { command }) => engine(EngineCommand::Template(command)),
         #[cfg(target_os = "linux")]
         Some(Command::Appshot) => Launch::Appshot,
@@ -552,6 +621,7 @@ impl Command {
             | Self::Tool { .. }
             | Self::Plugin { .. }
             | Self::Template { .. }
+            | Self::Provider(_)
             | Self::DiscoverModels { .. } => true,
             #[cfg(target_os = "linux")]
             Self::Appshot => false,
@@ -618,6 +688,24 @@ mod tests {
     }
 
     #[test]
+    fn provider_paths_and_literal_arguments_are_exclusive_with_reset() {
+        let parse = |args: &[&str]| Cli::try_parse_from(["zeron", "provider"].iter().chain(args));
+        for field in ["binary", "config-dir", "args"] {
+            assert!(parse(&[field, "codex"]).is_err());
+            assert!(parse(&[field, "codex", "--reset"]).is_ok());
+            assert!(parse(&[field, "codex", "--reset", "--", "x"]).is_err());
+        }
+        let cli = parse(&["args", "acp.own.foo", "--device", "desk", "--", "--reset", "a b"]).unwrap();
+        let Some(Command::Provider(Provider { device, command: ProviderCommand::Args { provider, args, reset } })) = cli.command else {
+            panic!()
+        };
+        assert_eq!(device.as_deref(), Some("desk"));
+        assert_eq!(provider, "acp.own.foo");
+        assert!(!reset);
+        assert_eq!(args, ["--reset", "a b"]);
+    }
+
+    #[test]
     fn every_subcommand_is_reachable() {
         let paths = subcommand_paths("0.0.0");
         for expected in [
@@ -636,6 +724,8 @@ mod tests {
             &["plugin", "new"],
             &["plugin", "export"],
             &["template", "use"],
+            &["provider", "env", "set"],
+            &["provider", "env", "unset"],
             &["daemon", "install"],
             &["update"],
         ] {
@@ -666,6 +756,7 @@ mod tests {
             &["plugin", "list"],
             &["plugin", "export", "focus"],
             &["template", "list"],
+            &["provider", "list"],
         ] {
             assert!(parse(args).unwrap().runs_engine(), "{args:?}");
         }
