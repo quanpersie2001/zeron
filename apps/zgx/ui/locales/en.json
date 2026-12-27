@@ -1898,7 +1898,7 @@
         "default_description": "New chats with this agent start on this model.",
         "default_agent": "The agent's own default",
         "default_stays": "The default model stays in the picker.",
-        "add_custom": "Custom model",
+        "add_custom": "Add custom model",
         "custom_note": "Any model id the agent accepts. Set up gateways in Accounts.",
         "custom_id": "Model id",
         "add": "Add",

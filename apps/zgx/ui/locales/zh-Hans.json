@@ -1898,7 +1898,7 @@
         "default_description": "使用此智能体的新对话从这个模型开始。",
         "default_agent": "智能体自己的默认模型",
         "default_stays": "默认模型会保留在选择器中。",
-        "add_custom": "自定义模型",
+        "add_custom": "添加自定义模型",
         "custom_note": "任何此智能体接受的模型 ID。网关请在账户中设置。",
         "custom_id": "模型 ID",
         "add": "添加",

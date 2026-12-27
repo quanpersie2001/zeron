@@ -22,7 +22,6 @@ local active: { [string]: number } = {}
 local prefs_active: { [string]: number } = {}
 local applied: { [string]: number } = {}
 local requests = 0
-local SEARCH_THRESHOLD = 8
 
 local function query(id: string): State<string>
 	return ui.state(`settings_agent_models_query_{id}`, "")
@@ -34,14 +33,6 @@ end
 
 local function prefs(id: string): State<any>
 	return ui.state(`settings_agent_models_prefs_{id}`, { state = "idle", device = "" } :: any)
-end
-
-local function custom_text(id: string): State<string>
-	return ui.state(`settings_agent_models_custom_{id}`, "")
-end
-
-local function custom_error(id: string): State<string>
-	return ui.state(`settings_agent_models_custom_error_{id}`, "")
 end
 
 local function refreshing(id: string): State<boolean>
@@ -860,7 +851,7 @@ local function model_row(id: string, c: Context, rows: any, m: any, now: State<a
 			disabled = function(): boolean
 				local n = counts:get()
 				local edge = if by < 0 then n.first else n.last
-				return disabled() or (n.total > SEARCH_THRESHOLD and query(id):get() ~= "") or value == edge[if favorite_on() then "starred" else "other"]
+				return disabled() or query(id):get() ~= "" or value == edge[if favorite_on() then "starred" else "other"]
 			end,
 			on_click = function()
 				move(id, c, rows, value, by, show_hidden:peek())
@@ -1058,72 +1049,114 @@ local function default_select(id: string, c: Context, rows: any): Node
 	}
 end
 
-local function add_custom(id: string, c: Context, rows: any)
-	if not editable(id, c) then
-		return
+local function footer(id: string, c: Context, rows: any, counts: any): Node
+	local adding = ui.use_state(false)
+	local function custom(): boolean
+		local v = view_of(id, c)
+		return v ~= nil and v.customSupported == true
 	end
-	local text = trimmed(custom_text(id):peek())
-	if text == "" then
-		custom_error(id):set(error_text("empty"))
-		return
-	end
-	for _, m in rows:peek() do
-		if model_id(m.value) == text then
-			custom_error(id):set(error_text(if m.custom then "duplicate" else "listed"))
-			return
+	local function editor(): Node
+		local draft, problem = ui.use_state(""), ui.use_state("")
+		local function cancel()
+			draft:set("")
+			adding:set(false)
 		end
-	end
-	save(id, c, function(): { [string]: any }?
-		return if editable(id, c) then { custom = { put = { { id = text } } } } else nil
-	end, function(code: string?, field: string?)
-		if not code then
-			custom_changed(id, c)
+		local function add()
+			local text = trimmed(draft:peek())
+			if text == "" then
+				problem:set(error_text("empty"))
+				return
+			end
+			for _, m in rows:peek() do
+				if model_id(m.value) == text then
+					problem:set(error_text(if m.custom then "duplicate" else "listed"))
+					return
+				end
+			end
+			save(id, c, function(): { [string]: any }?
+				return if custom() then { custom = { put = { { id = text } } } } else nil
+			end, function(code: string?, field: string?)
+				if not code then
+					custom_changed(id, c)
+				end
+				if trimmed(draft:peek()) ~= text then
+					return
+				end
+				if code then
+					problem:set(error_text(code, field))
+				else
+					query(id):set("")
+					cancel()
+				end
+			end)
 		end
-		if trimmed(custom_text(id):peek()) ~= text then
-			return
-		end
-		if code then
-			custom_error(id):set(error_text(code, field))
-		else
-			custom_error(id):set("")
-			custom_text(id):set("")
-		end
-	end)
-end
-
-local function custom_row(id: string, c: Context, rows: any): Node
-	return ds.Settings.Row {
-		label = ui.t("settings.providers.models.add_custom"),
-		description = ui.t("settings.providers.models.custom_note"),
-		control = ui.row {
-			w = ui.theme.get("zeron.settings.control") :: number?,
+		return ui.row {
+			w_full = true,
+			px = "$space.4",
+			py = "$space.3",
 			gap = "$space.2",
 			items = "start",
 			ds.TextField {
-				value = custom_text(id),
+				value = draft,
 				name = ui.t("settings.providers.models.custom_id"),
 				placeholder = ui.t("settings.providers.models.custom_id"),
+				hint = ui.t("settings.providers.models.custom_note"),
 				grow = 1,
+				autofocus = true,
 				error = function(): string?
-					local e = custom_error(id):get()
-					return if e == "" then nil else e
+					return if problem:get() == "" then nil else problem:get()
 				end,
-				on_commit = function()
-					add_custom(id, c, rows)
-				end,
-			},
-			ds.Button {
-				ui.t("settings.providers.models.add"),
-				tone = "secondary",
-				disabled = function(): boolean
-					return not editable(id, c)
-				end,
-				on_click = function()
-					add_custom(id, c, rows)
+				-- A field commit also fires on blur, including a click on Cancel.
+				on_key = function(e)
+					if e.key == "Enter" then
+						add()
+						return true
+					elseif e.key == "Escape" then
+						cancel()
+						return true
+					end
+					return false
 				end,
 			},
-		},
-	}
+			ds.Button { ui.t("settings.providers.models.add"), tone = "secondary", on_click = add },
+			ds.Button { ui.t("common.cancel"), tone = "ghost", on_click = cancel },
+		}
+	end
+	return ds.Settings.Later(function()
+		return custom() or counts:get().total > 0
+	end, ui.show(function()
+		return custom() and adding:get()
+	end, editor, ui.row {
+		w_full = true,
+		p = "$space.2",
+		items = "center",
+		ui.show(custom, ds.Button {
+			tone = "ghost",
+			size = "sm",
+			label = ui.t("settings.providers.models.add_custom"),
+			on_click = function()
+				adding:set(true)
+			end,
+			ds.Icon { name = "plus", size = 14 },
+			ui.t("settings.providers.models.add_custom"),
+		}),
+		ui.div { grow = 1 },
+		ui.show(function()
+			return counts:get().total > 0
+		end, ds.Button {
+			function(): string
+				return ui.t(if counts:get().hidden > 0 then "settings.providers.models.show_all" else "settings.providers.models.hide_all"):get()
+			end,
+			tone = "ghost",
+			size = "sm",
+			disabled = function(): boolean
+				return not editable(id, c)
+			end,
+			on_click = function()
+				choose_all(id, c, rows)
+			end,
+		}),
+	}))
 end
 
 local function prefs_note(id: string, c: Context): Node
@@ -1195,27 +1228,15 @@ local function update_required_section(id: string, c: Context, catalog: any): No
 	})
 end
 
-local function toolbar(id: string, c: Context, rows: any, counts: any, show_hidden: State<boolean>, refresh: () -> ()): Node
+local function search_actions(id: string, counts: any, show_hidden: State<boolean>, refresh: () -> ()): Node
 	local refresh_label = ui.t("settings.providers.models.refresh")
 	local hidden_count = ui.t("settings.providers.models.hidden_count", { n = function()
 		return counts:get().hidden
 	end })
 	return ui.row {
-		role = "toolbar",
-		label = ui.t("settings.providers.models.tab"),
-		w_full = true,
+		shrink = 0,
 		items = "center",
-		gap = "$space.2",
-		ui.show(function()
-			return counts:get().total > SEARCH_THRESHOLD
-		end, ds.SearchField {
-			pl = ui.theme.get("space.4") :: number?,
-			value = query(id),
-			size = "sm",
-			grow = 1,
-			name = ui.t("settings.providers.models.search"),
-			placeholder = ui.t("settings.providers.models.search"),
-		}, ui.div { grow = 1 }),
+		gap = "$space.1",
 		ui.show(function()
 			return counts:get().hidden > 0
 		end, ds.Button {
@@ -1243,19 +1264,6 @@ local function toolbar(id: string, c: Context, rows: any, counts: any, show_hidd
 			busy = refreshing(id),
 			on_click = refresh,
 			ds.Icon { name = "refresh", size = 16 },
-		},
-		ds.Button {
-			function(): string
-				return ui.t(if counts:get().hidden > 0 then "settings.providers.models.show_all" else "settings.providers.models.hide_all"):get()
-			end,
-			tone = "secondary",
-			size = "sm",
-			disabled = function(): boolean
-				return not editable(id, c)
-			end,
-			on_click = function()
-				choose_all(id, c, rows)
-			end,
 		},
 	}
 end
@@ -1342,7 +1350,7 @@ function M.view(id: string, c: Context): Node
 	end)
 	local filtered = ui.computed(function(): { any }
 		local view = view_of(id, c)
-		local q = if counts:get().total > SEARCH_THRESHOLD then fold(query(id):get()) else ""
+		local q = fold(query(id):get())
 		local favorites, rest = {}, {}
 		for _, m in rows:get() do
 			if (show_hidden:get() or not is_hidden(m, view)) and (q == "" or matches(m, q)) then
@@ -1352,29 +1360,13 @@ function M.view(id: string, c: Context): Node
 		-- listed() already applied the saved order. Preserve it on each side of the star boundary.
 		return table.move(rest, 1, #rest, #favorites + 1, favorites)
 	end)
-	local function custom(): boolean
-		local v = view_of(id, c)
-		return v ~= nil and v.customSupported == true
-	end
-	local function kind(): string
-		local now = catalog:get()
-		if now.state == "failed" then
-			return "failed"
-		end
-		if #rows:get() > 0 then
-			return "list"
-		end
-		return if now.state == "ready" then "empty" else "loading"
-	end
 	local function refresh()
 		if not refreshing(id):peek() then
 			load(id, c, device_id(c.shown_device()), true)
 		end
 	end
 	local function body(k: string): Node
-		if k == "loading" then
-			return ds.Settings.Group { ds.SkeletonRow { trail = 40 }, ds.SkeletonRow { trail = 40 } }
-		elseif k == "failed" then
+		if k == "failed" then
 			return ds.Callout {
 				tone = "danger",
 				title = ui.t("settings.providers.models.couldnt_load"),
@@ -1385,48 +1377,29 @@ function M.view(id: string, c: Context): Node
 					end,
 				},
 			}
-		elseif k == "empty" then
-			return ui.column {
-				w_full = true,
-				gap = "$space.4",
-				ui.show(custom, ds.Settings.Group { custom_row(id, c, rows) }),
-				ds.EmptyState {
-					title = ui.t("settings.providers.models.empty"),
-					size = "sm",
-					action = { label = ui.t("settings.providers.models.refresh"), on_click = refresh },
-				},
-			}
 		end
 		return ui.column {
 			w_full = true,
 			gap = "$space.4",
-			ui.presence(function(): string
-				return if custom() then "custom" else "default"
-			end, function(form: string): Node
-				return ds.Settings.Group {
-					default_select(id, c, rows),
-					if form == "custom" then custom_row(id, c, rows) else nil,
-				}
-			end, { w_full = true }),
-			ui.column {
-				w_full = true,
-				gap = "$space.2",
-				toolbar(id, c, rows, counts, show_hidden, refresh),
-				ds.Settings.Each(filtered, function(m: any, _i: number, now: State<any>): Node
+			ds.Settings.Group { default_select(id, c, rows) },
+			ds.Settings.SearchCard {
+				search = {
+					value = query(id),
+					placeholder = ui.t("settings.providers.models.search"),
+					trail = search_actions(id, counts, show_hidden, refresh),
+				},
+				status = function()
+					return catalog:get().state
+				end,
+				found = filtered,
+				key = by_value,
+				row = function(m: any, _i: number, now: State<any>): Node
 					return model_row(id, c, rows, m, now, counts, show_hidden)
-				end, { key = by_value, wash = true }),
-				ui.show(function()
-					return #filtered:get() == 0
-				end, ds.Settings.Group {
-					ds.EmptyState {
-						icon = "search",
-						size = "sm",
-						title = ui.t("settings.providers.models.no_match"),
-						action = { label = ui.t("ds.settings.catalog.clear_search"), on_click = function()
-							query(id):set("")
-						end },
-					},
-				}),
+				end,
+				none = function(): Node
+					return ds.EmptyState { title = ui.t("settings.providers.models.empty"), size = "sm" }
+				end,
+				footer = footer(id, c, rows, counts),
 			},
 			ds.Hint { ui.t("settings.providers.models.note"), px = ds.Settings.inset() },
 		}
@@ -1436,7 +1409,9 @@ function M.view(id: string, c: Context): Node
 		gap = "$space.4",
 		prefs_note(id, c),
 		update_required_section(id, c, catalog),
-		ui.presence(kind, body, { w_full = true }),
+		ui.presence(function()
+			return if catalog:get().state == "failed" then "failed" else `device:{device_id(c.shown_device())}`
+		end, body, { w_full = true }),
 	}
 end
 
