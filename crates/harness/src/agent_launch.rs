@@ -299,25 +299,35 @@ fn secret_values(launch: &AgentLaunch) -> impl Iterator<Item = &str> {
         .filter(|value| value.len() >= MIN_REDACTED_BYTES && !value.trim().is_empty())
 }
 
-pub fn set(id: HarnessId, launch: AgentLaunch) {
-    let mut table = table().write().unwrap_or_else(PoisonError::into_inner);
-    let launch = Arc::new(launch);
-    let old = if launch.is_empty() {
-        table.launches.remove(&id)
-    } else {
-        table.launches.insert(id, Arc::clone(&launch))
-    };
-    let Some(old) = old else {
-        return;
-    };
-    let kept: BTreeSet<&str> = secret_values(&launch).collect();
-    for value in secret_values(&old).filter(|value| !kept.contains(value)) {
-        table.replaced.retain(|seen| seen != value);
-        table.replaced.push_back(value.to_owned());
-        if table.replaced.len() > REPLACED_SECRETS_KEPT {
-            table.replaced.pop_front();
+impl Table {
+    fn replace(&mut self, id: HarnessId, launch: AgentLaunch) {
+        let old = if launch.is_empty() {
+            self.launches.remove(&id)
+        } else {
+            self.launches.insert(id, Arc::new(launch))
+        };
+        let Some(old) = old else { return };
+        let kept: BTreeSet<_> = self
+            .launches
+            .get(&id)
+            .into_iter()
+            .flat_map(|launch| secret_values(launch))
+            .collect();
+        for value in secret_values(&old).filter(|value| !kept.contains(value)) {
+            self.replaced.retain(|seen| seen != value);
+            self.replaced.push_back(value.to_owned());
+            if self.replaced.len() > REPLACED_SECRETS_KEPT {
+                self.replaced.pop_front();
+            }
         }
     }
+}
+
+pub fn set(id: HarnessId, launch: AgentLaunch) {
+    table()
+        .write()
+        .unwrap_or_else(PoisonError::into_inner)
+        .replace(id, launch);
 }
 
 /// Hides the secret values, current and recently replaced. For text that leaves the
@@ -427,6 +437,25 @@ mod tests {
             "got [redacted], short"
         );
         set(id, AgentLaunch::default());
+    }
+
+    #[test]
+    fn only_the_last_64_distinct_replaced_secrets_are_kept() {
+        let mut table = Table::default();
+        for i in (0..=64).chain([1, 65]) {
+            table.replace(
+                HarnessId::Pi,
+                env_only(&[
+                    ("ROTATING", &format!("rotating-{i}")),
+                    ("FIXED", "still-active"),
+                ]),
+            );
+        }
+        let expected: VecDeque<_> = (2..=64)
+            .chain([1])
+            .map(|i| format!("rotating-{i}"))
+            .collect();
+        assert_eq!(table.replaced, expected);
     }
 
     #[test]
