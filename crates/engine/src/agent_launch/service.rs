@@ -7,40 +7,40 @@ use zeron_harness::agent_launch::{self, AgentLaunch, Field, LaunchError, OptionK
 use zeron_proto::HarnessId;
 
 use super::{
-    LaunchPatch, LaunchStore, PatchError, StoredLaunch, StoredVar, UpdateError, lock,
+    LaunchPatch, LaunchStore, PatchError, StoredLaunch, StoredVar, apply_patch, env_key, lock,
 };
 
 pub struct AgentLaunches {
-    store: LaunchStore,
-    updates: Mutex<()>,
+    // Keep persistence and publication in the same critical section. Binary
+    // version probes run outside it, since they may take seconds.
+    store: Mutex<LaunchStore>,
 }
 
 impl AgentLaunches {
     pub fn open(device_root: &Path) -> Self {
-        let launches = Self {
-            store: LaunchStore::open(device_root),
-            updates: Mutex::new(()),
-        };
-        launches.publish_all();
-        launches
-    }
-
-    fn publish_all(&self) {
-        let _update = lock(&self.updates);
-        for id in self.store.ids() {
-            let stored = self.store.get(id);
-            if agent_launch::supports(id) && stored != StoredLaunch::default() {
-                agent_launch::set(id, table_launch(id, &stored, true));
+        let store = LaunchStore::open(device_root);
+        for (key, stored) in &store.agents {
+            if let Some(id) = HarnessId::from_slug(key)
+                && agent_launch::supports(id)
+                && !stored.is_empty()
+            {
+                agent_launch::set(id, table_launch(id, stored, true));
             }
+        }
+        Self {
+            store: Mutex::new(store),
         }
     }
 
     pub fn view(&self, id: HarnessId, found: Option<PathBuf>) -> LaunchView {
-        let stored = self.store.get(id);
+        let stored = self.stored(id);
         let found = found.filter(|_| agent_launch::fields(id).contains(&Field::Binary));
         let mut resolved = resolve(id, &agent_launch::get(id), found);
         let problem = custom_problem(&stored, resolved.as_ref());
-        let args_problem = stored_args_problem(id, &stored);
+        let args_problem = stored
+            .args
+            .as_deref()
+            .and_then(|args| agent_launch::check_args(id, args).err());
         let env = view_env(id, stored.env);
         let options = view_options(id, &stored.options);
         if problem.is_none()
@@ -66,19 +66,21 @@ impl AgentLaunches {
     }
 
     fn settings_problem(&self) -> Option<crate::settings_file::Problem> {
-        let path = &self.store.path;
-        crate::settings_file::problem(path).or_else(|| {
+        let path = lock(&self.store).path.clone();
+        crate::settings_file::problem(&path).or_else(|| {
             crate::settings_file::problem(&path.with_file_name(crate::agent_models::FILE_NAME))
         })
     }
 
     pub fn stored(&self, id: HarnessId) -> StoredLaunch {
-        self.store.get(id)
+        lock(&self.store).get(id)
     }
 
     pub fn forget(&self, id: HarnessId) -> std::io::Result<()> {
-        let _update = lock(&self.updates);
-        self.store.remove(id)?;
+        let mut store = lock(&self.store);
+        if store.agents.contains_key(id.as_str()) {
+            store.save(id, StoredLaunch::default())?;
+        }
         agent_launch::set(id, AgentLaunch::default());
         Ok(())
     }
@@ -92,56 +94,42 @@ impl AgentLaunches {
         if !errors.is_empty() {
             return Err(errors);
         }
-        let checked;
-        let patch = match &patch.options {
-            Some(options) => {
-                checked = LaunchPatch {
-                    options: Some(check_options(id, options)?),
-                    ..patch.clone()
-                };
-                &checked
-            }
-            None => patch,
-        };
-        let _update = lock(&self.updates);
+        let options = check_options(id, patch)?;
+        let mut store = lock(&self.store);
         if let Some(agent) = id.registry()
             && zeron_harness::acp_registry::record(agent).is_none()
         {
             return Err(vec![FieldError::new("agent", "not_added")]);
         }
-        let mut publish = None;
-        let result = self.store.update(id, patch, |next| {
-            let errors = check_launch(id, next, patch);
-            if errors.is_empty() {
-                publish = Some(table_launch(id, next, false));
-                Ok(())
-            } else {
-                Err(errors)
-            }
-        });
-        match result {
-            Ok(()) => {
-                let launch = publish.unwrap_or_default();
-                agent_launch::set(id, launch.clone());
-                drop(_update);
-                let mut warnings = Vec::new();
-                if patch.binary.is_some()
-                    && let Some(binary) = &launch.binary
-                    && zeron_harness::binary_version_for(id, binary).is_none()
-                {
-                    warnings.push(Warning::new("binary", "version_unknown"));
-                }
-                Ok(warnings)
-            }
-            Err(UpdateError::Patch(error)) => Err(vec![patch_error(error)]),
-            Err(UpdateError::Check(errors)) => Err(errors),
-            Err(UpdateError::Io(error)) => Err(vec![FieldError {
-                field: "file".into(),
-                name: None,
-                code: "couldnt_save".into(),
-                detail: Some(error.to_string()),
-            }]),
+        let next =
+            apply_patch(store.get(id), patch, options).map_err(|error| vec![patch_error(error)])?;
+        let errors = check_launch(id, &next, patch);
+        if !errors.is_empty() {
+            return Err(errors);
         }
+        let launch = table_launch(id, &next, false);
+        store.save(id, next).map_err(|error| {
+            vec![FieldError {
+                detail: Some(error.to_string()),
+                ..FieldError::new("file", "couldnt_save")
+            }]
+        })?;
+        let probe = launch
+            .binary
+            .as_ref()
+            .filter(|_| patch.binary.is_some())
+            .cloned();
+        agent_launch::set(id, launch);
+        drop(store);
+        if let Some(binary) = probe
+            && zeron_harness::binary_version_for(id, &binary).is_none()
+        {
+            return Ok(vec![Warning {
+                field: "binary",
+                code: "version_unknown",
+            }]);
+        }
+        Ok(vec![])
     }
 }
 
@@ -169,15 +157,6 @@ fn custom_problem(stored: &StoredLaunch, resolved: Option<&ResolvedLaunch>) -> O
         .map(|error| error.code.to_string())
 }
 
-fn stored_args_problem(id: HarnessId, stored: &StoredLaunch) -> Option<ArgsProblem> {
-    agent_launch::check_args(id, stored.args.as_deref()?)
-        .err()
-        .map(|error| ArgsProblem {
-            code: error.code.into(),
-            detail: error.detail,
-        })
-}
-
 fn unsupported_fields(fields: &[Field], patch: &LaunchPatch) -> Vec<FieldError> {
     [
         (Field::Binary, patch.binary.is_some()),
@@ -192,11 +171,11 @@ fn unsupported_fields(fields: &[Field], patch: &LaunchPatch) -> Vec<FieldError> 
 
 fn check_options(
     id: HarnessId,
-    options: &BTreeMap<String, serde_json::Value>,
+    patch: &LaunchPatch,
 ) -> Result<BTreeMap<String, serde_json::Value>, Vec<FieldError>> {
     let mut checked = BTreeMap::new();
     let mut errors = Vec::new();
-    for (key, value) in options {
+    for (key, value) in patch.options.iter().flatten() {
         let Some(option) = agent_launch::option_field(id, key) else {
             errors.push(FieldError {
                 field: key.chars().take(64).collect(),
@@ -246,9 +225,9 @@ fn check_launch(id: HarnessId, next: &StoredLaunch, patch: &LaunchPatch) -> Vec<
             if !put.contains(var.name.as_str()) {
                 continue;
             }
-            let name = Some(agent_launch::name_for_error(&var.name));
+            let name = Some(var.name.as_str());
             if let Err(error) = agent_launch::check_env_name(id, &var.name) {
-                errors.push(launch_error("env", name.clone(), error));
+                errors.push(launch_error("env", name, error));
             }
             if let Err(error) = agent_launch::check_env_value(&var.value) {
                 errors.push(launch_error("env", name, error));
@@ -266,7 +245,7 @@ fn duplicate_errors(env: &[StoredVar]) -> Vec<FieldError> {
     let mut seen = HashSet::new();
     let mut errors = Vec::new();
     for var in env {
-        if !seen.insert(duplicate_key(&var.name)) {
+        if !seen.insert(env_key(&var.name)) {
             errors.push(FieldError {
                 field: "env".into(),
                 name: Some(agent_launch::name_for_error(&var.name)),
@@ -278,20 +257,9 @@ fn duplicate_errors(env: &[StoredVar]) -> Vec<FieldError> {
     errors
 }
 
-#[cfg(windows)]
-fn duplicate_key(name: &str) -> String {
-    name.to_lowercase()
-}
-
-#[cfg(not(windows))]
-fn duplicate_key(name: &str) -> String {
-    name.to_string()
-}
-
 fn stored_env_problem(
     id: HarnessId,
     var: &StoredVar,
-    accepted: usize,
     seen: &mut HashSet<String>,
 ) -> Option<&'static str> {
     if let Err(error) = agent_launch::check_env_name(id, &var.name) {
@@ -300,10 +268,10 @@ fn stored_env_problem(
     if let Err(error) = agent_launch::check_env_value(&var.value) {
         return Some(error.code);
     }
-    if accepted >= 64 {
+    if seen.len() >= 64 {
         return Some("too_many");
     }
-    if !seen.insert(duplicate_key(&var.name)) {
+    if !seen.insert(env_key(&var.name).into_owned()) {
         return Some("duplicate");
     }
     None
@@ -311,17 +279,14 @@ fn stored_env_problem(
 
 fn view_env(id: HarnessId, env: Vec<StoredVar>) -> Vec<LaunchEnvVar> {
     let mut seen = HashSet::new();
-    let mut accepted = 0;
     env.into_iter()
         .map(|var| {
-            let problem = stored_env_problem(id, &var, accepted, &mut seen).map(str::to_string);
-            if problem.is_none() {
-                accepted += 1;
-            }
-            if var.secret {
-                LaunchEnvVar::secret(var.name, problem)
-            } else {
-                LaunchEnvVar::plain(var.name, var.value, problem)
+            let problem = stored_env_problem(id, &var, &mut seen);
+            LaunchEnvVar {
+                name: var.name,
+                secret: var.secret,
+                value: (!var.secret).then_some(var.value),
+                problem,
             }
         })
         .collect()
@@ -341,7 +306,9 @@ fn view_options(id: HarnessId, stored: &BTreeMap<String, serde_json::Value>) -> 
                 .and_then(|value| option.check(value).err())
                 .map(|error| error.code.to_string());
             let (choices, min, max) = match option.kind {
-                OptionKind::Text(TextRule::WholeNumber { min, max }) => (None, Some(min), Some(max)),
+                OptionKind::Text(TextRule::WholeNumber { min, max }) => {
+                    (None, Some(min), Some(max))
+                }
                 OptionKind::Text(TextRule::Directory) => (None, None, None),
                 OptionKind::Select(choices) => (
                     Some(choices.iter().copied().map(Choice::Fixed).collect()),
@@ -375,15 +342,7 @@ fn view_options(id: HarnessId, stored: &BTreeMap<String, serde_json::Value>) -> 
 }
 
 fn table_launch(id: HarnessId, stored: &StoredLaunch, log: bool) -> AgentLaunch {
-    table_launch_with(id, agent_launch::fields(id), stored, log)
-}
-
-fn table_launch_with(
-    id: HarnessId,
-    fields: &[Field],
-    stored: &StoredLaunch,
-    log: bool,
-) -> AgentLaunch {
+    let fields = agent_launch::fields(id);
     let mut launch = AgentLaunch::default();
     if stored.binary.is_some() && !fields.contains(&Field::Binary) {
         log_left_out(log, id, "binary", "unsupported");
@@ -407,10 +366,7 @@ fn table_launch_with(
         }
     }
     for (key, value) in &stored.options {
-        let Some(option) = fields.iter().find_map(|field| match field {
-            Field::Option(option) if option.key == key => Some(*option),
-            _ => None,
-        }) else {
+        let Some(option) = agent_launch::option_field(id, key) else {
             log_left_out(log, id, "options", "unsupported");
             continue;
         };
@@ -438,7 +394,7 @@ fn table_launch_with(
     }
     let mut seen = HashSet::new();
     for var in &stored.env {
-        if let Some(code) = stored_env_problem(id, var, launch.env.len(), &mut seen) {
+        if let Some(code) = stored_env_problem(id, var, &mut seen) {
             log_left_out(log, id, "env", code);
             continue;
         }
@@ -461,17 +417,15 @@ fn log_left_out(log: bool, id: HarnessId, part: &'static str, code: &'static str
     }
 }
 
-fn launch_error(field: &'static str, name: Option<String>, error: LaunchError) -> FieldError {
+fn launch_error(field: &'static str, name: Option<&str>, error: LaunchError) -> FieldError {
     FieldError {
         field: field.into(),
-        name: if field == "env" {
-            name.map(|name| agent_launch::name_for_error(&name))
-        } else {
-            name
-        },
+        name: name.map(agent_launch::name_for_error),
         code: error.code.into(),
         detail: if field == "env" {
-            error.detail.map(|detail| agent_launch::name_for_error(&detail))
+            error
+                .detail
+                .map(|detail| agent_launch::name_for_error(&detail))
         } else {
             error.detail
         },
@@ -493,13 +447,6 @@ fn patch_error(error: PatchError) -> FieldError {
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
-struct ArgsProblem {
-    code: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    detail: Option<String>,
-}
-
-#[derive(Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct LaunchView {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -509,75 +456,21 @@ pub struct LaunchView {
     binary: Option<String>,
     args: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    args_problem: Option<ArgsProblem>,
+    args_problem: Option<LaunchError>,
     env: Vec<LaunchEnvVar>,
     options: Vec<LaunchOption>,
     resolved: Option<ResolvedLaunch>,
     problem: Option<String>,
 }
 
-impl std::fmt::Debug for LaunchView {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("LaunchView")
-            .field("supported", &self.supported)
-            .field("fields", &self.fields)
-            .field("binary", &self.binary)
-            .field("args", &self.args)
-            .field("args_problem", &self.args_problem)
-            .field("env", &self.env)
-            .field("options", &self.options)
-            .field("resolved", &self.resolved)
-            .field("problem", &self.problem)
-            .finish()
-    }
-}
-
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Serialize, PartialEq)]
 struct LaunchEnvVar {
     name: String,
     secret: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
     value: Option<String>,
-    problem: Option<String>,
-}
-
-impl LaunchEnvVar {
-    fn plain(name: String, value: String, problem: Option<String>) -> Self {
-        Self {
-            name,
-            secret: false,
-            value: Some(value),
-            problem,
-        }
-    }
-
-    fn secret(name: String, problem: Option<String>) -> Self {
-        Self {
-            name,
-            secret: true,
-            value: None,
-            problem,
-        }
-    }
-}
-
-impl Serialize for LaunchEnvVar {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeStruct;
-        let mut fields = if self.secret { 2 } else { 3 };
-        if self.problem.is_some() {
-            fields += 1;
-        }
-        let mut state = serializer.serialize_struct("LaunchEnvVar", fields)?;
-        state.serialize_field("name", &self.name)?;
-        state.serialize_field("secret", &self.secret)?;
-        if !self.secret {
-            state.serialize_field("value", self.value.as_deref().unwrap_or(""))?;
-        }
-        if let Some(problem) = &self.problem {
-            state.serialize_field("problem", problem)?;
-        }
-        state.end()
-    }
+    #[serde(skip_serializing_if = "Option::is_none")]
+    problem: Option<&'static str>,
 }
 
 impl std::fmt::Debug for LaunchEnvVar {
@@ -634,7 +527,9 @@ impl LaunchView {
             && !offered.iter().any(|(id, _)| id == value)
         {
             choices.push(Choice::offered(value, value));
-            option.problem.get_or_insert_with(|| "not_offered".to_string());
+            option
+                .problem
+                .get_or_insert_with(|| "not_offered".to_string());
         }
         option.choices = Some(choices);
     }
@@ -689,28 +584,22 @@ impl FieldError {
 #[derive(Clone, Debug, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Warning {
-    field: String,
-    code: String,
-}
-
-impl Warning {
-    fn new(field: &'static str, code: &'static str) -> Self {
-        Self {
-            field: field.into(),
-            code: code.into(),
-        }
-    }
+    field: &'static str,
+    code: &'static str,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent_launch::FILE_NAME;
+    use crate::agent_launch::{
+        FILE_NAME, TestTable, test_table,
+        tests::{file_json, logged, patch, write_launch_file},
+    };
     use serde_json::json;
     use std::ffi::OsString;
 
     struct TableGuard {
-        _table: super::super::TestTable,
+        _table: TestTable,
         pi_executable: Option<OsString>,
     }
 
@@ -726,27 +615,13 @@ mod tests {
     }
 
     fn table_guard() -> TableGuard {
-        let table = super::super::test_table();
+        let table = test_table();
         let pi_executable = std::env::var_os("PI_EXECUTABLE");
         unsafe { std::env::remove_var("PI_EXECUTABLE") };
         TableGuard {
             _table: table,
             pi_executable,
         }
-    }
-
-    fn patch(value: serde_json::Value) -> LaunchPatch {
-        serde_json::from_value(value).unwrap()
-    }
-
-    fn file_json(root: &Path) -> serde_json::Value {
-        serde_json::from_slice(&std::fs::read(root.join(FILE_NAME)).unwrap()).unwrap()
-    }
-
-    fn write_launch_file(root: &Path, value: serde_json::Value) {
-        let mut bytes = serde_json::to_vec_pretty(&value).unwrap();
-        bytes.push(b'\n');
-        std::fs::write(root.join(FILE_NAME), bytes).unwrap();
     }
 
     fn executable(dir: &Path, body: &str) -> PathBuf {
@@ -760,10 +635,10 @@ mod tests {
         path
     }
 
-    fn codes(errors: &[FieldError]) -> Vec<(String, Option<String>, String)> {
+    fn codes(errors: &[FieldError]) -> Vec<(&str, Option<&str>, &str)> {
         errors
             .iter()
-            .map(|error| (error.field.clone(), error.name.clone(), error.code.clone()))
+            .map(|error| (error.field.as_str(), error.name(), error.code()))
             .collect()
     }
 
@@ -937,41 +812,57 @@ mod tests {
         let service = AgentLaunches::open(tmp.path());
         for id in [HarnessId::Cursor, HarnessId::Antigravity] {
             service
-                .set(id, &patch(json!({"env": {"put": [
-                    {"name": "HTTPS_PROXY", "value": "http://proxy.test", "secret": false}
-                ]}})))
+                .set(
+                    id,
+                    &patch(json!({"env": {"put": [
+                        {"name": "HTTPS_PROXY", "value": "http://proxy.test", "secret": false}
+                    ]}})),
+                )
                 .unwrap();
             assert_eq!(
-                agent_launch::get(id).env.get("HTTPS_PROXY").map(String::as_str),
+                agent_launch::get(id)
+                    .env
+                    .get("HTTPS_PROXY")
+                    .map(String::as_str),
                 Some("http://proxy.test"),
                 "{id:?}"
             );
             let errors = service
-                .set(id, &patch(json!({"binary": "/bin/sh", "args": "--verbose"})))
+                .set(
+                    id,
+                    &patch(json!({"binary": "/bin/sh", "args": "--verbose"})),
+                )
                 .unwrap_err();
             assert_eq!(
                 codes(&errors),
                 vec![
-                    ("binary".to_string(), None, "unsupported".to_string()),
-                    ("args".to_string(), None, "unsupported".to_string()),
+                    ("binary", None, "unsupported"),
+                    ("args", None, "unsupported"),
                 ],
                 "{id:?}"
             );
         }
         for (id, name, code) in [
             (HarnessId::Cursor, "CURSOR_API_KEY", "use_sign_in"),
-            (HarnessId::Cursor, "CURSOR_SDK_SHIM_EXECUTABLE", "reserved_name"),
+            (
+                HarnessId::Cursor,
+                "CURSOR_SDK_SHIM_EXECUTABLE",
+                "reserved_name",
+            ),
             (HarnessId::Antigravity, "GEMINI_HOME", "reserved_name"),
             (HarnessId::Antigravity, "CLOUD_CODE_URL", "reserved_name"),
         ] {
             let errors = service
-                .set(id, &patch(json!({"env": {"put": [
-                    {"name": name, "value": "x", "secret": false}
-                ]}})))
+                .set(
+                    id,
+                    &patch(json!({"env": {"put": [
+                        {"name": name, "value": "x", "secret": false}
+                    ]}})),
+                )
                 .unwrap_err();
             assert_eq!(
                 codes(&errors),
-                vec![("env".to_string(), Some(name.to_string()), code.to_string())],
+                vec![("env", Some(name), code)],
                 "{id:?} {name}"
             );
         }
@@ -999,7 +890,10 @@ mod tests {
         );
 
         service
-            .set(id, &patch(json!({"options": {"auto_compact_window": " 0300000 "}})))
+            .set(
+                id,
+                &patch(json!({"options": {"auto_compact_window": " 0300000 "}})),
+            )
             .unwrap();
         assert_eq!(
             file_json(tmp.path())["agents"]["claude-code"]["options"],
@@ -1015,7 +909,10 @@ mod tests {
         assert!(view["options"][1].get("problem").is_none());
 
         service
-            .set(id, &patch(json!({"options": {"auto_compact_window": null}})))
+            .set(
+                id,
+                &patch(json!({"options": {"auto_compact_window": null}})),
+            )
             .unwrap();
         assert!(agent_launch::get(id).is_empty());
         assert!(
@@ -1046,10 +943,7 @@ mod tests {
                     &patch(json!({"options": {"config_dir": value}})),
                 )
                 .unwrap_err();
-            assert_eq!(
-                codes(&errors),
-                vec![("config_dir".to_string(), None, code.to_string())]
-            );
+            assert_eq!(codes(&errors), vec![("config_dir", None, code)]);
         }
         assert!(agent_launch::get(HarnessId::Codex).is_empty());
 
@@ -1079,24 +973,36 @@ mod tests {
         );
 
         std::fs::remove_dir(&dir).unwrap();
-        let (reopened, log) = super::super::tests::logged(|| AgentLaunches::open(tmp.path()));
+        let (reopened, log) = logged(|| AgentLaunches::open(tmp.path()));
         assert!(
             log.contains("config_dir") && log.contains("dir_not_found"),
             "{log}"
         );
-        assert_eq!(agent_launch::get(HarnessId::Codex).config_dir(), Some(dir.clone()));
+        assert_eq!(
+            agent_launch::get(HarnessId::Codex).config_dir(),
+            Some(dir.clone())
+        );
         let view = serde_json::to_value(reopened.view(HarnessId::Codex, None)).unwrap();
         assert_eq!(view["options"][0]["problem"], json!("dir_not_found"));
-        assert_eq!(agent_launch::get(HarnessId::Codex).config_dir_problem(), None);
+        assert_eq!(
+            agent_launch::get(HarnessId::Codex).config_dir_problem(),
+            None
+        );
 
         std::fs::write(&dir, "").unwrap();
         let reopened = AgentLaunches::open(tmp.path());
-        assert_eq!(agent_launch::get(HarnessId::Codex).config_dir(), Some(dir.clone()));
+        assert_eq!(
+            agent_launch::get(HarnessId::Codex).config_dir(),
+            Some(dir.clone())
+        );
         assert_eq!(
             agent_launch::get(HarnessId::Codex).config_dir_problem(),
             Some("not_a_dir")
         );
-        assert_eq!(agent_launch::config_dir(HarnessId::Codex), Some(dir.clone()));
+        assert_eq!(
+            agent_launch::config_dir(HarnessId::Codex),
+            Some(dir.clone())
+        );
         let view = serde_json::to_value(reopened.view(HarnessId::Codex, None)).unwrap();
         assert_eq!(view["options"][0]["problem"], json!("not_a_dir"));
         std::fs::remove_file(&dir).unwrap();
@@ -1143,23 +1049,11 @@ mod tests {
         assert_eq!(
             codes(&errors),
             vec![
-                ("binary".to_string(), None, "not_absolute".to_string()),
-                ("args".to_string(), None, "reserved_flag".to_string()),
-                (
-                    "env".to_string(),
-                    Some("1BAD".to_string()),
-                    "bad_name".to_string()
-                ),
-                (
-                    "env".to_string(),
-                    Some("PATH".to_string()),
-                    "reserved_name".to_string()
-                ),
-                (
-                    "env".to_string(),
-                    Some("TOKEN".to_string()),
-                    "bad_value".to_string()
-                )
+                ("binary", None, "not_absolute"),
+                ("args", None, "reserved_flag"),
+                ("env", Some("1BAD"), "bad_name"),
+                ("env", Some("PATH"), "reserved_name"),
+                ("env", Some("TOKEN"), "bad_value")
             ]
         );
         assert!(!tmp.path().join(FILE_NAME).exists());
@@ -1168,6 +1062,47 @@ mod tests {
         assert!(!serialized.contains("bad-secret-value"), "{serialized}");
         let debug = format!("{errors:?}");
         assert!(!debug.contains("bad-secret-value"), "{debug}");
+    }
+
+    #[test]
+    fn refused_edits_leave_the_saved_and_published_launch_unchanged() {
+        let _test = table_guard();
+        let tmp = tempfile::tempdir().unwrap();
+        let service = AgentLaunches::open(tmp.path());
+        let id = HarnessId::Pi;
+        service
+            .set(
+                id,
+                &patch(json!({"env": {"put": [
+                    {"name": "TOKEN", "value": "current", "secret": true}
+                ]}})),
+            )
+            .unwrap();
+        let before = service.stored(id);
+        let published = agent_launch::get(id);
+        let disk = file_json(tmp.path());
+        for (edit, code) in [
+            (json!({"binary": "relative"}), "not_absolute"),
+            (json!({"env":{"remove":["gone"]}}), "changed"),
+            (
+                json!({"env":{"put":[{"name":"TOKEN","was":"gone","secret":true}]}}),
+                "changed",
+            ),
+            (
+                json!({"env":{"put":[{"name":"TOKEN","add":true,"value":"stale","secret":true}]}}),
+                "duplicate",
+            ),
+        ] {
+            let errors = service.set(id, &patch(edit)).unwrap_err();
+            assert_eq!(errors[0].code(), code);
+            assert_eq!(service.stored(id), before);
+            assert_eq!(agent_launch::get(id), published);
+            assert_eq!(file_json(tmp.path()), disk);
+        }
+        service
+            .set(id, &patch(json!({"env":{"remove":["TOKEN"]}})))
+            .unwrap();
+        assert!(agent_launch::get(id).is_empty());
     }
 
     #[test]
@@ -1198,11 +1133,7 @@ mod tests {
         assert!(!serialized.contains(secret), "{serialized}");
 
         let long = format!("{}!{}", "A".repeat(39), "Z".repeat(80));
-        let error = launch_error(
-            "env",
-            Some(long.clone()),
-            LaunchError::about("bad_name", long),
-        );
+        let error = launch_error("env", Some(&long), LaunchError::about("bad_name", &long));
         let expected = format!("{}!", "A".repeat(39));
         assert_eq!(error.name.as_deref(), Some(expected.as_str()));
         assert_eq!(error.detail.as_deref(), Some(expected.as_str()));

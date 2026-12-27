@@ -1,11 +1,12 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use zeron_proto::{HarnessId, Model};
 
 use crate::model_presets;
+use crate::settings_file::{lock, text_patch};
 
 pub(crate) const FILE_NAME: &str = "agent-models.json";
 const VERSION: u32 = 1;
@@ -13,10 +14,6 @@ const MAX_ID: usize = 256;
 const MAX_LABEL: usize = 64;
 const MAX_CUSTOM: usize = 50;
 const MAX_IDS: usize = 500;
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
 
 pub fn supports_custom(id: HarnessId) -> bool {
     matches!(id, HarnessId::ClaudeCode | HarnessId::Codex)
@@ -103,20 +100,9 @@ pub struct CustomModel {
     pub options: Vec<String>,
 }
 
-fn absent_null_or_string<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    match serde_json::Value::deserialize(deserializer)? {
-        serde_json::Value::Null => Ok(Some(None)),
-        serde_json::Value::String(value) => Ok(Some(Some(value))),
-        _ => Err(serde::de::Error::custom("expected a string or null")),
-    }
-}
-
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct ModelsPatch {
-    #[serde(default, deserialize_with = "absent_null_or_string")]
+    #[serde(default, deserialize_with = "text_patch")]
     pub default: Option<Option<String>>,
     #[serde(default)]
     pub custom: Option<CustomPatch>,

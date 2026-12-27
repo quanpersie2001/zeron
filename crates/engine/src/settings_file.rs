@@ -6,7 +6,18 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// With serde(default), an omitted field means no edit, null clears it.
+pub(crate) fn text_patch<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<String>>, D::Error> {
+    Option::<String>::deserialize(deserializer).map(Some)
+}
 
 /// Files that are there but couldn't be read: nothing may be saved over them.
 static UNREADABLE: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
@@ -30,10 +41,7 @@ pub(crate) fn problem(path: &Path) -> Option<Problem> {
 }
 
 fn unreadable(path: &Path) -> bool {
-    UNREADABLE
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .contains(path)
+    lock(&UNREADABLE).contains(path)
 }
 
 fn read(path: &Path) -> std::io::Result<Vec<u8>> {
@@ -62,10 +70,7 @@ pub(crate) fn load<T: Default>(path: &Path, parse: impl FnOnce(&[u8]) -> Option<
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return T::default(),
         Err(error) => {
             tracing::warn!(path = %path.display(), %error, "couldn't read settings");
-            UNREADABLE
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(path.to_path_buf());
+            lock(&UNREADABLE).insert(path.to_path_buf());
             return T::default();
         }
     }
@@ -164,6 +169,9 @@ mod tests {
         assert!(!tmp.path().join("some.json.bad").exists());
         std::fs::remove_dir(&path).unwrap();
         assert!(save(&path, &7).is_err());
-        assert_eq!(problem(&path), Some(Problem::Unreadable { path: path.clone() }));
+        assert_eq!(
+            problem(&path),
+            Some(Problem::Unreadable { path: path.clone() })
+        );
     }
 }

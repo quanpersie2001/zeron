@@ -1,9 +1,12 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+#[cfg(test)]
+use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 use zeron_proto::HarnessId;
+
+use crate::settings_file::{lock, text_patch};
 
 mod service;
 
@@ -11,10 +14,6 @@ pub use service::{AgentLaunches, FieldError, LaunchView, Warning};
 
 const FILE_NAME: &str = "agent-launch.json";
 const VERSION: u32 = 2;
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
 
 #[derive(Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct StoredLaunch {
@@ -30,10 +29,7 @@ pub struct StoredLaunch {
 
 impl StoredLaunch {
     fn is_empty(&self) -> bool {
-        self.binary.is_none()
-            && self.args.is_none()
-            && self.env.is_empty()
-            && self.options.is_empty()
+        self == &Self::default()
     }
 }
 
@@ -42,14 +38,7 @@ impl std::fmt::Debug for StoredLaunch {
         f.debug_struct("StoredLaunch")
             .field("binary", &self.binary.as_ref().map(|_| "<set>"))
             .field("args", &self.args.as_ref().map(|_| "<set>"))
-            .field(
-                "env",
-                &self
-                    .env
-                    .iter()
-                    .map(|var| var.name.as_str())
-                    .collect::<Vec<_>>(),
-            )
+            .field("env", &self.env)
             .field("options", &self.options)
             .finish()
     }
@@ -78,23 +67,11 @@ impl std::fmt::Debug for StoredVar {
     }
 }
 
-fn absent_null_or_string<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    match serde_json::Value::deserialize(deserializer)? {
-        serde_json::Value::Null => Ok(Some(None)),
-        serde_json::Value::String(value) => Ok(Some(Some(value))),
-        _ => Err(serde::de::Error::custom("expected a string or null")),
-    }
-}
-
-#[derive(Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Default, Deserialize)]
 pub struct LaunchPatch {
-    #[serde(default, deserialize_with = "absent_null_or_string")]
+    #[serde(default, deserialize_with = "text_patch")]
     pub binary: Option<Option<String>>,
-    #[serde(default, deserialize_with = "absent_null_or_string")]
+    #[serde(default, deserialize_with = "text_patch")]
     pub args: Option<Option<String>>,
     #[serde(default)]
     pub env: Option<EnvPatch>,
@@ -137,21 +114,12 @@ impl std::fmt::Debug for LaunchPatch {
     }
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 pub struct EnvPatch {
     #[serde(default)]
     pub put: Vec<VarPatch>,
     #[serde(default)]
     pub remove: Vec<String>,
-}
-
-impl std::fmt::Debug for EnvPatch {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("EnvPatch")
-            .field("put", &self.put)
-            .field("remove", &self.remove)
-            .finish()
-    }
 }
 
 #[derive(Clone, Deserialize)]
@@ -179,23 +147,13 @@ impl std::fmt::Debug for VarPatch {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum PatchError {
+enum PatchError {
     #[error("a value is needed for {0}")]
     ValueNeeded(String),
     #[error("duplicate environment variable {0}")]
     Duplicate(String),
     #[error("environment variable {0} changed elsewhere")]
     Changed(String),
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum UpdateError<E> {
-    #[error(transparent)]
-    Patch(#[from] PatchError),
-    #[error("the launch settings check failed")]
-    Check(E),
-    #[error(transparent)]
-    Io(#[from] std::io::Error),
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -210,99 +168,67 @@ fn parse_launch_file(bytes: &[u8]) -> Option<LaunchFile> {
     (file.version <= VERSION).then_some(file)
 }
 
-pub struct LaunchStore {
+struct LaunchStore {
     path: PathBuf,
-    agents: Mutex<BTreeMap<String, StoredLaunch>>,
+    agents: BTreeMap<String, StoredLaunch>,
 }
 
 impl LaunchStore {
-    pub fn open(device_root: &Path) -> LaunchStore {
+    fn open(device_root: &Path) -> Self {
         let path = device_root.join(FILE_NAME);
         let agents = crate::settings_file::load(&path, parse_launch_file).agents;
-        LaunchStore {
-            path,
-            agents: Mutex::new(agents),
-        }
+        Self { path, agents }
     }
 
-    pub fn get(&self, id: HarnessId) -> StoredLaunch {
-        lock(&self.agents)
-            .get(id.as_str())
-            .cloned()
-            .unwrap_or_default()
+    fn get(&self, id: HarnessId) -> StoredLaunch {
+        self.agents.get(id.as_str()).cloned().unwrap_or_default()
     }
 
-    pub fn ids(&self) -> Vec<HarnessId> {
-        lock(&self.agents)
-            .keys()
-            .filter_map(|key| HarnessId::from_slug(key))
-            .collect()
-    }
-
-    pub fn update<E>(
-        &self,
-        id: HarnessId,
-        patch: &LaunchPatch,
-        check: impl FnOnce(&mut StoredLaunch) -> Result<(), E>,
-    ) -> Result<(), UpdateError<E>> {
-        let mut agents = lock(&self.agents);
-        let current = agents.get(id.as_str()).cloned().unwrap_or_default();
-        let mut next = apply_patch(current, patch).map_err(UpdateError::Patch)?;
-        check(&mut next).map_err(UpdateError::Check)?;
-        let mut changed = agents.clone();
+    /// Publish only after the owner-only file has been replaced successfully.
+    fn save(&mut self, id: HarnessId, next: StoredLaunch) -> std::io::Result<()> {
+        let mut agents = self.agents.clone();
         if next.is_empty() {
-            changed.remove(id.as_str());
+            agents.remove(id.as_str());
         } else {
-            changed.insert(id.as_str().to_string(), next);
+            agents.insert(id.as_str().to_owned(), next);
         }
-        self.write(&mut agents, changed)?;
-        Ok(())
-    }
-
-    pub fn remove(&self, id: HarnessId) -> std::io::Result<()> {
-        let mut agents = lock(&self.agents);
-        let mut changed = agents.clone();
-        if changed.remove(id.as_str()).is_none() {
-            return Ok(());
-        }
-        self.write(&mut agents, changed)
-    }
-
-    /// Memory changes only once the file has.
-    fn write(
-        &self,
-        agents: &mut BTreeMap<String, StoredLaunch>,
-        changed: BTreeMap<String, StoredLaunch>,
-    ) -> std::io::Result<()> {
         let file = LaunchFile {
             version: VERSION,
-            agents: changed,
+            agents,
         };
         crate::settings_file::save(&self.path, &file)?;
-        *agents = file.agents;
+        self.agents = file.agents;
         Ok(())
+    }
+}
+
+fn env_key(name: &str) -> std::borrow::Cow<'_, str> {
+    #[cfg(windows)]
+    {
+        name.to_lowercase().into()
+    }
+    #[cfg(not(windows))]
+    {
+        name.into()
     }
 }
 
 fn same_name(left: &str, right: &str) -> bool {
-    #[cfg(windows)]
-    {
-        left.to_lowercase() == right.to_lowercase()
-    }
-    #[cfg(not(windows))]
-    {
-        left == right
-    }
+    env_key(left) == env_key(right)
 }
 
-fn apply_patch(mut launch: StoredLaunch, patch: &LaunchPatch) -> Result<StoredLaunch, PatchError> {
+fn apply_patch(
+    mut launch: StoredLaunch,
+    patch: &LaunchPatch,
+    options: BTreeMap<String, serde_json::Value>,
+) -> Result<StoredLaunch, PatchError> {
     apply_text(&mut launch.binary, &patch.binary);
     apply_text(&mut launch.args, &patch.args);
-    for (key, value) in patch.options.iter().flatten() {
+    for (key, value) in options {
         if value.is_null() || value.as_str().is_some_and(|text| text.trim().is_empty()) {
-            launch.options.remove(key);
+            launch.options.remove(&key);
         } else {
-            launch.options.insert(key.clone(), value.clone());
+            launch.options.insert(key, value);
         }
     }
     if let Some(env_patch) = &patch.env {
@@ -340,51 +266,39 @@ fn apply_text(current: &mut Option<String>, patch: &Option<Option<String>>) {
 }
 
 fn apply_var(env: &mut Vec<StoredVar>, patch: &VarPatch) -> Result<(), PatchError> {
+    let find = |name: &str| env.iter().position(|var| same_name(&var.name, name));
     let position = if let Some(was) = &patch.was {
-        let Some(position) = env.iter().position(|var| same_name(&var.name, was)) else {
-            return Err(PatchError::Changed(patch.name.clone()));
-        };
-        if !same_name(was, &patch.name)
-            && env
-                .iter()
-                .any(|var| same_name(&var.name, &patch.name))
-        {
+        let index = find(was).ok_or_else(|| PatchError::Changed(patch.name.clone()))?;
+        if !same_name(was, &patch.name) && find(&patch.name).is_some() {
             return Err(PatchError::Duplicate(patch.name.clone()));
         }
-        Some(position)
-    } else if patch.add {
-        if env.iter().any(|var| same_name(&var.name, &patch.name)) {
-            return Err(PatchError::Duplicate(patch.name.clone()));
-        }
-        None
+        Some(index)
     } else {
-        env.iter().position(|var| same_name(&var.name, &patch.name))
+        let at = find(&patch.name);
+        if patch.add && at.is_some() {
+            return Err(PatchError::Duplicate(patch.name.clone()));
+        }
+        at
     };
-    if let Some(position) = position {
-        let mut var = env[position].clone();
-        if let Some(value) = &patch.value {
-            var.value = value.clone();
-        } else if var.secret && !patch.secret {
-            // Unmasking would show the stored value.
-            return Err(PatchError::ValueNeeded(patch.name.clone()));
-        }
-        var.name = patch.name.clone();
-        var.secret = patch.secret;
-        if let Some(was) = &patch.was {
+    let value = match (&patch.value, position) {
+        (Some(value), _) => value.clone(),
+        // Unmasking must not expose a stored secret.
+        (None, Some(i)) if !env[i].secret || patch.secret => std::mem::take(&mut env[i].value),
+        _ => return Err(PatchError::ValueNeeded(patch.name.clone())),
+    };
+    let var = StoredVar {
+        name: patch.name.clone(),
+        value,
+        secret: patch.secret,
+    };
+    match (position, &patch.was) {
+        (Some(index), Some(was)) => {
+            // Remove shadowed duplicates too, so a rename cannot make one active.
             env.retain(|row| !same_name(&row.name, was));
-            env.insert(position, var);
-        } else {
-            env[position] = var;
+            env.insert(index, var);
         }
-    } else {
-        let Some(value) = patch.value.clone() else {
-            return Err(PatchError::ValueNeeded(patch.name.clone()));
-        };
-        env.push(StoredVar {
-            name: patch.name.clone(),
-            value,
-            secret: patch.secret,
-        });
+        (Some(index), None) => env[index] = var,
+        (None, _) => env.push(var),
     }
     Ok(())
 }
@@ -397,7 +311,7 @@ pub(crate) struct TestTable {
 #[cfg(test)]
 pub(crate) fn test_table() -> TestTable {
     static LOCK: Mutex<()> = Mutex::new(());
-    let guard = LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let guard = lock(&LOCK);
     clear_table();
     TestTable { _guard: guard }
 }
@@ -440,22 +354,24 @@ mod tests {
         }
     }
 
-    fn patch(value: serde_json::Value) -> LaunchPatch {
+    pub(super) fn patch(value: serde_json::Value) -> LaunchPatch {
         serde_json::from_value(value).unwrap()
     }
 
-    fn update(store: &LaunchStore, id: HarnessId, value: serde_json::Value) {
-        let change = patch(value);
-        store
-            .update(id, &change, |_| Ok::<(), &'static str>(()))
-            .unwrap();
+    fn apply_raw(launch: StoredLaunch, patch: &LaunchPatch) -> Result<StoredLaunch, PatchError> {
+        apply_patch(launch, patch, patch.options.clone().unwrap_or_default())
     }
 
-    fn file_json(root: &Path) -> serde_json::Value {
+    fn update(store: &mut LaunchStore, id: HarnessId, value: serde_json::Value) {
+        let next = apply_raw(store.get(id), &patch(value)).unwrap();
+        store.save(id, next).unwrap();
+    }
+
+    pub(super) fn file_json(root: &Path) -> serde_json::Value {
         serde_json::from_slice(&std::fs::read(root.join(FILE_NAME)).unwrap()).unwrap()
     }
 
-    fn write_launch_file(root: &Path, value: serde_json::Value) {
+    pub(super) fn write_launch_file(root: &Path, value: serde_json::Value) {
         let mut bytes = serde_json::to_vec_pretty(&value).unwrap();
         bytes.push(b'\n');
         std::fs::write(root.join(FILE_NAME), bytes).unwrap();
@@ -496,9 +412,9 @@ mod tests {
             Some("--chrome"),
             vec![var("A", "1", false), var("TOKEN", "secret", true)],
         );
-        let store = LaunchStore::open(tmp.path());
+        let mut store = LaunchStore::open(tmp.path());
         update(
-            &store,
+            &mut store,
             id,
             json!({
                 "binary": "~/bin/claude",
@@ -509,11 +425,11 @@ mod tests {
                 ]}
             }),
         );
-        let reloaded = LaunchStore::open(tmp.path());
+        let mut reloaded = LaunchStore::open(tmp.path());
         assert_eq!(reloaded.get(id), stored);
         assert_eq!(reloaded.get(HarnessId::Codex), StoredLaunch::default());
         update(
-            &reloaded,
+            &mut reloaded,
             id,
             json!({"binary": null, "args": null, "env": {"remove": ["A", "TOKEN"]}}),
         );
@@ -530,8 +446,8 @@ mod tests {
     fn written_file_is_owner_only() {
         use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
-        let store = LaunchStore::open(tmp.path());
-        update(&store, HarnessId::Codex, json!({"args": "--x"}));
+        let mut store = LaunchStore::open(tmp.path());
+        update(&mut store, HarnessId::Codex, json!({"args": "--x"}));
         let mode = std::fs::metadata(tmp.path().join(FILE_NAME))
             .unwrap()
             .permissions()
@@ -541,15 +457,21 @@ mod tests {
 
     #[test]
     fn a_damaged_or_newer_file_is_kept_as_bad_and_the_store_starts_empty() {
-        for text in ["not json", r#"{"version": 99, "agents": {"pi": {"args": "-x"}}}"#] {
+        for text in [
+            "not json",
+            r#"{"version": 99, "agents": {"pi": {"args": "-x"}}}"#,
+        ] {
             let tmp = tempfile::tempdir().unwrap();
             std::fs::write(tmp.path().join(FILE_NAME), text).unwrap();
-            let store = LaunchStore::open(tmp.path());
-            assert!(store.ids().is_empty());
+            let mut store = LaunchStore::open(tmp.path());
+            assert!(store.agents.is_empty());
             let bad = tmp.path().join(format!("{FILE_NAME}.bad"));
             assert_eq!(std::fs::read_to_string(bad).unwrap(), text);
-            update(&store, HarnessId::Pi, json!({"args": "--new"}));
-            assert_eq!(file_json(tmp.path())["agents"]["pi"]["args"], json!("--new"));
+            update(&mut store, HarnessId::Pi, json!({"args": "--new"}));
+            assert_eq!(
+                file_json(tmp.path())["agents"]["pi"]["args"],
+                json!("--new")
+            );
         }
     }
 
@@ -573,31 +495,31 @@ mod tests {
     #[test]
     fn absent_null_string_and_blank_text_patch_fields_are_distinct() {
         let tmp = tempfile::tempdir().unwrap();
-        let store = LaunchStore::open(tmp.path());
+        let mut store = LaunchStore::open(tmp.path());
         let id = HarnessId::ClaudeCode;
         update(
-            &store,
+            &mut store,
             id,
             json!({"binary": "/bin/old", "args": "--old"}),
         );
 
-        update(&store, id, json!({}));
+        update(&mut store, id, json!({}));
         assert_eq!(store.get(id).binary.as_deref(), Some("/bin/old"));
         assert_eq!(store.get(id).args.as_deref(), Some("--old"));
 
-        update(&store, id, json!({"binary": null, "args": null}));
+        update(&mut store, id, json!({"binary": null, "args": null}));
         assert_eq!(store.get(id).binary, None);
         assert_eq!(store.get(id).args, None);
 
         update(
-            &store,
+            &mut store,
             id,
             json!({"binary": " /bin/new ", "args": " --new "}),
         );
         assert_eq!(store.get(id).binary.as_deref(), Some(" /bin/new "));
         assert_eq!(store.get(id).args.as_deref(), Some(" --new "));
 
-        update(&store, id, json!({"binary": " \t", "args": ""}));
+        update(&mut store, id, json!({"binary": " \t", "args": ""}));
         assert_eq!(store.get(id).binary, None);
         assert_eq!(store.get(id).args, None);
     }
@@ -605,15 +527,18 @@ mod tests {
     #[test]
     fn options_are_patched_by_key_and_blank_or_null_removes_one() {
         let tmp = tempfile::tempdir().unwrap();
-        let store = LaunchStore::open(tmp.path());
+        let mut store = LaunchStore::open(tmp.path());
         let id = HarnessId::ClaudeCode;
-        update(&store, id, json!({"options": {"a": "1", "b": true}}));
-        update(&store, id, json!({"options": {"a": "2"}}));
+        update(&mut store, id, json!({"options": {"a": "1", "b": true}}));
+        update(&mut store, id, json!({"options": {"a": "2"}}));
         assert_eq!(
             LaunchStore::open(tmp.path()).get(id).options,
-            BTreeMap::from([("a".to_string(), json!("2")), ("b".to_string(), json!(true))])
+            BTreeMap::from([
+                ("a".to_string(), json!("2")),
+                ("b".to_string(), json!(true))
+            ])
         );
-        update(&store, id, json!({"options": {"a": " ", "b": null}}));
+        update(&mut store, id, json!({"options": {"a": " ", "b": null}}));
         assert!(store.get(id).options.is_empty());
         assert!(
             !file_json(tmp.path())["agents"]
@@ -626,15 +551,15 @@ mod tests {
     #[test]
     fn env_puts_add_change_and_remove_variables() {
         let tmp = tempfile::tempdir().unwrap();
-        let store = LaunchStore::open(tmp.path());
+        let mut store = LaunchStore::open(tmp.path());
         let id = HarnessId::Codex;
         update(
-            &store,
+            &mut store,
             id,
             json!({"env": {"put": [{"name": "A", "value": "1", "secret": false}]}}),
         );
         update(
-            &store,
+            &mut store,
             id,
             json!({"env": {"put": [
                 {"name": "A", "value": "2", "secret": false},
@@ -645,112 +570,53 @@ mod tests {
             store.get(id).env,
             vec![var("A", "2", false), var("B", "3", true)]
         );
-        update(&store, id, json!({"env": {"remove": ["A"]}}));
+        update(&mut store, id, json!({"env": {"remove": ["A"]}}));
         assert_eq!(store.get(id).env, vec![var("B", "3", true)]);
     }
 
     #[test]
-    fn env_remove_removes_every_duplicate_row() {
-        let tmp = tempfile::tempdir().unwrap();
-        write_launch_file(
-            tmp.path(),
-            json!({
-                "version": 1,
-                "agents": {"pi": {"env": [
-                    {"name": "A", "value": "active", "secret": false},
-                    {"name": "A", "value": "ignored", "secret": false},
-                    {"name": "B", "value": "kept", "secret": false}
-                ]}}
-            }),
+    fn removing_or_renaming_also_drops_shadowed_duplicates() {
+        let stored = launch(
+            None,
+            None,
+            vec![
+                var("A", "active", false),
+                var("A", "ignored", false),
+                var("B", "kept", false),
+            ],
         );
-        let store = LaunchStore::open(tmp.path());
-        let id = HarnessId::Pi;
-        update(&store, id, json!({"env": {"remove": ["A"]}}));
-        assert_eq!(store.get(id).env, vec![var("B", "kept", false)]);
+        for (edit, expected) in [
+            (json!({"remove": ["A"]}), vec![var("B", "kept", false)]),
+            (
+                json!({"put": [{"name": "C", "was": "A", "secret": false}]}),
+                vec![var("C", "active", false), var("B", "kept", false)],
+            ),
+        ] {
+            let next = apply_raw(stored.clone(), &patch(json!({"env": edit}))).unwrap();
+            assert_eq!(next.env, expected);
+        }
     }
 
-    #[test]
-    fn env_rename_does_not_activate_a_duplicate_row() {
-        let tmp = tempfile::tempdir().unwrap();
-        write_launch_file(
-            tmp.path(),
-            json!({
-                "version": 1,
-                "agents": {"pi": {"env": [
-                    {"name": "A", "value": "active", "secret": false},
-                    {"name": "A", "value": "ignored", "secret": false}
-                ]}}
-            }),
-        );
-        let store = LaunchStore::open(tmp.path());
-        let id = HarnessId::Pi;
-        update(
-            &store,
-            id,
-            json!({"env": {"put": [
-                {"name": "B", "was": "A", "value": "renamed", "secret": false}
-            ]}}),
-        );
-        assert_eq!(store.get(id).env, vec![var("B", "renamed", false)]);
-    }
-
-    #[cfg(not(windows))]
-    #[test]
-    fn env_remove_refuses_a_name_left_behind_by_a_rename() {
-        let tmp = tempfile::tempdir().unwrap();
-        let store = LaunchStore::open(tmp.path());
-        let id = HarnessId::Codex;
-        update(
-            &store,
-            id,
-            json!({"env": {"put": [{"name": "Token", "value": "1", "secret": false}]}}),
-        );
-        update(
-            &store,
-            id,
-            json!({"env": {"put": [{"name": "TOKEN", "was": "Token", "secret": false}]}}),
-        );
-        let before_memory = store.get(id);
-        let before_disk = std::fs::read(tmp.path().join(FILE_NAME)).unwrap();
-        let change = patch(json!({"env": {"remove": ["Token"]}}));
-        let outcome = store.update(id, &change, |_| Ok::<(), &'static str>(()));
-        assert!(
-            matches!(outcome, Err(UpdateError::Patch(PatchError::Changed(name))) if name == "Token")
-        );
-        assert_eq!(store.get(id), before_memory);
-        assert_eq!(
-            std::fs::read(tmp.path().join(FILE_NAME)).unwrap(),
-            before_disk
-        );
-    }
-
-    #[cfg(windows)]
     #[test]
     fn env_remove_uses_the_same_name_rule_as_renames() {
-        let tmp = tempfile::tempdir().unwrap();
-        let store = LaunchStore::open(tmp.path());
-        let id = HarnessId::Codex;
-        update(
-            &store,
-            id,
-            json!({"env": {"put": [{"name": "Token", "value": "1", "secret": false}]}}),
-        );
-        update(
-            &store,
-            id,
-            json!({"env": {"put": [{"name": "TOKEN", "was": "Token", "secret": false}]}}),
-        );
-        update(&store, id, json!({"env": {"remove": ["Token"]}}));
-        assert_eq!(store.get(id).env, vec![]);
+        let stored = launch(None, None, vec![var("Token", "1", false)]);
+        let rename =
+            patch(json!({"env": {"put": [{"name": "TOKEN", "was": "Token", "secret": false}]}}));
+        let renamed = apply_raw(stored, &rename).unwrap();
+        let result = apply_raw(renamed, &patch(json!({"env": {"remove": ["Token"]}})));
+        #[cfg(windows)]
+        assert!(result.unwrap().env.is_empty());
+        #[cfg(not(windows))]
+        assert_eq!(result, Err(PatchError::Changed("Token".into())));
     }
 
     #[test]
     fn env_renames_keep_their_place_and_can_keep_secret_values() {
         let tmp = tempfile::tempdir().unwrap();
-        let store = LaunchStore::open(tmp.path());
+        let mut store = LaunchStore::open(tmp.path());
         let id = HarnessId::Pi;
         update(
-            &store,
+            &mut store,
             id,
             json!({"env": {"put": [
                 {"name": "X", "value": "x", "secret": false},
@@ -759,7 +625,7 @@ mod tests {
             ]}}),
         );
         update(
-            &store,
+            &mut store,
             id,
             json!({"env": {"put": [
                 {"name": "B", "was": "A", "secret": false}
@@ -775,7 +641,7 @@ mod tests {
         );
 
         update(
-            &store,
+            &mut store,
             id,
             json!({"env": {
                 "remove": ["X", "B", "Y"],
@@ -783,7 +649,7 @@ mod tests {
             }}),
         );
         update(
-            &store,
+            &mut store,
             id,
             json!({"env": {"put": [
                 {"name": "NEW_TOKEN", "was": "TOKEN", "secret": true}
@@ -793,122 +659,42 @@ mod tests {
     }
 
     #[test]
-    fn env_patch_errors_when_a_value_is_needed_or_names_collide() {
-        let tmp = tempfile::tempdir().unwrap();
-        let store = LaunchStore::open(tmp.path());
-        let id = HarnessId::ClaudeCode;
-        update(
-            &store,
-            id,
-            json!({"env": {"put": [
-                {"name": "TOKEN", "value": "secret", "secret": true},
-                {"name": "A", "value": "1", "secret": false},
-                {"name": "B", "value": "2", "secret": false}
-            ]}}),
+    fn stale_renames_duplicate_names_and_missing_values_are_refused() {
+        use PatchError::*;
+        let stored = launch(
+            None,
+            None,
+            vec![
+                var("TOKEN", "secret", true),
+                var("A", "1", false),
+                var("B", "2", false),
+            ],
         );
-        for (value, name) in [
+        for (put, error) in [
             (
-                json!({"env": {"put": [{"name": "TOKEN", "secret": false}]}}),
-                "TOKEN",
+                json!({"name": "TOKEN", "secret": false}),
+                ValueNeeded("TOKEN".into()),
             ),
             (
-                json!({"env": {"put": [{"name": "NEW", "secret": true}]}}),
-                "NEW",
+                json!({"name": "NEW", "secret": true}),
+                ValueNeeded("NEW".into()),
+            ),
+            (
+                json!({"name": "B", "was": "A", "secret": false}),
+                Duplicate("B".into()),
+            ),
+            (
+                json!({"name": "B", "was": "gone", "value": "stale", "secret": false}),
+                Changed("B".into()),
+            ),
+            (
+                json!({"name": "TOKEN", "value": "stale", "secret": true, "add": true}),
+                Duplicate("TOKEN".into()),
             ),
         ] {
-            let change = patch(value);
-            let outcome = store.update(id, &change, |_| Ok::<(), &'static str>(()));
-            assert!(matches!(
-                outcome,
-                Err(UpdateError::Patch(PatchError::ValueNeeded(ref needed))) if needed == name
-            ));
+            let change = patch(json!({"env": {"put": [put]}}));
+            assert_eq!(apply_raw(stored.clone(), &change), Err(error));
         }
-        let change = patch(
-            json!({"env": {"put": [{"name": "B", "was": "A", "secret": false}]}}),
-        );
-        let outcome = store.update(id, &change, |_| Ok::<(), &'static str>(()));
-        assert!(matches!(
-            outcome,
-            Err(UpdateError::Patch(PatchError::Duplicate(ref name))) if name == "B"
-        ));
-    }
-
-    #[test]
-    fn env_rename_refuses_when_the_old_row_is_gone() {
-        let tmp = tempfile::tempdir().unwrap();
-        let store = LaunchStore::open(tmp.path());
-        let id = HarnessId::Codex;
-        update(
-            &store,
-            id,
-            json!({"env": {"put": [{"name": "B", "value": "other", "secret": false}]}}),
-        );
-        let before_memory = store.get(id);
-        let before_disk = std::fs::read(tmp.path().join(FILE_NAME)).unwrap();
-        let change = patch(json!({"env": {"put": [
-            {"name": "B", "was": "A", "value": "stale", "secret": false}
-        ]}}));
-        let outcome = store.update(id, &change, |_| Ok::<(), &'static str>(()));
-        assert!(
-            matches!(outcome, Err(UpdateError::Patch(PatchError::Changed(name))) if name == "B")
-        );
-        assert_eq!(store.get(id), before_memory);
-        assert_eq!(
-            std::fs::read(tmp.path().join(FILE_NAME)).unwrap(),
-            before_disk
-        );
-    }
-
-    #[test]
-    fn env_add_refuses_when_the_name_is_already_there() {
-        let tmp = tempfile::tempdir().unwrap();
-        let store = LaunchStore::open(tmp.path());
-        let id = HarnessId::Pi;
-        update(
-            &store,
-            id,
-            json!({"env": {"put": [{"name": "TOKEN", "value": "current", "secret": true}]}}),
-        );
-        let before_memory = store.get(id);
-        let before_disk = std::fs::read(tmp.path().join(FILE_NAME)).unwrap();
-        let change = patch(json!({"env": {"put": [
-            {"name": "TOKEN", "value": "stale", "secret": true, "add": true}
-        ]}}));
-        let outcome = store.update(id, &change, |_| Ok::<(), &'static str>(()));
-        assert!(
-            matches!(outcome, Err(UpdateError::Patch(PatchError::Duplicate(name))) if name == "TOKEN")
-        );
-        assert_eq!(store.get(id), before_memory);
-        assert_eq!(
-            std::fs::read(tmp.path().join(FILE_NAME)).unwrap(),
-            before_disk
-        );
-    }
-
-    #[test]
-    fn a_failing_check_leaves_memory_and_disk_as_they_were() {
-        let tmp = tempfile::tempdir().unwrap();
-        let store = LaunchStore::open(tmp.path());
-        let id = HarnessId::Codex;
-        update(&store, id, json!({"binary": "/bin/old"}));
-        let before_memory = store.get(id);
-        let before_disk = std::fs::read(tmp.path().join(FILE_NAME)).unwrap();
-        let change = patch(json!({"binary": "/bin/new"}));
-        let outcome = store.update(id, &change, |next| {
-            assert_eq!(next.binary.as_deref(), Some("/bin/new"));
-            Err("stop")
-        });
-        assert!(matches!(outcome, Err(UpdateError::Check("stop"))));
-        assert_eq!(store.get(id), before_memory);
-        assert_eq!(
-            std::fs::read(tmp.path().join(FILE_NAME)).unwrap(),
-            before_disk
-        );
-
-        store
-            .update(id, &change, |_| Ok::<(), &'static str>(()))
-            .unwrap();
-        assert_eq!(store.get(id).binary.as_deref(), Some("/bin/new"));
     }
 
     #[cfg(unix)]
@@ -919,14 +705,13 @@ mod tests {
             return;
         }
         let tmp = tempfile::tempdir().unwrap();
-        let store = LaunchStore::open(tmp.path());
+        let mut store = LaunchStore::open(tmp.path());
         let id = HarnessId::Pi;
-        update(&store, id, json!({"binary": "/bin/old"}));
+        update(&mut store, id, json!({"binary": "/bin/old"}));
         let before_memory = store.get(id);
         let before_disk = std::fs::read(tmp.path().join(FILE_NAME)).unwrap();
         std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
-        let change = patch(json!({"binary": "/bin/new"}));
-        let outcome = store.update(id, &change, |_| Ok::<(), &'static str>(()));
+        let outcome = store.save(id, launch(Some("/bin/new"), None, vec![]));
         std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         assert!(outcome.is_err());
         assert_eq!(store.get(id), before_memory);
