@@ -4171,6 +4171,18 @@ async fn accounts_stay_in_the_configured_folder() {
         accounts.activate(harness, &ada).await.unwrap();
         assert!(read(&file).contains("zeron-rt"), "{harness:?}");
 
+        // Bob isn't in the machine's folder, so Zeron does refresh that one.
+        if harness == HarnessId::Grok {
+            let mut slot = accounts.read_slot(harness, &bob).unwrap();
+            slot.credentials["oidc_issuer"] = server.base.clone().into();
+            accounts.write_slot(&slot).unwrap();
+            accounts.list(true).await.unwrap();
+            assert!(
+                server.hits("POST ") > 0,
+                "a login only Zeron holds wasn't refreshed"
+            );
+        }
+
         accounts.forget(harness, &ada).await.unwrap();
         assert!(
             !read(&file).contains("zeron-rt"),
@@ -4358,6 +4370,110 @@ async fn a_linked_opencode_login_is_still_the_machines() {
         .to_string();
     assert!(err.contains("in use"), "{err}");
     assert!(dir.join("opencode/auth.json").is_symlink());
+}
+
+#[tokio::test]
+async fn a_config_dir_that_is_a_file_refuses_every_agents_account_changes() {
+    for (harness, provider) in [
+        (HarnessId::Grok, "xai"),
+        (HarnessId::Hermes, "openrouter"),
+        (HarnessId::Pi, "openrouter"),
+        (HarnessId::Opencode, "openrouter"),
+    ] {
+        let _table = crate::agent_launch::test_table();
+        let server = MockServer::start(|_, _, _| (200, "{}".into())).await;
+        let tmp = tempfile::tempdir().unwrap();
+        let config = AgentAccountsConfig {
+            follow_agent_launch: true,
+            ..AgentAccountsConfig::isolated(tmp.path())
+        };
+        let accounts =
+            AgentAccounts::with_endpoints(config.clone(), mocked(&server.base), Default::default());
+        let not_a_dir = tmp.path().join("configured");
+        std::fs::write(&not_a_dir, "").unwrap();
+        // A login saved from the machine's folder, to try switching to.
+        let saved = match HOME_CASES.iter().find(|case| case.harness == harness) {
+            Some(case) => {
+                let file = (case.machine)(&config);
+                let auth = (case.auth)("ada", "machine-rt");
+                write(&file, &auth);
+                let id = rows(&accounts.list(false).await.unwrap(), harness)[0]
+                    .id
+                    .clone();
+                // The machine has moved on, so only the folder stands in the way.
+                let auth = (case.auth)("bob", "bob-rt");
+                write(&file, &auth);
+                Some((id, file, auth))
+            }
+            None => None,
+        };
+        set_config_dir(harness, &not_a_dir);
+
+        let listed = rows(&accounts.list(false).await.unwrap(), harness);
+        assert!(
+            listed.iter().all(|row| !row.active),
+            "{harness:?} {listed:?}"
+        );
+        let mut errors = vec![
+            accounts.start_login(harness).await.unwrap_err(),
+            accounts
+                .add_api_key(harness, provider, "sk-or-0123456789", None)
+                .await
+                .unwrap_err(),
+        ];
+        // Accounts never switches Hermes, whatever its folder.
+        if let Some((id, ..)) = &saved {
+            errors.push(accounts.activate(harness, id).await.unwrap_err());
+        }
+        for err in errors {
+            let err = err.to_string();
+            assert!(err.contains("config directory"), "{harness:?} {err}");
+        }
+        assert_eq!(std::fs::read(&not_a_dir).unwrap(), b"", "{harness:?}");
+        match saved {
+            Some((_, file, auth)) => {
+                assert_eq!(std::fs::read_to_string(file).unwrap(), auth, "{harness:?}");
+            }
+            None => assert!(!config.hermes_home.join("auth.json").exists()),
+        }
+    }
+}
+
+/// The folder is taken when the add starts, though it changes while the key is checked.
+#[tokio::test]
+async fn an_api_key_lands_in_the_configured_folder() {
+    for (harness, _, file) in KEYED_SIGN_INS {
+        let harness = *harness;
+        let _table = crate::agent_launch::test_table();
+        let tmp = tempfile::tempdir().unwrap();
+        let (dir, later) = (tmp.path().join("zeron-home"), tmp.path().join("later"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&later).unwrap();
+        let moved = later.clone();
+        let server = MockServer::start(move |_, _, _| {
+            set_config_dir(harness, &moved);
+            (200, "{}".into())
+        })
+        .await;
+        let config = AgentAccountsConfig {
+            follow_agent_launch: true,
+            ..AgentAccountsConfig::isolated(tmp.path())
+        };
+        let accounts =
+            AgentAccounts::with_endpoints(config.clone(), mocked(&server.base), Default::default());
+        set_config_dir(harness, &dir);
+
+        accounts
+            .add_api_key(harness, "openrouter", "sk-or-0123456789", None)
+            .await
+            .unwrap();
+        let written = std::fs::read_to_string(dir.join(file)).unwrap();
+        assert!(written.contains("sk-or-0123456789"), "{harness:?} {written}");
+        assert!(server.hits("") > 0, "{harness:?} never checked the key");
+        assert!(!later.join(file).exists(), "{harness:?}");
+        assert!(!config.pi_agent_dir.join("auth.json").exists());
+        assert!(!config.opencode_auth_file.exists());
+    }
 }
 
 /// What every Pi and OpenCode sign-in ends in.

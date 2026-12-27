@@ -71,7 +71,7 @@ import sys
 if '--disable-write' in sys.argv and os.environ.get('MUSE_FAKE_ACCOUNT_SCENARIO'):
     os.environ['MUSE_FAKE_SCENARIO'] = os.environ['MUSE_FAKE_ACCOUNT_SCENARIO']
 if '--version' not in sys.argv:
-    env = {{k: os.environ.get(k) for k in ('MUSE_LAUNCH_TEST', 'META_API_KEY', 'MUSE_NO_AUTO_UPDATE')}}
+    env = {{k: os.environ.get(k) for k in ('MUSE_LAUNCH_TEST', 'META_API_KEY', 'MUSE_NO_AUTO_UPDATE', 'XDG_CONFIG_HOME')}}
     with open({log}, 'a', encoding='utf-8') as output:
         output.write(json.dumps({{'argv': sys.argv[1:], 'env': env}}) + '\n')
 os.execv(sys.executable, [sys.executable, {fixture}] + sys.argv[1:])
@@ -286,4 +286,43 @@ async fn a_secret_in_a_rejected_muse_model_change_is_redacted_in_logs_and_events
         .expect("model error");
     assert!(kept.contains("[redacted]"), "{kept}");
     assert!(!kept.contains(secret), "{kept}");
+}
+
+/// A kept account's own root wins over the configured folder, which every other
+/// start gets.
+#[tokio::test(flavor = "current_thread")]
+async fn a_muse_accounts_config_root_wins_over_the_configured_folder() {
+    let _guard = launch_guard().await;
+    let dir = tempfile::tempdir().unwrap();
+    let wrapper = write_wrapper(dir.path());
+    let custom = dir.path().join("custom-config");
+    std::fs::create_dir_all(&custom).unwrap();
+    let mut launch = configured(&wrapper, &[]);
+    launch.options = BTreeMap::from([(
+        agent_launch::CONFIG_DIR.key,
+        custom.display().to_string().into(),
+    )]);
+    agent_launch::set(HarnessId::Muse, launch);
+
+    for env in [
+        BTreeMap::new(),
+        BTreeMap::from([("XDG_CONFIG_HOME".to_string(), "/accounts/ada".to_string())]),
+    ] {
+        let (run_controls, _steer) = controls();
+        let mut stream = harness()
+            .run(request(dir.path(), env), run_controls)
+            .await
+            .unwrap();
+        while stream.next().await.is_some() {}
+    }
+
+    let seen: Vec<String> = std::fs::read_to_string(dir.path().join("invocations.jsonl"))
+        .unwrap()
+        .lines()
+        .filter_map(|line| {
+            let line: serde_json::Value = serde_json::from_str(line).unwrap();
+            line["env"]["XDG_CONFIG_HOME"].as_str().map(str::to_owned)
+        })
+        .collect();
+    assert_eq!(seen, [custom.display().to_string(), "/accounts/ada".into()]);
 }
