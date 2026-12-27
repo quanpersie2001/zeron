@@ -57,6 +57,8 @@ struct Agents {
     accounts: RefCell<BTreeMap<String, Vec<Json>>>,
     versions: RefCell<HashMap<String, String>>,
     update_status: RefCell<HashMap<String, Update>>,
+    launch_revision: Cell<Option<u64>>,
+    launch_changes: Cell<u64>,
     target: RefCell<Option<String>>,
     device_accounts: RefCell<BTreeMap<String, DeviceAccounts>>,
     switch_locks: RefCell<HashMap<String, std::sync::Arc<tokio::sync::Semaphore>>>,
@@ -567,6 +569,8 @@ impl Agents {
             accounts: RefCell::default(),
             versions: RefCell::default(),
             update_status: RefCell::default(),
+            launch_revision: Cell::default(),
+            launch_changes: Cell::default(),
             target: RefCell::default(),
             device_accounts: RefCell::default(),
             switch_locks: RefCell::default(),
@@ -745,6 +749,7 @@ impl Agents {
             ("state", Value::from(state)),
             ("list", Value::List(list.into())),
             ("target", target),
+            ("launch_changes", Value::from(self.launch_changes.get() as f64)),
         ])
     }
 
@@ -773,6 +778,11 @@ impl Agents {
         let watch = rpc.watch("WatchHarnessUpdates", self.addressed(json!({})), move |item| {
             if let Some(agents) = heard.upgrade() {
                 agents.heard_versions(&item);
+                if launch_moved(&agents.launch_revision, &item) {
+                    agents.launch_changes.set(agents.launch_changes.get() + 1);
+                    agents.publish();
+                    engine::get().spawn(agents.load());
+                }
             }
         });
         *self.updates.borrow_mut() = Some(watch);
@@ -797,6 +807,7 @@ impl Agents {
         self.accounts.borrow_mut().clear();
         self.versions.borrow_mut().clear();
         self.update_status.borrow_mut().clear();
+        self.launch_revision.set(None);
         self.installing.borrow_mut().clear();
         self.logins.borrow_mut().clear();
         self.sign_ins.borrow_mut().clear();
@@ -2187,6 +2198,17 @@ mod tests {
     }
 
     #[test]
+    fn a_launch_save_is_heard_once_and_never_from_the_first_frame() {
+        let last = Cell::new(None);
+        let frame = |rows: &[u64]| Json::from_iter(rows.iter().map(|n| json!({ "harness": "codex", "launchRevision": n })));
+        assert!(!launch_moved(&last, &frame(&[3, 3])));
+        assert!(!launch_moved(&last, &frame(&[3, 3, 0])), "an agent added later");
+        assert!(launch_moved(&last, &frame(&[4, 4, 1])));
+        assert!(!launch_moved(&last, &frame(&[4, 4, 1])));
+        assert!(!launch_moved(&Cell::new(Some(0)), &json!([{ "harness": "codex" }])), "an older engine");
+    }
+
+    #[test]
     fn harness_update_requests_keep_string_calls_and_can_target_the_model_catalog_device() {
         assert_eq!(
             harness_update_request(&Value::from("codex"), Some("settings-device")),
@@ -3001,6 +3023,13 @@ pub(crate) fn addressed_to_shown(params: Json) -> Json {
 pub(crate) fn reload() {
     let agents = AGENTS.with(Rc::clone);
     engine::get().spawn(async move { agents.load().await });
+}
+
+// Whether launch settings were saved since the last frame. The first one only says where the count is.
+pub(crate) fn launch_moved(last: &Cell<Option<u64>>, updates: &Json) -> bool {
+    let rows = updates.as_array().into_iter().flatten();
+    let now = rows.filter_map(|row| row["launchRevision"].as_u64()).max().unwrap_or(0);
+    last.replace(Some(now)).is_some_and(|before| before != now)
 }
 
 fn harness_update_request(arg: &Value, shown: Option<&str>) -> Json {

@@ -5,6 +5,7 @@ local ds = require("@ds")
 local toast = require("@ds/toast")
 local agent_env = require("@app/screens/settings/agent_env")
 local agent_fields = require("@app/screens/settings/agent_fields")
+local agents = require("@account/agents")
 local search = require("@app/screens/settings/search")
 
 local M = {}
@@ -589,7 +590,7 @@ local function watch(id: string, c: Context)
 			return
 		end
 		local device = device_key(c.shown_device())
-		local ticket = reload_ticket(id):get()
+		local ticket = reload_ticket(id):get() + agents.launch_changes:get()
 		if loaded_device(id):peek() ~= device then
 			env_epoch(id):add(1)
 			launch(id):set(nil)

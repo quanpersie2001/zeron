@@ -278,10 +278,6 @@ pub(crate) fn engine_action(host: &ScriptHost) {
             })?;
             let target = target.as_deref();
             match method.as_str() {
-                "SetAgentLaunch" if reply["ok"] == true => {
-                    crate::chat::harnesses_changed(target);
-                    crate::agents::reload();
-                }
                 "SetUsageFallback" if reply["ok"] == true => {
                     let fallback = reply["view"].get("usageFallback").filter(|v| v.is_object());
                     crate::chat::usage_fallback_changed(target, fallback);

@@ -801,6 +801,7 @@ impl HarnessUpdateCoordinator {
                         wait_reason: None,
                         compatibility: None,
                         held_back: None,
+                        launch_revision: 0,
                     },
                 )
             })
@@ -2261,7 +2262,17 @@ impl HarnessUpdateCoordinator {
                 wait_reason: None,
                 compatibility: None,
                 held_back: None,
+                launch_revision: 0,
             })
+    }
+
+    pub fn launch_changed(&self) {
+        let mut statuses = lock(&self.inner.statuses);
+        for status in statuses.values_mut() {
+            status.launch_revision += 1;
+        }
+        let snapshot = ordered_snapshot(&lock(&self.inner.order), &statuses);
+        self.inner.status_tx.send_replace(snapshot);
     }
 
     fn mutate(&self, harness: HarnessId, change: impl FnOnce(&mut HarnessUpdateStatus)) {
@@ -2286,6 +2297,7 @@ impl HarnessUpdateCoordinator {
                     wait_reason: None,
                     compatibility: None,
                     held_back: None,
+                    launch_revision: 0,
                 });
             status.policy = policy;
             change(status);

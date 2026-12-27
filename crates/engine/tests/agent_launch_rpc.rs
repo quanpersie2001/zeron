@@ -251,10 +251,19 @@ async fn local_get_and_set_are_forwarded_with_their_params() {
     assert_eq!(saved["agents"]["pi"]["args"], json!("--extension remote"));
     assert!(!viewer_dir.join("agent-launch.json").exists());
 
+    let mut watch = client
+        .subscribe(methods::WATCH_HARNESS_UPDATES, json!({"targetDeviceId": "device-b"}))
+        .await
+        .unwrap();
+    let revision = |frame: &Value| frame[0]["launchRevision"].as_u64().unwrap();
+    let mut heard = revision(&watch.recv().await.unwrap());
     for (caller, after) in [(&client, None), (&agent, Some("--extension changed"))] {
         let request = json!({"provider":"pi", "targetDeviceId":"device-b", "change":{"args":after}});
         assert_eq!(caller.call(methods::CHANGE_PROVIDER, request).await.unwrap()["ok"], true);
         assert_eq!(host.agent_launches.stored(HarnessId::Pi).args.as_deref(), after);
+        heard += 1;
+        let told = async { while revision(&watch.recv().await.unwrap()) < heard {} };
+        tokio::time::timeout(Duration::from_secs(5), told).await.expect("the app is told of the change");
     }
     assert!(!viewer_dir.join("agent-launch.json").exists());
 

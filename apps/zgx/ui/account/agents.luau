@@ -61,9 +61,14 @@ export type Agent = {
 	can_add: boolean?,
 	cloud_note: string?,
 }
-export type Now = { state: string, list: { Agent }, target: string?}
+export type Now = { state: string, list: { Agent }, target: string?, launch_changes: number? }
 
 M.now = ui.shared("agents", { state = "looking", list = {} } :: Now)
+
+-- Goes up when launch settings are saved on the shown device, here or from `zeron provider`.
+M.launch_changes = ui.computed(function(): number
+	return M.now:get().launch_changes or 0
+end)
 
 local function quietly(): (any) -> ()
 	return function() end

@@ -315,6 +315,10 @@ pub struct HarnessUpdateStatus {
     pub compatibility: Option<HarnessCompatibility>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held_back: Option<HarnessCompatibility>,
+    /// Goes up when any agent's launch settings are saved on this device. The
+    /// highest one counts: a row added later starts at 0.
+    #[serde(default)]
+    pub launch_revision: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1550,6 +1554,7 @@ mod tests {
             wait_reason: None,
             compatibility: None,
             held_back: None,
+            launch_revision: 0,
         };
         let json = serde_json::to_value(&status).unwrap();
         assert!(json.get("compatibility").is_none() && json.get("heldBack").is_none());

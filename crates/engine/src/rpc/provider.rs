@@ -67,6 +67,7 @@ impl EngineRpc {
         match result {
             Ok(warnings) => {
                 if let Some(coordinator) = &self.harness_updates {
+                    coordinator.launch_changed();
                     coordinator.recheck_binary_soon(harness);
                 }
                 RpcReply::value(&json!({"ok": true, "view": view, "warnings": warnings}))

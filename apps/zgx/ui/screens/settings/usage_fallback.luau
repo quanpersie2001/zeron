@@ -1,6 +1,7 @@
 local host = require("@app/screens/settings/host")
 local ds = require("@ds")
 local search = require("@app/screens/settings/search")
+local agents = require("@account/agents")
 local hidden_models = require("@account/hidden_models")
 local usage = require("@account/usage_fallback")
 local toast = require("@ds/toast")
@@ -88,7 +89,7 @@ local function load_models(c: Context)
 		table.insert(ids, a.id)
 	end
 	table.sort(ids)
-	local key = table.concat(ids, ",")
+	local key = `{agents.launch_changes:peek()}|{table.concat(ids, ",")}`
 	local now = model_rows:peek()
 	if now.device == device and now.key == key and (now.state == "ready" or now.state == "loading") then
 		return

@@ -6,6 +6,7 @@ local search_card = require("@ds/search_card")
 local Icon = require("@ds/icon")
 local Menu = require("@ds/menu")
 local store = require("@app/screens/chat/store")
+local agents = require("@account/agents")
 local hidden = require("@account/hidden_models")
 local favorite_migration = require("@account/model_favorites")
 local writes = require("@account/agent_model_writes")
@@ -23,6 +24,7 @@ type Context = {
 local active: { [string]: number } = {}
 local prefs_active: { [string]: number } = {}
 local applied: { [string]: number } = {}
+local loaded_after: { [string]: number } = {}
 local requests = 0
 
 local function query(id: string): State<string>
@@ -1281,7 +1283,8 @@ function M.view(id: string, c: Context): Node
 		end
 		local device = device_id(picked)
 		local mine = own(id):get()
-		if mine.device == device then
+		local changes = agents.launch_changes:get()
+		if mine.device == device and loaded_after[id] == changes then
 			if mine.state == "ready" or mine.state == "failed" then
 				return
 			end
@@ -1289,6 +1292,7 @@ function M.view(id: string, c: Context): Node
 				return
 			end
 		end
+		loaded_after[id] = changes
 		load(id, c, device)
 	end)
 	ui.effect(function()

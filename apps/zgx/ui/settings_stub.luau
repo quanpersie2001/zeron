@@ -1532,6 +1532,17 @@ ui.command {
 	end,
 }
 
+ui.command {
+	id = "settings_stub.launch_saved_by_cli",
+	title = "Save Claude's config folder with zeron provider",
+	run = function()
+		claude_launch().options = { { key = "config_dir", kind = "text", value = "/from-cli/claude" } }
+		local now = table.clone(agents.now:peek())
+		now.launch_changes = (now.launch_changes or 0) + 1
+		agents.now:set(now)
+	end,
+}
+
 local function launch_problem(kind: string, path: string)
 	local view = claude_launch()
 	view.binary = path
