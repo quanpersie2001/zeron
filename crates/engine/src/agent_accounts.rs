@@ -919,9 +919,11 @@ impl AgentAccounts {
             HarnessId::Codex => same_path(&own.codex_dir(), &default.codex_home),
             HarnessId::Grok => same_path(&own.grok_dir(), &default.grok_home),
             HarnessId::Pi => same_path(&own.pi_dir(), &default.pi_agent_dir),
-            HarnessId::Opencode => {
-                same_path(&own.opencode_file(), &default.opencode_auth_file)
-            }
+            // Folders, as for the others: a write replaces a linked `auth.json`.
+            HarnessId::Opencode => same_path(
+                own.opencode_file().parent().unwrap_or(Path::new("")),
+                default.opencode_auth_file.parent().unwrap_or(Path::new("")),
+            ),
             _ => true,
         };
         (!same).then(|| Self {

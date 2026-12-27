@@ -4325,6 +4325,41 @@ async fn an_unidentified_default_login_is_not_reported_as_in_use() {
     }
 }
 
+/// A linked `auth.json` is still a second folder: a write would leave two copies.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_linked_opencode_login_is_still_the_machines() {
+    let _table = crate::agent_launch::test_table();
+    let tmp = tempfile::tempdir().unwrap();
+    let config = AgentAccountsConfig {
+        follow_agent_launch: true,
+        ..AgentAccountsConfig::isolated(tmp.path())
+    };
+    let accounts = AgentAccounts::with_endpoints(
+        config.clone(),
+        ProbeEndpoints::default(),
+        Default::default(),
+    );
+    let auth = serde_json::json!({ "openai": home_entry("ada", "rt") }).to_string();
+    write(&config.opencode_auth_file, &auth);
+    let ada = rows(&accounts.list(false).await.unwrap(), HarnessId::Opencode)[0]
+        .id
+        .clone();
+    let dir = tmp.path().join("zeron-home");
+    std::fs::create_dir_all(dir.join("opencode")).unwrap();
+    std::os::unix::fs::symlink(&config.opencode_auth_file, dir.join("opencode/auth.json"))
+        .unwrap();
+    set_config_dir(HarnessId::Opencode, &dir);
+
+    let err = accounts
+        .activate(HarnessId::Opencode, &ada)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("in use"), "{err}");
+    assert!(dir.join("opencode/auth.json").is_symlink());
+}
+
 /// What every Pi and OpenCode sign-in ends in.
 #[tokio::test]
 async fn keyed_sign_ins_land_in_the_configured_folder() {
