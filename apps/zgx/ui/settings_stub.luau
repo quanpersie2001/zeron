@@ -157,7 +157,7 @@ local LAUNCH_FIELDS: { [string]: { string } } = {
 	fx = ALL_FIELDS,
 	hermes = ALL_FIELDS,
 	devin = ALL_FIELDS,
-	grok = ALL_FIELDS,
+	grok = CODEX_FIELDS,
 	muse = ALL_FIELDS,
 }
 

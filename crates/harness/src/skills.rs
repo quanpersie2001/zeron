@@ -157,6 +157,7 @@ fn config_dirs(harness: HarnessId) -> &'static [&'static str] {
     match harness {
         HarnessId::ClaudeCode => &[".claude/commands", ".claude/skills"],
         HarnessId::Codex => &[".codex/skills"],
+        HarnessId::Grok => &[".grok/skills"],
         _ => &[],
     }
 }
@@ -220,7 +221,7 @@ fn discover_with(
                 .join("opencode/skills"),
             String::new(),
         )),
-        HarnessId::Codex => {
+        HarnessId::Codex | HarnessId::Grok => {
             if let Some(config) = &configured {
                 roots.push((config.join("skills"), String::new()));
             }

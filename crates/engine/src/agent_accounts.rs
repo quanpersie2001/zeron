@@ -207,6 +207,7 @@ impl AgentAccountsConfig {
                         config.claude_config_dir = real;
                     }
                     HarnessId::Codex => config.codex_home = real,
+                    HarnessId::Grok => config.grok_home = real,
                     _ => {}
                 }
             }
@@ -244,6 +245,11 @@ impl AgentAccountsConfig {
     pub fn codex_dir(&self) -> PathBuf {
         self.launch_dir(HarnessId::Codex)
             .unwrap_or_else(|| self.codex_home.clone())
+    }
+
+    pub fn grok_dir(&self) -> PathBuf {
+        self.launch_dir(HarnessId::Grok)
+            .unwrap_or_else(|| self.grok_home.clone())
     }
 
     fn claude_creds_file(&self) -> PathBuf {
@@ -710,6 +716,7 @@ fn refresh_token_of(credentials: &serde_json::Value) -> Option<String> {
                 .get("tokens")
                 .and_then(|tokens| str_field(tokens, "refresh_token"))
         })
+        .or_else(|| str_field(credentials, "refresh_token"))
 }
 
 fn same_path(a: &Path, b: &Path) -> bool {
@@ -880,6 +887,7 @@ impl AgentAccounts {
                     && own.keychain_service() == default.claude_keychain_service
             }
             HarnessId::Codex => same_path(&own.codex_dir(), &default.codex_home),
+            HarnessId::Grok => same_path(&own.grok_dir(), &default.grok_home),
             _ => true,
         };
         (!same).then(|| Self {
@@ -908,6 +916,12 @@ impl AgentAccounts {
                 refresh,
                 unreadable,
             });
+        }
+        if slot.harness == HarnessId::Grok {
+            return Some(stores::grok_default_login(
+                &config.grok_dir().join("auth.json"),
+                slot,
+            ));
         }
         let file = config.claude_file();
         let cfg = read_json(&file);
@@ -950,6 +964,7 @@ impl AgentAccounts {
         }
         let folder = match slot.harness {
             HarnessId::Codex => &self.inner.config.codex_home,
+            HarnessId::Grok => &self.inner.config.grok_home,
             _ => &self.inner.config.claude_config_dir,
         };
         let folder = match folder.strip_prefix(home_dir()) {
@@ -1358,6 +1373,7 @@ impl AgentAccounts {
             }
             HarnessId::Cursor => self.write_cursor_auth(&slot.credentials)?,
             HarnessId::Grok => {
+                self.refuse_to_share_machine_login(&slot).await?;
                 self.write_grok_entry(slot.store_key.as_deref(), &slot.credentials)?
             }
             HarnessId::Devin => self.write_devin_credentials(&slot.credentials)?,

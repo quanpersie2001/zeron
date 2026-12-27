@@ -201,6 +201,31 @@ pub(super) fn parse_grok_auth(auth: serde_json::Value) -> Option<Detected> {
     Some(Detected::known(account_key, profile, entry.clone()).keyed(map_key))
 }
 
+/// What the machine's own `GROK_HOME` holds of this login.
+pub(super) fn grok_default_login(file: &Path, slot: &Slot) -> DefaultLogin {
+    let auth = read_json(file);
+    let entries = auth.as_ref().and_then(serde_json::Value::as_object);
+    let token = refresh_token_of(&slot.credentials);
+    let account = entries.and_then(|entries| {
+        entries.iter().find_map(|(map_key, entry)| {
+            let identity = grok_identity(entry).unwrap_or_else(|| format!("oidc:{map_key}"));
+            (identity == slot.account_key).then_some(identity)
+        })
+    });
+    let refresh = token.filter(|token| {
+        entries.is_some_and(|entries| {
+            entries
+                .values()
+                .any(|entry| refresh_token_of(entry).as_ref() == Some(token))
+        })
+    });
+    DefaultLogin {
+        account,
+        refresh,
+        unreadable: entries.is_none() && file.exists(),
+    }
+}
+
 pub(super) fn parse_devin_toml(text: &str) -> Option<serde_json::Value> {
     let table: toml::Table = toml::from_str(text).ok()?;
     let value = serde_json::to_value(table).ok()?;
@@ -623,10 +648,11 @@ pub(super) fn copilot_api_base(
 
 impl AgentAccounts {
     fn grok_auth_file(&self) -> PathBuf {
-        self.inner.config.grok_home.join("auth.json")
+        self.config().grok_dir().join("auth.json")
     }
 
     pub(super) fn detect_grok(&self) -> Option<Detected> {
+        self.check_config_dir(HarnessId::Grok).ok()?;
         read_json(&self.grok_auth_file()).and_then(parse_grok_auth)
     }
 
@@ -642,6 +668,7 @@ impl AgentAccounts {
     ) -> Result<(), EngineError> {
         let map_key = map_key
             .ok_or_else(|| EngineError::Other("That saved Grok login names no issuer.".into()))?;
+        self.check_config_dir(HarnessId::Grok)?;
         let file = self.grok_auth_file();
         merge_json_entry(
             &file,
@@ -652,6 +679,7 @@ impl AgentAccounts {
     }
 
     pub(super) fn remove_grok_entry(&self, map_key: &str) -> Result<(), EngineError> {
+        self.check_config_dir(HarnessId::Grok)?;
         let file = self.grok_auth_file();
         merge_json_entry(&file, map_key, None, StoreLock::File(lock_path(&file)))
     }

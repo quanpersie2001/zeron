@@ -101,7 +101,8 @@ fn context_with(
             files
         }
         HarnessId::Grok => {
-            let root = root("GROK_HOME", home.join(".grok"));
+            let root = crate::agent_launch::config_dir(HarnessId::Grok)
+                .unwrap_or_else(|| home.join(".grok"));
             vec![root.join("auth.json"), root.join("config.toml")]
         }
         HarnessId::Hermes => {

@@ -4013,3 +4013,112 @@ async fn going_back_to_the_old_codex_folder_keeps_the_newer_saved_login() {
     let saved = accounts.read_slot(HarnessId::Codex, &id).unwrap();
     assert_eq!(saved.credentials["tokens"]["refresh_token"], "r2");
 }
+
+/// One row per agent whose logins sit in a folder the user can point elsewhere.
+struct HomeCase {
+    harness: HarnessId,
+    /// The auth file in the machine's own folder, and in the configured one.
+    machine: fn(&AgentAccountsConfig) -> PathBuf,
+    configured: fn(&Path) -> PathBuf,
+    auth: fn(who: &str, refresh: &str) -> String,
+}
+
+const HOME_CASES: &[HomeCase] = &[HomeCase {
+    harness: HarnessId::Grok,
+    machine: |config| config.grok_home.join("auth.json"),
+    configured: |dir| dir.join("auth.json"),
+    auth: |who, refresh| {
+        let mut auth = grok_auth(who, &format!("{who}@x.ai"), &format!("key-{refresh}"));
+        auth["https://auth.x.ai::client-1"]["refresh_token"] = refresh.into();
+        auth.to_string()
+    },
+}];
+
+#[tokio::test]
+async fn accounts_stay_in_the_configured_folder() {
+    for case in HOME_CASES {
+        let _table = crate::agent_launch::test_table();
+        let harness = case.harness;
+        let server = MockServer::start(|_, _, _| (401, String::new())).await;
+        let tmp = tempfile::tempdir().unwrap();
+        let config = AgentAccountsConfig {
+            follow_agent_launch: true,
+            ..AgentAccountsConfig::isolated(tmp.path())
+        };
+        let endpoints = ProbeEndpoints {
+            allow_slot_refresh: true,
+            ..mocked(&server.base)
+        };
+        let accounts = AgentAccounts::with_endpoints(config.clone(), endpoints, Default::default());
+        let machine = (case.machine)(&config);
+        let dir = tmp.path().join("zeron-home");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = (case.configured)(&dir);
+        let read = |path: &Path| std::fs::read_to_string(path).unwrap();
+        let ada_machine = (case.auth)("ada", "machine-rt");
+        write(&machine, &ada_machine);
+        let ada = rows(&accounts.list(false).await.unwrap(), harness)[0].id.clone();
+
+        // A refresh goes to the login's own issuer: point it where the test can see one.
+        if harness == HarnessId::Grok {
+            let mut slot = accounts.read_slot(harness, &ada).unwrap();
+            slot.credentials["oidc_issuer"] = server.base.clone().into();
+            accounts.write_slot(&slot).unwrap();
+        }
+
+        set_config_dir(harness, &dir);
+        let listed = rows(&accounts.list(true).await.unwrap(), harness);
+        assert!(listed.iter().all(|row| !row.active), "{harness:?} {listed:?}");
+        assert_eq!(server.hits("POST "), 0, "{harness:?} refreshed the machine's login");
+        let err = accounts.activate(harness, &ada).await.unwrap_err().to_string();
+        assert!(err.contains("Sign in again"), "{harness:?} {err}");
+        assert!(!file.exists(), "{harness:?}");
+
+        // Signed in again in Zeron's folder, the same account can be switched back to.
+        write(&file, &(case.auth)("ada", "zeron-rt"));
+        accounts.list(false).await.unwrap();
+        write(&file, &(case.auth)("bob", "bob-rt"));
+        let listed = rows(&accounts.list(false).await.unwrap(), harness);
+        let bob = listed.iter().find(|row| row.active).expect("detected").id.clone();
+        assert_ne!(bob, ada, "{harness:?}");
+        accounts.activate(harness, &ada).await.unwrap();
+        assert!(read(&file).contains("zeron-rt"), "{harness:?}");
+
+        accounts.forget(harness, &ada).await.unwrap();
+        assert!(!read(&file).contains("zeron-rt"), "{harness:?} still signed in");
+        assert_eq!(read(&machine), ada_machine, "{harness:?} touched the machine's folder");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn grok_sign_in_lands_in_the_configured_folder() {
+    let _table = crate::agent_launch::test_table();
+    let tmp = tempfile::tempdir().unwrap();
+    let config = AgentAccountsConfig {
+        follow_agent_launch: true,
+        ..AgentAccountsConfig::isolated(tmp.path())
+    };
+    let accounts =
+        AgentAccounts::with_endpoints(config.clone(), ProbeEndpoints::default(), Default::default());
+    let dir = tmp.path().join("zeron-home");
+    std::fs::create_dir_all(&dir).unwrap();
+    set_config_dir(HarnessId::Grok, &dir);
+    let auth = grok_auth("u-new", "new@x.ai", "k").to_string();
+    let cli = script(
+        tmp.path(),
+        "grok",
+        &format!(
+            "#!/bin/sh\necho 'https://accounts.x.ai/device'\nsleep 1\n\
+             printf '%s' '{auth}' > \"$GROK_HOME/auth.json\"\nsleep 30\n"
+        ),
+    );
+    accounts.override_cli(HarnessId::Grok, cli);
+    let start = accounts.start_login(HarnessId::Grok).await.unwrap();
+    let polls = settle(&accounts, &start.login_id).await;
+    assert_eq!(polls.last().unwrap().status, AgentLoginStatus::Done, "{polls:?}");
+    let listed = rows(&accounts.list(false).await.unwrap(), HarnessId::Grok);
+    assert!(listed.len() == 1 && listed[0].active, "{listed:?}");
+    assert!(dir.join("auth.json").exists());
+    assert!(!config.grok_home.join("auth.json").exists());
+}
