@@ -1635,6 +1635,12 @@
           "not_absolute_dir": "请使用文件夹的完整路径。",
           "dir_not_found": "那里没有文件夹。",
           "not_a_dir": "那是文件，不是文件夹。",
+          "dir_permission_denied": "Zeron 没有权限使用此路径。",
+          "dir_broken_link": "此路径中的链接指向不存在的文件夹。",
+          "parent_not_dir": "此路径的上级目录中有一个是文件。",
+          "dir_parent_unreadable": "Zeron 无法读取上级文件夹。",
+          "dir_traversal": "要创建文件夹，请使用不含“..”的路径。",
+          "dir_create_failed": "Zeron 无法创建此文件夹。",
           "not_offered": "智能体现在不提供这种登录方式。"
         },
         "options": {
@@ -1642,9 +1648,9 @@
             "label": "配置目录",
             "terms": "config directory folder home profile claude_config_dir codex_home 配置 目录 文件夹 主目录 grok_home hermes_home pi_coding_agent_dir xdg_data_home xdg_config_home",
             "placeholder": "智能体的默认目录",
-            "description": "智能体在这里保存登录、设置和对话。账户和技能也会使用这个文件夹。留空则使用智能体的默认目录。",
-            "muse_description": "设置 XDG_CONFIG_HOME：Muse Code 从此文件夹内的 muse 子文件夹读取设置、技能和自身的登录，它运行的工具也会使用这个值。在 Zeron 中添加的账户保留各自的登录。留空则使用默认目录。",
-            "opencode_description": "设置 XDG_DATA_HOME：OpenCode 在此文件夹内的 opencode 子文件夹中保存登录和对话，它运行的工具也会使用这个值。账户同样使用它。留空则使用默认目录。"
+            "description": "智能体在这里保存登录、设置和对话。账户和技能也会使用这个文件夹。留空则使用智能体的默认目录。保存时会创建不存在的文件夹，路径输错也会创建。",
+            "muse_description": "设置 XDG_CONFIG_HOME：Muse Code 从此文件夹内的 muse 子文件夹读取设置、技能和自身的登录，它运行的工具也会使用这个值。在 Zeron 中添加的账户保留各自的登录。留空则使用默认目录。保存时会创建不存在的文件夹，路径输错也会创建。",
+            "opencode_description": "设置 XDG_DATA_HOME：OpenCode 在此文件夹内的 opencode 子文件夹中保存登录和对话，它运行的工具也会使用这个值。账户同样使用它。留空则使用默认目录。保存时会创建不存在的文件夹，路径输错也会创建。"
           },
           "auto_compact_window": {
             "label": "自动压缩窗口",

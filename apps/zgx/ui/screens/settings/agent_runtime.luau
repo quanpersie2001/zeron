@@ -142,6 +142,12 @@ local function error_text(e: any, extra: { [string]: any }?): string
 		not_absolute_dir = true,
 		dir_not_found = true,
 		not_a_dir = true,
+		dir_permission_denied = true,
+		dir_broken_link = true,
+		parent_not_dir = true,
+		dir_parent_unreadable = true,
+		dir_traversal = true,
+		dir_create_failed = true,
 		not_offered = true,
 	}
 	if not known[code] then

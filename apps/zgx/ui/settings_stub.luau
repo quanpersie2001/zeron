@@ -489,10 +489,13 @@ local function save_option_launch(view: any, options: any): any
 		if text == "" then
 			option.value = nil
 		elseif option.kind == "text" and option.min == nil then
+			text = string.gsub(text, "^~/", "/Users/me/")
 			if string.sub(text, 1, 1) ~= "/" then
 				return settled({ ok = false, errors = { { field = key, code = "not_absolute_dir" } } })
-			elseif string.find(text, "missing", 1, true) then
-				return settled({ ok = false, errors = { { field = key, code = "dir_not_found" } } })
+			end
+			local code = string.match(text, "^/error/([a-z_]+)$")
+			if code then
+				return settled({ ok = false, errors = { { field = key, code = code } } })
 			end
 			option.value = text
 		elseif option.kind == "text" then
