@@ -50,6 +50,20 @@ fn workspace_quotes_official_overlay_headless_integration() {
 }
 
 #[test]
+fn workspace_rail_overlay_tests() {
+    let root = tempfile::tempdir().unwrap();
+    let ui = composed(root.path());
+    let report = zgx_script::test_runner::run(&ui, Some("workspace rail "), |outcome| {
+        if let Some(failure) = &outcome.failure {
+            eprintln!("{}: {failure}", outcome.name);
+        }
+    })
+    .unwrap();
+    assert_eq!(report.outcomes.len(), 2, "{report:?}");
+    assert_eq!(report.failed(), 0, "{report:?}");
+}
+
+#[test]
 fn workspace_quotes_native_read_selection_reports_utf8_segments_and_clear() {
     let mut app = TestApp::new(|runtime| {
         ScriptHost::inline(
