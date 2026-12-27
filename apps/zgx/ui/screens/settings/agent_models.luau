@@ -1005,9 +1005,11 @@ local function choose_all(id: string, c: Context, rows: any)
 		if code then
 			toast.show { title = error_text(code, field), tone = "danger" }
 		else
+			local changes = {}
 			for _, mid in touched do
-				hidden.apply_catalog(id, mid, touched_hidden, c.shown_device())
+				changes[`{id}/{mid}`] = touched_hidden
 			end
+			writes.apply_catalog(id, c.shown_device(), "hidden", changes)
 		end
 	end)
 end

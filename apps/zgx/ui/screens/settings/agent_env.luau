@@ -12,7 +12,6 @@ export type Props = {
 	key: string,
 	vars: () -> { Variable },
 	save: (patch: Patch) -> any,
-	note: (() -> string)?,
 }
 
 local function trim(s: string): string
@@ -325,7 +324,6 @@ function M.Section(props: Props): Node
 		}),
 		form_dialog(),
 		remove_dialog(),
-		if props.note then ds.Hint { props.note, px = ds.Settings.inset() } else nil,
 	}
 end
 

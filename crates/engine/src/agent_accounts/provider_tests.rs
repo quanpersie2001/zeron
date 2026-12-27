@@ -1821,6 +1821,23 @@ async fn keyed_logins_probe_the_vendor_behind_them() {
     let usage = accounts.keyed_usage(HarnessId::Pi, &copilot).await.unwrap();
     assert_eq!(usage.plan_label.as_deref(), Some("Copilot Business"));
     assert!((usage.windows[0].used_fraction - 0.1).abs() < 1e-6);
+
+    // An unsaved slot has no cached identity. Only a different token needs a lookup.
+    let file = config.pi_agent_dir.join("auth.json");
+    let mut entry = serde_json::json!({ "github-copilot": copilot.credentials });
+    write(&file, &entry.to_string());
+    assert!(matches!(
+        accounts.keyed_machine_login(&copilot).await,
+        Some(MachineLogin::SameToken)
+    ));
+    assert_eq!(server.hits("GET /user"), 0);
+    entry["github-copilot"]["refresh"] = "gho_y".into();
+    write(&file, &entry.to_string());
+    assert!(matches!(
+        accounts.keyed_machine_login(&copilot).await,
+        Some(MachineLogin::Unidentified)
+    ));
+    assert_eq!(server.hits("GET /user"), 1);
 }
 
 fn hermes_auth() -> serde_json::Value {

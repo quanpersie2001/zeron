@@ -725,11 +725,10 @@ impl AgentAccounts {
             return file.exists().then_some(MachineLogin::Unidentified);
         };
         let entry = Self::keyed_entry(&store, slot.harness, key)?;
-        let detected = self.identify_keyed_entry(slot.harness, key, entry).await;
         if slot.shares_refresh_token(entry) {
             return Some(MachineLogin::SameToken);
         }
-        match detected? {
+        match self.identify_keyed_entry(slot.harness, key, entry).await? {
             Some(d) => (d.account_key == slot.account_key).then_some(MachineLogin::SameAccount),
             None => Some(MachineLogin::Unidentified),
         }
