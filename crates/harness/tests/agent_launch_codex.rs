@@ -8,10 +8,8 @@ use futures::StreamExt;
 use tokio::sync::{mpsc, oneshot};
 
 use zeron_harness::agent_launch::{self, AgentLaunch};
-use zeron_harness::{CancellationToken, CodexHarness, Harness, RunControls, SteerMessage};
-use zeron_proto::{
-    AgentEvent, HarnessId, ReasoningLevel, RunRequest, SandboxLevel, UserInputAnswer,
-};
+use zeron_harness::{CancellationToken, CodexHarness, Harness, RunControls};
+use zeron_proto::{HarnessId, ReasoningLevel, RunRequest, UserInputAnswer};
 
 static LAUNCH_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -86,17 +84,7 @@ fn sh_quote_path(path: &Path) -> String {
     sh_quote(&path.display().to_string())
 }
 
-fn recording_codex(dir: &Path, name: &str, record: &Path, version: &str) -> PathBuf {
-    recording_codex_with_env(dir, name, record, version, &[])
-}
-
-fn recording_codex_with_env(
-    dir: &Path,
-    name: &str,
-    record: &Path,
-    version: &str,
-    env: &[(&str, &str)],
-) -> PathBuf {
+fn recording_codex(dir: &Path, record: &Path, env: &[(&str, &str)]) -> PathBuf {
     let env_checks = env
         .iter()
         .map(|(key, expected)| {
@@ -113,7 +101,7 @@ fn recording_codex_with_env(
     let script = format!(
         r#"#!/bin/sh
 if [ "$1" = "--version" ]; then
-  printf '%s\n' 'codex-cli {version}'
+  printf '%s\n' 'codex-cli 0.146.0'
   exit 0
 fi
 {{
@@ -126,12 +114,10 @@ fi
 {env_checks}}} >> {record}
 exec {fixture} "$@"
 "#,
-        version = version,
-        env_checks = env_checks,
         record = sh_quote_path(record),
         fixture = sh_quote_path(&fixture_path()),
     );
-    write_executable(dir, name, &script)
+    write_executable(dir, "codex", &script)
 }
 
 fn launch(binary: &Path, args: &[&str], env: &[(&str, &str)]) -> AgentLaunch {
@@ -172,36 +158,16 @@ fn assert_launch_args(recorded: &str, expected: &[&str]) {
     }
 }
 
-fn request(prompt: &str) -> RunRequest {
-    RunRequest {
-        mcp: None,
-        prompt: prompt.into(),
-        harness: None,
-        model: Some("gpt-5.6-sol".into()),
-        reasoning: Some(ReasoningLevel::Ultra),
-        model_options: serde_json::Map::new(),
-        cwd: String::new(),
-        sandbox: SandboxLevel::WorkspaceWrite,
-        auto_approve: true,
-        access: Default::default(),
-        plan: false,
-        code_mode: false,
-        zeron_mcp_only: false,
-        attachments: Vec::new(),
-        worktree: None,
-        resume: None,
-        env: Default::default(),
-        extra_mcp: Vec::new(),
-        system_instructions: None,
-        disable_native_subagents: false,
+async fn run_to_end(home: Option<&str>) {
+    let mut request: RunRequest = serde_json::from_value(serde_json::json!({
+        "prompt": "scenario:happy", "model": "gpt-5.6-sol", "reasoning": ReasoningLevel::Ultra,
+        "cwd": "", "sandbox": "workspace-write", "autoApprove": true,
+    }))
+    .unwrap();
+    if let Some(home) = home {
+        request.env.insert("CODEX_HOME".into(), home.into());
     }
-}
-
-fn controls(
-    answer_label: &'static str,
-) -> (RunControls, mpsc::Sender<SteerMessage>, CancellationToken) {
-    let (steer_tx, steer_rx) = mpsc::channel(8);
-    let token = CancellationToken::new();
+    let (_steer, steer_rx) = mpsc::channel(8);
     let controls = RunControls {
         realtime: None,
         execution_lease: None,
@@ -211,43 +177,24 @@ fn controls(
                 .iter()
                 .map(|q| UserInputAnswer {
                     question_id: q.id.clone(),
-                    labels: vec![answer_label.into()],
+                    labels: vec!["Yes".into()],
                 })
                 .collect();
             let _ = tx.send(answers);
             rx
         }),
         steering: steer_rx,
-        interrupt: token.clone(),
+        interrupt: CancellationToken::new(),
         turn: Default::default(),
     };
-    (controls, steer_tx, token)
-}
-
-async fn drain(
-    mut stream: futures::stream::BoxStream<
-        'static,
-        Result<AgentEvent, zeron_harness::HarnessError>,
-    >,
-) -> Vec<AgentEvent> {
+    let mut stream = harness().run(request, controls).await.expect("run starts");
     tokio::time::timeout(Duration::from_secs(10), async move {
-        let mut events = Vec::new();
         while let Some(event) = stream.next().await {
-            events.push(event.expect("stream event"));
+            event.expect("stream event");
         }
-        events
     })
     .await
-    .expect("run finished in time")
-}
-
-async fn run_to_end(
-    harness: &CodexHarness,
-    req: RunRequest,
-    controls: RunControls,
-) -> Vec<AgentEvent> {
-    let stream = harness.run(req, controls).await.expect("run starts");
-    drain(stream).await
+    .expect("run finished in time");
 }
 
 #[tokio::test]
@@ -255,11 +202,9 @@ async fn run_argv_is_app_server_then_the_configured_args_with_the_env() {
     let _lock = lock().await;
     let temp = tempfile::tempdir().unwrap();
     let record = temp.path().join("launch.log");
-    let exe = recording_codex_with_env(
+    let exe = recording_codex(
         temp.path(),
-        "codex",
         &record,
-        "0.146.0",
         &[("ZERON_AGENT_SETTING", "from-settings")],
     );
     agent_launch::set(
@@ -270,8 +215,7 @@ async fn run_argv_is_app_server_then_the_configured_args_with_the_env() {
             &[("ZERON_AGENT_SETTING", "from-settings")],
         ),
     );
-    let (run, _steer, _token) = controls("Yes");
-    run_to_end(&harness(), request("scenario:happy"), run).await;
+    run_to_end(None).await;
     let recorded = recorded(&record);
     assert_launch_args(&recorded, &["app-server", "--profile", "zeron-test"]);
     assert!(
@@ -297,30 +241,18 @@ async fn runs_and_discovery_get_the_configured_codex_home_and_the_run_env_still_
     let configured_text = configured.to_string_lossy().into_owned();
     let _codex_home = EnvRestore::set("CODEX_HOME", temp.path().join("process-home"));
     let record = temp.path().join("launch.log");
-    let exe = recording_codex_with_env(
-        temp.path(),
-        "codex",
-        &record,
-        "0.146.0",
-        &[("CODEX_HOME", &configured_text)],
-    );
+    let exe = recording_codex(temp.path(), &record, &[("CODEX_HOME", &configured_text)]);
     agent_launch::set(
         HarnessId::Codex,
         with_config_dir(launch(&exe, &[], &[]), &configured),
     );
-    let (run, _steer, _token) = controls("Yes");
-    run_to_end(&harness(), request("scenario:happy"), run).await;
+    run_to_end(None).await;
     harness().models().await.expect("models");
     let _ = harness().skills(temp.path()).await;
     assert_eq!(launch_count(&record), 3);
     assert_eq!(recorded(&record).matches("env_codex_home=ok").count(), 3);
 
-    let mut managed = request("scenario:happy");
-    managed
-        .env
-        .insert("CODEX_HOME".into(), "/managed/codex-home".into());
-    let (run, _steer, _token) = controls("Yes");
-    run_to_end(&harness(), managed, run).await;
+    run_to_end(Some("/managed/codex-home")).await;
     assert_eq!(launch_count(&record), 4);
     assert_eq!(recorded(&record).matches("env_codex_home=bad").count(), 1);
 }
@@ -342,7 +274,7 @@ async fn login_command_has_the_env_not_the_args_and_the_passed_codex_home() {
     let _lock = lock().await;
     let temp = tempfile::tempdir().unwrap();
     let record = temp.path().join("launch.log");
-    let exe = recording_codex(temp.path(), "codex", &record, "0.146.0");
+    let exe = recording_codex(temp.path(), &record, &[]);
     agent_launch::set(
         HarnessId::Codex,
         launch(

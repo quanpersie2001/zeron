@@ -5,9 +5,9 @@ use std::time::Duration;
 
 use futures::StreamExt;
 use tokio::sync::{mpsc, oneshot};
-use zeron_harness::{AcpHarness, CancellationToken, Harness, RunControls, acp_registry as reg};
 use zeron_harness::agent_launch::{self, AgentLaunch};
-use zeron_proto::{AgentEvent, DoneStatus, HarnessId, RegistryAgent, RunRequest, SandboxLevel};
+use zeron_harness::{AcpHarness, CancellationToken, Harness, RunControls, acp_registry as reg};
+use zeron_proto::{AgentEvent, DoneStatus, HarnessId, RegistryAgent, RunRequest};
 
 static ROOT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -18,29 +18,16 @@ fn fixture() -> PathBuf {
 fn request(log: &Path, prompt: &str) -> RunRequest {
     let mut env = std::collections::BTreeMap::new();
     env.insert("FAKE_LAUNCH_LOG".into(), log.to_string_lossy().into_owned());
-    env.insert("FAKE_ARGV_LOG".into(), log.with_extension("argv").to_string_lossy().into_owned());
-    RunRequest {
-        mcp: None,
-        prompt: prompt.into(),
-        harness: None,
-        model: None,
-        reasoning: None,
-        model_options: serde_json::Map::new(),
-        cwd: "/tmp".into(),
-        sandbox: SandboxLevel::WorkspaceWrite,
-        auto_approve: true,
-        access: Default::default(),
-        plan: false,
-        code_mode: false,
-        zeron_mcp_only: false,
-        attachments: Vec::new(),
-        worktree: None,
-        resume: None,
-        env,
-        extra_mcp: Vec::new(),
-        system_instructions: None,
-        disable_native_subagents: false,
-    }
+    env.insert(
+        "FAKE_ARGV_LOG".into(),
+        log.with_extension("argv").to_string_lossy().into_owned(),
+    );
+    let mut request: RunRequest = serde_json::from_value(serde_json::json!({
+        "prompt": prompt, "cwd": "/tmp", "sandbox": "workspace-write", "autoApprove": true
+    }))
+    .unwrap();
+    request.env = env;
+    request
 }
 
 fn controls() -> RunControls {
@@ -88,7 +75,13 @@ async fn warm_then_run(harness: &AcpHarness, log: &Path, change: impl FnOnce()) 
     .await
     .unwrap();
     assert!(
-        events.iter().any(|e| matches!(e, AgentEvent::Done { status: DoneStatus::Completed, .. })),
+        events.iter().any(|e| matches!(
+            e,
+            AgentEvent::Done {
+                status: DoneStatus::Completed,
+                ..
+            }
+        )),
         "{events:?}"
     );
     launches(log) - before
@@ -121,7 +114,11 @@ async fn a_registry_agent_reuses_its_warm_start_until_its_variables_change() {
         agent_launch::set(id, AgentLaunch::default());
     };
     assert_eq!(warm_then_run(&harness, &log, cleared).await, 2, "cleared");
-    assert_eq!(warm_then_run(&harness, &log, || {}).await, 1, "unchanged again");
+    assert_eq!(
+        warm_then_run(&harness, &log, || {}).await,
+        1,
+        "unchanged again"
+    );
 }
 
 #[tokio::test]
@@ -142,11 +139,23 @@ async fn a_registry_agent_starts_afresh_when_its_binary_or_arguments_change() {
         ..Default::default()
     };
     let overridden = || agent_launch::set(id, configured(&[]));
-    assert_eq!(warm_then_run(&harness, &log, overridden).await, 2, "executable override set");
+    assert_eq!(
+        warm_then_run(&harness, &log, overridden).await,
+        2,
+        "executable override set"
+    );
     let user_args = || agent_launch::set(id, configured(&["user"]));
-    assert_eq!(warm_then_run(&harness, &log, user_args).await, 2, "user arguments changed");
+    assert_eq!(
+        warm_then_run(&harness, &log, user_args).await,
+        2,
+        "user arguments changed"
+    );
     let argv = std::fs::read_to_string(log.with_extension("argv")).unwrap();
     assert_eq!(argv.lines().last(), Some("argv: user snapshot: "));
-    assert_eq!(warm_then_run(&harness, &log, || {}).await, 1, "unchanged again");
+    assert_eq!(
+        warm_then_run(&harness, &log, || {}).await,
+        1,
+        "unchanged again"
+    );
     agent_launch::set(id, AgentLaunch::default());
 }

@@ -14,7 +14,7 @@ use zeron_harness::{
     AcpHarness, CancellationToken, ClaudeHarness, CodexHarness, CursorHarness, Harness,
     MuseHarness, OpencodeHarness, PiHarness, RunControls,
 };
-use zeron_proto::{AgentEvent, HarnessId, RunRequest, SandboxLevel};
+use zeron_proto::{AgentEvent, HarnessId, RunRequest};
 
 const SECRET: &str = "launch-secret-value-4b8e1f";
 
@@ -42,16 +42,31 @@ const fn agent(
 }
 
 const AGENTS: &[Agent] = &[
-    agent(HarnessId::ClaudeCode, Some("Claude Code"), "CLAUDE_CODE_EXECUTABLE", true),
+    agent(
+        HarnessId::ClaudeCode,
+        Some("Claude Code"),
+        "CLAUDE_CODE_EXECUTABLE",
+        true,
+    ),
     agent(HarnessId::Codex, Some("Codex"), "CODEX_EXECUTABLE", true),
     agent(HarnessId::Pi, Some("Pi"), "PI_EXECUTABLE", true),
     agent(HarnessId::Fx, Some("fx"), "FX_EXECUTABLE", true),
     agent(HarnessId::Devin, Some("Devin"), "DEVIN_EXECUTABLE", true),
     agent(HarnessId::Grok, Some("Grok"), "GROK_EXECUTABLE", true),
     agent(HarnessId::Muse, Some("Muse Code"), "MUSE_EXECUTABLE", true),
-    agent(HarnessId::Opencode, Some("OpenCode"), "OPENCODE_EXECUTABLE", true),
+    agent(
+        HarnessId::Opencode,
+        Some("OpenCode"),
+        "OPENCODE_EXECUTABLE",
+        true,
+    ),
     agent(HarnessId::Cursor, None, "CURSOR_SDK_SHIM_EXECUTABLE", false),
-    agent(HarnessId::Antigravity, None, "ANTIGRAVITY_ACP_EXECUTABLE", false),
+    agent(
+        HarnessId::Antigravity,
+        None,
+        "ANTIGRAVITY_ACP_EXECUTABLE",
+        false,
+    ),
 ];
 
 /// A stand-in for any agent: it notes how it was started, then fails and prints
@@ -120,28 +135,11 @@ async fn failure(harness: &dyn Harness, dir: &Path, env: BTreeMap<String, String
         }),
         turn: Default::default(),
     };
-    let request = RunRequest {
-        mcp: None,
-        prompt: "hi".into(),
-        harness: None,
-        model: None,
-        reasoning: None,
-        model_options: Default::default(),
-        cwd: dir.display().to_string(),
-        sandbox: SandboxLevel::WorkspaceWrite,
-        auto_approve: true,
-        access: Default::default(),
-        plan: false,
-        code_mode: false,
-        zeron_mcp_only: false,
-        attachments: Vec::new(),
-        worktree: None,
-        resume: None,
-        env,
-        extra_mcp: Vec::new(),
-        system_instructions: None,
-        disable_native_subagents: false,
-    };
+    let mut request: RunRequest = serde_json::from_value(serde_json::json!({
+        "prompt": "hi", "cwd": dir, "sandbox": "workspace-write", "autoApprove": true
+    }))
+    .unwrap();
+    request.env = env;
     tokio::time::timeout(Duration::from_secs(30), async {
         let mut stream = match harness.run(request, controls).await {
             Ok(stream) => stream,
@@ -209,15 +207,22 @@ async fn every_agent_starts_the_way_its_settings_say() {
 
         let error = failure(&*harness(id, &dir, direct), &dir, request_env).await;
         let log = read(&configured_log);
-        assert!(log.contains("setting=from-settings"), "{id:?}: {log} {error}");
+        assert!(
+            log.contains("setting=from-settings"),
+            "{id:?}: {log} {error}"
+        );
         assert!(log.contains("shared=from-request"), "{id:?}: {log}");
         assert!(!error.contains(SECRET), "{id:?}: {error}");
         // Muse ends such a turn without a message; its own file covers its errors.
-        assert!(id == HarnessId::Muse || error.contains("[redacted]"), "{id:?}: {error}");
+        assert!(
+            id == HarnessId::Muse || error.contains("[redacted]"),
+            "{id:?}: {error}"
+        );
         assert!(read(&found_log).is_empty(), "{id:?}");
         if agent.takes_args {
             assert!(
-                log.lines().any(|line| line.ends_with("--zeron-test-flag last")),
+                log.lines()
+                    .any(|line| line.ends_with("--zeron-test-flag last")),
                 "{id:?}: {log}"
             );
         }

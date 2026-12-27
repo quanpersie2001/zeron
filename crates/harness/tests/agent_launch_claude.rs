@@ -11,7 +11,7 @@ use tokio::sync::{mpsc, oneshot};
 use zeron_harness::{
     CancellationToken, ClaudeHarness, Harness, RunControls, SteerMessage, agent_launch,
 };
-use zeron_proto::{AgentEvent, DoneStatus, HarnessId, RunRequest, SandboxLevel, UserInputAnswer};
+use zeron_proto::{AgentEvent, DoneStatus, HarnessId, RunRequest, UserInputAnswer};
 
 static LAUNCH_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -70,8 +70,7 @@ fn shell_quote(path: &Path) -> String {
     format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"))
 }
 
-fn fake_claude(dir: &Path, name: &str) -> (PathBuf, PathBuf) {
-    let root = dir.join(name);
+fn fake_claude(root: &Path) -> (PathBuf, PathBuf) {
     let record = root.join("records");
     std::fs::create_dir_all(&record).unwrap();
     let script = root.join("claude");
@@ -86,27 +85,13 @@ done
 capture="$record/invocation.$$"
 {
   echo "mode=$mode"
-  echo "argc=$#"
-  i=0
-  alpha=0
-  beta=0
-  for arg in "$@"; do
-    i=$((i + 1))
-    [ "$arg" = "--configured-alpha" ] && alpha=$i
-    [ "$arg" = "configured-beta" ] && beta=$i
-  done
-  echo "alpha=$alpha"
-  echo "beta=$beta"
+  printf 'arg=%s\n' "$@"
   printf 'setting_env=%s\n' "${ZERON_TEST_SETTING_ENV-}"
-  printf 'shared_env=%s\n' "${ZERON_TEST_SHARED_ENV-}"
   printf 'config_dir=%s\n' "${CLAUDE_CONFIG_DIR-}"
 } > "$capture"
 if [ "$mode" = "version" ]; then
   echo "claude 2.1.400"
   exit 0
-fi
-if [ "$mode" = "probe" ] && [ -n "${ZERON_TEST_PROBE_DELAY-}" ]; then
-  sleep "$ZERON_TEST_PROBE_DELAY"
 fi
 read -r first || exit 1
 case "$first" in
@@ -120,11 +105,7 @@ case "$first" in
   ;;
 esac
 printf '%s\n' '{"type":"system","subtype":"init","model":"launch-test-model","tools":[],"cwd":"/tmp","session_id":"sess-launch"}'
-if [ -n "${AGENT_LAUNCH_TEST_SECRET-}" ]; then
-  printf 'fatal: %s\n' "$AGENT_LAUNCH_TEST_SECRET" >&2
-  exit 1
-fi
-printf '%s\n' "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"ok-alpha-$alpha-beta-$beta\",\"errors\":[],\"usage\":{\"input_tokens\":1,\"output_tokens\":1},\"session_id\":\"sess-launch\"}"
+printf '%s\n' '{"type":"result","subtype":"success","result":"ok","errors":[],"usage":{"input_tokens":1,"output_tokens":1},"session_id":"sess-launch"}'
 "#
     .replace("__RECORD__", &shell_quote(&record));
     std::fs::write(&script, contents).unwrap();
@@ -133,95 +114,29 @@ printf '%s\n' "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"ok-alph
     (script, record)
 }
 
-#[derive(Default)]
-struct Invocation {
-    mode: String,
-    argc: usize,
-    alpha: usize,
-    beta: usize,
-    setting_env: String,
-    shared_env: String,
-    config_dir: String,
-}
-
-fn invocations(record: &Path) -> Vec<Invocation> {
+fn invocations(record: &Path, mode: &str) -> Vec<String> {
     let mut paths: Vec<_> = std::fs::read_dir(record)
         .unwrap()
         .map(|entry| entry.unwrap().path())
-        .filter(|path| {
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.starts_with("invocation."))
-        })
         .collect();
     paths.sort();
+    let marker = format!("mode={mode}");
     paths
         .into_iter()
-        .map(|path| {
-            let text = std::fs::read_to_string(path).unwrap();
-            let mut invocation = Invocation::default();
-            for line in text.lines() {
-                let Some((key, value)) = line.split_once('=') else {
-                    continue;
-                };
-                match key {
-                    "mode" => invocation.mode = value.into(),
-                    "argc" => invocation.argc = value.parse().unwrap(),
-                    "alpha" => invocation.alpha = value.parse().unwrap(),
-                    "beta" => invocation.beta = value.parse().unwrap(),
-                    "setting_env" => invocation.setting_env = value.into(),
-                    "shared_env" => invocation.shared_env = value.into(),
-                    "config_dir" => invocation.config_dir = value.into(),
-                    _ => {}
-                }
-            }
-            invocation
-        })
-        .collect()
-}
-
-fn runs(record: &Path) -> Vec<Invocation> {
-    invocations(record)
-        .into_iter()
-        .filter(|invocation| invocation.mode == "run")
-        .collect()
-}
-
-fn probes(record: &Path) -> Vec<Invocation> {
-    invocations(record)
-        .into_iter()
-        .filter(|invocation| invocation.mode == "probe")
+        .map(|path| std::fs::read_to_string(path).unwrap())
+        .filter(|text| text.lines().next() == Some(marker.as_str()))
         .collect()
 }
 
 fn request(prompt: &str) -> RunRequest {
-    RunRequest {
-        mcp: None,
-        prompt: prompt.into(),
-        harness: None,
-        model: None,
-        reasoning: None,
-        model_options: serde_json::Map::new(),
-        cwd: String::new(),
-        sandbox: SandboxLevel::DangerFullAccess,
-        auto_approve: true,
-        access: Default::default(),
-        plan: false,
-        code_mode: false,
-        zeron_mcp_only: false,
-        attachments: Vec::new(),
-        worktree: None,
-        resume: None,
-        env: Default::default(),
-        extra_mcp: Vec::new(),
-        system_instructions: None,
-        disable_native_subagents: false,
-    }
+    serde_json::from_value(serde_json::json!({
+        "prompt": prompt, "cwd": "", "sandbox": "danger-full-access", "autoApprove": true
+    }))
+    .unwrap()
 }
 
-fn controls() -> (RunControls, mpsc::Sender<SteerMessage>, CancellationToken) {
+fn controls() -> (RunControls, mpsc::Sender<SteerMessage>) {
     let (steer_tx, steer_rx) = mpsc::channel(8);
-    let token = CancellationToken::new();
     let controls = RunControls {
         realtime: None,
         execution_lease: None,
@@ -238,24 +153,27 @@ fn controls() -> (RunControls, mpsc::Sender<SteerMessage>, CancellationToken) {
             rx
         }),
         steering: steer_rx,
-        interrupt: token.clone(),
+        interrupt: CancellationToken::new(),
         turn: Default::default(),
     };
-    (controls, steer_tx, token)
+    (controls, steer_tx)
 }
 
-async fn run_to_end(harness: &ClaudeHarness, req: RunRequest) -> Vec<AgentEvent> {
-    let (controls, _steer, _token) = controls();
-    let stream = harness.run(req, controls).await.expect("run starts");
-    tokio::time::timeout(
+async fn run_to_end(req: RunRequest, title: bool) {
+    let harness = ClaudeHarness::new();
+    let (controls, _steer) = controls();
+    let stream = if title {
+        harness.run_title(req, controls).await
+    } else {
+        harness.run(req, controls).await
+    }
+    .expect("run starts");
+    let events = tokio::time::timeout(
         Duration::from_secs(10),
         stream.map(|r| r.expect("stream event")).collect::<Vec<_>>(),
     )
     .await
-    .expect("run finished in time")
-}
-
-fn assert_completed(events: &[AgentEvent]) {
+    .expect("run finished in time");
     assert!(
         events.iter().any(|event| matches!(
             event,
@@ -269,11 +187,11 @@ fn assert_completed(events: &[AgentEvent]) {
 }
 
 #[tokio::test]
-async fn a_chat_run_gets_the_configured_args_last_and_the_configured_env() {
+async fn chat_and_discovery_get_the_env_but_only_chat_gets_the_args() {
     let _lock = LAUNCH_LOCK.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let _cleanup = isolate(dir.path());
-    let (binary, records) = fake_claude(dir.path(), "configured");
+    let (binary, records) = fake_claude(dir.path());
     agent_launch::set(
         HarnessId::ClaudeCode,
         agent_launch::AgentLaunch {
@@ -285,42 +203,35 @@ async fn a_chat_run_gets_the_configured_args_last_and_the_configured_env() {
         },
     );
 
-    assert_completed(&run_to_end(&ClaudeHarness::new(), request("hi")).await);
-    let invocations = runs(&records);
-    assert_eq!(invocations.len(), 1);
-    let invocation = &invocations[0];
-    assert_eq!(invocation.alpha, invocation.argc - 1);
-    assert_eq!(invocation.beta, invocation.argc);
-    assert!(invocation.setting_env == "from-settings");
-}
-
-#[tokio::test]
-async fn discovery_gets_the_configured_env_but_not_the_configured_args() {
-    let _lock = LAUNCH_LOCK.lock().await;
-    let dir = tempfile::tempdir().unwrap();
-    let _cleanup = isolate(dir.path());
-    let (binary, records) = fake_claude(dir.path(), "configured");
-    agent_launch::set(
-        HarnessId::ClaudeCode,
-        agent_launch::AgentLaunch {
-            binary: Some(binary),
-            args: vec!["--configured-alpha".into(), "configured-beta".into()],
-            env: BTreeMap::from([("ZERON_TEST_SETTING_ENV".into(), "from-settings".into())]),
-            secrets: Default::default(),
-            options: Default::default(),
-        },
-    );
-
+    run_to_end(request("hi"), false).await;
+    run_to_end(request("fix the login bug"), true).await;
     let commands = ClaudeHarness::new().commands().await.unwrap();
     assert!(commands.iter().any(|command| command.name == "probe"));
-    let probes: Vec<_> = invocations(&records)
-        .into_iter()
-        .filter(|invocation| invocation.mode == "probe")
-        .collect();
-    assert_eq!(probes.len(), 1);
-    assert!(probes[0].setting_env == "from-settings");
-    assert_eq!(probes[0].alpha, 0);
-    assert_eq!(probes[0].beta, 0);
+
+    for mode in ["run", "probe", "title"] {
+        let logs = invocations(&records, mode);
+        assert_eq!(logs.len(), 1, "{mode}: {logs:?}");
+        let args: Vec<_> = logs[0]
+            .lines()
+            .filter_map(|line| line.strip_prefix("arg="))
+            .collect();
+        if mode != "title" {
+            assert!(
+                logs[0]
+                    .lines()
+                    .any(|line| line == "setting_env=from-settings")
+            );
+        }
+        let configured = ["--configured-alpha", "configured-beta"];
+        if mode == "run" {
+            assert!(args.ends_with(&configured), "{args:?}");
+        } else {
+            assert!(
+                !args.iter().any(|arg| configured.contains(arg)),
+                "{mode}: {args:?}"
+            );
+        }
+    }
 }
 
 fn with_config_dir(binary: PathBuf, dir: &Path) -> agent_launch::AgentLaunch {
@@ -339,27 +250,36 @@ async fn runs_and_discovery_get_the_configured_config_dir_and_accounts_still_win
     let _lock = LAUNCH_LOCK.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let _cleanup = isolate(dir.path());
-    let (binary, records) = fake_claude(dir.path(), "configured");
+    let (binary, records) = fake_claude(dir.path());
     let custom = dir.path().join("custom-config");
     std::fs::create_dir_all(&custom).unwrap();
     agent_launch::set(HarnessId::ClaudeCode, with_config_dir(binary, &custom));
     let custom = custom.to_string_lossy().into_owned();
 
-    assert_completed(&run_to_end(&ClaudeHarness::new(), request("hi")).await);
+    run_to_end(request("hi"), false).await;
     ClaudeHarness::new().commands().await.unwrap();
     let mut pinned = request("pinned");
     pinned
         .env
         .insert("CLAUDE_CONFIG_DIR".into(), "/accounts/pinned".into());
-    assert_completed(&run_to_end(&ClaudeHarness::new(), pinned).await);
+    run_to_end(pinned, false).await;
 
-    let runs = runs(&records);
+    let runs = invocations(&records, "run");
+    let configured = format!("config_dir={custom}");
     assert_eq!(runs.len(), 2);
-    assert_eq!(runs[0].config_dir, custom);
-    assert_eq!(runs[1].config_dir, "/accounts/pinned");
-    let probes = probes(&records);
+    assert!(runs[0].lines().any(|line| line == configured));
+    assert!(
+        runs[1]
+            .lines()
+            .any(|line| line == "config_dir=/accounts/pinned")
+    );
+    let probes = invocations(&records, "probe");
     assert!(!probes.is_empty());
-    assert!(probes.iter().all(|probe| probe.config_dir == custom));
+    assert!(
+        probes
+            .iter()
+            .all(|text| text.lines().any(|line| line == configured))
+    );
 }
 
 #[tokio::test]
@@ -367,7 +287,7 @@ async fn claude_readers_use_the_configured_config_dir_before_the_process_env() {
     let _lock = LAUNCH_LOCK.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let _cleanup = isolate(dir.path());
-    let (binary, _records) = fake_claude(dir.path(), "configured");
+    let (binary, _records) = fake_claude(dir.path());
     let custom = dir.path().join("custom-config");
     std::fs::create_dir_all(custom.join("commands")).unwrap();
     std::fs::write(
@@ -420,40 +340,4 @@ async fn claude_readers_use_the_configured_config_dir_before_the_process_env() {
             .any(|skill| skill.name == "probe" && skill.path.starts_with(custom.to_str().unwrap())),
         "{skills:?}"
     );
-}
-
-#[tokio::test]
-async fn titles_do_not_get_the_configured_args() {
-    let _lock = LAUNCH_LOCK.lock().await;
-    let dir = tempfile::tempdir().unwrap();
-    let _cleanup = isolate(dir.path());
-    let (binary, records) = fake_claude(dir.path(), "configured");
-    agent_launch::set(
-        HarnessId::ClaudeCode,
-        agent_launch::AgentLaunch {
-            binary: Some(binary),
-            args: vec!["--configured-alpha".into(), "configured-beta".into()],
-            ..Default::default()
-        },
-    );
-
-    let (controls, _steer, _token) = controls();
-    let stream = ClaudeHarness::new()
-        .run_title(request("fix the login bug"), controls)
-        .await
-        .unwrap();
-    let events = tokio::time::timeout(
-        Duration::from_secs(10),
-        stream.map(|r| r.expect("stream event")).collect::<Vec<_>>(),
-    )
-    .await
-    .expect("title finished in time");
-    assert_completed(&events);
-    let titles: Vec<_> = invocations(&records)
-        .into_iter()
-        .filter(|invocation| invocation.mode == "title")
-        .collect();
-    assert_eq!(titles.len(), 1);
-    assert_eq!(titles[0].alpha, 0);
-    assert_eq!(titles[0].beta, 0);
 }

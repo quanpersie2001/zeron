@@ -13,7 +13,7 @@ use zeron_harness::{
     CancellationToken, Harness, MuseHarness, RunControls, TurnControl,
     agent_launch::{self, AgentLaunch},
 };
-use zeron_proto::{AccessMode, AgentEvent, HarnessId, RunRequest, SandboxLevel};
+use zeron_proto::{AgentEvent, HarnessId, RunRequest};
 
 static LOCK: Mutex<()> = Mutex::const_new(());
 
@@ -103,28 +103,13 @@ fn harness() -> MuseHarness {
 fn request(dir: &Path, env: BTreeMap<String, String>) -> RunRequest {
     let work = dir.join("work");
     std::fs::create_dir_all(&work).unwrap();
-    RunRequest {
-        prompt: "Respond with the following text: fixture simple ok".into(),
-        harness: None,
-        model: None,
-        reasoning: None,
-        model_options: Default::default(),
-        cwd: work.display().to_string(),
-        sandbox: SandboxLevel::WorkspaceWrite,
-        auto_approve: false,
-        access: AccessMode::Supervised,
-        plan: false,
-        code_mode: false,
-        zeron_mcp_only: false,
-        resume: None,
-        attachments: vec![],
-        worktree: None,
-        mcp: None,
-        env,
-        extra_mcp: Vec::new(),
-        system_instructions: None,
-        disable_native_subagents: false,
-    }
+    let mut request: RunRequest = serde_json::from_value(serde_json::json!({
+        "prompt": "Respond with the following text: fixture simple ok",
+        "cwd": work, "sandbox": "workspace-write", "access": "supervised"
+    }))
+    .unwrap();
+    request.env = env;
+    request
 }
 
 fn controls() -> (RunControls, mpsc::Sender<zeron_harness::SteerMessage>) {
