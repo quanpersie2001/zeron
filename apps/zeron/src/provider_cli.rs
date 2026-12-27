@@ -1,14 +1,31 @@
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use zeron_cli::{Provider, ProviderCommand::*, ProviderEnv};
-use zeron_rpc::{RpcClient, methods};
+use zeron_rpc::{RpcClient, RpcError, methods};
 
 pub async fn run(args: Provider, port: u16, dir: &std::path::Path) -> Result<()> {
-    let client = crate::plugin_cli::connect(port, dir)
-        .await
-        .map_err(|_| anyhow::anyhow!("Zeron isn't running here. Open the app to manage providers."))?;
+    let client = if std::env::var_os(zeron_proto::McpServer::RUN_FILE_ENV).is_some()
+        || zeron_rpc::ipc_auth::calling_chat().is_some()
+    {
+        zeron_rpc::connect_ipc_as_agent(port, Some(dir)).await
+    } else {
+        zeron_rpc::connect_ipc(port, Some(dir)).await
+    }
+    .context("Zeron isn't running here. Open the app to manage providers.")?;
     println!("{}", execute(&client, args).await?);
     Ok(())
+}
+
+fn provider_error(error: RpcError) -> anyhow::Error {
+    match error {
+        RpcError::UnknownMethod(method) if method == methods::REQUEST_PROVIDER_CHANGE => {
+            anyhow::anyhow!("Update Zeron to change providers from the CLI.")
+        }
+        RpcError::UnknownMethod(method) if method == methods::LIST_PROVIDERS => {
+            anyhow::anyhow!("Update Zeron to list providers from the CLI.")
+        }
+        other => other.into(),
+    }
 }
 
 async fn execute(client: &RpcClient, args: Provider) -> Result<String> {
@@ -33,10 +50,7 @@ async fn execute(client: &RpcClient, args: Provider) -> Result<String> {
     };
     eprintln!("Confirm the provider change in Zeron within two minutes.");
     let params = json!({"provider": provider, "targetDeviceId": device, "change": change});
-    let reply = match client.call(methods::REQUEST_PROVIDER_CHANGE, params).await {
-        Err(zeron_rpc::RpcError::UnknownMethod(_)) => bail!("Update Zeron to change providers from the CLI."),
-        result => result?,
-    };
+    let reply = client.call(methods::REQUEST_PROVIDER_CHANGE, params).await.map_err(provider_error)?;
     if reply["ok"] != true {
         let errors = reply["errors"].as_array().context("Couldn't save provider settings.")?;
         bail!("{}", errors.iter().map(field_error).collect::<Vec<_>>().join("\n"));
@@ -61,7 +75,7 @@ fn arguments(args: Vec<String>) -> String {
 
 async fn read(client: &RpcClient, device: Option<String>, provider: Option<String>, json: bool) -> Result<String> {
     let params = json!({"provider": provider, "targetDeviceId": device});
-    let mut list = client.call(methods::LIST_PROVIDERS, params).await?;
+    let mut list = client.call(methods::LIST_PROVIDERS, params).await.map_err(provider_error)?;
     let rows = list.as_array_mut().context("Expected a provider list.")?;
     if let Some(id) = provider {
         let mut row = rows.pop().with_context(|| format!("Unknown provider {id}. See `zeron provider list`."))?;
@@ -168,6 +182,14 @@ mod tests {
         })
         .await
         .context("Provider RPC did not finish")?
+    }
+
+    #[test]
+    fn only_unknown_provider_methods_suggest_an_update() {
+        let old = RpcError::UnknownMethod(methods::REQUEST_PROVIDER_CHANGE.into());
+        assert!(provider_error(old).to_string().starts_with("Update Zeron"));
+        let refused = "RequestProviderChange isn't open to agents";
+        assert_eq!(provider_error(RpcError::Failed(refused.into())).to_string(), refused);
     }
 
     #[tokio::test]
