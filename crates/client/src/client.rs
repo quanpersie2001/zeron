@@ -1456,11 +1456,11 @@ impl Client {
                     .call(
                         device_id,
                         zeron_rpc::methods::LIST_MODELS,
-                        serde_json::json!({ "harness": harness }),
+                        serde_json::json!({ "harness": harness, "withPrefs": true }),
                     )
                     .await
                     .and_then(|v| {
-                        serde_json::from_value::<Vec<ModelInfo>>(v)
+                        catalog::models_from_reply(v)
                             .map_err(|e| ClientError::HostError(e.to_string()))
                     });
                 match reply {
@@ -1468,12 +1468,12 @@ impl Client {
                         let list = catalog::normalize_models(harness, list);
                         cache.put_models(device_id, harness, &list);
                         self.inner.recompute_workspace();
-                        list
+                        catalog::visible_models(&list)
                     }
                     _ => match cache.models(device_id, harness) {
                         Some(list) => {
                             catalog::learn_labels(harness, &list);
-                            list
+                            catalog::visible_models(&list)
                         }
                         None => catalog::fallback_models(harness),
                     },

@@ -353,7 +353,7 @@ async fn read_loop(
                 };
                 let emit_barrier = barriers.lock().expect("barriers lock").remove(&id);
                 let outcome = match msg.get("error") {
-                    Some(err) => Err(response_error(err)),
+                    Some(err) => Err(crate::redacted_log_text(&response_error(err))),
                     None => Ok(msg
                         .get_mut("result")
                         .map(Value::take)

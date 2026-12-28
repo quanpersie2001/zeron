@@ -52,6 +52,10 @@ pub fn run_engine_command(command: EngineCommand) -> anyhow::Result<()> {
             let config = engine_config_from_env();
             runtime.block_on(plugin_cli::run(command, config.ipc_port, &config.data_dir))
         }
+        EngineCommand::Provider(args) => {
+            let config = engine_config_from_env();
+            tokio::runtime::Runtime::new()?.block_on(crate::provider_cli::run(args, config.ipc_port, &config.data_dir))
+        }
         EngineCommand::Template(command) => {
             let runtime = tokio::runtime::Runtime::new()?;
             let config = engine_config_from_env();

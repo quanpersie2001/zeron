@@ -11,7 +11,7 @@ pub const SETTLE_MAX: Duration = Duration::from_secs(40);
 pub fn config_dir() -> PathBuf {
     config_dir_with(
         std::env::var_os("CLAUDE_SECURESTORAGE_CONFIG_DIR"),
-        std::env::var_os("CLAUDE_CONFIG_DIR"),
+        crate::agent_launch::config_dir(zeron_proto::HarnessId::ClaudeCode).map(OsString::from),
     )
 }
 
@@ -23,7 +23,8 @@ pub(crate) fn config_dir_for(env: &std::collections::BTreeMap<String, String>) -
     };
     config_dir_with(
         var("CLAUDE_SECURESTORAGE_CONFIG_DIR"),
-        var("CLAUDE_CONFIG_DIR"),
+        crate::agent_launch::config_dir_in(zeron_proto::HarnessId::ClaudeCode, env)
+            .map(OsString::from),
     )
 }
 
@@ -146,7 +147,16 @@ fn try_take(path: &Path) -> std::io::Result<bool> {
             match lock_age(path) {
                 Some(age) if age < LIVE_WINDOW => Ok(false),
                 _ => {
-                    let _ = std::fs::remove_dir_all(path);
+                    match std::fs::remove_dir(path) {
+                        Ok(()) => {}
+                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(err) => {
+                            return Err(std::io::Error::new(
+                                err.kind(),
+                                format!("{} isn't a lock Zeron can clear: {err}", path.display()),
+                            ));
+                        }
+                    }
                     match std::fs::create_dir(path) {
                         Ok(()) => Ok(true),
                         Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
@@ -282,6 +292,34 @@ mod tests {
         assert!(current.is_dir() && legacy.is_dir());
         drop(lock);
         assert!(!legacy.exists());
+    }
+
+    #[tokio::test]
+    async fn an_old_lock_path_that_isnt_an_empty_folder_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("work");
+        std::fs::create_dir_all(&config).unwrap();
+        let [current, legacy] = lock_paths(&config);
+        std::fs::create_dir(&legacy).unwrap();
+        std::fs::write(legacy.join("notes.txt"), "keep").unwrap();
+        age_lock(&legacy, Duration::from_secs(120));
+        assert!(
+            RefreshLock::acquire(&config, Duration::from_millis(300))
+                .await
+                .is_err()
+        );
+        assert_eq!(std::fs::read_to_string(legacy.join("notes.txt")).unwrap(), "keep");
+        assert!(!current.exists());
+
+        std::fs::remove_dir_all(&legacy).unwrap();
+        std::fs::write(&legacy, "file").unwrap();
+        age_lock(&legacy, Duration::from_secs(120));
+        assert!(
+            RefreshLock::acquire(&config, Duration::from_millis(300))
+                .await
+                .is_err()
+        );
+        assert_eq!(std::fs::read_to_string(&legacy).unwrap(), "file");
     }
 
     #[tokio::test]

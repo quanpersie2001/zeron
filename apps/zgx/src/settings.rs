@@ -8,7 +8,7 @@ use crate::plugins::{json_value, value_json};
 
 type Outcome = &'static str;
 
-const ENGINE_METHODS: &[&str] = &[
+const GENERAL_METHODS: &[&str] = &[
     "GetCommitCredit",
     "SetCommitCredit",
     "GetWorktreeSettings",
@@ -24,6 +24,7 @@ const ENGINE_METHODS: &[&str] = &[
     "GetBackgroundSettings",
     "SetBackgroundSettings",
     "SetViewportFocus",
+    "ListModels",
 ];
 
 pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
@@ -244,27 +245,57 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
         }
     });
     crate::quit_prompt::install(host);
+    engine_action(host);
+}
+
+fn allow_method(method: &str) -> Result<(), String> {
+    match method {
+        "GetAgentLaunch" | "SetAgentLaunch" => crate::plugins::preview::refuse("settings.agent_launch"),
+        "GetAgentModels" | "SetAgentModels" | "GetUsageFallback" | "SetUsageFallback" => {
+            crate::plugins::preview::refuse("settings.agent_models")
+        }
+        _ if GENERAL_METHODS.contains(&method) => Ok(()),
+        _ => Err("refused".into()),
+    }
+}
+
+pub(crate) fn engine_action(host: &ScriptHost) {
     host.async_action("settings.engine", |args| {
         let method = args.field("method").map(text).unwrap_or_default();
-        let params = args.field("params").map(value_json).unwrap_or(json!({}));
+        let allowed = allow_method(&method);
         async move {
-            if !ENGINE_METHODS.contains(&method.as_str()) {
-                return Err("refused".into());
-            }
-            let params = if params.is_object() { params } else { json!({}) };
-            engine::get()
-                .call(&method, params)
-                .await
-                .map(|answer| json_value(&answer))
-                .map_err(|error| {
-                    if error.to_ascii_lowercase().contains("unknown method") {
-                        "outdated".into()
-                    } else {
-                        engine::outcome(&error).into()
+            allowed?;
+            let params = args.field("params").map(value_json).filter(Json::is_object).unwrap_or(json!({}));
+            let target = params["targetDeviceId"].as_str().map(str::to_owned);
+            let harness = params["harness"].as_str().map(str::to_owned);
+            let force = params["force"] == true;
+            let reply = engine::get().call(&method, params).await.map_err(|error| {
+                if error.to_ascii_lowercase().contains("unknown method") {
+                    "outdated"
+                } else {
+                    engine::outcome(&error)
+                }
+            })?;
+            let target = target.as_deref();
+            match method.as_str() {
+                "SetUsageFallback" if reply["ok"] == true => {
+                    let fallback = reply["view"].get("usageFallback").filter(|v| v.is_object());
+                    crate::chat::usage_fallback_changed(target, fallback);
+                }
+                method if models_refresh(method, force, &reply) => {
+                    if let Some(id) = harness {
+                        crate::chat::models_changed(target, &id);
                     }
-                })
+                }
+                _ => {}
+            }
+            Ok(json_value(&reply))
         }
     });
+}
+
+fn models_refresh(method: &str, force: bool, reply: &Json) -> bool {
+    (method == "SetAgentModels" && reply["ok"] == true) || (method == "ListModels" && force)
 }
 
 const WALLPAPER_MAX_BYTES: u64 = 64 * 1024 * 1024;
@@ -875,6 +906,26 @@ mod tests {
         std::fs::write(dir.join(format!("{kept}.img")), b"x").unwrap();
         assert_eq!(photo_file(&dir, kept_url), Ok(dir.join(format!("{kept}.img"))));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn engine_methods_are_allowlisted_by_exact_name() {
+        for method in ["GetAgentLaunch", "SetAgentLaunch", "ListModels", "GetAgentModels", "SetAgentModels",
+                       "GetUsageFallback", "SetUsageFallback", "GetCommitCredit", "SetWorktreeSettings"] {
+            assert!(allow_method(method).is_ok(), "{method}");
+        }
+        for method in ["", "getagentlaunch", "SetUnknown"] {
+            assert!(allow_method(method).is_err(), "{method}");
+        }
+    }
+
+    #[test]
+    fn a_saved_model_choice_or_a_forced_model_list_refreshes_the_composer() {
+        assert!(models_refresh("SetAgentModels", false, &json!({ "ok": true })));
+        assert!(!models_refresh("SetAgentModels", false, &json!({ "ok": false })));
+        assert!(models_refresh("ListModels", true, &json!([])));
+        assert!(!models_refresh("ListModels", false, &json!([])));
+        assert!(!models_refresh("SetAgentLaunch", false, &json!({ "ok": true })));
     }
 
     #[test]

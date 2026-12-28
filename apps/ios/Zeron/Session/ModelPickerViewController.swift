@@ -13,6 +13,11 @@ struct ModelPickerRow: Equatable {
     let detail: String?
 }
 
+func keepingCurrentModel(_ rows: [ModelPickerRow], harness: String, current: (harness: String, model: String?), label: (String) -> String) -> [ModelPickerRow] {
+    guard current.harness == harness, let id = current.model, !id.isEmpty, !rows.contains(where: { $0.id == id }) else { return rows }
+    return [ModelPickerRow(id: id, label: label(id), detail: nil)] + rows
+}
+
 final class ModelPickerViewController: UIViewController, UIScrollViewDelegate {
     private let tabs: [ModelPickerTab]
     private let host: (name: String, symbol: String)
@@ -318,7 +323,8 @@ private final class Page: UIView, UICollectionViewDelegate, UISearchTextFieldDel
         Task { @MainActor [weak self] in
             guard let self else { return }
             var seen = Set<String>()
-            let rows = await self.tab.load().filter { seen.insert($0.id).inserted }
+            let loaded = await self.tab.load().filter { seen.insert($0.id).inserted }
+            let rows = keepingCurrentModel(loaded, harness: self.tab.harness, current: self.current) { modelLabel(harness: self.tab.harness, model: $0) }
             self.rows = rows
             self.byId = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
             if rows.count > Self.searchThreshold { self.addSearch() }

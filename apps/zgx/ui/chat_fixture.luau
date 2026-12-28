@@ -607,6 +607,14 @@ end
 stub.deny = function(id: string, request: string)
 	note(`deny:{id}:{request}`)
 end
+stub.open_url = function(id: string, request: string)
+	note(`open_url:{id}:{request}`)
+	publish(id, { ask = ui.null })
+end
+stub.cancel = function(id: string, request: string)
+	note(`cancel:{id}:{request}`)
+	publish(id, { ask = ui.null })
+end
 stub.answer = function() end
 local STEER_FAILS = ui.state("fixture_steer_fails", false)
 stub.queue = function(id: string, op: any, failed: (() -> ())?)
@@ -953,6 +961,27 @@ ui.command {
 					request = "r1",
 					kind = "approval",
 					approval = { title = "Run this command?", command = "rm -rf build", cwd = "~/atlas" },
+				},
+			})
+		end
+	end,
+}
+
+ui.command {
+	id = "ask_url_elicitation",
+	title = "The agent asks to open a sign-in page",
+	run = function()
+		if opened then
+			publish(opened, {
+				ask = {
+					request = "u1",
+					kind = "approval",
+					approval = {
+						url = true,
+						host = "auth.example.com",
+						title = "Fake wants to open a sign-in page on auth.example.com.",
+						detail = "https://auth.example.com/approve?secret=query",
+					},
 				},
 			})
 		end

@@ -622,11 +622,33 @@ pub(super) fn copilot_api_base(
 }
 
 impl AgentAccounts {
+    pub(super) fn grok_machine_login(&self, slot: &Slot) -> Option<MachineLogin> {
+        let file = self.grok_auth_file();
+        let auth = read_json(&file);
+        let Some(entries) = auth.as_ref().and_then(serde_json::Value::as_object) else {
+            return file.exists().then_some(MachineLogin::Unidentified);
+        };
+        // Any issuer can hold this token, not just the active issuer.
+        if entries
+            .values()
+            .any(|entry| slot.shares_refresh_token(entry))
+        {
+            return Some(MachineLogin::SameToken);
+        }
+        entries
+            .iter()
+            .any(|(key, entry)| {
+                grok_identity(entry).unwrap_or_else(|| format!("oidc:{key}")) == slot.account_key
+            })
+            .then_some(MachineLogin::SameAccount)
+    }
+
     fn grok_auth_file(&self) -> PathBuf {
-        self.inner.config.grok_home.join("auth.json")
+        self.config().grok_dir().join("auth.json")
     }
 
     pub(super) fn detect_grok(&self) -> Option<Detected> {
+        self.check_config_dir(HarnessId::Grok).ok()?;
         read_json(&self.grok_auth_file()).and_then(parse_grok_auth)
     }
 
@@ -642,6 +664,7 @@ impl AgentAccounts {
     ) -> Result<(), EngineError> {
         let map_key = map_key
             .ok_or_else(|| EngineError::Other("That saved Grok login names no issuer.".into()))?;
+        self.check_config_dir(HarnessId::Grok)?;
         let file = self.grok_auth_file();
         merge_json_entry(
             &file,
@@ -652,6 +675,7 @@ impl AgentAccounts {
     }
 
     pub(super) fn remove_grok_entry(&self, map_key: &str) -> Result<(), EngineError> {
+        self.check_config_dir(HarnessId::Grok)?;
         let file = self.grok_auth_file();
         merge_json_entry(&file, map_key, None, StoreLock::File(lock_path(&file)))
     }
@@ -669,8 +693,8 @@ impl AgentAccounts {
 
     fn keyed_file(&self, harness: HarnessId) -> PathBuf {
         match harness {
-            HarnessId::Pi => self.inner.config.pi_agent_dir.join("auth.json"),
-            _ => self.inner.config.opencode_auth_file.clone(),
+            HarnessId::Pi => self.config().pi_dir().join("auth.json"),
+            _ => self.config().opencode_file(),
         }
     }
 
@@ -679,12 +703,35 @@ impl AgentAccounts {
         harness: HarnessId,
         store_key: &str,
     ) -> Option<serde_json::Value> {
-        read_json(&self.keyed_file(harness))?
-            .get(store_key)
-            .filter(|entry| {
-                oauth_entry(entry) || api_keys::key_entry_secret(harness, entry).is_some()
-            })
-            .cloned()
+        self.check_config_dir(harness).ok()?;
+        let store = read_json(&self.keyed_file(harness))?;
+        Self::keyed_entry(&store, harness, store_key).cloned()
+    }
+
+    fn keyed_entry<'a>(
+        store: &'a serde_json::Value,
+        harness: HarnessId,
+        key: &str,
+    ) -> Option<&'a serde_json::Value> {
+        store.get(key).filter(|entry| {
+            oauth_entry(entry) || api_keys::key_entry_secret(harness, entry).is_some()
+        })
+    }
+
+    pub(super) async fn keyed_machine_login(&self, slot: &Slot) -> Option<MachineLogin> {
+        let key = slot.store_key.as_deref()?;
+        let file = self.keyed_file(slot.harness);
+        let Some(store) = read_json(&file) else {
+            return file.exists().then_some(MachineLogin::Unidentified);
+        };
+        let entry = Self::keyed_entry(&store, slot.harness, key)?;
+        if slot.shares_refresh_token(entry) {
+            return Some(MachineLogin::SameToken);
+        }
+        match self.identify_keyed_entry(slot.harness, key, entry).await? {
+            Some(d) => (d.account_key == slot.account_key).then_some(MachineLogin::SameAccount),
+            None => Some(MachineLogin::Unidentified),
+        }
     }
 
     pub(super) fn swap_keyed_entry(
@@ -694,6 +741,7 @@ impl AgentAccounts {
         entry: &serde_json::Value,
         before_write: &mut dyn FnMut(Option<&serde_json::Value>) -> Result<(), EngineError>,
     ) -> Result<(), EngineError> {
+        self.check_config_dir(harness)?;
         let file = self.keyed_file(harness);
         merge_json_entry_with(
             &file,
@@ -718,6 +766,7 @@ impl AgentAccounts {
         store_key: &str,
         entry: Option<&serde_json::Value>,
     ) -> Result<(), EngineError> {
+        self.check_config_dir(harness)?;
         let file = self.keyed_file(harness);
         merge_json_entry(&file, store_key, entry, self.keyed_lock(harness))
     }
@@ -725,6 +774,9 @@ impl AgentAccounts {
     pub(super) async fn detect_keyed(&self, harness: HarnessId) -> (Vec<Detected>, Vec<Detected>) {
         let mut resolved = Vec::new();
         let mut unidentified = Vec::new();
+        if self.check_config_dir(harness).is_err() {
+            return (resolved, unidentified);
+        }
         let Some(store) = read_json(&self.keyed_file(harness)) else {
             return (resolved, unidentified);
         };
@@ -756,12 +808,21 @@ impl AgentAccounts {
         store_key: &str,
     ) -> Option<Option<Detected>> {
         let entry = self.live_keyed_entry(harness, store_key)?;
-        if api_keys::key_entry_secret(harness, &entry).is_some() {
-            return Some(api_keys::key_detected(harness, store_key, &entry));
+        self.identify_keyed_entry(harness, store_key, &entry).await
+    }
+
+    async fn identify_keyed_entry(
+        &self,
+        harness: HarnessId,
+        store_key: &str,
+        entry: &serde_json::Value,
+    ) -> Option<Option<Detected>> {
+        if api_keys::key_entry_secret(harness, entry).is_some() {
+            return Some(api_keys::key_detected(harness, store_key, entry));
         }
         let upstream = upstream_of(harness, store_key)?;
         Some(
-            self.identify_entry(harness, store_key, upstream, &entry)
+            self.identify_entry(harness, store_key, upstream, entry)
                 .await,
         )
     }
@@ -953,10 +1014,11 @@ impl AgentAccounts {
         harness: HarnessId,
         detected: &Detected,
     ) -> Result<(), EngineError> {
-        self.snapshot_detected(harness, detected)?;
+        let accounts = self.scoped();
+        accounts.snapshot_login(harness, detected, LoginSource::SignIn)?;
         let id = slot_id_for(harness, &detected.account_key);
-        if let Some(slot) = self.read_slot(harness, &id) {
-            self.adopt_if_live(&slot).await?;
+        if let Some(slot) = accounts.read_slot(harness, &id) {
+            accounts.adopt_if_live(&slot).await?;
         }
         Ok(())
     }
@@ -964,7 +1026,11 @@ impl AgentAccounts {
     pub(super) fn hermes_slots(&self) -> (Vec<Slot>, HashSet<String>) {
         let mut slots = Vec::new();
         let mut active = HashSet::new();
-        let Some(auth) = read_json(&self.inner.config.hermes_home.join("auth.json")) else {
+        if self.check_config_dir(HarnessId::Hermes).is_err() {
+            return (slots, active);
+        }
+        let home = self.config().hermes_dir();
+        let Some(auth) = read_json(&home.join("auth.json")) else {
             return (slots, active);
         };
         let Some(pool) = auth.get("credential_pool").and_then(|p| p.as_object()) else {
@@ -980,7 +1046,7 @@ impl AgentAccounts {
             let mut entries: Vec<&serde_json::Value> = entries
                 .iter()
                 .filter(|e| str_field(e, "id").is_some())
-                .filter(|e| hermes_entry_is_explicit(e, &self.inner.config.hermes_home))
+                .filter(|e| hermes_entry_is_explicit(e, &home))
                 .collect();
             entries.sort_by_key(|e| {
                 e.get("priority")
@@ -1120,8 +1186,10 @@ impl AgentAccounts {
                 return Err(err);
             }
         };
+        let accounts = self.scoped();
+        accounts.check_config_dir(HarnessId::Hermes)?;
         command
-            .env("HERMES_HOME", &self.inner.config.hermes_home)
+            .env("HERMES_HOME", accounts.config().hermes_dir())
             .env("HERMES_SHARED_AUTH_DIR", home.join("shared"));
         self.spawn_login_child(
             login_id,

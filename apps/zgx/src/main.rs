@@ -2515,12 +2515,12 @@ return ui.column {
         std::fs::create_dir_all(legacy.join("ds")).unwrap();
         std::fs::write(legacy.join("zeron-template.json"), r#"{"name":"Legacy"}"#).unwrap();
         let settings_src = std::fs::read_to_string(ui.join("ds/settings.luau")).unwrap();
-        let legacy_settings = settings_src
-            .replace("function M.Later(", "local function _legacy_later(")
-            .replace("function M.Rule(", "local function _legacy_rule(")
-            .replace("M.Rule()", "_legacy_rule()");
-        assert!(!legacy_settings.contains("function M.Later("));
-        assert!(!legacy_settings.contains("function M.Rule("));
+        let legacy_settings = settings_src.replace(
+            "return M\n",
+            "local legacy = table.clone(M)\n\
+             legacy.Later, legacy.Rule, legacy.catalog_motion, legacy.SearchCard = nil, nil, nil, nil\n\
+             return legacy\n",
+        );
         std::fs::write(legacy.join("ds/settings.luau"), legacy_settings).unwrap();
         super::plugins::live::compose(&templates, "legacy", &Default::default(), false).unwrap();
         let settings_entry = live_dir.join("legacy_settings_check.luau");
@@ -2531,6 +2531,17 @@ local ds = require("@ds")
 ds.setup()
 assert(ds.Settings.Later == nil)
 assert(ds.Settings.Rule == nil)
+assert(ds.Settings.catalog_motion == nil)
+assert(ds.Settings.SearchCard == nil)
+local agents = require("@account/agents")
+agents.now:set({ state = "ready", list = {
+	{ id = "claude-code", name = "Claude Code", mark = "claude", installed = true,
+		enabled = true, installing = false, login = "idle", accounts = {} },
+} })
+local search = require("@app/screens/settings/search")
+ui.command { id = "legacy.models", title = "Models", run = function()
+	search.opened:set({ page = "providers", key = "models" })
+end }
 local Appearance = require("@app/screens/settings/appearance")
 local Providers = require("@app/screens/settings/providers")
 return ui.column {
@@ -2563,6 +2574,11 @@ return ui.column {
         legacy_app.frames(10);
         assert_eq!(legacy_app.error(), None);
         assert!(legacy_app.tree().contains("legacy_later_ok"), "{}", legacy_app.tree());
+        assert!(legacy_app.tree().contains("Claude Code"), "{}", legacy_app.tree());
+        assert!(legacy_app.host.run_command("legacy.models"));
+        legacy_app.frames(30);
+        assert_eq!(legacy_app.error(), None);
+        assert!(legacy_app.target("#catalog-card").is_ok(), "{}", legacy_app.tree());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

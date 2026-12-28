@@ -13,7 +13,9 @@ local route = require("@app/screens/shell/route")
 local art = require("@app/screens/shell/art")
 local shared = require("@app/screens/chat/shared")
 local sessions = require("@account/sessions")
+local Defaults = require("@app/screens/chat/model_defaults")
 local cloud = require("@account/cloud")
+local Favorites = require("@account/model_favorites")
 local LinkNotice = require("@app/screens/chat/link_notice")
 local CloudTray = require("@app/screens/chat/cloud_tray")
 local Held = require("@app/screens/chat/held")
@@ -52,20 +54,6 @@ local plugin_default_seen = ui.persist("chat_new_defaults_plugin", 0)
 local FIELDS = { "model", "effort", "fast", "options", "access", "plan" }
 local WHERE = { "checkout", "device", "project", "branch" }
 local DRAFTED: { [string]: boolean } = { model = true, effort = true, fast = true, options = true }
-local function default_of(models: { any }, harness: string?): any
-	local first = nil
-	for _, m in models do
-		local h = harness or m.harness
-		harness = h
-		if m.harness == h then
-			if m.default then
-				return m
-			end
-			first = first or m
-		end
-	end
-	return first
-end
 local function equal(a: any, b: any): boolean
 	if type(a) == "table" or type(b) == "table" then
 		local x: { [string]: any } = if type(a) == "table" then a else {}
@@ -219,15 +207,18 @@ local function Composer(): Node
 			return
 		end
 		plugin_default_seen:set(seq)
+		local chosen = Defaults.user_default(store.catalog:peek().models, asked.model)
+		local want = if chosen then chosen.value else asked.model
+		local want_effort = if chosen then chosen.effort else asked.effort
 		local d = table.clone(defaults:peek()) :: any
-		d.model = asked.model
-		d.effort = asked.effort
+		d.model = want
+		d.effort = want_effort
 		defaults:set(d)
 		if session_id:peek() == nil then
 			ui.batch(function()
-				locals.model:set(asked.model)
-				if asked.effort ~= nil then
-					locals.effort:set(asked.effort)
+				locals.model:set(want)
+				if want_effort ~= nil then
+					locals.effort:set(want_effort)
 				end
 			end)
 		end
@@ -263,6 +254,7 @@ local function Composer(): Node
 		for _, k in FIELDS do
 			picked[k] = locals[k]:get()
 		end
+		Defaults.remember(picked)
 		local where: { [string]: any } = {
 			checkout = checkout:get(),
 			device = device:get(),
@@ -355,7 +347,7 @@ local function Composer(): Node
 		return d
 	end
 	local function shows_catalog_of(d: string?): boolean
-		local shown = (store.catalog:get() :: any).device
+		local shown = store.model_device:get()
 		return shown == d or (shown == nil and (d == nil or d == sessions.now:get().here))
 	end
 	ui.effect(function()
@@ -372,19 +364,14 @@ local function Composer(): Node
 		end
 		local d = run_device()
 		if d == Where.CLOUD then
-			if (cat :: any).device ~= Where.CLOUD then
+			if cat.device ~= Where.CLOUD then
 				return
 			end
-		elseif (cat :: any).complete ~= true or not shows_catalog_of(d) then
+		elseif cat.complete ~= true or not shows_catalog_of(d) then
 			return
 		end
 		local picked = model:peek()
-		for _, m in cat.models do
-			if m.value == picked then
-				return
-			end
-		end
-		local first = default_of(cat.models)
+		local first = Defaults.replacement(cat.models, picked)
 		if first then
 			model:set(first.value)
 			if first.effort then
@@ -626,7 +613,7 @@ local function Composer(): Node
 		if mine then
 			if mine.key then
 				local said = table.clone(mine)
-				said.text = ui.t(mine.key):get()
+				said.text = ui.t(mine.key, mine.params or {}):get()
 				return said
 			end
 			return mine
@@ -665,14 +652,16 @@ local function Composer(): Node
 			store.load_catalog()
 		end
 	end)
-	ui.effect(function()
-		local c = store.catalog:get()
-		if session_id:get() == nil and c.state == "ready" and model:get() == nil and #c.models > 0 then
-			local first = default_of(c.models)
-			model:set(first.value)
-			effort:set(first.effort)
-		end
-	end)
+	local selection = Defaults.bind {
+		open = open,
+		session = session_id,
+		was = was,
+		model = model,
+		effort = effort,
+		notice = own_notice,
+		device = run_device,
+		shows_catalog_of = shows_catalog_of,
+	}
 
 	local function agent(): string?
 		return Completions.agent_of(model:get(), if session_id:get() then open() else nil)
@@ -1123,6 +1112,7 @@ local function Composer(): Node
 			end,
 			plan = plan,
 			model = model,
+			on_model = selection.on_model,
 			effort = effort,
 			fast = fast,
 			options = options,
@@ -1139,20 +1129,17 @@ local function Composer(): Node
 				end
 				return nil
 			end,
-			default_model = function(): string?
-				local s = open()
-				if not s or s.model ~= nil or s.harness == nil then
-					return nil
-				end
-				local m = default_of(store.catalog:get().models, s.harness)
-				return m and m.value
-			end,
-			models = function(): { ds.Model }
-				return store.catalog:get().models
-			end,
+			default_model = selection.default_model,
+			models = selection.models,
+			update_required = selection.update_required,
+			on_update_required = selection.on_update_required,
 			accounts = accounts.accounts,
 			account_group = accounts.account_group,
-			on_account = accounts.on_account,
+			favorite_store = Favorites,
+			on_account = function(harness: string, id: string)
+				selection.clear_notice()
+				accounts.on_account(harness, id)
+			end,
 			on_accounts_open = accounts.on_accounts_open,
 			usage = function(): ds.ComposerUsage?
 				local s = open()
@@ -1173,6 +1160,7 @@ local function Composer(): Node
 				end
 			end,
 			device = device,
+			model_device = store.model_device,
 			devices = where.devices,
 			checkout = checkout,
 			branch = branch,
@@ -1329,12 +1317,21 @@ local function Composer(): Node
 			approval = asks.approval,
 			can_always = asks.can_always,
 			on_approve = asks.on_approve,
+			on_open_url = asks.on_open_url,
+			on_cancel = asks.on_cancel,
 			on_deny = asks.on_deny,
 			notice = notice,
 			on_dismiss_notice = function()
 				own_notice:set(nil)
 			end,
-			on_notice_action = machine.wake,
+			on_notice_action = function()
+				local mine = own_notice:peek()
+				if type(mine) == "table" and mine.action_id == "usage_accounts" then
+					shared.open_model_picker()
+				else
+					machine.wake()
+				end
+			end,
 			alerts = machine.alerts,
 			on_alert_action = machine.on_alert,
 			on_dismiss_alert = machine.dismiss,

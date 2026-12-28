@@ -73,7 +73,9 @@ impl AgentAccounts {
         let access_token = str_field(&slot.credentials, "key").ok_or(missing)?;
         match self.grok_usage_request(&access_token).await {
             Err(ProbeError::Unauthorized { status })
-                if !is_active && self.inner.endpoints.allow_slot_refresh =>
+                if !is_active
+                    && self.inner.endpoints.allow_slot_refresh
+                    && !self.held_by_machine_default(slot).await =>
             {
                 match self.refresh_grok_slot(slot).await? {
                     Some(fresh) => self.grok_usage_request(&fresh).await,

@@ -658,9 +658,9 @@ pub(crate) async fn install_into(
     if status.success() {
         return Ok(());
     }
-    let mut output = err.trim().to_owned();
+    let mut output = crate::redacted_log_text(err.trim());
     if output.is_empty() {
-        output = out.trim().to_owned();
+        output = crate::redacted_log_text(out.trim());
     }
     let tail: String = if output.len() > 1200 {
         format!("…{}", &output[output.len() - 1200..])
@@ -985,6 +985,49 @@ mod tests {
         let launch = launch_for_entry_with_node(&js, Some(node.clone())).unwrap();
         assert_eq!(launch.0, node);
         assert_eq!(launch.1, vec![js.display().to_string()]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn npm_install_failure_tails_redact_configured_secrets() {
+        use std::os::unix::fs::PermissionsExt;
+        let agent = zeron_proto::HarnessId::Registry(
+            zeron_proto::RegistryAgent::new("npm-install-tail-redaction").unwrap(),
+        );
+        let secret = "npm-tail-secret-4d3b58aa";
+        crate::agent_launch::set(
+            agent,
+            crate::agent_launch::AgentLaunch {
+                env: std::collections::BTreeMap::from([(
+                    "NPM_TAIL_TEST_SECRET".into(),
+                    secret.into(),
+                )]),
+                secrets: std::collections::BTreeSet::from(["NPM_TAIL_TEST_SECRET".into()]),
+                ..Default::default()
+            },
+        );
+        let temp = tempfile::tempdir().unwrap();
+        let npm = temp.path().join("npm");
+        std::fs::write(&npm, format!("#!/bin/sh
+echo 'registry token {secret}' >&2
+exit 7
+")).unwrap();
+        std::fs::set_permissions(&npm, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let pin = NpmPin::parse("@scope/tool@1.2.3");
+        let error = install_into(
+            &npm,
+            &pin,
+            &temp.path().join("tmp"),
+            &temp.path().join("cache"),
+            "Tool",
+            false,
+        )
+        .await
+        .unwrap_err();
+        crate::agent_launch::set(agent, crate::agent_launch::AgentLaunch::default());
+        let message = error.to_string();
+        assert!(message.contains("[redacted]"), "{message}");
+        assert!(!message.contains(secret), "{message}");
     }
 
     #[test]

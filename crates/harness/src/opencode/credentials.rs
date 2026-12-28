@@ -142,9 +142,7 @@ async fn delete(server: &Server, id: &str) -> Result<(), HarnessError> {
 }
 
 fn v1_auth_file() -> std::path::PathBuf {
-    std::env::var_os("XDG_DATA_HOME")
-        .filter(|v| !v.is_empty())
-        .map(std::path::PathBuf::from)
+    crate::agent_launch::config_dir(zeron_proto::HarnessId::Opencode)
         .or_else(|| crate::executable::home_dir().map(|h| h.join(".local").join("share")))
         .unwrap_or_default()
         .join("opencode")
@@ -328,7 +326,7 @@ mod tests {
             (CREDENTIALS_ENV.to_string(), logins.to_string()),
             ("OPENAI_API_KEY".to_string(), "unrelated".to_string()),
         ]);
-        let mut server = harness
+        let (mut server, _) = harness
             .server_with_env(None, None, &[], &env, zeron_proto::AccessMode::FullAccess)
             .await
             .unwrap();
@@ -388,7 +386,7 @@ mod tests {
             {"integrationID": "xai", "value": {"type": "key", "key": "k"}},
         ]);
         let env = std::collections::BTreeMap::from([(CREDENTIALS_ENV.to_string(), logins.to_string())]);
-        let mut server = harness
+        let (mut server, _) = harness
             .server_with_env(None, None, &[], &env, zeron_proto::AccessMode::FullAccess)
             .await
             .unwrap();

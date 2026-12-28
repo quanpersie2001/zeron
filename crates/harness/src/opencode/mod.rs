@@ -1,6 +1,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -15,6 +15,7 @@ use zeron_proto::{
     UserInputAnswer, UserInputQuestion,
 };
 
+use crate::agent_launch::AgentLaunch;
 use crate::process::{Child, Command, Stdio};
 use crate::{Harness, HarnessError, RunControls};
 
@@ -67,9 +68,21 @@ const RETRY_ABORT_ATTEMPT: u64 = 8;
 const DEFAULT_STALL_BOUND: Duration = Duration::from_secs(60);
 const STALL_ENV: &str = "ZERON_OPENCODE_STALL_MS";
 
-const STALL_HINT: &str = "The model provider is likely unreachable or rejecting requests. \
-     Check the model/provider setup (`opencode auth list`, opencode.json) or the opencode \
-     log (~/.local/share/opencode/log).";
+fn stall_hint() -> String {
+    format!(
+        "The model provider is likely unreachable or rejecting requests. Check the \
+         model/provider setup (`opencode auth list`, opencode.json) or the opencode log ({}).",
+        log_dir()
+    )
+}
+
+/// OpenCode logs inside its data folder, which the config directory setting moves.
+fn log_dir() -> String {
+    match crate::agent_launch::config_dir(zeron_proto::HarnessId::Opencode) {
+        Some(data) => data.join("opencode").join("log").display().to_string(),
+        None => "~/.local/share/opencode/log".to_owned(),
+    }
+}
 
 fn startup_timeout() -> Duration {
     std::env::var(STARTUP_TIMEOUT_ENV)
@@ -227,7 +240,7 @@ pub struct OpencodeHarness {
     bus_timeouts: BusTimeouts,
     startup_timeout: Duration,
     models_cache: crate::catalog::Catalog,
-    commands_cache: tokio::sync::OnceCell<Vec<SlashCommand>>,
+    commands_cache: std::sync::Mutex<Option<([u8; 32], Vec<SlashCommand>)>>,
     probe_lock: tokio::sync::Mutex<()>,
 }
 
@@ -241,7 +254,7 @@ impl Default for OpencodeHarness {
             bus_timeouts: BusTimeouts::default(),
             startup_timeout: startup_timeout(),
             models_cache: crate::catalog::Catalog::default(),
-            commands_cache: tokio::sync::OnceCell::new(),
+            commands_cache: std::sync::Mutex::new(None),
             probe_lock: tokio::sync::Mutex::new(()),
         }
     }
@@ -283,10 +296,20 @@ impl OpencodeHarness {
     }
 
     fn resolve_executable(&self) -> Result<PathBuf, HarnessError> {
-        if let Some(exe) = &self.executable {
-            return Ok(exe.clone());
-        }
-        resolve_opencode_executable().ok_or_else(|| HarnessError::NotInstalled(INSTALL_HINT.into()))
+        self.resolve_launch().map(|(exe, _)| exe)
+    }
+
+    fn resolve_launch(&self) -> Result<(PathBuf, Arc<AgentLaunch>), HarnessError> {
+        let launch = crate::agent_launch::get(HarnessId::Opencode);
+        let exe = if let Some(exe) = &self.executable {
+            exe.clone()
+        } else if let Some(path) = &launch.binary {
+            crate::agent_launch::validate_configured_binary(HarnessId::Opencode, path)?
+        } else {
+            resolve_opencode_executable()
+                .ok_or_else(|| HarnessError::NotInstalled(INSTALL_HINT.into()))?
+        };
+        Ok((exe, launch))
     }
 
     async fn server(
@@ -294,6 +317,14 @@ impl OpencodeHarness {
         cwd: Option<&str>,
         mcp: Option<&zeron_proto::McpServer>,
     ) -> Result<Server, HarnessError> {
+        self.keyed_server(cwd, mcp).await.map(|(server, _)| server)
+    }
+
+    async fn keyed_server(
+        &self,
+        cwd: Option<&str>,
+        mcp: Option<&zeron_proto::McpServer>,
+    ) -> Result<(Server, [u8; 32]), HarnessError> {
         let env = crate::catalog_env::get(self.id());
         self.server_with_env(cwd, mcp, &[], &env, AccessMode::FullAccess)
             .await
@@ -306,13 +337,13 @@ impl OpencodeHarness {
         extra_mcp: &[zeron_proto::McpServer],
         run_env: &std::collections::BTreeMap<String, String>,
         access: AccessMode,
-    ) -> Result<Server, HarnessError> {
+    ) -> Result<(Server, [u8; 32]), HarnessError> {
         let mut run_env = run_env.clone();
         let logins = run_env
             .remove(credentials::CREDENTIALS_ENV)
             .map(|raw| credentials::parse(&raw))
             .transpose()?;
-        let mut server = if let Some(base) = &self.base_url {
+        let (mut server, key) = if let Some(base) = &self.base_url {
             if !extra_mcp.is_empty() {
                 tracing::warn!(
                     target: "zeron_harness::opencode",
@@ -320,11 +351,15 @@ impl OpencodeHarness {
                     "attached to an existing opencode server; plugin MCP servers are skipped"
                 );
             }
-            Server::attached(base.clone())
+            (
+                Server::attached(base.clone()),
+                crate::agent_launch::fingerprint(HarnessId::Opencode),
+            )
         } else {
-            let exe = self.resolve_executable()?;
-            Server::spawn_with_extras(
+            let (exe, launch) = self.resolve_launch()?;
+            let server = Server::spawn_with_extras(
                 &exe,
+                &launch,
                 cwd,
                 self.startup_timeout,
                 mcp,
@@ -332,7 +367,8 @@ impl OpencodeHarness {
                 &run_env,
                 access,
             )
-            .await?
+            .await?;
+            (server, launch.fingerprint())
         };
         if let Some(logins) = logins
             && let Err(error) = credentials::install(&server, &logins).await
@@ -340,12 +376,12 @@ impl OpencodeHarness {
             server.shutdown(self.kill_grace).await;
             return Err(error);
         }
-        Ok(server)
+        Ok((server, key))
     }
 
     async fn probe_models(&self) -> Result<Vec<Model>, HarnessError> {
         let _guard = self.probe_lock.lock().await;
-        let mut server = self.server(None, None).await?;
+        let (mut server, launch) = self.keyed_server(None, None).await?;
         let result = async {
             let providers = server.provider_catalog(None).await?;
             let mut models = models_from_providers(&providers);
@@ -363,7 +399,8 @@ impl OpencodeHarness {
                 ));
             }
             if let Ok(commands) = server.commands_wire(None).await {
-                let _ = self.commands_cache.set(commands_from_wire(&commands));
+                *self.commands_cache.lock().unwrap_or_else(PoisonError::into_inner) =
+                    Some((launch, commands_from_wire(&commands)));
             }
             Ok(models)
         }
@@ -374,15 +411,26 @@ impl OpencodeHarness {
 
     async fn probe_commands(&self) -> Result<Vec<SlashCommand>, HarnessError> {
         let _guard = self.probe_lock.lock().await;
-        if let Some(commands) = self.commands_cache.get() {
-            return Ok(commands.clone());
+        let launch = crate::agent_launch::fingerprint(HarnessId::Opencode);
+        let cached = self
+            .commands_cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .filter(|(key, _)| *key == launch);
+        if let Some((_, commands)) = cached {
+            return Ok(commands);
         }
-        let mut server = self.server(None, None).await?;
+        let (mut server, launch) = self.keyed_server(None, None).await?;
         let result = server
             .commands_wire(None)
             .await
             .map(|v| commands_from_wire(&v));
         server.shutdown(self.kill_grace).await;
+        if let Ok(commands) = &result {
+            *self.commands_cache.lock().unwrap_or_else(PoisonError::into_inner) =
+                Some((launch, commands.clone()));
+        }
         result
     }
 }
@@ -405,9 +453,7 @@ impl Harness for OpencodeHarness {
         REASONING_LEVELS
     }
     fn installed(&self) -> bool {
-        self.executable.is_some()
-            || self.base_url.is_some()
-            || resolve_opencode_executable().is_some()
+        self.executable.is_some() || self.base_url.is_some() || self.resolve_executable().is_ok()
     }
     fn executable_path(&self) -> Option<PathBuf> {
         self.resolve_executable().ok()
@@ -472,10 +518,7 @@ impl Harness for OpencodeHarness {
     }
 
     async fn commands(&self) -> Result<Vec<SlashCommand>, HarnessError> {
-        self.commands_cache
-            .get_or_try_init(|| self.probe_commands())
-            .await
-            .cloned()
+        self.probe_commands().await
     }
 
     async fn commands_for(&self, cwd: &std::path::Path) -> Result<Vec<SlashCommand>, HarnessError> {
@@ -500,7 +543,7 @@ impl Harness for OpencodeHarness {
         let initial_native_command_selected = selected_native_command(&request.prompt, self.id());
         request.prompt = zeron_proto::invocation::harness_prompt(&request.prompt, self.id());
         let cwd = (!request.cwd.is_empty()).then(|| request.cwd.clone());
-        let server = self
+        let (server, _) = self
             .server_with_env(
                 cwd.as_deref(),
                 request.mcp.as_ref(),
@@ -675,11 +718,14 @@ impl Server {
         run_env: &std::collections::BTreeMap<String, String>,
         access: AccessMode,
     ) -> Result<Self, HarnessError> {
-        Self::spawn_with_extras(exe, cwd, startup, mcp, &[], run_env, access).await
+        let launch = AgentLaunch::default();
+        Self::spawn_with_extras(exe, &launch, cwd, startup, mcp, &[], run_env, access).await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn spawn_with_extras(
         exe: &std::path::Path,
+        launch: &AgentLaunch,
         cwd: Option<&str>,
         startup: Duration,
         mcp: Option<&zeron_proto::McpServer>,
@@ -692,6 +738,7 @@ impl Server {
         loop {
             match Self::spawn_once(
                 exe,
+                launch,
                 cwd,
                 startup,
                 mcp,
@@ -723,6 +770,7 @@ impl Server {
     #[allow(clippy::too_many_arguments)]
     async fn spawn_once(
         exe: &std::path::Path,
+        launch: &AgentLaunch,
         cwd: Option<&str>,
         startup: Duration,
         mcp: Option<&zeron_proto::McpServer>,
@@ -750,8 +798,13 @@ impl Server {
             .arg("--port")
             .arg(port.to_string())
             .arg("--hostname")
-            .arg("127.0.0.1");
+            .arg("127.0.0.1")
+            .args(&launch.args);
         crate::compose_child_path(&mut cmd, exe);
+        launch.apply_env(&mut cmd);
+        launch
+            .apply_config_dir(HarnessId::Opencode, &mut cmd)
+            .map_err(fatal)?;
         crate::apply_run_env(&mut cmd, run_env);
         let restricted = !access.is_full_access();
         if mcp.is_some() || !extra_mcp.is_empty() || restricted {
@@ -963,7 +1016,7 @@ impl Server {
             let body = resp.text().await.unwrap_or_default();
             return Err(HarnessError::Protocol(format!(
                 "opencode GET {path}: {status} {}",
-                truncate_body(&body)
+                truncate_body(&crate::redacted_log_text(&body))
             )));
         }
         Ok(resp)
@@ -1262,11 +1315,14 @@ fn truncate_body(body: &str) -> String {
 }
 
 fn post_error_message(path: &str, status: reqwest::StatusCode, body: &str) -> String {
-    let base = format!("opencode POST {path}: {status} {}", truncate_body(body));
+    let base = format!(
+        "opencode POST {path}: {status} {}",
+        truncate_body(&crate::redacted_log_text(body))
+    );
     if status.is_server_error() {
         format!(
-            "{base} (server-side fault; the body's ref keys the cause in \
-             ~/.local/share/opencode/log/opencode.log)"
+            "{base} (server-side fault; the body's ref keys the cause in opencode.log in {})",
+            log_dir()
         )
     } else {
         base
@@ -2471,8 +2527,9 @@ async fn run_session(session: Session) {
                     break 'main;
                 }
                 let message = format!(
-                    "opencode made no progress for {}s after the prompt. {STALL_HINT}",
-                    stall.unwrap_or(DEFAULT_STALL_BOUND).as_secs()
+                    "opencode made no progress for {}s after the prompt. {}",
+                    stall.unwrap_or(DEFAULT_STALL_BOUND).as_secs(),
+                    stall_hint()
                 );
                 let _ = send(&event_tx, AgentEvent::Error { message: message.clone() }).await;
                 let _ = tokio::time::timeout(
@@ -3292,7 +3349,8 @@ async fn handle_bus_event(ctx: BusCtx<'_>) -> BusOutcome {
                             "the provider kept failing after {attempt} attempts: {message}"
                         ));
                         let msg = format!(
-                            "Giving up after {attempt} provider retries: {message}. {STALL_HINT}"
+                            "Giving up after {attempt} provider retries: {message}. {}",
+                            stall_hint()
                         );
                         if !send(event_tx, AgentEvent::Error { message: msg }).await {
                             return BusOutcome::ConsumerGone;
@@ -4969,11 +5027,12 @@ const COLD_VERSION_TIMEOUT: Duration = Duration::from_secs(30);
 
 async fn opencode_version(exe: &std::path::Path) -> Option<semver::Version> {
     let cached_exe = exe.to_path_buf();
-    let cached =
-        tokio::task::spawn_blocking(move || crate::executable::binary_version(&cached_exe))
-            .await
-            .ok()
-            .flatten();
+    let cached = tokio::task::spawn_blocking(move || {
+        crate::executable::binary_version_for(HarnessId::Opencode, &cached_exe)
+    })
+    .await
+    .ok()
+    .flatten();
     if cached.is_some() {
         return cached;
     }
@@ -4983,6 +5042,8 @@ async fn opencode_version(exe: &std::path::Path) -> Option<semver::Version> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    crate::agent_launch::get(HarnessId::Opencode)
+        .apply_env(&mut cmd);
     let output = tokio::time::timeout(COLD_VERSION_TIMEOUT, cmd.output())
         .await
         .ok()?

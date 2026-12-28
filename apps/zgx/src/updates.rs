@@ -59,6 +59,7 @@ struct Device {
     connected: bool,
     statuses: Vec<HarnessUpdateStatus>,
     wait_reasons: BTreeMap<String, String>,
+    launch_revision: Cell<Option<u64>>,
     zeron: Option<Zeron>,
     updating_from: Option<String>,
     update_id: Option<String>,
@@ -203,6 +204,10 @@ impl Updates {
                 move |item| {
                     let Some(me) = weak.upgrade() else { return };
                     let wait_reasons = wait_reasons_of(&item);
+                    if me.devices.borrow().get(&device).is_some_and(|d| crate::agents::launch_moved(&d.launch_revision, &item)) {
+                        let here = me.here.borrow().as_deref() == Some(device.as_str());
+                        crate::chat::harnesses_changed(Some(device.as_str()).filter(|_| !here));
+                    }
                     let Ok(statuses) = serde_json::from_value::<Vec<HarnessUpdateStatus>>(item) else { return };
                     if let Some(d) = me.devices.borrow_mut().get_mut(&device) {
                         d.statuses = statuses;

@@ -152,6 +152,9 @@ impl EngineRpc {
         let Caller::Agent { chat } = zeron_rpc::caller() else {
             return Ok(params);
         };
+        if super::agent_settings_method(method) {
+            return Err(refused("Only the person can change agent settings in Zeron."));
+        }
         if matches!(
             method,
             methods::AWAIT_BACKGROUND
