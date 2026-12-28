@@ -6,8 +6,9 @@ use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use zeron_harness::acp::{NEEDS_TERMINAL, SignInOptions, SignInProgress};
+use zeron_harness::agent_launch::{self, AgentLaunch, SIGN_IN_METHOD};
 use zeron_harness::{AcpHarness, acp_registry as reg};
-use zeron_proto::RegistryAgent;
+use zeron_proto::{HarnessId, RegistryAgent};
 
 fn fixture() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-registry-signin.py")
@@ -17,7 +18,7 @@ fn agents() -> &'static Path {
     static ROOT: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
     ROOT.get_or_init(|| {
         let root = tempfile::tempdir().unwrap();
-        for mode in ["droid", "droid-stale", "droid-cli", "droid-signed-in", "signed-in-email", "elicit", "kimi", "gemini"] {
+        for mode in ["droid", "droid-stale", "droid-cli", "droid-signed-in", "signed-in-email", "elicit", "kimi", "gemini", "two-ways", "noisy-probe", "noisy-signout"] {
             let dir = root.path().join(format!("fake-{mode}"));
             std::fs::create_dir_all(&dir).unwrap();
             let state = dir.join("state");
@@ -36,7 +37,7 @@ fn agents() -> &'static Path {
 }
 
 struct Run {
-    outcome: Result<(), String>,
+    outcome: Result<Option<String>, String>,
     progress: Vec<SignInProgress>,
 }
 
@@ -97,7 +98,7 @@ async fn a_sign_in_started_by_the_session_reports_its_code_and_page_and_finishes
         std::fs::write(home.join("paired"), "").unwrap();
     })
     .await;
-    run.outcome.expect("paired: signed in");
+    assert_eq!(run.outcome.expect("paired: signed in").as_deref(), Some("device-pairing"));
     assert!(
         run.progress.iter().any(|p| matches!(p, SignInProgress::Output(l) if l.contains("Your code: WXYZ-9876"))),
         "its code, to show: {:?}",
@@ -134,7 +135,7 @@ async fn an_authenticate_that_signs_nothing_in_goes_to_a_terminal_with_the_agent
 #[tokio::test]
 async fn an_older_terminal_method_runs_its_own_command_and_reports_its_page() {
     let (run, url_file) = sign_in("kimi", |_, _| {}).await;
-    run.outcome.expect("its own `login` signs in");
+    assert_eq!(run.outcome.expect("its own `login` signs in").as_deref(), Some("login"));
     assert!(
         run.progress.iter().any(|p| matches!(p, SignInProgress::OpenBrowser(u) if u.contains("user_code=ABCD-1234"))),
         "{:?}",
@@ -183,11 +184,12 @@ async fn an_agent_signed_in_already_says_so_and_signs_out_by_its_logout() {
     assert!(state.signed_in, "{state:?}");
     assert!(state.can_sign_out);
     assert_eq!(state.account, None, "it doesn't say who");
-    let ids: Vec<(&str, &str)> = state.methods.iter().map(|m| (m.id.as_str(), m.kind.as_str())).collect();
+    let methods = state.methods.as_deref().expect("it names its methods");
+    let ids: Vec<(&str, &str)> = methods.iter().map(|m| (m.id.as_str(), m.kind.as_str())).collect();
     assert_eq!(ids, [("device-pairing", "agent"), ("api-key", "env_var")]);
-    assert_eq!(state.methods[1].vars, ["FACTORY_API_KEY"]);
+    assert_eq!(methods[1].vars, ["FACTORY_API_KEY"]);
     let (run, url_file) = sign_in("droid-signed-in", |url, _| panic!("no page to open: {url}")).await;
-    run.outcome.expect("signed in already");
+    assert_eq!(run.outcome.expect("signed in already"), None, "no method was used");
     assert!(std::fs::read_to_string(url_file).unwrap().trim().is_empty());
     agent.sign_out_registry().await.expect("signed out");
     let state = agent.registry_sign_in_state().await.expect("it says");
@@ -219,4 +221,64 @@ async fn a_page_the_agent_asks_to_open_is_reported_accepted_and_signs_it_in() {
         "its page, to open: {:?}",
         run.progress
     );
+}
+
+#[tokio::test]
+async fn a_sign_in_without_a_method_uses_the_remembered_one_and_says_which_worked() {
+    let agent = RegistryAgent::new("fake-two-ways").unwrap();
+    let (run, _) = sign_in("two-ways", |_, _| {}).await;
+    assert_eq!(run.outcome.expect("signed in").as_deref(), Some("first"));
+    let state = agents().join("fake-two-ways/state");
+    std::fs::remove_file(state.join("method")).unwrap();
+    agent_launch::set(
+        HarnessId::Registry(agent),
+        AgentLaunch {
+            options: [(SIGN_IN_METHOD.key, "second".into())].into(),
+            ..AgentLaunch::default()
+        },
+    );
+    let (run, _) = sign_in("two-ways", |_, _| {}).await;
+    agent_launch::set(HarnessId::Registry(agent), AgentLaunch::default());
+    assert_eq!(run.outcome.expect("signed in").as_deref(), Some("second"));
+    assert_eq!(std::fs::read_to_string(state.join("method")).unwrap(), "second");
+}
+
+fn remember_noisy_secret(mode: &str, secret: &str) -> HarnessId {
+    let id = HarnessId::Registry(RegistryAgent::new(&format!("fake-{mode}")).unwrap());
+    agent_launch::set(
+        id,
+        AgentLaunch {
+            env: [("NOISY_SECRET".to_owned(), secret.to_owned())].into(),
+            secrets: ["NOISY_SECRET".to_owned()].into(),
+            ..AgentLaunch::default()
+        },
+    );
+    id
+}
+
+fn assert_noisy_tail(error: &str, explosion: &str, secret: &str) {
+    assert!(error.contains(explosion), "{error}");
+    assert!(error.contains("stderr tail"), "{error}");
+    assert!(error.contains("[redacted]"), "{error}");
+    assert!(!error.contains(secret), "{error}");
+    assert!(!error.contains('\u{1b}'), "{error}");
+    assert!(!error.contains("noise 0"), "the tail is bounded: {error}");
+}
+
+#[tokio::test]
+async fn a_probe_error_carries_a_bounded_sanitized_stderr_tail() {
+    let secret = "noisy-probe-secret-4821";
+    let id = remember_noisy_secret("noisy-probe", secret);
+    let error = harness("noisy-probe").registry_sign_in_state().await.unwrap_err().to_string();
+    agent_launch::set(id, AgentLaunch::default());
+    assert_noisy_tail(&error, "probe exploded", secret);
+}
+
+#[tokio::test]
+async fn a_sign_out_error_carries_a_bounded_sanitized_stderr_tail() {
+    let secret = "noisy-sign-out-secret-7319";
+    let id = remember_noisy_secret("noisy-signout", secret);
+    let error = harness("noisy-signout").sign_out_registry().await.unwrap_err().to_string();
+    agent_launch::set(id, AgentLaunch::default());
+    assert_noisy_tail(&error, "sign-out exploded", secret);
 }

@@ -82,10 +82,22 @@ import kotlinx.coroutines.launch
 import sh.zeron.android.design.HarnessMark
 import sh.zeron.android.design.ZIcon
 import sh.zeron.android.design.ZIcons
+import uniffi.zeron_core.modelLabel
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 data class ModelPickerRow(val id: String, val label: String, val detail: String?)
+
+internal fun keepingCurrentModel(
+    rows: List<ModelPickerRow>,
+    harness: String,
+    current: Pair<String, String?>,
+    label: (String) -> String,
+): List<ModelPickerRow> {
+    val id = current.second
+    if (current.first != harness || id.isNullOrEmpty() || rows.any { it.id == id }) return rows
+    return listOf(ModelPickerRow(id, label(id), null)) + rows
+}
 
 class ModelPickerTab(
     val harness: String,
@@ -128,7 +140,8 @@ fun ModelPickerSheet(
             if (!started.add(tab.harness)) continue
             launch {
                 val seen = HashSet<String>()
-                rows[tab.harness] = (within(15_000) { tab.load() } ?: emptyList()).filter { seen.add(it.id) }
+                val loaded = (within(15_000) { tab.load() } ?: emptyList()).filter { seen.add(it.id) }
+                rows[tab.harness] = keepingCurrentModel(loaded, tab.harness, current) { modelLabel(tab.harness, it) }
             }
         }
     }

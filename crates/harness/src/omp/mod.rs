@@ -132,6 +132,7 @@ impl OmpHarness {
             mcp,
             extra_mcp,
             run_env,
+            launch: None,
         })
     }
     async fn probe_commands(&self, cwd: &Path) -> Result<Value, HarnessError> {
@@ -310,7 +311,7 @@ impl Harness for OmpHarness {
         cwd: &Path,
     ) -> Result<Vec<zeron_proto::SlashCommand>, HarnessError> {
         self.workspace_commands
-            .get(cwd, async {
+            .get_with_fingerprint(cwd, [0; 32], async {
                 Ok(catalog::commands(&self.probe_commands(cwd).await?))
             })
             .await

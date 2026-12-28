@@ -4,24 +4,21 @@ local Icon = require("@self/icon")
 local Tile = require("@self/tile")
 local control = require("@self/control")
 local material = require("@self/material")
+local catalog = require("@self/search_card")
 local SectionTitle = require("@self/section_title")
 local Hint = require("@self/hint")
 local FadeText = require("@self/fade_text")
 local PrivateText = require("@self/private_text")
 local look = require("@self/look")
 local Tabs = require("@self/tabs")
-local SearchField = require("@self/search_field")
-local EmptyState = require("@self/empty_state")
 local Button = require("@self/button")
-local skeleton = require("@self/skeleton")
 
 local M = {}
 
 local MIN_TEXT = 180
 local CHEVRON = 14
-local SEARCH_INK = 1.5
 
-M.TEXT_INSET = 17
+M.TEXT_INSET = catalog.TEXT_INSET
 
 function M.inset(pad: number?): any
 	return ui.raw(M.TEXT_INSET - (pad or 0), "a row's 16 inset, past the card's 1 edge")
@@ -144,20 +141,8 @@ function M.Section(props: SectionProps): Node
 	}
 end
 
-function M.Rule(): Node
-	return ui.div {
-		class = "settings-rule",
-		h = 1,
-		w_full = true,
-		shrink = 0,
-		bg = "$zeron.settings.rule",
-		aria_hidden = true,
-	}
-end
-
-function M.Later(on: () -> boolean, row: Node): Node
-	return ui.show(on, ui.column { w_full = true, M.Rule(), row })
-end
+M.Rule = catalog.Rule
+M.Later = catalog.Later
 
 export type GroupProps = { [number]: Child }
 
@@ -182,58 +167,13 @@ function M.Group(props: GroupProps): Node
 	}
 end
 
-M.CatalogRow = ui.component(function(props: { row: Node, over: State<boolean>? }): Node
-	local over = props.over or ui.use_state(false)
-	return ui.column {
-		class = "catalog-row",
-		w_full = true,
-		bg = function(): string
-			return if over:get() then "$hover" else "#00000000"
-		end,
-		on_hover = function(inside: boolean)
-			over:set(inside)
-		end,
-		props.row,
-	}
-end)
-local CatalogRow = M.CatalogRow
-
-export type EachOptions = { key: (item: any) -> any, wash: boolean? }
+M.CatalogRow = catalog.CatalogRow
+export type EachOptions = catalog.EachOptions
 
 function M.Each(list: State<{ any }>, row: (item: any, i: number, now: State<any>) -> Node, opts: EachOptions): Node
-	local key = opts.key
-	local function first(item: any): boolean
-		local head = list:get()[1]
-		return head ~= nil and key(head) == key(item)
-	end
-	return ui.show(
-		function(): boolean
-			return #list:get() > 0
-		end,
-		ui.column {
-			w_full = true,
-			rounded = "$radius.xl",
-			bg = material.pick("$zeron.settings.tint", "$zeron.settings.card"),
-			border = 1,
-			border_color = "$zeron.settings.edge",
-			overflow = "hidden",
-			ui.each(list, function(item: any, i: number, now: State<any>): Node
-				return ui.column {
-					w_full = true,
-					ui.show(
-						function(): boolean
-							return not first(item)
-						end,
-						M.Rule()
-					),
-					if opts.wash then CatalogRow { row = row(item, i, now) } else row(item, i, now),
-				}
-			end, {
-				key = key,
-				w_full = true,
-			}),
-		}
-	)
+	return ui.show(function(): boolean
+		return #list:get() > 0
+	end, M.Group { catalog.each_row(list, row, opts) })
 end
 
 export type EachListOptions = {
@@ -753,24 +693,18 @@ function M.Nav(props: NavProps): Node
 	}
 end
 
-
-export type CatalogProps = {
+export type SearchCardProps = catalog.SearchCardProps
+export type CatalogProps = SearchCardProps & {
 	title: string | Message,
 	description: (string | Message)?,
 	trail: Node?,
 	trail_top: boolean?,
-	search: { value: State<string>, placeholder: string | Message },
 	tabs: { value: State<string>, label: string | Message, options: { any } },
 	new: { label: string | Message, on_click: () -> () }?,
 	import: { label: string | Message, on_click: () -> () }?,
 	notice: (() -> Node)?,
 	notice_when: (() -> boolean)?,
-	status: () -> string,
 	states: { [string]: () -> Node }?,
-	found: State<{ any }>,
-	row: (item: any, i: number, now: State<any>) -> Node,
-	key: (item: any) -> any,
-	none: (tab: string) -> Node,
 	hint: { id: string?, text: string | Message }?,
 	overlays: { Node }?,
 }
@@ -797,102 +731,13 @@ local function trail(props: CatalogProps): Node?
 end
 
 function M.Catalog(props: CatalogProps): Node
-	local query, tab = props.search.value, props.tabs.value
-	local function said(node: Node): Node
-		return ui.column { w_full = true, py = "$space.6", px = "$space.4", node }
-	end
-	local function nomatch(): Node
-		return said(EmptyState {
-			icon = "search",
-			title = locale.t("ds.settings.catalog.nothing_matches", { query = query }),
-			body = locale.t("ds.settings.catalog.try_another"),
-			size = "sm",
-			action = {
-				label = locale.t("ds.settings.catalog.clear_search"),
-				on_click = function()
-					query:set("")
-				end,
-			},
-		})
-	end
-	local function rows(): Node
-		local key = props.key
-		local function first(item: any): boolean
-			local head = props.found:get()[1]
-			return head ~= nil and key(head) == key(item)
-		end
-		return ui.each(props.found, function(item: any, i: number, now: State<any>): Node
-			return ui.column {
-				w_full = true,
-				ui.show(function(): boolean
-					return not first(item)
-				end, M.Rule()),
-				CatalogRow { row = props.row(item, i, now) },
-			}
-		end, { key = key, w_full = true })
-	end
-	local function inside(key: string): Node
-		if key == "loading" then
-			return ui.column {
-				w_full = true,
-				skeleton.Row { trail = 40 },
-				M.Rule(),
-				skeleton.Row { title = 96, line = 280, trail = 40 },
-				M.Rule(),
-				skeleton.Row { title = 120, line = 200, trail = 40 },
-			}
-		end
-		local which = string.match(key, "^list:(%a+)") or "installed"
-		if string.match(key, ":nomatch$") then
-			return nomatch()
-		elseif string.match(key, ":none$") then
-			return said(props.none(which))
-		end
-		return rows()
-	end
-	local search = ui.div {
-		w_full = true,
-		shrink = 0,
-		p = "$space.1",
-		theme = { radius = { md = control.nest("$radius.xl", 1, "$space.1") } },
-		SearchField {
-			value = query,
-			placeholder = props.search.placeholder,
-			name = props.search.placeholder,
-			size = "sm",
-			quiet = true,
-			w_full = true,
-			pl = M.TEXT_INSET - 1 - ((ui.theme.get("space.1") :: number?) or 4) - SEARCH_INK,
-		},
-	}
-	local function card(): Node
-		return ui.column {
-			id = "catalog-card",
-			w_full = true,
-			rounded = "$radius.xl",
-			bg = material.pick("$zeron.settings.tint", "$zeron.settings.card"),
-			border = 1,
-			border_color = "$zeron.settings.edge",
-			overflow = "hidden",
-			search,
-			M.Rule(),
-			ui.presence(function(): string
-				local s = props.status()
-				if #props.found:get() > 0 then
-					return `list:{tab:get()}`
-				elseif s ~= "ready" then
-					return "loading"
-				end
-				return if query:get() ~= "" then `list:{tab:get()}:nomatch` else `list:{tab:get()}:none`
-			end, inside, { w_full = true, enter = { opacity = { 0, 1 }, duration = 120 }, exit = { opacity = 0, duration = 60 }, mode = "wait" }),
-		}
-	end
+	local tab = props.tabs.value
 	local function body(key: string): Node
 		local own = props.states and props.states[key]
 		if own then
 			return own()
 		end
-		return card()
+		return catalog.SearchCard(props, tab)
 	end
 	local column: { any } = {
 		w_full = true,
@@ -917,7 +762,7 @@ function M.Catalog(props: CatalogProps): Node
 		ui.presence(function(): string
 			local s = props.status()
 			return if props.states and props.states[s] then s else "card"
-		end, body, { w_full = true, enter = { opacity = { 0, 1 }, duration = 120 }, exit = { opacity = 0, duration = 60 }, mode = "wait" }),
+		end, body, catalog.catalog_motion()),
 	}
 	if props.hint then
 		table.insert(column, ui.text {

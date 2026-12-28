@@ -315,6 +315,10 @@ pub struct HarnessUpdateStatus {
     pub compatibility: Option<HarnessCompatibility>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held_back: Option<HarnessCompatibility>,
+    /// Goes up when any agent's launch settings are saved on this device. The
+    /// highest one counts: a row added later starts at 0.
+    #[serde(default)]
+    pub launch_revision: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1007,6 +1011,78 @@ pub fn is_approval(questions: &[UserInputQuestion]) -> bool {
     matches!(questions, [q] if q.options == ["Yes", "No"] && q.header.starts_with("Approve"))
 }
 
+pub const ACP_URL_ELICITATION_QUESTION_ID: &str = "acp_url_elicitation";
+pub const ACP_URL_ELICITATION_OPEN_LABEL: &str = "Open sign-in page";
+pub const ACP_URL_ELICITATION_DECLINE_LABEL: &str = "Decline";
+
+/// Returns the destination host for a bounded ACP HTTPS URL elicitation.
+///
+/// The host intentionally excludes the port and path/query: elicitation URLs may
+/// carry sign-in secrets, so callers must treat this host as the only part safe
+/// to persist in transcripts.
+pub fn acp_url_elicitation_host(url: &str) -> Option<&str> {
+    if url.is_empty()
+        || url.len() > 4096
+        || url.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return None;
+    }
+    let rest = url.strip_prefix("https://")?;
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    if authority.is_empty()
+        || authority.len() > 255
+        || !authority.is_ascii()
+        || authority.contains('@')
+    {
+        return None;
+    }
+
+    let (host, port) = if let Some(after_open) = authority.strip_prefix('[') {
+        let close = after_open.find(']')?;
+        let host = &after_open[..close];
+        let rest = &after_open[close + 1..];
+        let port = rest.strip_prefix(':');
+        if !rest.is_empty() && port.is_none() {
+            return None;
+        }
+        if host.parse::<std::net::Ipv6Addr>().is_err() {
+            return None;
+        }
+        (host, port)
+    } else {
+        let (host, port) = authority.split_once(':')
+            .map_or((authority, None), |(host, port)| (host, Some(port)));
+        if host.is_empty()
+            || host.len() > 253
+            || !host
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+        {
+            return None;
+        }
+        (host, port)
+    };
+    if let Some(port) = port
+        && (!port.bytes().all(|b| b.is_ascii_digit()) || port.parse::<u16>().is_err())
+    {
+        return None;
+    }
+    Some(host)
+}
+
+pub fn valid_acp_url_elicitation(url: &str) -> bool {
+    acp_url_elicitation_host(url).is_some()
+}
+
+pub fn is_acp_url_elicitation(questions: &[UserInputQuestion]) -> bool {
+    matches!(
+        questions,
+        [q] if q.id == ACP_URL_ELICITATION_QUESTION_ID
+            && q.options == [ACP_URL_ELICITATION_OPEN_LABEL, ACP_URL_ELICITATION_DECLINE_LABEL]
+    )
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UserInputAnswer {
@@ -1478,6 +1554,7 @@ mod tests {
             wait_reason: None,
             compatibility: None,
             held_back: None,
+            launch_revision: 0,
         };
         let json = serde_json::to_value(&status).unwrap();
         assert!(json.get("compatibility").is_none() && json.get("heldBack").is_none());
@@ -1614,6 +1691,38 @@ mod todo_item_tests {
         assert_eq!(TodoStatus::parse("pending"), TodoStatus::Pending);
         assert_eq!(TodoStatus::parse("cancelled"), TodoStatus::Pending);
         assert_eq!(TodoStatus::parse(""), TodoStatus::Pending);
+    }
+
+    #[test]
+    fn acp_url_elicitation_hosts_are_validated_without_exposing_paths() {
+        assert_eq!(
+            acp_url_elicitation_host("https://auth.example.com/approve?secret=query"),
+            Some("auth.example.com")
+        );
+        assert_eq!(
+            acp_url_elicitation_host("https://auth.example.com:8443/approve"),
+            Some("auth.example.com")
+        );
+        assert_eq!(
+            acp_url_elicitation_host("https://[2001:db8::1]:443/approve"),
+            Some("2001:db8::1")
+        );
+        for url in [
+            "http://auth.example.com/approve",
+            "https://user@auth.example.com/approve",
+            "https://auth.example.com:65536/approve",
+            "https://auth.example.com:+443/approve",
+            "https://[not-ipv6]/approve",
+            "https:///approve",
+            "https://auth.example.com/approve secret",
+            "https://auth.example.com/approve\u{7f}",
+        ] {
+            assert!(!valid_acp_url_elicitation(url), "{url}");
+        }
+        assert!(!valid_acp_url_elicitation(&format!(
+            "https://auth.example.com/{}",
+            "a".repeat(4096)
+        )));
     }
 
     #[test]

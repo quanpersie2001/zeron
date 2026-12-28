@@ -25,10 +25,10 @@ async fn a_fresh_root_is_signed_out_and_a_device_login_hands_back_its_code() {
     let Some((bin, root, env)) = live() else {
         return;
     };
-    let state = account::read(&bin, &env).await.unwrap();
+    let state = account::read(&bin, &Default::default(), &env).await.unwrap();
     assert_eq!(state.state, "loggedOut");
-    assert!(account::usage(&bin, &env).await.unwrap().is_none());
-    let login = account::start_device_login(&bin, &env).await.unwrap();
+    assert!(account::usage(&bin, &Default::default(), &env).await.unwrap().is_none());
+    let login = account::start_device_login(&bin, &Default::default(), &env).await.unwrap();
     println!(
         "verify at {} with {}",
         login.verification_url, login.user_code
@@ -50,7 +50,7 @@ async fn an_approved_device_login_runs_real_turns_and_signs_out() {
     let Some((bin, root, env)) = live() else {
         return;
     };
-    let login = account::start_device_login(&bin, &env).await.unwrap();
+    let login = account::start_device_login(&bin, &Default::default(), &env).await.unwrap();
     println!(
         "\n>>> Open {} and enter {}\n",
         login.verification_url, login.user_code
@@ -62,7 +62,7 @@ async fn an_approved_device_login_runs_real_turns_and_signs_out() {
         root.path().join("muse/auth.json").is_file(),
         "the login stays in its own root"
     );
-    println!("usage: {:?}", account::usage(&bin, &env).await);
+    println!("usage: {:?}", account::usage(&bin, &Default::default(), &env).await);
 
     let work = tempfile::tempdir().unwrap();
     let request = |prompt: &str| RunRequest {
@@ -144,8 +144,8 @@ async fn an_approved_device_login_runs_real_turns_and_signs_out() {
     println!("steered: {steered}; last text: {text:?}");
     assert!(text.contains("STEERED") || steered, "{text}");
     drop(stream);
-    println!("usage after turns: {:?}", account::usage(&bin, &env).await);
-    let out = account::logout(&bin, &env).await.unwrap();
+    println!("usage after turns: {:?}", account::usage(&bin, &Default::default(), &env).await);
+    let out = account::logout(&bin, &Default::default(), &env).await.unwrap();
     assert!(!out.signed_in());
 }
 

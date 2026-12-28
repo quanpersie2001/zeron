@@ -183,6 +183,9 @@ impl EngineRpc {
         let Caller::Agent { chat } = zeron_rpc::caller() else {
             return Ok(params);
         };
+        if super::agent_settings_method(method) {
+            return Err(refused("Only the person can change agent settings in Zeron."));
+        }
         // Serde also reads a struct from an array, whose fields the checks below wouldn't see.
         if !params.is_object() && !params.is_null() {
             return Err(RpcError::BadParams(format!("{method}: expected named fields")));

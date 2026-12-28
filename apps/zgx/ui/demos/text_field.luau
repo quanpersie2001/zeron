@@ -66,7 +66,7 @@ return {
 			kit.block(
 				"PIECES",
 				kit.row(
-					ds.TextField { value = token, icon = "lock-keyhole-unlocked", clearable = true, w = 240, name = "Token" },
+					ds.TextField { value = token, icon = "lock-keyhole-unlocked", clearable = true, mono = true, w = 240, name = "Token" },
 					ds.TextField { value = url, placeholder = "Jump to…", icon = "map-arrow-right", trailing = ds.Kbd { keys = "cmd+k" }, w = 220 },
 					ds.TextField { value = readonly, disabled = true, w = 200, name = "Disabled" }
 				)

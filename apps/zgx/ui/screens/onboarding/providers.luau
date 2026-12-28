@@ -169,7 +169,13 @@ local function install(): Node
 					ui.show(function()
 						return top() ~= a.id
 					end, ds.Settings.Rule()),
-					ds.ProviderCard.InstallRow({ id = a.id, name = a.name, mark = a.mark, icon = a.icon, manual = not a.can_install }, function()
+					ds.ProviderCard.InstallRow({
+						id = a.id,
+						name = a.name,
+						mark = a.mark,
+						icon = a.icon,
+						manual = not a.can_install or a.custom_binary == true or a.problem == "custom_binary",
+					}, function()
 						return row:get().installing
 					end, function()
 						agents.install(a.id)

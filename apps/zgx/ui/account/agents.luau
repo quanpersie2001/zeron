@@ -2,6 +2,20 @@ local M = {}
 
 export type Reset = { id: string, title: string, scope: string?, expires: number? }
 export type ResetWord = { state: string, why: string? }
+export type UsageWindow = { label: string, used: number, resets: number? }
+export type DeviceAccount = {
+	id: string,
+	email: string,
+	plan: string,
+	active: boolean,
+	can_switch: boolean?,
+	windows: { UsageWindow }?,
+	fetched: number?,
+	error: string?,
+	provider: string?,
+	group: string?,
+}
+
 export type Account = {
 	id: string,
 	email: string,
@@ -32,6 +46,10 @@ export type Agent = {
 	mark: string?,
 	icon: string?,
 	installed: boolean,
+	problem: string?,
+	custom_binary: boolean?,
+	can_rename: boolean?,
+	fields: { string }?,
 	can_install: boolean,
 	enabled: boolean,
 	version: string?,
@@ -43,9 +61,14 @@ export type Agent = {
 	can_add: boolean?,
 	cloud_note: string?,
 }
-export type Now = { state: string, list: { Agent }, target: string?}
+export type Now = { state: string, list: { Agent }, target: string?, launch_changes: number? }
 
 M.now = ui.shared("agents", { state = "looking", list = {} } :: Now)
+
+-- Goes up when launch settings are saved on the shown device, here or from `zeron provider`.
+M.launch_changes = ui.computed(function(): number
+	return M.now:get().launch_changes or 0
+end)
 
 local function quietly(): (any) -> ()
 	return function() end
@@ -93,8 +116,12 @@ function M.sign_in_with(id: string, method: string)
 	ui.call("agents.sign_in", { id = id, method = method }):after(function() end, quietly())
 end
 
-function M.set_key(id: string, var: string, value: string)
-	ui.call("agents.set_key", { id = id, var = var, value = value }):after(function() end, quietly())
+function M.set_key(id: string, var: string, value: string, done: (() -> ())?)
+	ui.call("agents.set_key", { id = id, var = var, value = value }):after(function()
+		if done then
+			done()
+		end
+	end, quietly())
 end
 
 function M.sign_out(id: string)
@@ -113,15 +140,17 @@ function M.dismiss(id: string)
 	ui.invoke("agents.dismiss", id)
 end
 
-function M.set_enabled(id: string, on: boolean)
-	ui.call("agents.set_enabled", { id = id, enabled = on }):after(function() end, quietly())
+function M.set_enabled(id: string, on: boolean): any
+	local answer = ui.call("agents.set_enabled", { id = id, enabled = on })
+	answer:after(function() end, quietly())
+	return answer
 end
 
 function M.switch(id: string, account: string): any
 	return ui.call("agents.switch", { id = id, account = account })
 end
 
-M.on_device = ui.shared("agents.on_device", {} :: { [string]: { [string]: { any } } })
+M.on_device = ui.shared("agents.on_device", {} :: { [string]: { [string]: { DeviceAccount } } })
 
 M.logins = ui.shared("agents.logins", {} :: { [string]: { [string]: { name: string, login: string?, key: string? } } })
 
@@ -143,6 +172,22 @@ end
 
 function M.install(id: string)
 	ui.call("agents.install", id):after(function() end, quietly())
+end
+
+-- Older engines don't advertise fields. An explicit empty list still wins.
+local LEGACY_RUNTIME = { "binary", "args", "env" }
+
+function M.runtime_fields(id: string): { string }
+	for _, a in (M.now:get() :: Now).list do
+		if a.id == id and type(a.fields) == "table" then
+			return a.fields
+		end
+	end
+	return if id == "claude-code" or id == "codex" or id == "pi" then LEGACY_RUNTIME else {}
+end
+
+function M.runtime_agent(id: string): boolean
+	return #M.runtime_fields(id) > 0
 end
 
 function M.use_reset(account: string, credit: string)

@@ -7,6 +7,17 @@ pub const TOKEN_FILE_ENV: &str = "ZERON_IPC_TOKEN_FILE";
 pub const AGENT_TOKEN_FILE_NAME: &str = "ipc-token-agent";
 pub const CHAT_HEADER: &str = "x-zeron-chat";
 
+// MCP exports the chat id directly; CLI-only shells carry the run origin.
+pub fn calling_chat() -> Option<String> {
+    std::env::var(zeron_proto::McpServer::CHAT_ID_ENV)
+        .ok()
+        .filter(|id| !id.is_empty())
+        .or_else(|| {
+            let origin = std::env::var(zeron_proto::ORIGIN_ENV).ok()?;
+            origin.strip_prefix("chat:").filter(|id| !id.is_empty()).map(str::to_owned)
+        })
+}
+
 pub fn token_path(data_dir: &Path) -> PathBuf {
     data_dir.join(TOKEN_FILE_NAME)
 }

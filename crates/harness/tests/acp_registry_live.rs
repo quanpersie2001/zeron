@@ -131,7 +131,7 @@ async fn live_registry_sign_ins_report_their_page() {
         )
         .await;
         eprintln!("== {id}: {}", match &outcome {
-            Ok(Ok(())) => "signed in (?)".to_string(),
+            Ok(Ok(_)) => "signed in (?)".to_string(),
             Ok(Err(e)) => format!("ended: {e}"),
             Err(_) => "still waiting after 25s".to_string(),
         });

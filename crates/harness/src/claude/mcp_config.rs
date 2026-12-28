@@ -27,7 +27,7 @@ pub fn configured_mcp_servers(env: &BTreeMap<String, String>, cwd: &Path) -> Vec
         .map(PathBuf::from)
         .or_else(crate::executable::home_dir)
         .unwrap_or_else(crate::executable::home_or_current_dir);
-    let config_dir = var("CLAUDE_CONFIG_DIR").map(PathBuf::from);
+    let config_dir = crate::agent_launch::config_dir_in(zeron_proto::HarnessId::ClaudeCode, env);
     let claude_json = match &config_dir {
         Some(dir) => dir.join(".claude.json"),
         None => home.join(".claude.json"),

@@ -25,10 +25,12 @@ export type QuestionProps = {
 }
 
 export type Approval = {
-	title: string,
+	title: string?,
 	command: string?,
 	cwd: string?,
 	detail: string?,
+	url: boolean?,
+	host: string?,
 }
 export type ApprovalProps = { approval: Approval }
 
@@ -207,13 +209,13 @@ M.Approval = ui.component(function(props: ApprovalProps): Node
 		pt = "$space.2",
 		gap = "$space.1",
 		head(function(): string
-			return locale.s("ds.composer_ask.approval")
+			return locale.s(if a.url == true then "ds.composer_ask.sign_in" else "ds.composer_ask.approval")
 		end, nil, nil, nil),
 		ui.column {
 			pb = "$space.2",
 			gap = "$space.2",
 			ui.text {
-				a.title,
+				if a.url == true then (a.title or locale.t("ds.composer_ask.open_sign_in")) else (a.title or ""),
 				literal = true,
 				wrap = true,
 				text_size = "$font.size.lg",
@@ -221,7 +223,7 @@ M.Approval = ui.component(function(props: ApprovalProps): Node
 				weight = "$font.weight.medium",
 				color = "$text.primary",
 			},
-			if a.command
+			if a.url ~= true and a.command
 				then ui.column {
 					w_full = true,
 					px = "$space.3",
@@ -244,10 +246,21 @@ M.Approval = ui.component(function(props: ApprovalProps): Node
 			ui.row {
 				gap = "$space.2",
 				items = "center",
-				if a.cwd
+				if a.url == true and a.host
+					then ui.text {
+						locale.t("ds.composer_ask.destination", { host = a.host }),
+						wrap = true,
+						grow = 1,
+						min_w = 0,
+						text_size = "$font.size.sm",
+						line_height = "$font.line.sm",
+						color = "$text.secondary",
+					}
+					else nil,
+				if a.url ~= true and a.cwd
 					then ui.text { a.cwd, literal = true, truncate = true, shrink = 1, min_w = 0, font = "$font.mono", text_size = "$font.size.xs", color = "$text.tertiary" }
 					else nil,
-				if a.detail
+				if a.url ~= true and a.detail
 					then ui.text { a.detail, literal = true, wrap = true, grow = 1, min_w = 0, text_size = "$font.size.sm", line_height = "$font.line.sm", color = "$text.secondary" }
 					else nil,
 			},

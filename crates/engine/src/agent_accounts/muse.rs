@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use zeron_harness::agent_launch::{self, AgentLaunch};
 use zeron_harness::muse::account as msp;
 use zeron_proto::{AgentLoginMode, AgentLoginStart, AgentUsageWindow, HarnessId};
 
@@ -11,57 +13,90 @@ use super::{
 
 const ACTIVE_FILE: &str = "muse-active";
 const HOMES_DIR: &str = "muse-homes";
+const OWN_HOME: &str = "own";
 pub(crate) const OWN_LOGIN: &str = "muse-own-login";
 
 #[cfg(unix)]
-fn mirror_config(real: &Path, root: &Path) -> std::io::Result<()> {
-    fn link_entries(from: &Path, into: &Path, skip: impl Fn(&str) -> bool) -> std::io::Result<()> {
-        std::fs::create_dir_all(into)?;
-        let wanted: std::collections::HashSet<std::ffi::OsString> = match std::fs::read_dir(from) {
-            Ok(entries) => entries
-                .flatten()
-                .map(|entry| entry.file_name())
-                .filter(|name| !skip(&name.to_string_lossy()))
-                .collect(),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Default::default(),
-            Err(err) => return Err(err),
-        };
-        for entry in std::fs::read_dir(into)?.flatten() {
-            let name = entry.file_name();
-            let is_link = entry.file_type().is_ok_and(|kind| kind.is_symlink());
-            if is_link && !wanted.contains(&name) {
-                std::fs::remove_file(entry.path())?;
-            }
+fn link_entries(
+    from: &Path,
+    into: &Path,
+    skip: impl Fn(&str) -> bool,
+    restore: bool,
+) -> std::io::Result<()> {
+    std::fs::create_dir_all(into)?;
+    let wanted: std::collections::HashSet<std::ffi::OsString> = match std::fs::read_dir(from) {
+        Ok(entries) => entries
+            .flatten()
+            .map(|entry| entry.file_name())
+            .filter(|name| !skip(&name.to_string_lossy()))
+            .collect(),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Default::default(),
+        Err(err) => return Err(err),
+    };
+    for entry in std::fs::read_dir(into)?.flatten() {
+        let name = entry.file_name();
+        let is_link = entry.file_type().is_ok_and(|kind| kind.is_symlink());
+        if is_link && !wanted.contains(&name) {
+            std::fs::remove_file(entry.path())?;
         }
-        for name in wanted {
-            let link = into.join(&name);
-            let target = from.join(&name);
-            match std::fs::symlink_metadata(&link) {
-                Ok(meta) if meta.file_type().is_symlink() => {
-                    if std::fs::read_link(&link).ok().as_deref() == Some(target.as_path()) {
-                        continue;
-                    }
-                    std::fs::remove_file(&link)?;
-                }
-                Ok(_) => continue,
-                Err(_) => {}
-            }
-            std::os::unix::fs::symlink(&target, &link)?;
-        }
-        Ok(())
     }
-    link_entries(real, root, |name| name == "muse")?;
+    for name in wanted {
+        let link = into.join(&name);
+        let target = from.join(&name);
+        match std::fs::symlink_metadata(&link) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                if std::fs::read_link(&link).ok().as_deref() == Some(target.as_path()) {
+                    continue;
+                }
+                std::fs::remove_file(&link)?;
+            }
+            // A save by rename turns a link into a file of its own, which would
+            // hide `from` for good. Set it aside and link again.
+            Ok(meta) if restore && meta.is_file() && target.is_file() => {
+                let mut aside = name.clone();
+                aside.push(".replaced");
+                std::fs::rename(&link, into.join(aside))?;
+            }
+            Ok(_) => continue,
+            Err(_) => {}
+        }
+        std::os::unix::fs::symlink(&target, &link)?;
+    }
+    Ok(())
+}
+
+/// An account's `XDG_CONFIG_HOME`: the machine's config root, which other tools
+/// read too, with Muse's own folder taken from `muse_from`, minus its login.
+#[cfg(unix)]
+fn mirror_config(machine: &Path, muse_from: &Path, root: &Path) -> std::io::Result<()> {
+    link_entries(machine, root, |name| name == "muse", false)?;
     let muse = root.join("muse");
     if std::fs::symlink_metadata(&muse).is_ok_and(|meta| meta.file_type().is_symlink()) {
         std::fs::remove_file(&muse)?;
     }
-    link_entries(&real.join("muse"), &muse, |name| {
-        name.starts_with("auth.json") || name.starts_with(".auth.json")
-    })
+    link_entries(
+        &muse_from.join("muse"),
+        &muse,
+        |name| name.starts_with("auth.json") || name.starts_with(".auth.json"),
+        true,
+    )
+}
+
+/// The same for Muse's own login, whose whole folder is the configured one.
+#[cfg(unix)]
+fn mirror_own_config(machine: &Path, muse_from: &Path, root: &Path) -> std::io::Result<()> {
+    let target = muse_from.join("muse");
+    std::fs::create_dir_all(&target)?;
+    link_entries(machine, root, |name| name == "muse", false)?;
+    let muse = root.join("muse");
+    if std::fs::symlink_metadata(&muse).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        std::fs::remove_file(&muse)?;
+    }
+    std::os::unix::fs::symlink(&target, &muse)
 }
 
 #[cfg(not(unix))]
-fn mirror_config(_real: &Path, _root: &Path) -> std::io::Result<()> {
+fn mirror_config(_machine: &Path, _muse_from: &Path, _root: &Path) -> std::io::Result<()> {
     Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,
         "Muse accounts kept by Zeron need macOS or Linux",
@@ -73,12 +108,12 @@ fn muse_error(err: impl std::fmt::Display) -> EngineError {
 }
 
 impl AgentAccounts {
-    fn muse_cli(&self) -> Result<PathBuf, EngineError> {
+    fn muse_cli(&self) -> Result<(PathBuf, Arc<AgentLaunch>), EngineError> {
         if let Some(path) = lock(&self.inner.cli_overrides).get(&HarnessId::Muse) {
-            return Ok(path.clone());
+            return Ok((path.clone(), agent_launch::get(HarnessId::Muse)));
         }
         zeron_harness::MuseHarness::new()
-            .resolve_executable()
+            .resolve_launch()
             .map_err(muse_error)
     }
 
@@ -89,10 +124,16 @@ impl AgentAccounts {
     }
 
     pub(super) fn muse_env(&self, name: &str) -> Result<BTreeMap<String, String>, EngineError> {
+        self.check_config_dir(HarnessId::Muse)?;
         let home = self.muse_home(name)?;
         private_dir(&home)?;
         let root = home.join("config");
-        mirror_config(&self.inner.config.muse_config_root.clone(), &root).map_err(muse_error)?;
+        mirror_config(
+            &self.inner.config.muse_config_root,
+            &self.config().muse_root(),
+            &root,
+        )
+        .map_err(muse_error)?;
         Ok(BTreeMap::from([
             (
                 "XDG_CONFIG_HOME".into(),
@@ -125,8 +166,39 @@ impl AgentAccounts {
                 Some(self.muse_env(&slot.id).map_err(|e| e.to_string())?),
                 slot.id,
             )),
-            None => Ok((None, OWN_LOGIN.to_string())),
+            None => Ok((
+                self.muse_own_env().map_err(|e| e.to_string())?,
+                OWN_LOGIN.to_string(),
+            )),
         }
+    }
+
+    /// With a config folder set, Muse's own login still runs on a mirror, so the
+    /// tools it runs keep their settings. An unusable folder is left to the start,
+    /// which says why.
+    #[cfg(unix)]
+    fn muse_own_env(&self) -> Result<Option<BTreeMap<String, String>>, EngineError> {
+        let accounts = self.scoped();
+        let machine = &accounts.inner.config.muse_config_root;
+        let configured = accounts.config().muse_root();
+        if super::same_path(&configured, machine)
+            || accounts.check_config_dir(HarnessId::Muse).is_err()
+        {
+            return Ok(None);
+        }
+        let home = accounts.muse_home(OWN_HOME)?;
+        private_dir(&home)?;
+        let root = home.join("config");
+        mirror_own_config(machine, &configured, &root).map_err(muse_error)?;
+        Ok(Some(BTreeMap::from([(
+            "XDG_CONFIG_HOME".into(),
+            root.to_string_lossy().into_owned(),
+        )])))
+    }
+
+    #[cfg(not(unix))]
+    fn muse_own_env(&self) -> Result<Option<BTreeMap<String, String>>, EngineError> {
+        Ok(None)
     }
 
     pub(super) async fn start_muse_login(&self) -> Result<AgentLoginStart, EngineError> {
@@ -135,11 +207,11 @@ impl AgentAccounts {
         }
         self.reap_spawned_flows(HarnessId::Muse);
         self.sweep_muse_pending();
-        let cli = self.muse_cli()?;
+        let (cli, launch) = self.muse_cli()?;
         let pending = format!("pending-{}", new_id());
         let env = self.muse_env(&pending)?;
         let pending_home = self.muse_home(&pending)?;
-        let login = match msp::start_device_login(&cli, &env).await {
+        let login = match msp::start_device_login(&cli, &launch, &env).await {
             Ok(login) => login,
             Err(err) => {
                 let _ = std::fs::remove_dir_all(self.muse_home(&pending)?);
@@ -197,7 +269,7 @@ impl AgentAccounts {
         catalog: Option<crate::sign_in_catalog::CatalogPublisher>,
     ) -> Result<AgentLoginStart, EngineError> {
         self.reap_spawned_flows(HarnessId::Muse);
-        let cli = self.muse_cli()?;
+        let (cli, launch) = self.muse_cli()?;
         let login_id = new_id();
         let home = self.login_home(&login_id)?;
         let shred = super::ShredOnDrop(home.clone());
@@ -215,7 +287,7 @@ impl AgentAccounts {
             ),
             ("TBH_CREDENTIAL_BACKEND".to_string(), "file".to_string()),
         ]);
-        let login = msp::start_device_login(&cli, &env)
+        let login = msp::start_device_login(&cli, &launch, &env)
             .await
             .map_err(muse_error)?;
         let url = login.verification_url.clone();
@@ -379,10 +451,12 @@ impl AgentAccounts {
     }
 
     pub(super) async fn forget_muse(&self, id: &str) -> Result<(), EngineError> {
-        if let (Ok(cli), Ok(env)) = (self.muse_cli(), self.muse_env(id)) {
-            let _ =
-                tokio::time::timeout(std::time::Duration::from_secs(20), msp::logout(&cli, &env))
-                    .await;
+        if let (Ok((cli, launch)), Ok(env)) = (self.muse_cli(), self.muse_env(id)) {
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(20),
+                msp::logout(&cli, &launch, &env),
+            )
+            .await;
         }
         if self.muse_active().is_some_and(|slot| slot.id == id) {
             self.set_muse_active(None)?;
@@ -445,6 +519,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_settings_file_saved_by_rename_is_linked_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (first, second) = (tmp.path().join("first"), tmp.path().join("second"));
+        for (dir, text) in [(&first, "first"), (&second, "second")] {
+            std::fs::create_dir_all(dir.join("muse")).unwrap();
+            std::fs::write(dir.join("muse/settings.json"), text).unwrap();
+        }
+        let root = tmp.path().join("account/config");
+        mirror_config(&first, &first, &root).unwrap();
+        let saved = root.join("muse/new");
+        std::fs::write(&saved, "saved in the account").unwrap();
+        std::fs::rename(&saved, root.join("muse/settings.json")).unwrap();
+
+        mirror_config(&first, &second, &root).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.join("muse/settings.json")).unwrap(),
+            "second"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("muse/settings.json.replaced")).unwrap(),
+            "saved in the account"
+        );
+        assert_eq!(
+            std::fs::read_to_string(first.join("muse/settings.json")).unwrap(),
+            "first"
+        );
+    }
+
+    #[test]
     fn the_root_mirrors_the_real_config_except_the_accounts_own_login() {
         let tmp = tempfile::tempdir().unwrap();
         let real = tmp.path().join("real");
@@ -456,7 +559,7 @@ mod tests {
         std::fs::write(real.join("muse/auth.json.tmp-1"), "").unwrap();
         let root = tmp.path().join("account/config");
 
-        mirror_config(&real, &root).unwrap();
+        mirror_config(&real, &real, &root).unwrap();
         assert_eq!(
             std::fs::read_link(root.join("git")).unwrap(),
             real.join("git")
@@ -479,7 +582,7 @@ mod tests {
         std::fs::write(root.join("muse/auth.json"), "the account's login").unwrap();
         std::fs::create_dir_all(real.join("gh")).unwrap();
         std::fs::remove_dir_all(real.join("git")).unwrap();
-        mirror_config(&real, &root).unwrap();
+        mirror_config(&real, &real, &root).unwrap();
         assert!(root.join("gh").exists());
         assert!(std::fs::symlink_metadata(root.join("git")).is_err());
         assert_eq!(

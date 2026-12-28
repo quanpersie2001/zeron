@@ -81,6 +81,14 @@ pub(crate) fn signal_target(child: &Child) -> Option<std::sync::Arc<crate::windo
     Some(child.job.clone())
 }
 
+pub fn kill_process_group(child: &mut Child) {
+    #[cfg(unix)]
+    if let Some(pid) = child.id() {
+        unsafe { libc::kill(-(pid as i32), libc::SIGKILL) };
+    }
+    let _ = child.start_kill();
+}
+
 pub(crate) fn warm_in_background(pid: Option<u32>) {
     #[cfg(target_os = "macos")]
     if let Some(pid) = pid {

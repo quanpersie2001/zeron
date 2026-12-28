@@ -16,8 +16,8 @@ const DRAIN_POLLS: u32 = 6;
 const DRAIN_POLL: Duration = Duration::from_millis(200);
 
 fn default_sessions_root() -> PathBuf {
-    crate::executable::home_or_current_dir()
-        .join(".grok")
+    crate::agent_launch::config_dir(zeron_proto::HarnessId::Grok)
+        .unwrap_or_else(|| crate::executable::home_or_current_dir().join(".grok"))
         .join("sessions")
 }
 
