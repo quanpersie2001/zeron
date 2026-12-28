@@ -251,7 +251,7 @@ function M.bind(b: {
 	return {
 		default_model = implied_model,
 		models = function(): { ds.Model }
-			return hidden.visible(store.catalog:get().models, model:get() or implied_model())
+			return store.catalog:get().models
 		end,
 		update_required = function(): { ds.UpdateRequired }
 			return store.catalog:get().update_required or {}
