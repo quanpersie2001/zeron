@@ -421,21 +421,33 @@ return ui.component(function(props: Props): Node
 			then `{v}\0{item.hint}\0{if item.hint_when_found then "found" else "always"}`
 			else v
 	end
-	local shown = ui.computed(function(): { Item }
-		local q = string.lower(query:get())
+	local unsearched = ui.computed(function(): { Item }
 		local out: { Item } = {}
 		local seen: { [string]: boolean } = {}
 		local keep = props.filter
 		for _, raw in items() do
 			if type(raw) == "table" then
 				local item = normalize_item(raw)
-				if (keep == nil or keep(item)) and found(item, q) then
+				if keep == nil or keep(item) then
 					local k = key_of(item)
 					if not seen[k] then
 						seen[k] = true
 						table.insert(out, item)
 					end
 				end
+			end
+		end
+		return out
+	end)
+	local shown = ui.computed(function(): { Item }
+		local q = string.lower(query:get())
+		if q == "" then
+			return unsearched:get()
+		end
+		local out: { Item } = {}
+		for _, item in unsearched:get() do
+			if found(item, q) then
+				table.insert(out, item)
 			end
 		end
 		return out
@@ -580,7 +592,9 @@ return ui.component(function(props: Props): Node
 		if now and i then
 			return list_h(1)
 		end
-		return math.min(VIEW, math.max(EMPTY_H, list_h(#items())))
+		-- As tall as what the filter lets through, whatever is searched for in it.
+		local fit = math.min(VIEW, list_h(#unsearched:get()))
+		return if #list == 0 then math.max(EMPTY_H, fit) else fit
 	end
 	local was_folded: boolean? = nil
 	local back_on_chosen: () -> () = function() end

@@ -148,44 +148,82 @@ test("Fusion is picked like any model, its options then under it", function()
 	expect(app:error()).to_be(nil)
 end)
 
-test("moving between tabs keeps the panel's size, its list changing in place", function()
+test("each tab's list is as tall as its models, up to the most it shows, changing in place at once", function()
 	local app = mount("picker_fixture.luau")
 	app:resize(600, 700)
+	local more = {}
+	for i = 1, 8 do
+		table.insert(more, { value = `claude{i}`, label = `Claude {i}`, harness = "claude" })
+	end
+	app:set_state("test_picker_extra_models", more)
 	settle(app)
 	app:click('role:button "Model"')
 	settle(app)
 	app:click(".folded")
 	settle(app)
-	local function panel(): (string?, string?)
+	local function panel(): (string?, number)
 		for line in app:tree():gmatch("[^\n]+") do
-			local id, size = line:match("@(%d+) dialog %S+ (%d+x%d+)")
+			local id, h = line:match("@(%d+) dialog %S+ %d+x(%d+)")
 			if id then
-				return id, size
+				return id, tonumber(h) :: number
 			end
 		end
-		return nil, nil
+		return nil, 0
 	end
-	local id, size = panel()
+	local id, full = panel()
 	expect(id).never.to_be_nil()
 	local reasoning = app:count('"REASONING"')
+	local heights: { [string]: number } = {}
 	for _, tab in { "Codex", "Starred", "Devin", "Claude" } do
 		app:click(`role:tab "{tab}"`)
+		app:frames(2)
+		local _, h = panel()
+		heights[tab] = h
 		for _ = 1, 20 do
 			app:frames(1)
-			local now_id, now_size = panel()
-			expect(`{tab}: @{now_id} {now_size}`).to_be(`{tab}: @{id} {size}`)
+			local now_id, now_h = panel()
+			expect(`{tab}: @{now_id} {now_h}`).to_be(`{tab}: @{id} {h}`)
 			expect(app:count('"REASONING"')).to_be(reasoning)
 		end
 	end
+	expect(heights.Claude).to_be(full)
+	expect(heights.Codex).to_be(heights.Devin)
+	-- Two rows of 28 and their gap in 8 of inset, against the 220 a long list stops at.
+	expect(full - heights.Codex).to_be(220 - 66)
 	expect(app:has('role:option ~"Sonnet"')).to_be(true)
 	expect(app:has('role:option ~"GPT"')).to_be(false)
-	app:type('role:textbox "Search"', "zz")
-	for _ = 1, 20 do
-		app:frames(1)
-		local now_id, now_size = panel()
-		expect(`search: @{now_id} {now_size}`).to_be(`search: @{id} {size}`)
+	for _, typed in { "sonnet", "zz" } do
+		app:type('role:textbox "Search"', typed)
+		for _ = 1, 20 do
+			app:frames(1)
+			local now_id, now_h = panel()
+			expect(`search: @{now_id} {now_h}`).to_be(`search: @{id} {full}`)
+		end
 	end
 	expect(app:has('role:option ~"Sonnet"')).to_be(false)
+	expect(app:error()).to_be(nil)
+	app:set_state("test_picker_extra_models", {})
+end)
+
+test("hidden models are left out by the picker itself, but never the one in use", function()
+	local app = mount("picker_fixture.luau")
+	app:resize(600, 700)
+	app:set_state("test_picker_extra_models", {
+		{ value = "hush", label = "Hush", harness = "claude", hidden = true },
+		{ value = "mine", label = "Mine", harness = "claude", hidden = true, custom = true },
+	})
+	settle(app)
+	app:click('role:button "Model"')
+	settle(app)
+	app:click(".folded")
+	settle(app)
+	expect(app:has('role:option ~"Hush"')).to_be(false)
+	expect(app:has('role:option ~"Mine"')).to_be(true)
+	app:set_state("test_picker_model", "hush")
+	settle(app)
+	expect(app:has('role:option ~"Hush"')).to_be(true)
+	app:set_state("test_picker_model", "sonnet")
+	app:set_state("test_picker_extra_models", {})
 	expect(app:error()).to_be(nil)
 end)
 

@@ -490,6 +490,7 @@
         "show": "Show",
         "compact": "Compact",
         "create_section": "Create section",
+        "kids": "Child chats",
         "keep_active": "Active when collapsed",
         "devices_first": "Devices first",
         "projects_first": "Projects first",
@@ -504,7 +505,9 @@
       "empty_projects": "{n, plural, one {# empty project} other {# empty projects}}",
       "activity": "Activity",
       "working": "Working",
-      "asleep": "Asleep"
+      "asleep": "Asleep",
+      "fold_kids": "Fold child chats",
+      "unfold_kids": "Unfold child chats"
     },
     "git": {
       "pull_request": "Pull request",

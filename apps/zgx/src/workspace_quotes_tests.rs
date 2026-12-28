@@ -4,20 +4,7 @@ use zgx_script::{ScriptHost, Value, testing::TestApp};
 
 // Exercise the shipped overlay, not the similarly named base design-system files.
 fn composed(root: &Path) -> PathBuf {
-    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui");
-    let templates = root.join("templates");
-    live::sync_zeron(&source, &templates).unwrap();
-    live::compose(&templates, "workspace-rail", &Default::default(), false).unwrap();
-    let target = templates.join(live::LIVE);
-    // Composition intentionally excludes development fixtures and their helpers.
-    for entry in std::fs::read_dir(&source).unwrap() {
-        let entry = entry.unwrap();
-        let name = entry.file_name();
-        if entry.path().extension().is_some_and(|ext| ext == "luau") && !target.join(&name).exists()
-        {
-            std::fs::copy(entry.path(), target.join(name)).unwrap();
-        }
-    }
+    let target = laid(root, "workspace-rail");
     // Overlay-only tests must not be discovered by the base ui test runner.
     let tests = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("template-tests/workspace-rail");
     std::fs::create_dir_all(target.join("tests")).unwrap();
@@ -34,6 +21,24 @@ fn composed(root: &Path) -> PathBuf {
     target
 }
 
+fn laid(root: &Path, template: &str) -> PathBuf {
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui");
+    let templates = root.join("templates");
+    live::sync_zeron(&source, &templates).unwrap();
+    live::compose(&templates, template, &Default::default(), false).unwrap();
+    let target = templates.join(live::LIVE);
+    // Composition intentionally excludes development fixtures and their helpers.
+    for entry in std::fs::read_dir(&source).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name();
+        if entry.path().extension().is_some_and(|ext| ext == "luau") && !target.join(&name).exists()
+        {
+            std::fs::copy(entry.path(), target.join(name)).unwrap();
+        }
+    }
+    target
+}
+
 #[test]
 fn workspace_rail_official_overlay_headless_integration() {
     let root = tempfile::tempdir().unwrap();
@@ -44,8 +49,8 @@ fn workspace_rail_official_overlay_headless_integration() {
         }
     })
     .unwrap();
-    // Sixteen capture/render, eight Transcript/side-chat and three model picker tests.
-    assert_eq!(report.outcomes.len(), 27, "{report:?}");
+    // Sixteen capture/render, eight Transcript/side-chat, three model picker and the five overlay tests below.
+    assert_eq!(report.outcomes.len(), 32, "{report:?}");
     assert_eq!(report.failed(), 0, "{report:?}");
 }
 
@@ -62,6 +67,29 @@ fn workspace_rail_overlay_tests() {
     // Two of the panel's sessions, two of it over settings, one of the usage card.
     assert_eq!(report.outcomes.len(), 5, "{report:?}");
     assert_eq!(report.failed(), 0, "{report:?}");
+}
+
+/// What every template Zeron ships must do alike: the default interface's own tests, over each.
+#[test]
+fn every_official_template_passes_the_shared_feature_tests() {
+    const SHARED: [&str; 2] = ["sidebar_kids_shell.test.luau", "hidden_models.test.luau"];
+    let tests = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui/tests");
+    for official in crate::plugins::official::OFFICIAL {
+        let root = tempfile::tempdir().unwrap();
+        let ui = laid(root.path(), official.id);
+        std::fs::create_dir_all(ui.join("tests")).unwrap();
+        for name in SHARED {
+            std::fs::copy(tests.join(name), ui.join("tests").join(name)).unwrap();
+        }
+        let report = zgx_script::test_runner::run(&ui, None, |outcome| {
+            if let Some(failure) = &outcome.failure {
+                eprintln!("{}: {}: {failure}", official.id, outcome.name);
+            }
+        })
+        .unwrap();
+        assert!(!report.outcomes.is_empty(), "{}: no tests ran", official.id);
+        assert_eq!(report.failed(), 0, "{}: {report:?}", official.id);
+    }
 }
 
 #[test]

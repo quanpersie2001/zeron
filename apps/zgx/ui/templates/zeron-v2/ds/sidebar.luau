@@ -12,6 +12,7 @@ local Switch = require("@self/switch")
 local Glass = require("@self/glass")
 local Menu = require("@self/menu")
 local icon_button = require("@self/icon_button")
+local Tooltip = require("@self/tooltip")
 local IconButton = icon_button.IconButton
 local ToggleButton = require("@self/toggle_button")
 local ContextMenu = require("@self/context_menu")
@@ -35,6 +36,8 @@ export type Session = {
 	shelf: string?,
 	rank: number?,
 	project: string?,
+	elsewhere: boolean?,
+	working_side_chats: number?,
 }
 export type PullRequest = { number: number, state: ("open" | "merged" | "closed" | "draft")?, title: string? }
 export type Project = { id: string, name: string, hue: string?, src: string?, emoji: string?, icon: string?, empty: boolean?, unused: boolean?, sessions: { Session } }
@@ -50,11 +53,14 @@ export type Details = {
 	project_filter: State<boolean>?,
 	empty_projects: State<boolean>?,
 	keep_active: State<boolean>?,
+	kids: State<boolean>?,
 }
 export type Sort = "updated" | "created"
 export type Section = { id: string, name: string, sessions: { string } }
 export type Places = { pinned: { string }, sections: { Section } }
 export type Live<T> = T | State<T> | () -> T
+export type KidGroup = { key: string, label: string, sessions: { Session } }
+export type Kids = { direct: { Session }, groups: { KidGroup } }
 export type Props = {
 	compact: State<boolean>,
 	organize: State<any>?,
@@ -71,6 +77,8 @@ export type Props = {
 	width: State<number>?,
 	selected: State<string?>,
 	pinned: Live<{ Session }>?,
+	kids: Live<{ [string]: Kids }>?,
+	on_open_kid: ((parent: string, kid: string, title: string) -> ())?,
 	projects: Live<{ Project }>,
 	user: Live<User>?,
 	top: number?,
@@ -195,6 +203,7 @@ type Index = {
 	project_of: { [string]: Project },
 	by_project: { [string]: Project },
 	by_id: { [string]: Session },
+	kids: { [string]: boolean },
 	archived: { [string]: Session },
 	pinned_ids: { string },
 	everything: { Session },
@@ -222,7 +231,7 @@ type Row = {
 	on_press: ((e: PointerEvent) -> ())?,
 }
 type Tree = SessionRow.Tree
-type Place = { wide: boolean?, on_pick: (() -> ())?, list: string?, list_now: (() -> string)?, by_now: (() -> Organize)?, at: (() -> number)?, tree: Tree?, tree_of: (() -> Tree?)? }
+type Place = { wide: boolean?, on_pick: (() -> ())?, list: string?, list_now: (() -> string)?, by_now: (() -> Organize)?, at: (() -> number)?, tree: Tree?, tree_of: (() -> Tree?)?, kids: boolean?, kid_of: string? }
 type Group = {
 	key: string,
 	name: string | () -> string,
@@ -265,6 +274,9 @@ type Item = {
 	through: (() -> { number })?,
 	pkey: string?,
 	gs: { Group }?,
+	kids: boolean?,
+	parent: string?,
+	kg: KidGroup?,
 }
 type Shape = { items: { Item }, at: { [string]: number }, counts: { [string]: number } }
 
@@ -291,6 +303,38 @@ local function follow<T>(v: Live<T>?, empty: T): T
 		return (v :: any):get()
 	end
 	return v :: any
+end
+
+local function kids_of(all: { [string]: Kids }, id: string): Kids?
+	local set = all[id]
+	if set == nil then
+		return nil
+	end
+	local groups: { KidGroup } = {}
+	for _, g in set.groups do
+		if #g.sessions > 0 then
+			table.insert(groups, g)
+		end
+	end
+	if #groups == 0 and #set.direct == 0 then
+		return nil
+	end
+	return { direct = set.direct, groups = groups }
+end
+
+local function kid_sessions(set: Kids?): { Session }
+	local out: { Session } = {}
+	if set then
+		for _, g in set.groups do
+			table.move(g.sessions, 1, #g.sessions, #out + 1, out)
+		end
+		table.move(set.direct, 1, #set.direct, #out + 1, out)
+	end
+	return out
+end
+
+local function disclosure_w(): number
+	return icon_button.glyph_size("sm") + ((ui.theme.get("zeron.space.hair") :: number?) or 2)
 end
 
 local function placed_in(p: Places): { [string]: string }
@@ -697,10 +741,13 @@ return ui.component(function(props: Props): Node
 			location = ui.use_state(true),
 		}
 	local sort: State<Sort> = props.sort or ui.use_state("updated" :: Sort)
+	local function kids_for(id: string): Kids?
+		return kids_of(follow(props.kids, {} :: { [string]: Kids }), id)
+	end
 	local index = ui.computed(function(): Index
 		local projects = follow(props.projects, {} :: { Project })
 		local here: string? = follow(props.here, nil :: string?)
-		local out: Index = { projects = projects, project_of = {}, by_project = {}, by_id = {}, archived = {}, pinned_ids = {}, everything = {}, devices = {}, here = here }
+		local out: Index = { projects = projects, project_of = {}, by_project = {}, by_id = {}, kids = {}, archived = {}, pinned_ids = {}, everything = {}, devices = {}, here = here }
 		for _, p in follow(props.known, {} :: { Project }) do
 			out.by_project[p.id] = p
 		end
@@ -718,6 +765,18 @@ return ui.component(function(props: Props): Node
 		for _, s in follow(props.pinned, {} :: { Session }) do
 			out.by_id[s.id] = s
 			table.insert(out.pinned_ids, s.id)
+		end
+		for _, set in follow(props.kids, {} :: { [string]: Kids }) do
+			for _, s in set.direct do
+				out.by_id[s.id] = s
+				out.kids[s.id] = true
+			end
+			for _, g in set.groups do
+				for _, s in g.sessions do
+					out.by_id[s.id] = s
+					out.kids[s.id] = true
+				end
+			end
 		end
 		local seen: { [string]: boolean } = {}
 		if here then
@@ -817,8 +876,23 @@ return ui.component(function(props: Props): Node
 		return props.jump_hints ~= nil and props.jump_hints() and not railed()
 	end
 	local function detail(s: Session, by: Organize): string
+		local all = index:get()
 		local p = project_of(s.id)
-		return SessionRow.detail(if p then p.name else nil, s.device, s.branch, by, details.location:get(), details.branch:get())
+		if not p and s.project and all.kids[s.id] then
+			p = all.by_project[s.project]
+		end
+		local project = if p then p.name else nil
+		local detail_by = by
+		if s.elsewhere then
+			local levels: { string } = {}
+			for _, level in SessionRow.levels(by) do
+				if level ~= "device" then
+					table.insert(levels, level)
+				end
+			end
+			detail_by = table.concat(levels, ">")
+		end
+		return SessionRow.detail(project, s.device, s.branch, detail_by, details.location:get(), details.branch:get())
 	end
 	local function session_h(s: Session, by: Organize): number
 		if compact:get() or detail(s, by) == "" then
@@ -1120,8 +1194,11 @@ return ui.component(function(props: Props): Node
 		card = { hide = hide, rest = rest, leave = leave }
 	end
 
+	local fold: any
 	local function session_row(s: Session, by: Organize, place: Place?): Node
 		local in_flyout = place ~= nil and place.wide == true
+		local kid_of = if place then place.kid_of else nil
+		local as_kid = kid_of ~= nil
 		local list_now = if place then place.list_now else nil
 		local list_by = if place then place.by_now else nil
 		local on_shelf = ui.computed(function(): boolean
@@ -1139,7 +1216,7 @@ return ui.component(function(props: Props): Node
 			return slots:get()[s.id]
 		end
 		local card_ref = ui.ref()
-		if not in_flyout then
+		if not in_flyout and not as_kid then
 			local was = false
 			ui.effect(function()
 				local on = hovered:get() and not railed()
@@ -1167,7 +1244,7 @@ return ui.component(function(props: Props): Node
 			return selected:get() == s.id
 		end
 		local function markable(): boolean
-			return mark.state ~= nil and not in_flyout and not on_shelf:get()
+			return mark.state ~= nil and not in_flyout and not as_kid and not on_shelf:get()
 		end
 		local function picked(): boolean
 			return markable() and mark.is(s.id)
@@ -1176,7 +1253,7 @@ return ui.component(function(props: Props): Node
 			return cur().status ~= nil or is_open() or picked()
 		end
 		local function editing(): boolean
-			return not in_flyout and session_renaming:get() == s.id
+			return not in_flyout and not as_kid and session_renaming:get() == s.id
 		end
 		local draft = ui.use_state(s.title)
 		local function rename_done(keep: boolean)
@@ -1277,11 +1354,67 @@ return ui.component(function(props: Props): Node
 			items = "center",
 			title,
 		}
+		local kid_key = `kids:{s.id}`
+		local function kid_set(): Kids?
+			return if place and place.kids and not railed() then kids_for(s.id) else nil
+		end
+		local function kids_open(): boolean
+			return folded:get()[kid_key] ~= true
+		end
+		local function folded_status(): status.Kind?
+			return pressing(kid_sessions(kid_set())) or (if (cur().working_side_chats or 0) > 0 then "working" else nil)
+		end
+		local kid_chevron: Node? = nil
+		local kid_count: Node? = nil
+		if place and place.kids then
+			kid_chevron = ui.show(function(): boolean
+				return kid_set() ~= nil
+			end, function(): Node
+				local function says(): string
+					return locale.s(if kids_open() then "ds.sidebar.fold_kids" else "ds.sidebar.unfold_kids")
+				end
+				return ui.button {
+					label = says,
+					expanded = kids_open,
+					tooltip = Tooltip { says },
+					w = disclosure_w,
+					h = disclosure_w,
+					shrink = 0,
+					opacity = eased(function(): number
+						return if hovered:get() then 1 else 0
+					end, FADE),
+					items = "center",
+					justify = "center",
+					p = 0,
+					rounded = "$zeron.icon_button.radius",
+					bg = ui.raw("#00000000", "a disclosure glyph shows only its hover wash"),
+					color = "$text.tertiary",
+					hover = { bg = "$hover", color = "$text.primary" },
+					active = { bg = "$pressed", color = "$text.primary" },
+					cursor = "pointer",
+					pointer_events = "auto",
+					on_click = function()
+						fold.set(fold.kids(kid_key), folded:peek()[kid_key] == true)
+					end,
+					ui.div {
+						rotate = motion.tween(ui.computed(function(): number
+							return if kids_open() then 90 else 0
+						end), { duration = OPEN, ease = SLIDE.ease }),
+						Icon { name = "alt-arrow-right", size = icon_button.glyph_size("sm") },
+					},
+				}
+			end)
+			kid_count = ui.show(function(): boolean
+				return kid_set() ~= nil and not kids_open()
+			end, SessionRow.count_pill(function(): number
+				return #kid_sessions(kid_set())
+			end, folded_status))
+		end
 		local body = row {
 			class = "session-row",
 			provide = { session = s.id, sidebar_show_pr = details.pr },
 			ref = card_ref,
-			on_press = if in_flyout
+			on_press = if in_flyout or as_kid
 				then nil
 				else function(e: PointerEvent)
 					card.hide(true)
@@ -1318,14 +1451,19 @@ return ui.component(function(props: Props): Node
 				line(
 					title,
 					if s.pr then ui.show(details.pr, pr_badge(s.pr)) else nil,
+					kid_chevron,
 					subagents_pill(function(): number
+						if kid_set() ~= nil then
+							return if kids_open() then cur().working_side_chats or 0 else 0
+						end
 						return cur().subagents or 0
 					end),
+					kid_count,
 					SessionRow.Corner {
 						cur = cur,
 						hovered = hovered,
 						jump = jump,
-						action = ui.show(
+						action = if as_kid then nil else ui.show(
 							function(): boolean
 								return on_shelf:get()
 							end,
@@ -1354,8 +1492,14 @@ return ui.component(function(props: Props): Node
 				end
 				return is_open()
 			end,
-			current = if mark.state and not in_flyout then is_open else nil,
+			current = if mark.state and not in_flyout and not as_kid then is_open else nil,
 			on_click = function(e: ClickEvent)
+				if as_kid then
+					if props.on_open_kid then
+						props.on_open_kid(kid_of :: string, s.id, cur().title)
+					end
+					return
+				end
 				if markable() and e.shift then
 					mark.through(s.id, e.cmd)
 					return
@@ -1371,7 +1515,7 @@ return ui.component(function(props: Props): Node
 				end
 			end,
 		}
-		if props.menu then
+		if props.menu and not as_kid then
 			local menu, menu_many = props.menu, props.menu_many
 			body = ContextMenu {
 				label = locale.t("ds.sidebar.session_actions"),
@@ -1942,7 +2086,6 @@ return ui.component(function(props: Props): Node
 		end
 		return out
 	end
-	local fold: any
 	do
 		local pins_open = opened["::pinned"]
 		local archived_open = opened["::archived"]
@@ -2132,6 +2275,15 @@ return ui.component(function(props: Props): Node
 					st:set(on)
 				end)
 			end,
+			kids = function(key: string): Fold
+				return fold_of(key, function(): boolean
+					return folded:peek()[key] ~= true
+				end, function(on: boolean)
+					local f = table.clone(folded:peek())
+					f[key] = if on then nil else true
+					folded:set(f)
+				end)
+			end,
 			section = function(id: string): Fold
 				return fold_of(`sec:{id}`, function(): boolean
 					return not folded:peek()[id]
@@ -2293,7 +2445,8 @@ return ui.component(function(props: Props): Node
 			place: string,
 			trunk: (() -> number)?,
 			chain_of: ((s: Session) -> { Fold }?)?,
-			tail: boolean?
+			tail: boolean?,
+			after: ((s: Session, chain: { Fold }, trunk: (() -> number)?, last: boolean) -> ())?
 		)
 			local sessions: { Session } = {}
 			local chains: { [string]: { Fold } } = {}
@@ -2312,6 +2465,7 @@ return ui.component(function(props: Props): Node
 					j += 1
 					gap_rows(list, j, chain, place)
 				end
+				local last = i == #sessions and not tail
 				add({
 					kind = "session",
 					key = `s:{s.id}`,
@@ -2321,12 +2475,16 @@ return ui.component(function(props: Props): Node
 					by = row_by,
 					list = list,
 					index = if dragged then j + 1 else j,
-					last = i == #sessions and not tail,
+					last = last,
 					trunk = trunk,
+					kids = after ~= nil,
 					base = function(): number
 						return session_h(s, row_by) + gap_after
 					end,
 				})
+				if after then
+					after(s, chains[s.id], trunk, last)
+				end
 			end
 			gap_rows(list, j + 1, chain, place)
 			counts[list] = j
@@ -2534,6 +2692,140 @@ return ui.component(function(props: Props): Node
 		add({ kind = "title", key = "title:groups", place = "regular", chain = {}, title = title, n = count, fold = fold.groups, open = fold.groups_open, base = title_h })
 		if gf.present then
 			local base = { gf }
+			local function emit_kids(parent: Session, parent_chain: { Fold }, parent_trunk: (() -> number)?, parent_last: boolean, plain: boolean?)
+				local set = kids_for(parent.id)
+				if not set then
+					return
+				end
+				local key = `kids:{parent.id}`
+				local f = fold.kids(key)
+				if not f.present then
+					return
+				end
+				local chain = table.clone(parent_chain)
+				table.insert(chain, f)
+				local function trunk(): number
+					local from = if parent_trunk then parent_trunk() + SessionRow.BEND + SessionRow.REACH else 0
+					return from + (if details.harness:get() then SLOT / 2 else 12.5)
+				end
+				local function inherited(): { number }
+					if parent_trunk and not parent_last then
+						return { parent_trunk() }
+					end
+					return {}
+				end
+				local function adding(base_through: () -> { number }, x: () -> number): () -> { number }
+					return function(): { number }
+						local out = table.clone(base_through())
+						table.insert(out, x())
+						return out
+					end
+				end
+				if plain then
+					local flat: { Session } = {}
+					for _, sess in kid_sessions(set) do
+						if peeks(sess) then
+							table.insert(flat, sess)
+						end
+					end
+					for i, sess in flat do
+						add({
+							kind = "kid",
+							key = `kid:{parent.id}:{sess.id}`,
+							place = "regular",
+							chain = chain,
+							s = sess,
+							by = by,
+							parent = parent.id,
+							last = i == #flat,
+							trunk = trunk,
+							through = inherited,
+							base = function(): number
+								return session_h(sess, by) + gap_after
+							end,
+						})
+					end
+					return
+				end
+				local function emit_page(page_key: string, sessions: { Session }, page_chain: { Fold }, row_trunk: () -> number, through: () -> { number })
+					local within: { [string]: boolean } = {}
+					local past = 0
+					for i, sess in sessions do
+						if i <= GROUP_FIRST or sess.id == open_id or peeks(sess) then
+							within[sess.id] = true
+						else
+							past += 1
+						end
+					end
+					local xf = if past > 0 then fold.more(page_key) else nil
+					local paged = past > 0
+					for i, sess in sessions do
+						local row_chain = page_chain
+						if not within[sess.id] then
+							if xf and xf.present then
+								row_chain = table.clone(page_chain)
+								table.insert(row_chain, xf)
+							else
+								continue
+							end
+						end
+						add({
+							kind = "kid",
+							key = `kid:{parent.id}:{sess.id}`,
+							place = "regular",
+							chain = row_chain,
+							s = sess,
+							by = by,
+							parent = parent.id,
+							last = i == #sessions and not paged,
+							trunk = row_trunk,
+							through = through,
+							base = function(): number
+								return session_h(sess, by) + gap_after
+							end,
+						})
+					end
+					if paged then
+						add({ kind = "pager", key = `more:{page_key}`, pkey = page_key, place = "regular", chain = page_chain, n = past, trunk = row_trunk, through = through, last = true, base = function(): number
+							return SLOT + gap_after
+						end })
+					end
+				end
+				for i, g in set.groups do
+					local group_key = `{key}/{g.key}`
+					local group_f = fold.kids(group_key)
+					local final = i == #set.groups and #set.direct == 0
+					add({
+						kind = "kidgroup",
+						key = `kidgroup:{parent.id}:{g.key}`,
+						place = "regular",
+						chain = chain,
+						parent = parent.id,
+						kg = g,
+						last = final,
+						trunk = trunk,
+						through = inherited,
+						base = function(): number
+							return SLOT + gap_after
+						end,
+					})
+					if group_f.present then
+						local inside = table.clone(chain)
+						table.insert(inside, group_f)
+						local function group_trunk(): number
+							return trunk() + SessionRow.BEND + SessionRow.REACH + SLOT / 2
+						end
+						local through = inherited
+						if not final then
+							through = adding(inherited, trunk)
+						end
+						emit_page(`{group_key}/more`, g.sessions, inside, group_trunk, through)
+					end
+				end
+				if #set.direct > 0 then
+					emit_page(`{key}/more`, set.direct, chain, trunk, inherited)
+				end
+			end
 			local function emit_group(g: Group, chain: { Fold }, only_peeks: boolean, outer: (() -> number)?)
 				local f = fold.group(g.key)
 				add({ kind = "group", key = `group:{g.key}`, place = "regular", chain = chain, g = g, trunk = outer, base = function(): number
@@ -2546,6 +2838,9 @@ return ui.component(function(props: Props): Node
 				local inside = table.clone(chain)
 				table.insert(inside, f)
 				local open_now = f.present and not only_peeks
+				local function after_group_kids(sess: Session, row_chain: { Fold }, row_trunk: (() -> number)?, last: boolean)
+					emit_kids(sess, row_chain, row_trunk, last, not open_now)
+				end
 				if g.children then
 					local spans: { { from: number, to: number } } = {}
 					local within: { [Group]: boolean } = {}
@@ -2642,7 +2937,7 @@ return ui.component(function(props: Props): Node
 						return more
 					end
 					return nil
-				end, paged)
+				end, paged, after_group_kids)
 				if paged then
 					add({ kind = "pager", key = `more:{g.key}`, place = "regular", chain = inside, g = g, n = past, trunk = trunk, last = true, base = function(): number
 						return SLOT + gap_after
@@ -2651,7 +2946,7 @@ return ui.component(function(props: Props): Node
 			end
 			for _, g in gs do
 				if by == "none" then
-					sessions_rows(g.key, listed(g.sessions), by, base, "regular")
+					sessions_rows(g.key, listed(g.sessions), by, base, "regular", nil, nil, nil, emit_kids)
 				else
 					emit_group(g, base, false, nil)
 				end
@@ -2984,6 +3279,47 @@ return ui.component(function(props: Props): Node
 				return (hovered:get() or menu_open:get()) and not editing()
 			end, menu),
 		}
+	end
+
+	local function kid_group_head(parent: string, g: KidGroup, now: () -> KidGroup, tree_of: (() -> Tree?)?): Node
+		local key = `kids:{parent}/{g.key}`
+		local function open(): boolean
+			return folded:get()[key] ~= true
+		end
+		local function sessions(): { Session }
+			return now().sessions
+		end
+		local function hidden(): boolean
+			return not open()
+		end
+		local function name(): string
+			return now().label
+		end
+		local hovered = ui.use_state(false)
+		local header = row {
+			class = "section-header",
+			name = name,
+			hovered = hovered,
+			lead = group_tile(QUIET, Icon { name = "git-branch", size = 12 }, sessions, hidden),
+			indent = if tree_of
+				then function(): number
+					local t = (tree_of :: () -> Tree?)()
+					return if t then gutter(t) else 0
+				end
+				else nil,
+			words = SessionRow.header_words(name, function(): string
+				return tostring(#sessions())
+			end, hidden),
+			on_click = function()
+				fold.set(fold.kids(key), folded:peek()[key] == true)
+			end,
+		}
+		if tree_of then
+			header = SessionRow.on_tree(header, tree_of, function(): number
+				return (SLOT - 18) / 2
+			end, list_gap())
+		end
+		return header
 	end
 
 	local function group_head(g: Group, now: () -> Group, tree_of: (() -> Tree?)?): Node
@@ -3323,7 +3659,7 @@ return ui.component(function(props: Props): Node
 					h = g.h * value(g.a, t)
 				else
 					if compact_slot ~= nil then
-						if it.kind == "session" then
+						if it.kind == "session" or it.kind == "kid" then
 							h = compact_slot
 						elseif it.kind == "room" then
 							h = room_h
@@ -3618,7 +3954,17 @@ fn layer(input:LayerInput)->vec4<f32> {
 					end,
 					at = at,
 					tree_of = tree_at(),
+					kids = it.kids,
 				})
+			elseif it.kind == "kid" then
+				node = session_row(it.s :: Session, it.by :: Organize, {
+					tree_of = tree_at(),
+					kid_of = it.parent,
+				})
+			elseif it.kind == "kidgroup" then
+				node = kid_group_head(it.parent :: string, it.kg :: KidGroup, function(): KidGroup
+					return now().kg :: KidGroup
+				end, tree_at())
 			elseif it.kind == "drop" then
 				node = drop_here(it.text :: string)
 			elseif it.kind == "pager" then
@@ -4070,6 +4416,9 @@ fn layer(input:LayerInput)->vec4<f32> {
 			{ key = "project_icon", label = "ds.sidebar.view.project_icon", icon = "project-default" },
 			{ key = "location", label = "ds.sidebar.view.location", icon = "remote-server" },
 		}
+		if (details :: any).kids then
+			table.insert(SHOW, 4, { key = "kids", label = "ds.sidebar.view.kids", icon = "side-chat" })
+		end
 		if (details :: any).keep_active then
 			table.insert(SHOW, { key = "keep_active", label = "ds.sidebar.view.keep_active", icon = "bell" })
 		end

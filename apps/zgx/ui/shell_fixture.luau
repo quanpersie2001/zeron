@@ -1319,6 +1319,28 @@ ui.command {
 	end,
 }
 ui.command {
+	id = "delegate_build",
+	title = "Fix the build has children in two worktrees and on another machine",
+	run = function()
+		for _, c in model.chats do
+			if c.id == "a1" then
+				c.cwd, c.checkout = "/work/atlas", "checkout-atlas"
+			end
+		end
+		(model :: any).children = {
+			a1 = {
+				{ id = "k1", parent = "a1", title = "L42 · qa", project = "atlas", device = "mac", branch = "bb/l42-deploy", cwd = "/work/l42-deploy", checkout = "checkout-l42", status = "working", updated = NOW - 40, created = NOW - 30 * 60, agent = "claude", child_kind = "subagent" },
+				{ id = "k2", parent = "a1", title = "L42 · review", project = "atlas", device = "mac", branch = "bb/l42-deploy", cwd = "/work/l42-deploy", checkout = "checkout-l42", status = "waiting", updated = NOW - 2 * 60, created = NOW - 28 * 60, agent = "claude", child_kind = "subagent" },
+				{ id = "k3", parent = "a1", title = "L42 · load test", project = "atlas", device = "box", branch = "bb/l42-deploy", cwd = "/srv/l42-deploy", checkout = "checkout-l42-box", status = "working", updated = NOW - 4 * 60, created = NOW - 26 * 60, agent = "claude", child_kind = "subagent" },
+				{ id = "k4", parent = "a1", title = "L45 · arch config", project = "atlas", device = "mac", branch = "fix/build", cwd = "/work/atlas", checkout = "checkout-atlas", status = "done", updated = NOW - 8 * 60, created = NOW - 24 * 60, agent = "claude", child_kind = "subagent" },
+				{ id = "k5", parent = "a1", title = "A side helper", project = "atlas", device = "mac", branch = "fix/build", cwd = "/work/atlas", checkout = "checkout-atlas", updated = NOW - 10 * 60, created = NOW - 22 * 60, agent = "claude", child_kind = "side" },
+				{ id = "k6", parent = "a1", title = "A legacy helper", project = "atlas", device = "mac", branch = "fix/build", cwd = "/work/atlas", checkout = "checkout-atlas", updated = NOW - 12 * 60, created = NOW - 20 * 60 },
+			},
+		}
+		publish()
+	end,
+}
+ui.command {
 	id = "crowd_atlas",
 	title = "Six more sessions in Atlas",
 	run = function()
