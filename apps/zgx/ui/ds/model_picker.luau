@@ -12,6 +12,7 @@ local FadeText = require("@self/fade_text")
 local Tooltip = require("@self/tooltip")
 local PrivateText = require("@self/private_text")
 local context_usage = require("@self/context_usage")
+local visible_models = require("@self/visible_models")
 local locale = require("@self/locale")
 
 export type Harness = { id: string, label: string, mark: Mark.Name, icon: string?, auto: boolean? }
@@ -170,6 +171,10 @@ return ui.component(function(props: Props): Node
 		end
 		return v
 	end
+	-- Filtered here, not by each composer: a template's own composer hands over the whole catalog.
+	local offered = ui.computed(function(): { Model }
+		return visible_models(model_list:get(), shown_id())
+	end)
 	local function current(): Model?
 		return by_id:get()[shown_id() or ""]
 	end
@@ -319,7 +324,7 @@ return ui.component(function(props: Props): Node
 	local older_count = ui.computed(function(): number
 		local agent = viewed()
 		local count = 0
-		for _, m in model_list:get() do
+		for _, m in offered:get() do
 			if m.harness == agent and collapsible(m) then
 				count += 1
 			end
@@ -343,7 +348,7 @@ return ui.component(function(props: Props): Node
 	local items = ui.computed(function(): { Dropdown.Item }
 		local out: { Dropdown.Item } = {}
 		local by_agent = agents:get()
-		for _, m in model_list:get() do
+		for _, m in offered:get() do
 			if not collapsible(m) or older_open:get()[m.harness] then
 				local agent = by_agent[m.harness]
 				table.insert(out, {
