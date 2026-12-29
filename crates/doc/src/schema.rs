@@ -1586,6 +1586,7 @@ fn entry_from_json(v: serde_json::Value) -> Result<SessionMessageEntry, DocError
             continuation_of: raw.continuation_of,
             duration_ms: raw.duration_ms,
             turn: None,
+            context_omitted: None,
         }),
         Err(strict_err) => salvage_entry(v, strict_err),
     }
@@ -1642,6 +1643,7 @@ fn salvage_entry(
         continuation_of: str_field("continuationOf"),
         duration_ms: obj.get("durationMs").and_then(|x| x.as_i64()),
         turn: None,
+        context_omitted: None,
     })
 }
 
@@ -1827,6 +1829,7 @@ impl<'a> SegmentWriter<'a> {
                 continuation_of: None,
                 duration_ms: None,
                 turn: None,
+                context_omitted: None,
             },
         )?;
         map.insert_container("parts", LoroList::new())?;
@@ -2159,6 +2162,7 @@ mod tests {
             continuation_of: None,
             duration_ms: None,
             turn: None,
+            context_omitted: None,
         };
         for i in 0..200 {
             doc.push_message(&entry(&format!("row-{i}"))).unwrap();
@@ -2222,6 +2226,7 @@ mod tests {
             continuation_of: None,
             duration_ms: None,
             turn: None,
+            context_omitted: None,
         };
         let b = Arc::new(SessionDoc::init("b").unwrap());
         for i in 0..5 {
@@ -2268,6 +2273,7 @@ mod tests {
             continuation_of: None,
             duration_ms: None,
             turn: None,
+            context_omitted: None,
         };
         let shared: Arc<OnceLock<Arc<SessionDoc>>> = Arc::default();
         let update: Arc<Mutex<Option<Vec<u8>>>> = Arc::default();
@@ -2337,6 +2343,7 @@ mod tests {
             continuation_of: None,
             duration_ms: None,
             turn: None,
+            context_omitted: None,
         };
         let a = SessionDoc::init("moves").unwrap();
         for i in 0..20 {
@@ -2450,6 +2457,7 @@ mod tests {
             continuation_of: continuation_of.map(Into::into),
             duration_ms: None,
             turn: None,
+            context_omitted: None,
         };
         for i in 0..50 {
             doc.push_message(&entry(&format!("row-{i}"), None)).unwrap();
@@ -2528,6 +2536,7 @@ mod tests {
         doc.push_message(&SessionMessageEntry {
             duration_ms: None,
             turn: None,
+            context_omitted: None,
             id: "fork:side".into(),
             role: MessageRole::System,
             parts: vec![seam.clone()],
@@ -2573,6 +2582,7 @@ mod tests {
         doc.push_message(&SessionMessageEntry {
             duration_ms: None,
             turn: None,
+            context_omitted: None,
             id: "switch:1".into(),
             role: MessageRole::System,
             parts: vec![seam.clone()],
@@ -2607,6 +2617,7 @@ mod tests {
                 continuation_of: (segment > 0).then(|| "segment-0".into()),
                 duration_ms: None,
                 turn: None,
+                context_omitted: None,
             })
             .unwrap();
         }
@@ -2645,6 +2656,7 @@ mod tests {
                 continuation_of: continuation_of.map(Into::into),
                 duration_ms: None,
                 turn: None,
+                context_omitted: None,
             })
             .unwrap();
         };
@@ -2758,6 +2770,7 @@ mod tests {
             continuation_of: None,
             duration_ms: None,
             turn: None,
+            context_omitted: None,
         }
     }
 
@@ -3021,6 +3034,7 @@ mod tests {
             continuation_of: None,
             duration_ms: None,
             turn: None,
+            context_omitted: None,
         })
         .unwrap();
         let picked = vec![zeron_proto::UserInputAnswer {
@@ -3064,6 +3078,7 @@ mod tests {
             continuation_of: None,
             duration_ms: None,
             turn: None,
+            context_omitted: None,
         })
         .unwrap();
         assert_eq!(doc.read_entries().unwrap()[0].parts[0], answered);
@@ -3495,6 +3510,7 @@ mod tests {
             continuation_of: None,
             duration_ms: None,
             turn: None,
+            context_omitted: None,
         })
         .unwrap();
         let entries = doc.read_entries().unwrap();

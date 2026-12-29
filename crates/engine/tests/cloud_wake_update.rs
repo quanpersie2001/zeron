@@ -514,6 +514,7 @@ async fn a_killed_turn_waits_for_the_check_too() {
             continuation_of: None,
             duration_ms: None,
             turn: None,
+            context_omitted: None,
         })
         .unwrap();
     }

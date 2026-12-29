@@ -1002,6 +1002,7 @@ fn derive_pending(
                             continuation_of: None,
                             duration_ms: None,
                             turn: None,
+                            context_omitted: None,
                         }),
                         echo: Some(LocalEcho {
                             state: pending.state,
@@ -1107,6 +1108,7 @@ fn refresh_setup_placeholder(st: &mut CoreState, machine: MachineWait) -> bool {
                 continuation_of: None,
                 duration_ms: None,
                 turn: None,
+                context_omitted: None,
             }),
             echo: None,
             append: None,
@@ -1950,6 +1952,7 @@ mod setup_placeholder_tests {
                     continuation_of: None,
                     duration_ms: None,
                     turn: None,
+                    context_omitted: None,
                 }),
                 echo: Some(LocalEcho { state: pending.state, sent_at_ms: 1_000 }),
                 append: None,

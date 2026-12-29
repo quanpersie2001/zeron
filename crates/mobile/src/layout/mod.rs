@@ -519,6 +519,7 @@ pub(crate) fn debug_input(entries: Vec<DebugEntry>, working: bool) -> Transcript
                     continuation_of: None,
                     duration_ms: None,
                     turn: None,
+                    context_omitted: None,
                 })
             })
             .collect(),

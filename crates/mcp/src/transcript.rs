@@ -215,6 +215,7 @@ mod tests {
         SessionMessageEntry {
             duration_ms: None,
             turn: None,
+            context_omitted: None,
             id: id.into(),
             role,
             parts,

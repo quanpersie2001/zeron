@@ -1516,6 +1516,7 @@ impl HostPeer {
                 continuation_of: None,
                 duration_ms: None,
                 turn: None,
+                context_omitted: None,
             })
             .unwrap();
         let mut sent = lock(&self.sent);

@@ -4120,6 +4120,7 @@ impl RpcService for EngineRpc {
                         .push_message(&zeron_doc::SessionMessageEntry {
                             duration_ms: None,
                             turn: None,
+                            context_omitted: None,
                             id: marker_id.clone(),
                             role: zeron_doc::MessageRole::System,
                             parts: vec![zeron_doc::MessagePart::Fork {
@@ -7079,6 +7080,7 @@ mod tests {
                 continuation_of: None,
                 duration_ms: None,
                 turn: None,
+                context_omitted: None,
             })
             .unwrap();
         let held = handle.clone();
@@ -8167,6 +8169,7 @@ mod context_usage_tests {
                     continuation_of: None,
                     duration_ms: None,
                     turn: None,
+                    context_omitted: None,
                 })
                 .unwrap()
         };
@@ -8287,6 +8290,7 @@ mod context_usage_tests {
             continuation_of: None,
             duration_ms: None,
             turn: None,
+            context_omitted: None,
         };
         handle.doc().push_message(&entry("local-before")).unwrap();
         source.update_context_usage(Some(10), Some(100)).unwrap();
@@ -8628,6 +8632,7 @@ mod cold_open_tests {
                 continuation_of: None,
                 duration_ms: None,
                 turn: None,
+                context_omitted: None,
             };
         }
         let mut parts = vec![MessagePart::Reasoning { id: format!("{id}-r"), text: words.text(900) }];
@@ -8655,6 +8660,7 @@ mod cold_open_tests {
             continuation_of: None,
             duration_ms: Some(1_000),
             turn: None,
+            context_omitted: None,
         }
     }
 

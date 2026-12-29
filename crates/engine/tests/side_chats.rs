@@ -55,6 +55,7 @@ fn message(id: &str, role: MessageRole, text: &str, status: MessageStatus) -> Se
     SessionMessageEntry {
         duration_ms: None,
         turn: None,
+        context_omitted: None,
         id: id.into(),
         role,
         parts: vec![MessagePart::Text {

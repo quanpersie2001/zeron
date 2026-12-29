@@ -146,6 +146,7 @@ impl Disk {
                 continuation_of: None,
                 duration_ms: None,
                 turn: None,
+                context_omitted: None,
             })
             .unwrap();
         self
@@ -166,6 +167,7 @@ impl Disk {
                 continuation_of: None,
                 duration_ms: None,
                 turn: None,
+                context_omitted: None,
             })
             .unwrap();
         self

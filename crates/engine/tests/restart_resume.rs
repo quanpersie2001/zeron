@@ -317,6 +317,7 @@ async fn kill_crash_recovers_resume_from_journal_and_stamps_aborted() {
             continuation_of: None,
             duration_ms: None,
             turn: None,
+            context_omitted: None,
         })
         .unwrap();
         doc.push_message(&SessionMessageEntry {
@@ -332,6 +333,7 @@ async fn kill_crash_recovers_resume_from_journal_and_stamps_aborted() {
             continuation_of: None,
             duration_ms: None,
             turn: None,
+            context_omitted: None,
         })
         .unwrap();
         store
@@ -843,6 +845,7 @@ fn seed_fresh_crash(dir: &std::path::Path) {
             continuation_of: None,
             duration_ms: None,
             turn: None,
+            context_omitted: None,
         })
         .unwrap();
         doc.push_message(&SessionMessageEntry {
@@ -858,6 +861,7 @@ fn seed_fresh_crash(dir: &std::path::Path) {
             continuation_of: None,
             duration_ms: None,
             turn: None,
+            context_omitted: None,
         })
         .unwrap();
         store
@@ -1025,6 +1029,7 @@ async fn a_crash_before_the_reply_reached_disk_still_auto_resumes() {
             continuation_of: None,
             duration_ms: None,
             turn: None,
+            context_omitted: None,
         })
         .unwrap();
         store
@@ -1121,6 +1126,7 @@ async fn a_crash_recovers_the_conversation_through_a_symlinked_folder() {
             continuation_of: None,
             duration_ms: None,
             turn: None,
+            context_omitted: None,
         })
         .unwrap();
         store

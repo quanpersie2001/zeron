@@ -270,6 +270,7 @@ pub(crate) fn entry(
         continuation_of: None,
         duration_ms: (role == MessageRole::Assistant).then_some(48_000),
         turn: None,
+        context_omitted: None,
     }
 }
 

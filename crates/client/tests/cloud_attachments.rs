@@ -213,6 +213,7 @@ fn host_marks(edge: &MockEdge, status: zeron_doc::SessionCommandStatus, ran: boo
                 continuation_of: None,
                 duration_ms: None,
                 turn: None,
+                context_omitted: None,
             })
             .unwrap();
     }

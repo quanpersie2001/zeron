@@ -635,6 +635,7 @@ mod tests {
             continuation_of: None,
             duration_ms: None,
             turn: None,
+            context_omitted: None,
         }
     }
 
@@ -984,6 +985,7 @@ mod context_update_tests {
             continuation_of: None,
             duration_ms: None,
             turn: None,
+            context_omitted: None,
         };
         let baseline = TranscriptBaseline::capture(&[entry.clone()]);
         assert!(baseline.covers(&entry));
@@ -1123,6 +1125,7 @@ mod context_update_tests {
             continuation_of: None,
             duration_ms: None,
             turn: None,
+            context_omitted: None,
         };
         let held: Vec<_> = (0..30).map(|i| entry(&format!("e{i}"), "done")).collect();
         let known: Vec<(String, u64)> = held.iter().map(|e| (e.id.clone(), entry_sum_of(e))).collect();

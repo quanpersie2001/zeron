@@ -5057,6 +5057,7 @@ impl SubagentSink {
             continuation_of: None,
             duration_ms: None,
             turn: None,
+            context_omitted: None,
         };
         if let Err(err) = self.doc.push_message(&entry) {
             tracing::warn!(doc = %self.doc_id, error = %err, "subagent steer write failed");
@@ -8742,6 +8743,7 @@ mod tests {
             continuation_of: None,
             duration_ms: None,
             turn: None,
+            context_omitted: None,
         })
         .unwrap();
         let current = format!("Current {skill}\nKeep **Markdown**");
@@ -8784,6 +8786,7 @@ mod tests {
                 continuation_of: None,
                 duration_ms: None,
                 turn: None,
+                context_omitted: None,
             })
             .unwrap();
         }
@@ -10004,6 +10007,7 @@ mod tests {
             continuation_of: None,
             duration_ms: None,
             turn: None,
+            context_omitted: None,
         };
         let entries = vec![
             entry("u1", MessageRole::User, "first"),
@@ -11105,6 +11109,7 @@ mod tests {
                 status: Some(MessageStatus::Complete),
                 duration_ms: None,
                 turn: None,
+                context_omitted: None,
                 continuation_of: None,
             })
             .unwrap();
@@ -11424,6 +11429,7 @@ mod tests {
             continuation_of: None,
             duration_ms: None,
             turn: None,
+            context_omitted: None,
         };
         let legacy_entry = tool_entry(
             "m1",
@@ -11499,6 +11505,7 @@ mod tests {
             continuation_of: None,
             duration_ms: None,
             turn: None,
+            context_omitted: None,
         };
         journal
             .append_with_execution_key(
@@ -11654,6 +11661,7 @@ mod tests {
             continuation_of: None,
             duration_ms: None,
             turn: None,
+            context_omitted: None,
         };
         let prompt = format_history_prompt(&[entry], "next", "intro").unwrap();
         assert!(!prompt.contains("PRIVATE_ARG"), "{prompt}");
@@ -11995,6 +12003,7 @@ mod tests {
             continuation_of: None,
             duration_ms: None,
             turn: None,
+            context_omitted: None,
         };
         assert!(!history_used_legacy_zeron_mcp(
             &[normalized_entry],

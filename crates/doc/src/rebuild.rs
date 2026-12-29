@@ -279,6 +279,7 @@ mod tests {
             continuation_of: None,
             duration_ms: None,
             turn: None,
+            context_omitted: None,
         }
     }
 
@@ -412,6 +413,7 @@ mod tests {
                 continuation_of: None,
                 duration_ms: None,
                 turn: None,
+                context_omitted: None,
             })
             .unwrap();
         let rebuilt = rebuild_thin_doc(&source).unwrap();
@@ -471,6 +473,7 @@ mod tests {
                 status: Some(MessageStatus::Complete),
                 duration_ms: None,
                 turn: None,
+                context_omitted: None,
                 continuation_of: None,
             })
             .unwrap();
@@ -548,6 +551,7 @@ mod tests {
                 status: Some(MessageStatus::Complete),
                 duration_ms: None,
                 turn: None,
+                context_omitted: None,
                 continuation_of: None,
             })
             .unwrap();
@@ -682,6 +686,7 @@ mod tests {
                 status: Some(MessageStatus::Complete),
                 duration_ms: None,
                 turn: None,
+                context_omitted: None,
                 continuation_of: None,
             })
             .unwrap();

@@ -254,6 +254,7 @@ fn message(id: &str, role: MessageRole, device: &str, text: &str) -> SessionMess
         continuation_of: None,
         duration_ms: None,
         turn: None,
+        context_omitted: None,
     }
 }
 
