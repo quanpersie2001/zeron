@@ -5,20 +5,51 @@ local function open(): any
 	return app
 end
 
-test("a saved side_chat tab follows the registry's child-thread role in place", function()
-	local app = open()
-	app:click('#session-lanes >> role:button "Open side chat Looking at the tests"')
-	app:frames(30)
-	app:type('.side-chat-tab >> role:textbox', "kept draft")
+local function restore(app: any)
 	app:command("children_missing")
 	app:frames(10)
-	app:command("lane_role")
-	expect(app:state("test_lane_role")).to_be("side-chat")
+	app:set_state("panel_sessions", {
+		["chat:chat-1"] = {
+			tabs = { { id = "saved-child", kind = "side_chat", chat = "side-a", title = "" } },
+			active = "saved-child",
+			visited = { "saved-child" },
+		},
+	})
+	app:frames(30)
+end
+
+-- Icon SVGs have no name in tree(); only inspect the lead before the title, not the close button.
+local function leading_image(tree: string, title: string): string?
+	for line in tree:gmatch("[^\n]+") do
+		if line:find(` text "{title}"`, 1, true) then
+			return nil
+		end
+		local image = line:match("@(%d+) img .- 14x14")
+		if image and not line:find(" hidden", 1, true) then
+			return image
+		end
+	end
+	return nil
+end
+
+test("a saved side_chat tab follows the registry's child-thread role in place", function()
+	local app = open()
+	restore(app)
+	local before = 'role:tab "Side chat"'
+	expect(app:has(before)).to_be(true)
+	local old = app:tree(before)
+	local old_image = leading_image(old, "Side chat")
+	expect(old_image ~= nil or old:find('text "A"', 1, true) ~= nil).to_be(true)
+	app:type('.side-chat-tab >> role:textbox', "kept draft")
 	app:command("child_thread")
 	app:frames(30)
-	app:command("lane_role")
-	expect(app:state("test_lane_role")).to_be("bot")
-	expect(app:state("test_lane_title")).to_be("Audit the parser")
+	local after = 'role:tab "Audit the parser"'
+	expect(app:has(after)).to_be(true)
+	expect(app:has(before)).to_be(false)
+	local changed = app:tree(after)
+	local new_image = leading_image(changed, "Audit the parser")
+	expect(new_image ~= nil and new_image ~= old_image).to_be(true)
+	expect(changed).never.to_contain('text "A"')
 	expect(app:tree('.side-chat-tab')).to_contain("kept draft")
 	app:set_state("chat_lane_draft_side-a", "")
 	app:frames(10)
@@ -27,6 +58,32 @@ test("a saved side_chat tab follows the registry's child-thread role in place", 
 	expect(app:has('#session-lanes >> role:button "Open child thread Audit the parser"')).to_be(true)
 	expect(app:has('#session-lanes >> role:button "Open side chat Audit the parser"')).to_be(false)
 	expect(app:has('#session-lanes >> "Subagents"')).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
+test("a child-thread tab cannot archive while working and can archive once resting", function()
+	local app = open()
+	restore(app)
+	app:command("child_thread")
+	app:frames(30)
+	app:set_state("test_menu_of", "side-a")
+	app:set_state("test_menu_pick", "Archive")
+	app:command("tab_menu_pick")
+	app:frames(10)
+	expect(tostring(app:state("calls"))).never.to_contain("archive:side-a")
+	app:command("side_rests")
+	app:frames(10)
+	app:command("tab_menu_pick")
+	app:frames(20)
+	expect(tostring(app:state("calls"))).to_contain("archive:side-a")
+	expect(app:error()).to_be(nil)
+end)
+
+test("a child-thread tab's Delete action opens the confirmation", function()
+	local app = open()
+	restore(app)
+	app:command("child_thread")
+	app:frames(30)
 	app:set_state("test_menu_of", "side-a")
 	app:command("tab_menu")
 	local menu = tostring(app:state("test_menu_labels"))
@@ -37,10 +94,6 @@ test("a saved side_chat tab follows the registry's child-thread role in place", 
 	app:frames(10)
 	expect(tostring(app:state("calls"))).to_contain("deleted_with:side-a")
 	expect(app:state("shell_delete_open")).to_be(true)
-	app:set_state("test_menu_pick", "Archive")
-	app:command("tab_menu_pick")
-	app:frames(20)
-	expect(tostring(app:state("calls"))).to_contain("archive:side-a")
 	expect(app:error()).to_be(nil)
 end)
 

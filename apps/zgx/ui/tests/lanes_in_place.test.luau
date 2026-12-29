@@ -433,6 +433,8 @@ test("a side chat's tab has the sidebar's menu for its chat: rename, copy, archi
 	end
 	expect(labels).never.to_contain("Pin")
 	expect(labels).never.to_contain("Move to")
+	app:command("side_rests")
+	app:frames(10)
 	app:set_state("test_menu_pick", "Archive")
 	app:command("tab_menu_pick")
 	app:frames(20)

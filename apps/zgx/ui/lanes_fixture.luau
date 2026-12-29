@@ -414,7 +414,7 @@ ui.command { id = "tab_menu", title = "Tab menu", run = function()
 end }
 ui.command { id = "tab_menu_pick", title = "Tab menu pick", run = function()
 	for _, e in tab_entries() do
-		if e.label == menu_pick:peek() and e.on_select then
+		if e.label == menu_pick:peek() and not e.disabled and e.on_select then
 			e.on_select()
 		end
 	end
