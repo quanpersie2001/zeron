@@ -194,3 +194,33 @@ test("workspace quotes: unsent composer consumes focus once across mount reuse c
 	expect(app:state("workspace_selection_focus_count")).to_be(3)
 	expect(app:error()).to_be(nil)
 end)
+
+test("workspace quotes: a split column keeps selection attachment and Ask in side chat", function()
+	local app = mount("lanes_fixture.luau")
+	app:resize(1600, 1100)
+	app:frames(30)
+	app:command("side_selection_stub")
+	app:command("split_pane")
+	app:frames(30)
+	local passage = '#fixture-split >> "This is chat-2"'
+	local transcript = '#fixture-split >> #transcript'
+	local x, y, w, h = app:tree(passage):match(" ([%-%d%.]+),([%-%d%.]+) ([%d%.]+)x([%d%.]+)")
+	local rect = { x = tonumber(x), y = tonumber(y), w = tonumber(w), h = tonumber(h) }
+	app:set_state("test_side_selection", { text = "This is chat-2", top = rect, bottom = rect })
+	app:drag(passage, transcript)
+	app:frames(12)
+	expect(app:has('role:button "Add to chat"')).to_be(true)
+	expect(app:has('role:button "Ask in side chat"')).to_be(true)
+	app:click('role:button "Ask in side chat"')
+	app:frames(20)
+	local count = 0
+	for id, parent in app:state("chat_lanes_unsent") do
+		count += 1
+		expect(parent).to_be("chat-2")
+		expect(app:state("chat_lanes_sources")[id]).to_be("chat-2")
+	end
+	expect(count).to_be(1)
+	expect(tostring(app:state("calls"))).never.to_contain("history:")
+	expect(tostring(app:state("calls"))).never.to_contain("create:")
+	expect(app:error()).to_be(nil)
+end)

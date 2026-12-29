@@ -2218,7 +2218,7 @@ local function Transcript(props: Props): Node
 		local q = quote_of(s)
 		if not string.find(q.text, "%S") then return {} end
 		local out: { any } = {}
-		if props.on_attach and (props.can_add_to_chat == nil or props.can_add_to_chat()) then
+		if props.on_attach then
 			table.insert(out, {
 				label = locale.s("ds.transcript.add_to_chat"),
 				icon = "chat-round-line",
@@ -2306,12 +2306,11 @@ local function Transcript(props: Props): Node
 			items = "center",
 			shadow = "$shadow.md",
 			selectable = false,
-			if props.on_attach and (props.can_add_to_chat == nil or props.can_add_to_chat()) then word(locale.t("ds.transcript.add_to_chat"), locale.t("ds.transcript.add_to_chat"), function(q)
+			if props.on_attach then word(locale.t("ds.transcript.add_to_chat"), locale.t("ds.transcript.add_to_chat"), function(q)
 				-- take clears the native selection before invoking us, so retain its payload on q.
 				comment(q, q.selection)
 			end) else nil,
-			if props.on_attach and (props.can_add_to_chat == nil or props.can_add_to_chat())
-				and (props.on_side_chat or props.on_mention) and (props.can_ask_side == nil or props.can_ask_side()) then ui.div {
+			if props.on_attach and (props.on_side_chat or props.on_mention) and (props.can_ask_side == nil or props.can_ask_side()) then ui.div {
 				w = 1, h = 14, bg = "$border.subtle",
 			} else nil,
 			if (props.on_side_chat or props.on_mention) and (props.can_ask_side == nil or props.can_ask_side()) then word(locale.t("ds.transcript.ask_side"), locale.t("ds.transcript.ask_side"), props.on_side_chat or props.on_mention) else nil,

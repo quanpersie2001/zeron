@@ -336,9 +336,15 @@ files_stub.search = function(target: any, query: string): any
 	end
 	return settled(true, found)
 end
+local invocations_waiting = ui.state("test_invocations_waiting", false)
+ui.command { id = "invocations_wait", title = "Command catalogs are still loading", run = function()
+	invocations_waiting:set(true)
+	ui.state("chat_invocations", {} :: any):set({})
+end }
 local invocations_stub = require("@app/screens/chat/invocations") :: any
 invocations_stub.read = function(harness: string, target: any): any
 	note(`invocations:{harness}:{target.chat or target.space or "?"}`)
+	if invocations_waiting:peek() then return { after = function() end } end
 	return settled(true, { rows = { { kind = "command", name = "review", label = "/review", detail = "Review the diff", link = "[/review](zeron-invoke:review)" } } })
 end
 stub_store.queue = function(id: string, op: any)
@@ -403,6 +409,9 @@ ui.command { id = "tab_menu_pick", title = "Tab menu pick", run = function()
 			e.on_select()
 		end
 	end
+end }
+ui.command { id = "close_lane", title = "Close the active panel tab", run = function()
+	assert(Panel.close_active_tab(), "an active tab must close through the panel")
 end }
 local panel_state = require("@app/screens/panel/state")
 do
@@ -524,6 +533,7 @@ ui.command { id = "split_pane", title = "A split pane for chat-2", run = functio
 	with_chat_2 = true
 	publish()
 	lanes.view("split-slot").session:set({ id = "chat-2", state = "ready", project = "p2", device = "d", branch = "main", cwd = "/zephyr" })
+	lanes.view("split-slot").messages:set({ { id = "split-reply", role = "assistant", text = "This is chat-2", copy = "This is chat-2" } })
 	split_on:set(true)
 end }
 ui.command { id = "go_chat_1", title = "Back to the parent", run = function()

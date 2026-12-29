@@ -22,11 +22,15 @@ test("side creation: there is one launcher and closing an unsent tab creates not
 	local app = open()
 	expect(app:has('#session-lanes >> role:button "Side chat"')).to_be(true)
 	expect(app:tree()).never.to_contain("Fork chat")
-	app:command("launch_side")
+	app:click('#session-lanes >> role:button "Side chat"')
 	app:frames(30)
-	expect(unsent(app)).never.to_be("")
-	app:set_state("panel_sessions", { ["chat:chat-1"] = { tabs = {}, visited = {} } })
+	local id = unsent(app)
+	expect(id).never.to_be("")
+	app:command("close_lane")
 	app:frames(30)
+	local panel = app:state("panel_sessions")["chat:chat-1"]
+	for _, tab in (if panel then panel.tabs else {}) do expect(tab.chat == id).to_be(false) end
+	expect(app:has(".side-chat-tab")).to_be(false)
 	expect(calls(app)).never.to_contain("create:")
 	expect(calls(app)).never.to_contain("history:")
 end)
@@ -98,6 +102,130 @@ test("side creation: a failed handed-off send restores shifted Unicode atoms and
 	expect(app:has('.side-chat-tab >> role:button "Remove keep.txt"')).to_be(true)
 end)
 
+for _, where in { "main", "unsent" } do
+	test(`side creation: pasted side question works before command catalogs load in {where}`, function()
+		local app = open(where == "main")
+		local source_tab: string? = nil
+		if where == "unsent" then
+			app:click('#session-lanes >> role:button "Side chat"')
+			app:frames(30)
+			source_tab = unsent(app)
+		end
+		app:command("invocations_wait")
+		app:fill(if where == "main" then MAIN else BOX, "/side câu hỏi")
+		app:key("Enter")
+		app:frames(60)
+		local id = calls(app):match("history:chat%-1:([%w%-]+)") :: string
+		expect(id).never.to_be_nil()
+		expect(id == source_tab).to_be(false)
+		expect(calls(app)).to_contain(`send:{id}:câu hỏi:fresh`)
+		expect(calls(app)).never.to_contain("send:chat-1:")
+		if source_tab then expect(calls(app)).never.to_contain(`send:{source_tab}:`) end
+	end)
+end
+
+test("side creation: an unavailable command catalog does not enable side in a child thread", function()
+	local app = open()
+	app:command("child_thread")
+	app:click('#session-lanes >> role:button "Open child thread Audit the parser"')
+	app:frames(30)
+	app:command("invocations_wait")
+	app:fill(BOX, "/side still ordinary text")
+	app:key("Enter")
+	app:frames(30)
+	expect(calls(app)).to_contain("send:side-a:/side still ordinary text")
+	expect(calls(app)).never.to_contain("history:")
+	expect(unsent(app)).to_be("")
+end)
+
+test("side creation: an unsent side without an invocation target can still hand off a question", function()
+	local app = open()
+	app:click('#session-lanes >> role:button "Side chat"')
+	app:frames(30)
+	local first = unsent(app)
+	app:set_state(`chat_lane_project_{first}`, "none")
+	app:frames(20)
+	app:fill(BOX, "/side no invocation target")
+	app:key("Enter")
+	app:frames(60)
+	local id = calls(app):match("history:chat%-1:([%w%-]+)") :: string
+	expect(id).never.to_be_nil()
+	expect(id == first).to_be(false)
+	expect(calls(app)).to_contain(`send:{id}:no invocation target:fresh`)
+	expect(calls(app)).never.to_contain(`send:{first}:`)
+	expect(calls(app)).never.to_contain("send:chat-1:")
+end)
+
+test("side creation: a loaded agent side command keeps precedence", function()
+	local app = open(true)
+	app:set_state("chat_invocations", {
+		["claude-code|d|chat-1"] = { state = "ready", rows = {
+			{ kind = "command", name = "side", label = "/side", detail = "Agent side command", link = "[/side](zeron-invoke:side)" },
+		} },
+	})
+	app:frames(20)
+	app:fill(MAIN, "/side agent question")
+	app:key("Enter")
+	app:frames(30)
+	expect(calls(app)).to_contain("send:chat-1:")
+	expect(calls(app)).never.to_contain("history:")
+	expect(unsent(app)).to_be("")
+end)
+
+test("side creation: side remains available with no selected agent", function()
+	local app = open(true)
+	local catalog = table.clone(app:state("chat.catalog"))
+	catalog.models = {}
+	app:set_state("chat.catalog", catalog)
+	app:frames(20)
+	app:fill(MAIN, "/side without an agent catalog")
+	app:key("Enter")
+	app:frames(60)
+	local id = calls(app):match("history:chat%-1:([%w%-]+)") :: string
+	expect(id).never.to_be_nil()
+	expect(calls(app)).to_contain(`send:{id}:without an agent catalog:fresh`)
+	expect(calls(app)).never.to_contain("send:chat-1:")
+end)
+
+for _, question in { "/settings", "/side x" } do
+	test(`side creation: handed-off {question} is sent as question text`, function()
+		local app = open(true)
+		app:fill(MAIN, `/side {question}`)
+		app:key("Enter")
+		app:frames(60)
+		local id = calls(app):match("history:chat%-1:([%w%-]+)") :: string
+		expect(id).never.to_be_nil()
+		expect(calls(app)).to_contain(`send:{id}:{question}:fresh`)
+		expect(calls(app)).never.to_contain("send:chat-1:")
+		local count = 0
+		for _, tab in app:state("panel_sessions")["chat:chat-1"].tabs do
+			if tab.kind == "side_chat" then count += 1 end
+		end
+		expect(count).to_be(1)
+		expect(app:has(".side-chat-tab")).to_be(true)
+	end)
+end
+
+test("side creation: a manual retry after a handed-off failure recognizes Zeron commands again", function()
+	local app = open(true)
+	app:command("send_fails")
+	app:fill(MAIN, "/side /settings")
+	app:key("Enter")
+	app:frames(60)
+	local id = calls(app):match("history:chat%-1:([%w%-]+)") :: string
+	expect(id).never.to_be_nil()
+	expect(calls(app)).to_contain(`send:{id}:/settings:fresh`)
+	expect(app:text(BOX)).to_contain("/settings")
+	expect(app:state("shell_route_path")).to_be("/session/chat-1")
+	app:click(BOX)
+	app:key("Enter")
+	app:frames(30)
+	expect(app:state("shell_route_path")).to_be("/settings/general")
+	local count = 0
+	for _ in calls(app):gmatch(`send:{id:gsub("%-", "%%-")}:`) do count += 1 end
+	expect(count).to_be(1)
+end)
+
 test("side creation: a side of a side stays beside it and reads that side's history", function()
 	local app = open()
 	app:click('#session-lanes >> role:button "Open side chat Looking at the tests"')
@@ -136,11 +264,17 @@ test("side creation: child threads treat typed side as text and offer no side co
 	app:command("child_thread")
 	app:click('#session-lanes >> role:button "Open child thread Audit the parser"')
 	app:frames(30)
-	app:type(BOX, "/side x")
+	app:fill(BOX, "/si")
+	app:frames(30)
+	expect(app:state("chat_invocations")["codex|d|side-a"].state).to_be("ready")
+	expect(app:has('role:option "/side"')).to_be(false)
+	app:fill(BOX, "/side x")
 	app:key("Enter")
 	app:frames(30)
 	expect(calls(app)).to_contain("send:side-a:/side x")
 	expect(unsent(app)).to_be("")
+	app:hover('.side-chat-tab >> "This is side-a"')
+	app:frames(20)
 	expect(app:has('.side-chat-tab >> role:button "Add to chat"')).to_be(false)
 end)
 
@@ -226,7 +360,8 @@ end
 
 for _, role in { "child_thread", "explicit_side" } do
 	test(`side creation: transcript actions follow late registry role {role} without remounting`, function()
-		local app = open()
+		local app = open(true)
+		app:command("main_draft")
 		app:command("children_missing")
 		app:command("side_selection_stub")
 		app:set_state("panel_sessions", {
@@ -241,7 +376,7 @@ for _, role in { "child_thread", "explicit_side" } do
 		expect(mounted).never.to_be_nil()
 		app:hover(PASSAGE)
 		app:frames(20)
-		expect(app:has('.side-chat-tab >> role:button "Add to chat"')).to_be(true)
+		expect(app:has('.side-chat-tab >> role:button "Add to chat"')).to_be(false)
 		select_side_passage(app)
 		app:right_click(PASSAGE)
 		app:frames(10)
@@ -256,19 +391,27 @@ for _, role in { "child_thread", "explicit_side" } do
 		app:frames(20)
 		local allowed = role == "explicit_side"
 		expect(app:has('.side-chat-tab >> role:button "Add to chat"')).to_be(allowed)
+		if allowed then
+			app:click('.side-chat-tab >> role:button "Add to chat"')
+			app:frames(20)
+			expect(app:text(MAIN)).to_contain("keep this draft")
+			expect(app:tree("#main-compose")).to_contain("This is side-a")
+			app:set_state("panel.full_focus", "side")
+			app:frames(10)
+		end
 		select_side_passage(app)
 		app:drag(PASSAGE, TRANSCRIPT)
 		app:frames(12)
 		if rail then
 			expect(app:has('role:button "Ask in side chat"')).to_be(allowed)
-			expect(app:has('role:button "Add to chat"')).to_be(allowed)
+			expect(app:has('role:button "Add to chat"')).to_be(true)
 		end
 		select_side_passage(app)
 		app:right_click(PASSAGE)
 		app:frames(10)
 		if rail then
 			expect(app:has('role:menuitem "Ask in side chat"')).to_be(allowed)
-			expect(app:has('role:menuitem "Add to chat"')).to_be(allowed)
+			expect(app:has('role:menuitem "Add to chat"')).to_be(true)
 		end
 		expect(app:error()).to_be(nil)
 	end)

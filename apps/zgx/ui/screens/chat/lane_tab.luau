@@ -641,14 +641,14 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			or (current ~= nil and (current.state == "missing" or current.state == "offline"))
 			or (focused ~= nil and not focused())
 	end, name)
-	local function on_send(text: string)
+	local function on_send(text: string, from_handoff: boolean?)
 		if editing:peek() then
 			edits.finish("commit")
 			return
 		end
 		local command: string? = nil
 		local arg: string? = nil
-		if completions then command, arg = completions.command_of(draft:peek()) end
+		if completions and not from_handoff then command, arg = completions.command_of(draft:peek()) end
 		if command == "side" then
 			run_command(command, arg)
 			return
@@ -753,7 +753,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		local chosen = model:get()
 		if pending:get() and chosen and chosen ~= "" and (not unsent() or seed:get() ~= nil) then
 			pending:set(false)
-			ui.after(0, function() on_send(draft:peek()) end)
+			ui.after(0, function() on_send(draft:peek(), true) end)
 		end
 	end)
 	return ds.Composer {
@@ -1114,7 +1114,7 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		end,
 		on_mention = quote,
 		can_add_to_chat = function(): boolean
-			return not thread(tab)
+			return not thread(tab) and lanes.side_owner(chat) ~= chat
 		end,
 		on_add_to_chat = if tab.kind == "side_chat" and not split then function(m: any)
 			local parent = lanes.side_owner(chat)

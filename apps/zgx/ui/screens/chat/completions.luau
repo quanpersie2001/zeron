@@ -280,12 +280,17 @@ function M.bind(b: Bind): { [string]: any }
 			end,
 		}) :: any,
 		command_of = function(draft: string): (string?, string?)
-			local rows = (lists:peek() or {})["/"] or {}
-			local command, arg = ZeronCommands.of_text(draft, rows)
-			if command or b.in_chat() or (b.chat and b.chat() ~= nil) then return command, arg end
+			local rows = (lists:peek() or {})["/"]
+			local command, arg = ZeronCommands.of_text(draft, rows or {})
+			if command then return command, arg end
+			if rows == nil or b.agent() == nil then
+				local side, text = ZeronCommands.of_text(draft, ZeronCommands.rows({}, true, if b.takes_side then b.takes_side() else nil))
+				if side == "side" then return side, text end
+			end
+			if b.in_chat() or (b.chat and b.chat() ~= nil) then return nil, nil end
 			-- A typed /side before a conversation exists keeps the draft and explains why.
 			local taken = {}
-			for _, row in rows do if not row.zeron then taken[row.value] = true end end
+			for _, row in rows or {} do if not row.zeron then taken[row.value] = true end end
 			command, arg = ZeronCommands.of_text(draft, ZeronCommands.rows(taken, true, true))
 			if command == "side" then return command, arg end
 			return nil, nil

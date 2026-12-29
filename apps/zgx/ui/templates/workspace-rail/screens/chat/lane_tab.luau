@@ -683,14 +683,14 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			open_model:add(1)
 		end,
 	})
-	local function on_send(text: string)
+	local function on_send(text: string, from_handoff: boolean?)
 		if editing:peek() then
 			edits.finish("commit")
 			return
 		end
 		local command: string? = nil
 		local arg: string? = nil
-		if completions then command, arg = completions.command_of(draft:peek()) end
+		if completions and not from_handoff then command, arg = completions.command_of(draft:peek()) end
 		if command == "side" then
 			run_command(command, arg)
 			return
@@ -792,7 +792,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		local chosen = model:get()
 		if pending:get() and chosen and chosen ~= "" and (not unsent() or seed:get() ~= nil) then
 			pending:set(false)
-			ui.after(0, function() on_send(draft:peek()) end)
+			ui.after(0, function() on_send(draft:peek(), true) end)
 		end
 	end)
 	return ui.column { w_full = true, switch_dialog, ds.Composer {
@@ -1148,11 +1148,11 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		can_ask_side = function(): boolean
 			return not thread(tab)
 		end,
-		on_side_chat = if tab.kind == "side_chat" and not split then function(q: any)
+		on_side_chat = if tab.kind ~= "subagent" then function(q: any)
 			QuoteSide.ask(chat, home_session(), q)
 		end else nil,
 		can_add_to_chat = function(): boolean
-			return not thread(tab)
+			return not thread(tab) and lanes.side_owner(chat) ~= chat
 		end,
 		on_add_to_chat = if tab.kind == "side_chat" and not split then function(m: any)
 			local parent = lanes.side_owner(chat)
