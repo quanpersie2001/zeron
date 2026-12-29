@@ -216,10 +216,13 @@ local function Session(id: Id?): Node
 					min_h = 0,
 					relative = true,
 					T.Transcript {
-						on_branch = if branching.offered(function(): any? return store.session:get() end) then function(m: any)
+						on_branch = function(m: any)
 							local s = store.session:peek()
 							if s and branching.offered(function(): any? return s end) then branching.branch(s.id, m.id) end
-						end else nil,
+						end,
+						branch_offered = function(): boolean
+							return branching.offered(function(): any? return store.session:get() end)
+						end,
 						branch_locked = function(): string?
 							return branching.locked(function(): any? return store.session:get() end)
 						end,

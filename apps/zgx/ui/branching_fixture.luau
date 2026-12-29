@@ -61,6 +61,12 @@ end }
 ui.command { id = "cloud_id", title = "Cloud id without a device row", run = function()
 	session:set({ id = "source", device = "cloud-a" })
 end }
+ui.command { id = "normal", title = "Switch to an ordinary chat", run = function()
+	session:set({ id = "ordinary", device = "mac" })
+	local now = table.clone(sessions.now:peek())
+	now.devices = { { id = "mac", name = "Mac", platform = "macos", here = true, history = true, online = true } }
+	sessions.now:set(now)
+end }
 ui.command { id = "unmarked", title = "An answer without the turn marker", run = function()
 	messages:set({ { id = "a", role = "assistant", text = "The finished answer", copy = "The finished answer" } })
 end }
@@ -87,7 +93,10 @@ return ui.column {
 	ui.button { id = "elsewhere", label = "Elsewhere", "Elsewhere" },
 	T.Transcript {
 		messages = messages,
-		on_branch = function(m: any) branching.branch("source", m.id) end,
+		on_branch = function(m: any)
+			if branching.offered(current) then branching.branch(current().id, m.id) end
+		end,
+		branch_offered = function(): boolean return branching.offered(current) end,
 		branch_locked = function(): string? return branching.locked(current) end,
 	},
 }

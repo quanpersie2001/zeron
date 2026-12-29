@@ -1092,9 +1092,12 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 	end
 	local function make_transcript(): Node
 		return T.Transcript {
-		on_branch = if tab.kind ~= "subagent" and branching.offered(function(): any? return lane_session() or row_of(chat) end) then function(m: any)
+		on_branch = if tab.kind ~= "subagent" then function(m: any)
 			if branching.offered(function(): any? return lane_session() or row_of(chat) end) then branching.branch(chat, m.id) end
 		end else nil,
+		branch_offered = function(): boolean
+			return branching.offered(function(): any? return lane_session() or row_of(chat) end)
+		end,
 		branch_locked = function(): string?
 			return branching.locked(function(): any? return lane_session() or row_of(chat) end)
 		end,

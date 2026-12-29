@@ -67,6 +67,7 @@ export type Props = {
 	on_attach: ((q: Quote.Quote) -> ())?,
 	on_branch: ((m: Message) -> ())?,
 	branch_locked: (() -> string?)?,
+	branch_offered: (() -> boolean)?,
 	on_add_to_chat: ((m: Message) -> ())?,
 	can_add_to_chat: (() -> boolean)?,
 	on_side_chat: ((q: Quote.Quote) -> ())?,
@@ -189,12 +190,12 @@ local function is_seam(m: Message): boolean
 	return m.role == "switch" or m.role == "origin"
 end
 
-local function strip(m: Message, row: State<Message>, hovered: () -> boolean, add: ((m: Message) -> ())?, can_add: (() -> boolean)?, branch: ((m: Message) -> ())?, locked: (() -> string?)?): Node
+local function strip(m: Message, row: State<Message>, hovered: () -> boolean, add: ((m: Message) -> ())?, can_add: (() -> boolean)?, branch: ((m: Message) -> ())?, locked: (() -> string?)?, offered: (() -> boolean)?): Node
 	local mine = m.role == "user"
 	local open = ui.use_state(false)
 	ui.effect(function()
 		local now = row:get()
-		if now.id ~= m.id or not now.branches or now.streaming then open:set(false) end
+		if now.id ~= m.id or not now.branches or now.streaming or (offered and not offered()) then open:set(false) end
 	end)
 	local function set_copied(on: boolean)
 		local all = table.clone(COPIED:peek())
@@ -289,7 +290,7 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean, ad
 					Icon { name = "chat-add", size = 14 },
 				}) else nil,
 				if branch then ui.show(function(): boolean
-					return row:get().branches == true
+					return row:get().branches == true and (offered == nil or offered())
 				end, ui.menu(Menu.panel {
 					open = open,
 					w = "$zeron.menu.width",
@@ -316,7 +317,7 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean, ad
 								disabled = reason ~= "",
 								description = if reason ~= "" then reason else nil,
 								on_click = function()
-									if locked and locked() then return end
+									if (offered and not offered()) or (locked and locked()) then return end
 									open:set(false)
 									branch(row:peek())
 								end,
@@ -663,6 +664,7 @@ end
 type View = {
 	on_branch: ((m: Message) -> ())?,
 	branch_locked: (() -> string?)?,
+	branch_offered: (() -> boolean)?,
 	on_add_to_chat: ((m: Message) -> ())?,
 	can_add_to_chat: (() -> boolean)?,
 	turn_state: ((m: Message, sending: boolean) -> TurnLine?)?,
@@ -1398,7 +1400,7 @@ local function reply(
 					},
 				}
 			end, { exit = { opacity = 0, duration = 160 } }),
-			strip(m, row, hovered, if view then view.on_add_to_chat else nil, if view then view.can_add_to_chat else nil, if view then view.on_branch else nil, if view then view.branch_locked else nil),
+			strip(m, row, hovered, if view then view.on_add_to_chat else nil, if view then view.can_add_to_chat else nil, if view then view.on_branch else nil, if view then view.branch_locked else nil, if view then view.branch_offered else nil),
 		},
 	}
 end
@@ -2746,7 +2748,7 @@ local function Transcript(props: Props): Node
 						strip(m, state, hovered),
 						waiting_line(state, props.on_retry, props.turn_state),
 					}
-					else reply(m, state, props.draft, hovered, props.compact, { on_branch = props.on_branch, branch_locked = props.branch_locked, on_add_to_chat = props.on_add_to_chat, can_add_to_chat = props.can_add_to_chat, turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = own.open, owner = own.web_owner, link_menu = own.link_menu, link_chip = own.link_chip, file_link = own.file_link, file_cards = own.file_cards, code = own.code, busy = own.busy, open_path = own.open_path, path_menu = own.path_menu, path_tip = own.path_tip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for }),
+					else reply(m, state, props.draft, hovered, props.compact, { on_branch = props.on_branch, branch_locked = props.branch_locked, branch_offered = props.branch_offered, on_add_to_chat = props.on_add_to_chat, can_add_to_chat = props.can_add_to_chat, turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = own.open, owner = own.web_owner, link_menu = own.link_menu, link_chip = own.link_chip, file_link = own.file_link, file_cards = own.file_cards, code = own.code, busy = own.busy, open_path = own.open_path, path_menu = own.path_menu, path_tip = own.path_tip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for }),
 			},
 		}
 	end

@@ -80,11 +80,28 @@ for _, command in { "old", "offline" } do
 end
 
 for _, command in { "cloud", "cloud_id" } do
-	test(`branching: {command} is not offered`, function()
+	test(`branching: late {command} hides the open menu and switching back restores it in place`, function()
 		local app = open()
+		local mounted = app:tree("#transcript"):match("@(%d+)")
+		expect(mounted).never.to_be_nil()
+		menu(app)
 		app:command(command)
-		app:frames(12)
+		app:frames(20)
 		expect(app:state("branch_offered")).to_be(false)
+		expect(app:has(BRANCH)).to_be(false)
+		app:hover('"The finished answer"')
+		app:frames(20)
+		expect(app:has(MORE)).to_be(false)
+		expect(app:tree("#transcript"):match("@(%d+)")).to_be(mounted)
+		expect(#app:state("branch_calls")).to_be(0)
+		app:command("normal")
+		app:frames(20)
+		app:hover('"The finished answer"')
+		app:frames(20)
+		expect(app:state("branch_offered")).to_be(true)
+		expect(app:has(MORE)).to_be(true)
+		expect(app:tree("#transcript"):match("@(%d+)")).to_be(mounted)
+		expect(app:error()).to_be(nil)
 	end)
 end
 
