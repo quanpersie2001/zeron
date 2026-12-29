@@ -65,7 +65,7 @@ instructions in the stored prompt for agents.
 | --- | --- |
 | `kind: "chat"` | Standalone session, visible in the left **Sessions** sidebar; no `parentChatId` is written. |
 | `kind: "subagent"` | Delegated child of the explicit `parent` or origin chat. Requires one of those. |
-| Kind omitted, origin or parent supplied | Subagent child, preserving the previous default. |
+| Kind omitted, origin or parent supplied | Child thread, preserving the previous default. |
 | Kind omitted, no origin or parent | Standalone, preserving terminal usage. |
 
 Agents cannot create side chats: only the person opens them in Zeron.
@@ -128,25 +128,44 @@ the MCP child when the Pi session shuts down.
 Title runs never carry it. A run with no served port (embedded engine that
 lost the bind) gets no Zeron tools rather than a dead server.
 
-### Forks and the session card
+### Side chats, branches and child threads
 
-`CreateFromHistory { chatId, sourceChatId, mode, throughEntryId? }` creates a
-side chat at the latest successful turn or a top-level branch at the selected
-completed turn (`throughEntryId` required). It needs `chat-history-v1` on the
-source host. `ForkSideChat` remains a compatibility wrapper for older clients,
-with an optional `parentChatId` and a required completed response.
+`CreateFromHistory { chatId, sourceChatId, mode, throughEntryId? }` runs on
+the source host, which must advertise `chat-history-v1`. Both modes copy a
+snapshot, inherit the source's host, folder, checkout and agent configuration,
+and start without a provider session or a running turn:
 
-`ForkSideChat { chatId, sourceChatId, parentChatId? }` copies a chat's
-history through its latest completed response into a new chat and appends
-a `fork` part (a system entry: `sourceChatId`, `sourceTitle`) as the seam;
-the transcript draws it as "This chat was forked from <title>". The copy
-settles what only the source's runtime could finish: open questions copy
-answered, and a spawn chip still `running` in the source copies `failed`
-(its `subagentRef` intact). `parentChatId` defaults to the source; a side
-chat's own fork button passes its parent so the copy lists as a sibling. The lanes card, under the session card, draws
-a chat as a main line with its **side chats** (its children: forks and
-`kind: "side"` spawns) and **subagents** (its spawn chips) branching off it,
-and opens either in the right pane.
+- `mode: "side"` copies through the latest completed turn. With none, it copies
+  no messages. If the source is running, it records the unfinished request as
+  background, not as a completed answer. A side chat's side chat is a sibling;
+  child threads cannot open side chats.
+- `mode: "branch"` requires `throughEntryId`, the final entry of a completed
+  turn. It creates an independent top-level chat, even from a side chat or child
+  thread. The source may still be running. Cloud sources are not supported.
+
+Repeating the same target `chatId` with matching source, mode and (for a branch)
+boundary returns the existing chat, not another copy. Conflicting reuse fails.
+Both this RPC and `ForkSideChat` are refused for agents. Agents create delegated
+children with `create_chat`, never side chats.
+
+`ForkSideChat { chatId, sourceChatId, parentChatId? }` is the compatibility
+wrapper. It still requires a completed response; `parentChatId` defaults to the
+source. Older hosts lack `CreateFromHistory`: clients can use the wrapper for
+side chats, or start empty when no completed response exists, but cannot branch.
+
+The copy resolves open questions and marks running spawn chips failed, keeping
+their `subagentRef`. A system `fork` part records `sourceChatId`, `sourceTitle`,
+`forkKind`, `throughEntryId` and an optional `runningRequest`. The desktop draws
+an origin line only for `forkKind: "branch"`, not for side or legacy untyped
+forks. Branches live in the sidebar independently of the source. Side chats and
+**Child threads** have a parent and open beside it; only child threads are
+delegated work. Provider-native **Subagents** remain transcript spawn chips.
+
+The desktop opens a side-chat draft with **Side chat**, `/side`, or `/side <question>`.
+It creates the chat and captures context only on the first send. **Branch in new
+chat**, on a completed answer, creates and opens the branch immediately without
+sending. A side chat's **Add to chat** quotes its answer into the main composer's
+existing draft; it does not send it.
 
 ## Tools
 
@@ -444,21 +463,39 @@ conversation between turns; it is refused while a turn is running.
 - On the first run after a switch the host writes a `switch` part (a system
   entry: `from`, `to` display names) into the transcript, sets the session doc's
   `providerSwitched` flag, and hands the new provider's fresh session the prior
-  conversation once (`Inner::fork_history_prompt`, the side-chat bootstrap,
-  generalised). That replay is capped (about 80k characters, newest messages
-  win; long messages and tool output are clipped), so a long chat continues
-  with its recent context and a note that earlier messages were omitted.
-- Later turns on the new provider resume its own session natively; switching
-  back starts a fresh session there and replays again.
+  conversation once (`Inner::fork_history_prompt`). Later turns resume that
+  session without replaying the same history.
+- Switching back resumes the saved provider session when available and sends
+  only the messages it missed, using its `seen` marker. A fresh session gets the
+  prior conversation instead.
+
+Side chats, branches, provider switches and session recovery share the transcript
+builder. Its replay budget is 80,000 serialized bytes, with each message clipped
+to 8,000 characters and each included tool output to 600. When over budget it
+keeps the first user request and fills the rest from the newest messages. The
+prompt says how many messages were omitted and directs the agent to `read_chat`
+with this chat's ID; the full conversation remains in the document. The desktop
+shows an omission notice from the user entry's `contextOmitted` count.
+
+A side chat's introduction tells the agent to answer the person's question, not
+continue or redo the main task unless asked. It includes the main conversation's
+unfinished request when present. Branches continue the copied conversation;
+child threads opening a fresh session use recovery wording, not side-chat wording.
+Copied history is delivered once per provider session; `forkHistorySession`
+records which session received it. A native slash command sent first gets no
+replay and does not mark history delivered; the next ordinary message still
+receives the owed context. Provider `seen` markers do not advance while that
+history is owed. Checkpoints are stored only; no native
+session fork is used yet.
 
 ## Delegating in the background
 
-Where the host has it on (Settings → General, on for new installations), a subagent's `create_chat` and `send_message`
+For delegated child threads, `create_chat` with a prompt and `send_message`
 return a `taskId` at once (`mode: "wait"` blocks), the parent ends its turn into Waiting, and the engine wakes it with
 the results. An agent then works with its own children; other chats need `peer: true`. See
-[Delegating in the background](delegation.md). What follows describes it off.
+[Delegating in the background](delegation.md). Explicit waits are also available.
 
-## Parallel side chats
+## Parallel child chats
 
 Use `create_chats` with a `requests` array to launch independent workers in
 one tool call, including when the harness executes its tool calls sequentially:

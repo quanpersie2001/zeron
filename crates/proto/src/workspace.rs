@@ -22,6 +22,7 @@ pub mod capabilities {
     pub const ASYNC_DELEGATION_V1: &str = "async-delegation-v1";
 
     pub const CURRENT: &[&str] = &[
+        CHAT_HISTORY_V1,
         COMPOSER_REFERENCES_V1,
         MESSAGE_QUEUE_V1,
         MESSAGE_QUEUE_ACTIONS_V1,
@@ -158,6 +159,7 @@ mod tests {
                 "workspaceScope": "local",
                 "cursorSdkVersion": "1.0.31",
                 "capabilities": [
+                    "chat-history-v1",
                     "composer-references-v1",
                     "message-queue-v1",
                     "message-queue-actions-v1",
@@ -188,6 +190,7 @@ mod tests {
         .unwrap();
         assert!(info.capabilities.is_empty());
         assert!(info.cursor_sdk_version.is_none());
+        assert!(!info.supports(capabilities::CHAT_HISTORY_V1));
         assert!(!info.supports(capabilities::MESSAGE_QUEUE_V1));
         assert!(!info.supports(capabilities::COMPOSER_REFERENCES_V1));
     }

@@ -283,6 +283,7 @@ async fn signed_out_workos_boot_serves_local_data_without_dev_identity() {
         .await
         .unwrap();
     assert_eq!(info.workspace_scope, WorkspaceScope::Local);
+    assert!(info.supports(zeron_proto::capabilities::CHAT_HISTORY_V1));
     assert!(
         client
             .call(methods::LIST_HARNESSES, serde_json::json!({}))
