@@ -14,7 +14,7 @@ use zeron_doc::{
     CommandBasedOn, CommandDisposition, DocError, EvaluationContext,
     MessagePart, MessageRole, MessageStatus, QueueDeliveryGate, QueuedMessage, SessionCommandEntry,
     SessionCommandPayload, SessionCommandStatus, SessionDoc, SessionMessageEntry, SubagentStatus,
-    evaluate_command,
+    TurnMark, evaluate_command,
 };
 use zeron_proto::{ConversationSourceContext, HarnessId, UserInputAnswer, UserInputQuestion};
 use zeron_sync::DocsStore;
@@ -557,6 +557,51 @@ pub struct TranscriptSnapshot {
     pub replay_baseline: Arc<zeron_doc::TranscriptBaseline>,
 }
 
+#[derive(Default)]
+struct InferredTurns {
+    entries: HashMap<String, (Arc<SessionMessageEntry>, Arc<SessionMessageEntry>)>,
+}
+
+/// The joined transcript with the turn ends inferred for entries from before turns were marked.
+fn with_inferred_turns(
+    raw: &[Arc<SessionMessageEntry>],
+    mut joined: Vec<Arc<SessionMessageEntry>>,
+    running: Option<&str>,
+    kept: &mut InferredTurns,
+) -> Vec<Arc<SessionMessageEntry>> {
+    let mut marks = HashMap::new();
+    for turn in zeron_doc::turns(raw, running) {
+        if let Some(outcome) = turn.outcome {
+            if raw[turn.end].turn.is_none() {
+                marks.insert(turn.last_id, (TurnMark {
+                    opened_by: turn.opened_by.unwrap_or_default(),
+                    outcome,
+                }, false));
+            }
+        }
+    }
+    for entry in &mut joined {
+        if entry.turn.is_some() {
+            continue;
+        }
+        let Some((mark, used)) = marks.get_mut(&entry.id) else { continue };
+        *used = true;
+        if let Some((source, marked)) = kept.entries.get(&entry.id) {
+            if Arc::ptr_eq(source, entry) && marked.turn.as_ref() == Some(&*mark) {
+                *entry = marked.clone();
+                continue;
+            }
+        }
+        let mut marked = (**entry).clone();
+        marked.turn = Some(mark.clone());
+        let marked = Arc::new(marked);
+        kept.entries.insert(entry.id.clone(), (entry.clone(), marked.clone()));
+        *entry = marked;
+    }
+    kept.entries.retain(|id, _| marks.get(id).is_some_and(|(_, used)| *used));
+    joined
+}
+
 pub struct ChatDocHandle {
     chat_id: String,
     device_id: String,
@@ -567,6 +612,8 @@ pub struct ChatDocHandle {
     runtime: Option<tokio::runtime::Handle>,
     messages_tx: watch::Sender<TranscriptSnapshot>,
     transcript_import: Mutex<()>,
+    running: Mutex<Option<Arc<Mutex<Option<String>>>>>,
+    inferred_turns: Mutex<InferredTurns>,
     transcript_history: Arc<Mutex<crate::transcript_history::TranscriptHistory>>,
     queue_tx: watch::Sender<Vec<QueuedMessage>>,
     changes: watch::Receiver<u64>,
@@ -1384,6 +1431,10 @@ impl ChatDocHandle {
         self.doc.clone()
     }
 
+    pub(crate) fn track_turn(&self, opened_by: Arc<Mutex<Option<String>>>) {
+        *lock(&self.running) = Some(opened_by);
+    }
+
     pub fn watch_messages(&self) -> watch::Receiver<TranscriptSnapshot> {
         self.touch();
         if let Some(chat2) = lock(&self.chat2).as_ref() {
@@ -1640,7 +1691,14 @@ impl ChatDocHandle {
             Ok(entries) => {
                 let replay_baseline =
                     lock(&self.transcript_history).snapshot(self.doc.doc(), &entries);
-                let joined = zeron_doc::join_continuation_shared(entries);
+                let joined = zeron_doc::join_continuation_shared(entries.clone());
+                let running = lock(&self.running).as_ref().and_then(|opened_by| lock(opened_by).clone());
+                let joined = with_inferred_turns(
+                    &entries,
+                    joined,
+                    running.as_deref(),
+                    &mut lock(&self.inferred_turns),
+                );
                 self.messages_tx.send_replace(TranscriptSnapshot {
                     entries: Arc::new(joined),
                     replay_baseline: replay_baseline.clone(),
@@ -1663,6 +1721,7 @@ impl ChatDocHandle {
             self.mirror_dirty.store(true, Ordering::Release);
             self.messages_tx.send_replace(TranscriptSnapshot::default());
             self.doc.set_keep_read_cache(false);
+            *lock(&self.inferred_turns) = Default::default();
             *lock(&self.transcript_history) = Default::default();
         } else {
             self.publish_messages_locked();
@@ -2475,6 +2534,8 @@ impl DocHost {
             runtime: tokio::runtime::Handle::try_current().ok(),
             messages_tx,
             transcript_import: Mutex::default(),
+            running: Mutex::default(),
+            inferred_turns: Mutex::default(),
             transcript_history,
             queue_tx,
             changes: changed_rx.clone(),
@@ -7428,6 +7489,196 @@ fn encode_part_segment(part_id: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod inferred_turn_tests {
+    use super::*;
+    use zeron_doc::TurnOutcome;
+
+    fn entry(id: &str, role: MessageRole) -> SessionMessageEntry {
+        SessionMessageEntry {
+            id: id.into(),
+            role,
+            parts: vec![MessagePart::Text { id: "text".into(), text: id.into() }],
+            created_at: 0,
+            device_id: "test".into(),
+            status: Some(MessageStatus::Complete),
+            continuation_of: None,
+            duration_ms: None,
+            turn: None,
+            context_omitted: None,
+        }
+    }
+
+    fn host() -> (tempfile::TempDir, DocHost) {
+        let dir = tempfile::tempdir().unwrap();
+        let host = DocHost::new(
+            Arc::new(DocsStore::open(dir.path()).unwrap()),
+            DocHostConfig {
+                device_id: "test".into(),
+                default_harness: HarnessId::Mock,
+                edge: None,
+            },
+        );
+        (dir, host)
+    }
+
+    fn append_turn(handle: &ChatDocHandle, user: &str, reply: &str) {
+        handle.doc().push_message(&entry(user, MessageRole::User)).unwrap();
+        handle.doc().push_message(&entry(reply, MessageRole::Assistant)).unwrap();
+    }
+
+    fn mark(opened_by: &str, outcome: TurnOutcome) -> Option<TurnMark> {
+        Some(TurnMark { opened_by: opened_by.into(), outcome })
+    }
+
+    #[test]
+    fn old_replies_are_published_with_their_turn_ends() {
+        let (_dir, host) = host();
+        let handle = host.open("old").unwrap();
+        append_turn(&handle, "u1", "a1");
+        append_turn(&handle, "u2", "a2");
+        let watch = handle.watch_messages();
+        let published = watch.borrow().entries.clone();
+        let raw = handle.doc().read_entries_shared().unwrap();
+        assert_eq!(published.len(), raw.len());
+        for (at, (published, raw)) in published.iter().zip(&raw).enumerate() {
+            let mut expected = (**raw).clone();
+            if at == 1 || at == 3 {
+                expected.turn = mark(if at == 1 { "u1" } else { "u2" }, TurnOutcome::Completed);
+            } else {
+                assert!(Arc::ptr_eq(published, raw));
+            }
+            assert_eq!(**published, expected);
+        }
+    }
+
+    #[test]
+    fn a_running_turn_publishes_no_boundary() {
+        let (_dir, host) = host();
+        let handle = host.open("running").unwrap();
+        append_turn(&handle, "u1", "a1");
+        append_turn(&handle, "u3", "a3");
+        handle.doc().push_message(&entry("u4", MessageRole::User)).unwrap();
+        let opened_by = Arc::new(Mutex::new(Some("u3".into())));
+        handle.track_turn(opened_by.clone());
+        let watch = handle.watch_messages();
+        let published = watch.borrow().entries.clone();
+        assert_eq!(published[1].turn, mark("u1", TurnOutcome::Completed));
+        assert!(published[2..].iter().all(|entry| entry.turn.is_none()));
+
+        let mut reply = entry("a4", MessageRole::Assistant);
+        reply.turn = mark("u3", TurnOutcome::Completed);
+        handle.doc().push_message(&reply).unwrap();
+        *lock(&opened_by) = None;
+        handle.publish_messages();
+        let published = watch.borrow().entries.clone();
+        assert_eq!(published[1].turn, mark("u1", TurnOutcome::Completed));
+        assert!(published[3].turn.is_none());
+        assert_eq!(published[5].turn, reply.turn);
+        let raw = handle.doc().read_entries_shared().unwrap();
+        assert!(Arc::ptr_eq(&published[5], &raw[5]));
+    }
+
+    #[test]
+    fn inferred_marks_are_not_written_to_the_doc() {
+        let (_dir, host) = host();
+        let handle = host.open("unmodified").unwrap();
+        append_turn(&handle, "u1", "a1");
+        let version = handle.doc().doc().oplog_vv();
+        let watch = handle.watch_messages();
+        assert_eq!(watch.borrow().entries[1].turn, mark("u1", TurnOutcome::Completed));
+        handle.publish_messages();
+        assert!(handle.doc().read_entries().unwrap().iter().all(|entry| entry.turn.is_none()));
+        assert_eq!(handle.doc().doc().oplog_vv(), version);
+    }
+
+    #[test]
+    fn an_unchanged_entry_keeps_its_published_arc() {
+        let (_dir, host) = host();
+        let handle = host.open("cached").unwrap();
+        append_turn(&handle, "u1", "a1");
+        let watch = handle.watch_messages();
+        let first = watch.borrow().entries.clone();
+        append_turn(&handle, "u2", "a2");
+        handle.publish_messages();
+        let second = watch.borrow().entries.clone();
+        assert!(Arc::ptr_eq(&first[1], &second[1]));
+        drop(watch);
+        handle.publish_messages_if_watched();
+        assert!(lock(&handle.inferred_turns).entries.is_empty());
+    }
+
+    #[test]
+    fn marked_entries_keep_their_arcs() {
+        let raw = vec![
+            Arc::new(entry("u1", MessageRole::User)),
+            Arc::new(SessionMessageEntry {
+                turn: mark("u1", TurnOutcome::Completed),
+                ..entry("a1", MessageRole::Assistant)
+            }),
+        ];
+        let mut kept = InferredTurns::default();
+        let joined = zeron_doc::join_continuation_shared(raw.clone());
+        let buffer = joined.as_ptr();
+        let published = with_inferred_turns(&raw, joined, None, &mut kept);
+        assert_eq!(published.as_ptr(), buffer);
+        assert!(published.iter().zip(&raw).all(|(a, b)| Arc::ptr_eq(a, b)));
+        assert!(kept.entries.is_empty());
+    }
+
+    #[test]
+    fn a_continuation_gets_its_inferred_mark_on_the_joined_root() {
+        let raw = vec![
+            Arc::new(entry("u1", MessageRole::User)),
+            Arc::new(entry("a1", MessageRole::Assistant)),
+            Arc::new(SessionMessageEntry {
+                continuation_of: Some("a1".into()),
+                status: Some(MessageStatus::Aborted),
+                ..entry("c1", MessageRole::Assistant)
+            }),
+        ];
+        let joined = zeron_doc::join_continuation_shared(raw.clone());
+        let published = with_inferred_turns(&raw, joined, None, &mut InferredTurns::default());
+        assert_eq!(published.len(), 2);
+        assert_eq!(published[1].id, "a1");
+        assert_eq!(published[1].parts.len(), 2);
+        assert_eq!(published[1].turn, mark("u1", TurnOutcome::Interrupted));
+        assert!(raw.iter().all(|entry| entry.turn.is_none()));
+    }
+
+    #[test]
+    fn inferred_cache_tracks_the_source_and_mark_and_drops_unused_entries() {
+        let raw = vec![Arc::new(entry("a1", MessageRole::Assistant))];
+        let mut kept = InferredTurns::default();
+        let first = with_inferred_turns(&raw, raw.clone(), None, &mut kept);
+        assert_eq!(first[0].turn, mark("", TurnOutcome::Completed));
+        let mut changed = (*raw[0]).clone();
+        changed.parts.push(MessagePart::Text { id: "more".into(), text: "changed".into() });
+        let raw = vec![Arc::new(changed)];
+        let updated = with_inferred_turns(&raw, raw.clone(), None, &mut kept);
+        assert!(!Arc::ptr_eq(&first[0], &updated[0]));
+        assert_eq!(updated[0].turn, first[0].turn);
+        assert_eq!(updated[0].parts, raw[0].parts);
+
+        let mut changed = (*raw[0]).clone();
+        changed.parts.push(MessagePart::Error { id: "error".into(), message: "failed".into() });
+        let changed = vec![Arc::new(changed)];
+        let second = with_inferred_turns(&changed, changed.clone(), None, &mut kept);
+        assert!(!Arc::ptr_eq(&first[0], &second[0]));
+        assert_eq!(second[0].turn, mark("", TurnOutcome::Errored));
+        assert_eq!(second[0].parts, changed[0].parts);
+
+        let user = Arc::new(entry("u1", MessageRole::User));
+        let raw = vec![user, changed[0].clone()];
+        let third = with_inferred_turns(&raw, raw.clone(), None, &mut kept);
+        assert!(!Arc::ptr_eq(&second[0], &third[1]));
+        assert_eq!(third[1].turn, mark("u1", TurnOutcome::Errored));
+        let running = with_inferred_turns(&raw, raw.clone(), Some("u1"), &mut kept);
+        assert!(running[1].turn.is_none());
+        assert!(kept.entries.is_empty());
+    }
 }
 
 #[cfg(test)]

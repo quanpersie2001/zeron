@@ -1757,6 +1757,7 @@ impl SessionsEngine {
             self.inner.journal.clear_user_stop(chat_id);
         }
         let opened_by = Arc::new(Mutex::new((!idle).then(|| user_id.clone())));
+        handle.track_turn(opened_by.clone());
         runs.insert(
             chat_id.to_string(),
             RunHandle {
