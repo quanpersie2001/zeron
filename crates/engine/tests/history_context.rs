@@ -90,12 +90,6 @@ async fn captured_turn(
     message_id: &str,
 ) -> RunRequest {
     let before = requests.lock().unwrap().len();
-    let resume = core
-        .workspace
-        .chat(chat)
-        .unwrap()
-        .unwrap()
-        .harness_session_id;
     core.sessions
         .dispatch(
             chat,
@@ -114,7 +108,7 @@ async fn captured_turn(
                 plan: false,
                 code_mode: false,
                 zeron_mcp_only: false,
-                resume,
+                resume: None,
                 attachments: vec![],
                 worktree: None,
                 env: Default::default(),
@@ -363,7 +357,9 @@ async fn a_slash_command_first_leaves_the_history_for_the_next_message() {
             rig.seam(Some(zeron_doc::ForkKind::Branch), None);
             HarnessId::Mock
         };
-        assert_eq!(rig.turn(harness, "/review", "slash").await.prompt, "/review");
+        let slash = rig.turn(harness, "/review", "slash").await;
+        assert_eq!(slash.resume, None);
+        assert_eq!(slash.prompt, "/review");
         let doc = rig.core.doc_host.open("target").unwrap();
         assert_eq!(doc.doc().fork_history_session(), None);
         if switched {
@@ -373,6 +369,10 @@ async fn a_slash_command_first_leaves_the_history_for_the_next_message() {
             );
         }
         let received = rig.turn(harness, "What did I ask?", "normal").await;
+        assert_eq!(
+            received.resume.as_deref(),
+            Some(if switched { "codex-session" } else { "mock-session" }),
+        );
         assert!(received.prompt.contains("PINEAPPLE"));
         assert!(received.prompt.ends_with("What did I ask?"));
         assert_eq!(rig.turn(harness, "Next", "next").await.prompt, "Next");
@@ -388,10 +388,9 @@ async fn a_returning_provider_keeps_its_old_watermark_after_a_slash_command() {
     let doc = rig.core.doc_host.open("target").unwrap();
     let seen = doc.doc().provider_session(HarnessId::Mock.as_str()).unwrap().seen;
     assert!(seen.is_some());
-    assert_eq!(
-        rig.turn(HarnessId::Mock, "/review", "slash").await.prompt,
-        "/review",
-    );
+    let slash = rig.turn(HarnessId::Mock, "/review", "slash").await;
+    assert_eq!(slash.resume.as_deref(), Some("mock-session"));
+    assert_eq!(slash.prompt, "/review");
     assert_eq!(
         doc.doc().provider_session(HarnessId::Mock.as_str()).unwrap().seen,
         seen,
@@ -411,8 +410,10 @@ async fn a_side_chat_stays_a_side_chat_when_switching_provider() {
     rig.seam(Some(zeron_doc::ForkKind::Side), Some("Main work"));
     rig.turn(HarnessId::Mock, "Explain", "u1").await;
     let switched = rig.turn(HarnessId::Codex, "Different view?", "u2").await;
+    assert_eq!(switched.resume, None);
     assert!(switched.prompt.starts_with("This conversation was started with a different AI provider"));
     let returned = rig.turn(HarnessId::Mock, "What did I miss?", "u3").await;
+    assert_eq!(returned.resume.as_deref(), Some("mock-session"));
     assert!(returned.prompt.starts_with("While you were away"));
     for prompt in [&switched.prompt, &returned.prompt] {
         assert!(prompt.contains("This is a side chat next to the main conversation \"Main conversation\": answer the person's question here; do not continue or redo the main task unless they ask you to change something."));
@@ -428,10 +429,291 @@ async fn a_side_chat_switching_provider_carries_history_only_once() {
     rig.seam(Some(zeron_doc::ForkKind::Side), None);
     rig.turn(HarnessId::Mock, "Explain", "u1").await;
     let switched = rig.turn(HarnessId::Codex, "Different view?", "u2").await;
+    assert_eq!(switched.resume, None);
     assert!(switched.prompt.contains("PINEAPPLE"));
     assert!(switched.prompt.contains("This is a side chat next to the main conversation"));
     let next = rig.turn(HarnessId::Codex, "Next question", "u3").await;
     assert_eq!(next.resume.as_deref(), Some("codex-session"));
     assert_eq!(next.prompt, "Next question");
+    rig.core.shutdown().await;
+}
+
+struct WarmCapture {
+    id: HarnessId,
+    requests: Arc<Mutex<Vec<RunRequest>>>,
+    prompts: Arc<Mutex<Vec<String>>>,
+    hold_first_steer: bool,
+    scoped_stop: bool,
+}
+
+#[async_trait]
+impl Harness for WarmCapture {
+    fn id(&self) -> HarnessId {
+        self.id
+    }
+    fn display_name(&self) -> &str {
+        "Warm capture"
+    }
+    fn supports_steering(&self) -> bool {
+        true
+    }
+    fn steering_mode(&self) -> SteeringMode {
+        SteeringMode::TurnBoundary
+    }
+    fn deterministic_turn_end(&self) -> bool {
+        true
+    }
+    fn stops_turn_in_place(&self) -> bool {
+        true
+    }
+    fn reasoning_levels(&self) -> &[ReasoningLevel] {
+        &[]
+    }
+    async fn models(&self) -> Result<Vec<Model>, HarnessError> {
+        Ok(vec![])
+    }
+    async fn run(
+        &self,
+        request: RunRequest,
+        controls: RunControls,
+    ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+        if self.scoped_stop {
+            controls.turn.enable_generation_scoped_stop();
+        }
+        self.prompts.lock().unwrap().push(request.prompt.clone());
+        let session = format!("{}-session", self.id.as_str());
+        let mut first = vec![Ok(AgentEvent::SessionStarted {
+            harness: self.id,
+            model: "warm".into(),
+            tools: vec![],
+            cwd: request.cwd.clone(),
+            session_id: session.clone(),
+            assistant_message_id: uuid::Uuid::new_v4().to_string(),
+        })];
+        first.extend(warm_answer(&session));
+        self.requests.lock().unwrap().push(request);
+        let prompts = self.prompts.clone();
+        let later = futures::stream::unfold(
+            (controls, self.hold_first_steer),
+            move |(mut controls, hold)| {
+                let prompts = prompts.clone();
+                let session = session.clone();
+                async move {
+                    let message = controls.steering.recv().await?;
+                    prompts.lock().unwrap().push(message.prompt);
+                    let events = if hold {
+                        controls.turn.stop_requested().await;
+                        vec![Ok(AgentEvent::Done {
+                            status: DoneStatus::Interrupted,
+                            result: None,
+                            error: None,
+                            session_id: Some(session),
+                        })]
+                    } else {
+                        let mut events = vec![Ok(AgentEvent::Steered {
+                            assistant_message_id: None,
+                            next_assistant_message_id: Some(uuid::Uuid::new_v4().to_string()),
+                        })];
+                        events.extend(warm_answer(&session));
+                        events
+                    };
+                    Some((futures::stream::iter(events), (controls, false)))
+                }
+            },
+        )
+        .flatten();
+        Ok(futures::stream::iter(first).chain(later).boxed())
+    }
+}
+
+fn warm_answer(session: &str) -> Vec<Result<AgentEvent, HarnessError>> {
+    vec![
+        Ok(AgentEvent::TextDelta {
+            text: "Warm answer".into(),
+        }),
+        Ok(AgentEvent::Done {
+            status: DoneStatus::Completed,
+            result: None,
+            error: None,
+            session_id: Some(session.into()),
+        }),
+    ]
+}
+
+fn install_warm(
+    rig: &Rig,
+    harness: HarnessId,
+    hold_first_steer: bool,
+    scoped_stop: bool,
+) -> Arc<Mutex<Vec<String>>> {
+    let prompts = Arc::new(Mutex::new(Vec::new()));
+    rig.core.registry.register(Arc::new(WarmCapture {
+        id: harness,
+        requests: rig.requests.clone(),
+        prompts: prompts.clone(),
+        hold_first_steer,
+        scoped_stop,
+    }));
+    prompts
+}
+
+fn queue_warm_prompt(rig: &Rig, run: bool, prompt: &str, id: &str) {
+    let payload = if run {
+        let mut request = rig.core.sessions.last_request("target").unwrap();
+        request.prompt = prompt.into();
+        request.resume = None;
+        zeron_doc::SessionCommandPayload::Run {
+            message_id: id.into(),
+            request,
+        }
+    } else {
+        zeron_doc::SessionCommandPayload::Steer {
+            prompt: prompt.into(),
+            message_id: Some(id.into()),
+        }
+    };
+    rig.core.doc_host.queue_command("target", payload).unwrap();
+}
+
+async fn wait_warm(rig: &Rig, prompts: &Arc<Mutex<Vec<String>>>, count: usize, idle: bool) {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while prompts.lock().unwrap().len() < count
+            || (idle && rig.core.sessions.session_status("target")
+                .is_none_or(|status| status.status != zeron_proto::SessionStatus::Idle))
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_warm_provider_gets_owed_history_without_repeating_the_pre_written_message() {
+    for run in [false, true] {
+        let rig = rig(None);
+        rig.turn(HarnessId::Mock, "Remember PINEAPPLE", "old").await;
+        let prompts = install_warm(&rig, HarnessId::Codex, false, false);
+        let slash = rig.turn(HarnessId::Codex, "/review", "slash").await;
+        assert_eq!(slash.resume, None);
+        assert_eq!(slash.prompt, "/review");
+        queue_warm_prompt(&rig, run, "UNIQUE_CURRENT_REQUEST", "current");
+        wait_warm(&rig, &prompts, 2, true).await;
+        let delivered = prompts.lock().unwrap()[1].clone();
+        assert!(delivered.contains("PINEAPPLE"));
+        assert_eq!(delivered.matches("UNIQUE_CURRENT_REQUEST").count(), 1);
+        assert!(transcript(&delivered).iter().all(|message| {
+            !message["text"].as_str().unwrap().contains("UNIQUE_CURRENT_REQUEST")
+        }));
+        queue_warm_prompt(&rig, run, "Next raw request", "next");
+        wait_warm(&rig, &prompts, 3, true).await;
+        assert_eq!(prompts.lock().unwrap()[2], "Next raw request");
+        assert_eq!(rig.requests.lock().unwrap().len(), 2, "the runtime stays warm");
+        rig.core.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn a_warm_provider_with_no_history_owed_sends_pre_written_messages_as_is() {
+    for run in [false, true] {
+        let rig = rig(None);
+        rig.turn(HarnessId::Mock, "Remember PINEAPPLE", "old").await;
+        let switched = rig.turn(HarnessId::Codex, "Explain", "switch").await;
+        assert_eq!(switched.resume, None);
+        let prompts = install_warm(&rig, HarnessId::Codex, false, false);
+        let slash = rig.turn(HarnessId::Codex, "/review", "slash").await;
+        assert_eq!(slash.resume.as_deref(), Some("codex-session"));
+        queue_warm_prompt(&rig, run, "UNIQUE_CURRENT_REQUEST", "current");
+        wait_warm(&rig, &prompts, 2, true).await;
+        assert_eq!(prompts.lock().unwrap()[1], "UNIQUE_CURRENT_REQUEST");
+        assert_eq!(rig.requests.lock().unwrap().len(), 3, "the runtime stays warm");
+        rig.core.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn a_branch_returning_to_a_provider_that_only_saw_a_slash_command_gets_the_source() {
+    let rig = rig(None);
+    rig.history();
+    rig.seam(Some(zeron_doc::ForkKind::Branch), None);
+    let slash = rig.turn(HarnessId::Mock, "/review", "slash").await;
+    assert_eq!(slash.resume, None);
+    let switched = rig.turn(HarnessId::Codex, "Explain", "switch").await;
+    assert_eq!(switched.resume, None);
+    assert!(switched.prompt.contains("PINEAPPLE"));
+    let doc = rig.core.doc_host.open("target").unwrap();
+    assert_eq!(
+        doc.doc().provider_session(HarnessId::Mock.as_str()).unwrap().seen,
+        None,
+    );
+    let returned = rig.turn(HarnessId::Mock, "Continue", "return").await;
+    assert_eq!(returned.resume.as_deref(), Some("mock-session"));
+    assert!(returned.prompt.contains("PINEAPPLE"));
+    assert!(returned.prompt.ends_with("Continue"));
+    assert_eq!(rig.turn(HarnessId::Mock, "Next", "next").await.prompt, "Next");
+    rig.core.shutdown().await;
+}
+
+#[tokio::test]
+async fn stopping_an_unconfirmed_history_steer_leaves_the_history_for_the_next_message() {
+    for scoped in [false, true] {
+        let rig = rig(None);
+        rig.history();
+        rig.seam(Some(zeron_doc::ForkKind::Branch), None);
+        let prompts = install_warm(&rig, HarnessId::Mock, true, scoped);
+        rig.turn(HarnessId::Mock, "/review", "slash").await;
+        queue_warm_prompt(&rig, false, "Cancel this request", "cancelled");
+        wait_warm(&rig, &prompts, 2, false).await;
+        assert!(prompts.lock().unwrap()[1].contains("PINEAPPLE"));
+        assert!(rig.core.sessions.stop_turn("target").await.unwrap());
+        let doc = rig.core.doc_host.open("target").unwrap();
+        assert_eq!(doc.doc().fork_history_session(), None);
+        queue_warm_prompt(&rig, false, "Try again", "retry");
+        wait_warm(&rig, &prompts, 3, true).await;
+        assert!(prompts.lock().unwrap()[2].contains("PINEAPPLE"));
+        assert!(prompts.lock().unwrap()[2].ends_with("Try again"));
+        assert_eq!(rig.requests.lock().unwrap().len(), 1, "the runtime stays alive");
+        assert_eq!(
+            doc.doc().fork_history_session().as_deref(),
+            Some("mock-session"),
+        );
+        rig.core.shutdown().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_warm_messages_carry_the_owed_history_only_once() {
+    let rig = rig(None);
+    rig.history();
+    rig.seam(Some(zeron_doc::ForkKind::Branch), None);
+    let prompts = install_warm(&rig, HarnessId::Mock, false, false);
+    rig.turn(HarnessId::Mock, "/review", "slash").await;
+    let barrier = Arc::new(tokio::sync::Barrier::new(3));
+    let mut sends = Vec::new();
+    for (prompt, id) in [
+        ("First concurrent request", "one"),
+        ("Second concurrent request", "two"),
+    ] {
+        let sessions = rig.core.sessions.clone();
+        let barrier = barrier.clone();
+        sends.push(tokio::spawn(async move {
+            barrier.wait().await;
+            sessions.steer("target", prompt, Some(id.into())).await.unwrap()
+        }));
+    }
+    barrier.wait().await;
+    for send in sends {
+        assert!(matches!(
+            send.await.unwrap(),
+            zeron_engine::sessions::SteerOutcome::Accepted,
+        ));
+    }
+    wait_warm(&rig, &prompts, 3, true).await;
+    let delivered = prompts.lock().unwrap()[1..].to_vec();
+    assert_eq!(
+        delivered.iter().filter(|prompt| prompt.contains("PINEAPPLE")).count(),
+        1,
+    );
+    assert_eq!(rig.requests.lock().unwrap().len(), 1);
     rig.core.shutdown().await;
 }

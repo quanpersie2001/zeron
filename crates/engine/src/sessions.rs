@@ -1496,8 +1496,9 @@ impl SessionsEngine {
             let same_runtime = route.is_some();
             let reconfigure = route == Some(true);
             let accepted = if steerable && same_runtime {
-                bootstrap =
-                    self.warm_fork_history(chat_id, harness_id, &request.prompt, &history_sent);
+                bootstrap = self.warm_fork_history(
+                    chat_id, harness_id, &request.prompt, &user_id, &history_sent,
+                );
                 let delivered = bootstrap
                     .as_ref()
                     .map(|carried| carried.prompt.as_str())
@@ -1513,7 +1514,11 @@ impl SessionsEngine {
                     config: reconfigure.then(|| Box::new(request.clone())),
                 };
                 if let Ok(permit) = steer_tx.reserve().await {
-                    let handle = self.doc_handle(chat_id)?;
+                    let handle = self.doc_handle(chat_id).inspect_err(|_| {
+                        if bootstrap.is_some() {
+                            history_sent.store(false, std::sync::atomic::Ordering::Release);
+                        }
+                    })?;
                     match self.inner.registry.while_update_clear(harness_id, || {
                         let mut st = lock(&turn_state);
                         let mut pending = lock(&ledger);
@@ -1542,7 +1547,12 @@ impl SessionsEngine {
                     }) {
                         Some(Ok(true)) => true,
                         Some(Ok(false)) => false,
-                        Some(Err(err)) => return Err(err),
+                        Some(Err(err)) => {
+                            if bootstrap.is_some() {
+                                history_sent.store(false, std::sync::atomic::Ordering::Release);
+                            }
+                            return Err(err);
+                        }
                         None => false,
                     }
                 } else {
@@ -1563,9 +1573,6 @@ impl SessionsEngine {
                 }
                 self.note_turn_start(chat_id, &request.cwd);
                 if self.is_live(chat_id, &run_id) {
-                    if bootstrap.is_some() {
-                        history_sent.store(true, std::sync::atomic::Ordering::Release);
-                    }
                     self.set_status(chat_id, SessionStatus::Working, false);
                     self.inner.note_message(chat_id, &request.prompt);
                     return Ok(run_id);
@@ -1581,6 +1588,9 @@ impl SessionsEngine {
                     return Ok(run_id);
                 }
                 message_id = Some(user_id);
+            }
+            if bootstrap.is_some() {
+                history_sent.store(false, std::sync::atomic::Ordering::Release);
             }
             if !same_runtime {
                 tracing::info!(
@@ -2085,6 +2095,7 @@ impl SessionsEngine {
         chat_id: &str,
         harness_id: HarnessId,
         prompt: &str,
+        current: &str,
         sent: &std::sync::atomic::AtomicBool,
     ) -> Option<Carried> {
         if sent.load(std::sync::atomic::Ordering::Acquire) {
@@ -2095,14 +2106,22 @@ impl SessionsEngine {
             .map(|known| known.session_id.clone())
             .filter(|id| !id.is_empty());
         let handle = self.doc_handle(chat_id).ok()?;
-        self.inner.fork_history_prompt(
+        let carried = self.inner.fork_history_prompt(
             chat_id,
             handle.doc(),
             harness_id,
             prompt,
-            None,
+            Some(current),
             ProviderSession::Continued(session.as_deref()),
+        )?;
+        sent.compare_exchange(
+            false,
+            true,
+            std::sync::atomic::Ordering::AcqRel,
+            std::sync::atomic::Ordering::Acquire,
         )
+        .ok()
+        .map(|_| carried)
     }
 
     pub async fn steer(
@@ -2169,7 +2188,7 @@ impl SessionsEngine {
         zeron_proto::invocation::validate_harness_invocations(prompt, harness_id)
             .map_err(EngineError::Other)?;
         let user_id = message_id.unwrap_or_else(new_id);
-        let bootstrap = self.warm_fork_history(chat_id, harness_id, prompt, &history_sent);
+        let bootstrap = self.warm_fork_history(chat_id, harness_id, prompt, &user_id, &history_sent);
         let delivered = bootstrap
             .as_ref()
             .map(|carried| carried.prompt.as_str())
@@ -2190,10 +2209,17 @@ impl SessionsEngine {
             config: None,
         };
         let Ok(permit) = steer_tx.reserve().await else {
+            if bootstrap.is_some() {
+                history_sent.store(false, std::sync::atomic::Ordering::Release);
+            }
             return Ok(SteerOutcome::NotSteerable);
         };
-        let handle = self.doc_handle(chat_id)?;
-        match self.inner.registry.while_update_clear(harness_id, || {
+        let handle = self.doc_handle(chat_id).inspect_err(|_| {
+            if bootstrap.is_some() {
+                history_sent.store(false, std::sync::atomic::Ordering::Release);
+            }
+        })?;
+        let accepted = self.inner.registry.while_update_clear(harness_id, || {
             let mut st = lock(&turn_state);
             let mut pending = lock(&ledger);
             if pending.closed {
@@ -2218,7 +2244,11 @@ impl SessionsEngine {
             });
             permit.send(message);
             Ok::<bool, EngineError>(true)
-        }) {
+        });
+        if !matches!(&accepted, Some(Ok(true))) && bootstrap.is_some() {
+            history_sent.store(false, std::sync::atomic::Ordering::Release);
+        }
+        match accepted {
             None => return Ok(SteerOutcome::DeferredByUpdate),
             Some(Err(err)) => return Err(err),
             Some(Ok(false)) => return Ok(SteerOutcome::NotSteerable),
@@ -2228,9 +2258,6 @@ impl SessionsEngine {
             self.note_turn_start(chat_id, &request.cwd);
         }
         if self.is_live(chat_id, &run_id) {
-            if bootstrap.is_some() {
-                history_sent.store(true, std::sync::atomic::Ordering::Release);
-            }
             self.set_status(chat_id, SessionStatus::Working, false);
             self.inner.note_message(chat_id, prompt);
             return Ok(SteerOutcome::Accepted);
@@ -2242,6 +2269,9 @@ impl SessionsEngine {
             ledger.entries.len() != before
         };
         if reclaimed {
+            if bootstrap.is_some() {
+                history_sent.store(false, std::sync::atomic::Ordering::Release);
+            }
             return Ok(SteerOutcome::NotSteerable);
         }
         self.inner.note_message(chat_id, prompt);
@@ -4479,12 +4509,22 @@ impl Inner {
             && let Err(err) = doc.doc().set_provider_session(
                 previous.as_str(),
                 &zeron_doc::ProviderSessionMark {
+                    seen: if entries.iter().any(|entry| {
+                        entry.parts.iter().any(|part| {
+                            matches!(part, zeron_doc::MessagePart::Fork { .. })
+                        })
+                    }) && doc.doc().fork_history_session().as_deref()
+                        != Some(known.session_id.as_str())
+                    {
+                        None
+                    } else {
+                        entries
+                            .iter()
+                            .rposition(|entry| entry.role != zeron_doc::MessageRole::User)
+                            .map(|ix| entries[ix].id.clone())
+                    },
                     session_id: known.session_id,
                     cwd: known.cwd,
-                    seen: entries
-                        .iter()
-                        .rposition(|entry| entry.role != zeron_doc::MessageRole::User)
-                        .map(|ix| entries[ix].id.clone()),
                 },
             )
         {
@@ -4545,7 +4585,7 @@ impl Inner {
             .and_then(|ws| ws.chat(chat_id).ok().flatten())
             .is_some_and(|chat| chat.parent_chat_id.is_some());
         let switched = doc.provider_switched();
-        let mut entries = doc.read_entries().unwrap_or_default();
+        let entries = doc.read_entries_shared().unwrap_or_default();
         let seam = entries
             .iter()
             .rev()
@@ -4570,6 +4610,7 @@ impl Inner {
         if !eligible {
             return None;
         }
+        let mut entries: Vec<_> = entries.iter().map(|entry| (**entry).clone()).collect();
         let watermark = match provider {
             ProviderSession::Continued(session) if switched => doc
                 .provider_session(harness_id.as_str())
@@ -8679,6 +8720,7 @@ async fn drive_run(
                 if redeliver_this {
                     st.redeliver_on_stop_gen = None;
                 }
+                let had_fork_history = pending.entries.iter().any(|steer| steer.fork_history);
                 if stopped_in_place && !scoped_stop {
                     let cancelled: Vec<RoutedSteer> = pending.entries.drain(..).collect();
                     if redeliver_this {
@@ -8700,6 +8742,11 @@ async fn drive_run(
                     } else if user_stopped {
                         pending.entries.retain(|s| s.turn_gen > done_gen);
                     }
+                }
+                if had_fork_history && !pending.entries.iter().any(|steer| steer.fork_history) {
+                    resume_state
+                        .fork_history_sent
+                        .store(false, std::sync::atomic::Ordering::Release);
                 }
                 let has_pending = !pending.entries.is_empty();
                 if stays_alive && has_pending {
