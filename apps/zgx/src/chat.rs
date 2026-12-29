@@ -10452,7 +10452,7 @@ mod tests {
             entry["status"] = json!(status);
             if marked { entry["turn"] = json!({ "openedBy": "u", "outcome": "completed" }); }
             view.heard_frame(json!({ "upsert": [{ "after": null, "entry": entry }], "count": 1 }));
-            let row = view.messages.signal().with_untracked(Clone::clone).to_json();
+            let row: Json = serde_json::from_str(&view.messages.signal().with_untracked(Clone::clone).to_json()).unwrap();
             assert_eq!(row[0]["streaming"], json!(status == "streaming"));
             assert_eq!(row[0]["branches"].as_bool() == Some(true), marked);
         }

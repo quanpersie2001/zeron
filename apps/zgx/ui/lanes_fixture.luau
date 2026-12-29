@@ -85,9 +85,7 @@ ui.command { id = "thread_untitled", title = "An untitled child thread", run = f
 	publish()
 end }
 ui.command { id = "children_missing", title = "The child registry has not arrived", run = function()
-	local now = table.clone(sessions.now:peek())
-	now.children = {}
-	sessions.now:set(now)
+	sessions.now:set_key("children", {})
 end }
 ui.command { id = "side_selection_stub", title = "Select a side transcript passage", run = function()
 	local selection = require("@ds/selection_menu")

@@ -27,9 +27,7 @@ local failed: ((any) -> ())? = nil
 local notice = ui.state("branch_notice", nil :: any)
 local stub_sessions = sessions :: any
 stub_sessions.create_from_history = function(req: any): any
-	local all = table.clone(calls:peek())
-	table.insert(all, req)
-	calls:set(all)
+	calls:push(req)
 	return { after = function(_: any, ok: () -> (), bad: (any) -> ())
 		if held:peek() then done, failed = ok, bad
 		else ok() end
@@ -43,28 +41,20 @@ local function current(): any? return session:get() end
 local offered = ui.state("branch_offered", true)
 ui.effect(function() offered:set(branching.offered(current)) end)
 ui.command { id = "old", title = "Old host", run = function()
-	local now = table.clone(sessions.now:peek())
-	now.devices = { { id = "mac", name = "Mac", platform = "macos", here = true, history = false, online = true } }
-	sessions.now:set(now)
+	sessions.now:set_key("devices", { { id = "mac", name = "Mac", platform = "macos", here = true, history = false, online = true } })
 end }
 ui.command { id = "offline", title = "Offline host", run = function()
-	local now = table.clone(sessions.now:peek())
-	now.devices = { { id = "mac", name = "Mac", platform = "macos", here = true, history = true, online = false } }
-	sessions.now:set(now)
+	sessions.now:set_key("devices", { { id = "mac", name = "Mac", platform = "macos", here = true, history = true, online = false } })
 end }
 ui.command { id = "cloud", title = "Cloud host", run = function()
-	local now = table.clone(sessions.now:peek())
-	now.devices = { { id = "mac", name = "Cloud", platform = "cloud", here = false, cloud = true } }
-	sessions.now:set(now)
+	sessions.now:set_key("devices", { { id = "mac", name = "Cloud", platform = "cloud", here = false, cloud = true } })
 end }
 ui.command { id = "cloud_id", title = "Cloud id without a device row", run = function()
 	session:set({ id = "source", device = "cloud-a" })
 end }
 ui.command { id = "normal", title = "Switch to an ordinary chat", run = function()
 	session:set({ id = "ordinary", device = "mac" })
-	local now = table.clone(sessions.now:peek())
-	now.devices = { { id = "mac", name = "Mac", platform = "macos", here = true, history = true, online = true } }
-	sessions.now:set(now)
+	sessions.now:set_key("devices", { { id = "mac", name = "Mac", platform = "macos", here = true, history = true, online = true } })
 end }
 ui.command { id = "unmarked", title = "An answer without the turn marker", run = function()
 	messages:set({ { id = "a", role = "assistant", text = "The finished answer", copy = "The finished answer" } })
