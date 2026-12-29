@@ -4632,7 +4632,11 @@ impl Inner {
                 ));
             }
         }
-        format_history_prompt(&entries[..end], prompt, &intro, chat_id, side)
+        let always = side && match provider {
+            ProviderSession::Fresh => true,
+            ProviderSession::Continued(session) => doc.fork_history_session().as_deref() != session,
+        };
+        format_history_prompt(&entries[..end], prompt, &intro, chat_id, always)
     }
 
     fn recovery_history_prompt(

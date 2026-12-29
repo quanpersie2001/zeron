@@ -420,3 +420,18 @@ async fn a_side_chat_stays_a_side_chat_when_switching_provider() {
     }
     rig.core.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_side_chat_switching_provider_carries_history_only_once() {
+    let rig = rig(Some(ChildKind::Side));
+    rig.history();
+    rig.seam(Some(zeron_doc::ForkKind::Side), None);
+    rig.turn(HarnessId::Mock, "Explain", "u1").await;
+    let switched = rig.turn(HarnessId::Codex, "Different view?", "u2").await;
+    assert!(switched.prompt.contains("PINEAPPLE"));
+    assert!(switched.prompt.contains("This is a side chat next to the main conversation"));
+    let next = rig.turn(HarnessId::Codex, "Next question", "u3").await;
+    assert_eq!(next.resume.as_deref(), Some("codex-session"));
+    assert_eq!(next.prompt, "Next question");
+    rig.core.shutdown().await;
+}
