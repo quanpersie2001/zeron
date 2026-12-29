@@ -869,7 +869,11 @@ M.Panel = ui.component(function(props: Props): Node
 					return ui.image { src = path, w = 14, h = 14, fit = "contain", rounded = "$radius.sm" }
 				end)
 			elseif tab.kind == "plugin" then Icon { name = (tab.icon or "widget") :: any, size = 14 }
-			elseif (tab.kind == "side_chat" or tab.kind == "subagent") and Lanes then Icon { name = Lanes.icon(tab) :: any, size = 14 }
+			elseif (tab.kind == "side_chat" or tab.kind == "subagent") and Lanes then ui.presence(function(): string
+				return if Lanes then Lanes.icon(tab) else "side-chat"
+			end, function(name: string): Node
+				return Icon { name = name :: any, size = 14 }
+			end)
 			else ui.presence(function(): string
 				if tab.kind == "files" then
 					local path = Files.tab_file(tab.id)
@@ -1325,6 +1329,7 @@ M.Panel = ui.component(function(props: Props): Node
 			new_side_chat = if lanes_card then lanes_card.new_side_chat else nil,
 			fork = if lanes_card then lanes_card.fork else nil,
 			side = if lanes_card then lanes_card.side else nil,
+			child_threads = if lanes_card then lanes_card.child_threads else nil,
 			subagents = if lanes_card then lanes_card.subagents else nil,
 			open_side = if lanes_card
 				then function(session_id: string, child: any)

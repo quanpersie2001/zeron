@@ -47,7 +47,7 @@ export type Session = {
 	branch: string?,
 	subagents: number?,
 	running_subagents: number?,
-	working_side_chats: number?,
+	working_child_threads: number?,
 	pr: PullRequest?,
 	created: (number | string)?,
 	shelf: string?,
@@ -1363,7 +1363,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 					if p then
 						return p
 					end
-					if (cur().working_side_chats or 0) > 0 then
+					if (cur().working_child_threads or 0) > 0 then
 						return "working"
 					end
 					return nil
@@ -1477,7 +1477,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 					kid_chevron,
 					subagents_pill(function(): number
 						if kid_set() ~= nil then
-							return if kids_open() then cur().working_side_chats or 0 else 0
+							return if kids_open() then cur().working_child_threads or 0 else 0
 						end
 						return cur().subagents or 0
 					end),

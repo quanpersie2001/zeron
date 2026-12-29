@@ -9,6 +9,7 @@ local store = require("@app/screens/chat/store")
 local prefs = require("@app/screens/settings/prefs")
 local locale = require("@ds/locale")
 local sessions = require("@account/sessions")
+local kids = require("@app/screens/shell/kids")
 local Hidden = require("@account/hidden_models")
 local Favorites = require("@account/model_favorites")
 local route = require("@app/screens/shell/route")
@@ -69,6 +70,11 @@ local function row_of(chat: string?): any
 	return nil
 end
 
+local function thread(tab: any): boolean
+	local row = if tab.kind == "side_chat" then row_of(tab.chat) else nil
+	return row ~= nil and kids.is_child_thread(row)
+end
+
 function M.title(tab: any): string
 	local row = if tab.kind == "side_chat" then row_of(tab.chat) else nil
 	if row and row.title and row.title ~= "" then
@@ -77,11 +83,11 @@ function M.title(tab: any): string
 	if tab.title and tab.title ~= "" then
 		return tab.title
 	end
-	return locale.s(if tab.kind == "subagent" then "chat.lane_tab.subagent" else "chat.lane_tab.side_chat")
+	return locale.s(if tab.kind == "subagent" then "chat.lane_tab.subagent" elseif thread(tab) then "chat.lane_tab.child_thread" else "chat.lane_tab.side_chat")
 end
 
-function M.icon(_tab: any): string
-	return "side-chat"
+function M.icon(tab: any): string
+	return if thread(tab) then "bot" else "side-chat"
 end
 
 local function project_of(tab: any, picked: State<string?>): any
@@ -119,9 +125,15 @@ end
 function M.tile(tab: any): Node
 	local picked = ui.state(`chat_lane_project_{tab.chat}`, nil :: string?)
 	return ui.presence(function(): string
+		if thread(tab) then
+			return "\0thread"
+		end
 		local p = project_of(tab, picked)
 		return if p then p.id else ""
 	end, function(which: string): Node
+		if which == "\0thread" then
+			return ds.Tile { size = 20, inside = ds.Icon { name = "bot", size = 14 } }
+		end
 		if which == "" then
 			return ds.Tile { size = 20, inside = ds.Icon { name = "side-chat", size = 14 } }
 		end
@@ -644,7 +656,10 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 				return true
 			end,
 		focus = if split then nil else focus,
-		placeholder = locale.s(if split then "chat.composer.placeholder" else "chat.lane_tab.placeholder"),
+		placeholder = function(): string
+			local row = row_of(chat)
+			return locale.s(if split then "chat.composer.placeholder" elseif row and kids.is_child_thread(row) then "chat.lane_tab.thread_placeholder" else "chat.lane_tab.placeholder")
+		end,
 		running = running,
 		access = access,
 		access_auto = function(): boolean

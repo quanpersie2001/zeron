@@ -9,6 +9,7 @@ local store = require("@app/screens/chat/store")
 local prefs = require("@app/screens/settings/prefs")
 local locale = require("@ds/locale")
 local sessions = require("@account/sessions")
+local kids = require("@app/screens/shell/kids")
 local Hidden = require("@account/hidden_models")
 local Favorites = require("@account/model_favorites")
 local route = require("@app/screens/shell/route")
@@ -54,24 +55,38 @@ end
 
 local M = {}
 
-function M.title(tab: any): string
-	if tab.kind == "side_chat" then
-		for _, list in sessions.now:get().children or {} do
-			for _, c in list do
-				if c.id == tab.chat and c.title and c.title ~= "" then
-					return c.title
-				end
+local function row_of(chat: string?): any
+	if not chat then
+		return nil
+	end
+	for _, list in sessions.now:get().children or {} do
+		for _, c in list do
+			if c.id == chat then
+				return c
 			end
 		end
+	end
+	return nil
+end
+
+local function thread(tab: any): boolean
+	local row = if tab.kind == "side_chat" then row_of(tab.chat) else nil
+	return row ~= nil and kids.is_child_thread(row)
+end
+
+function M.title(tab: any): string
+	local row = if tab.kind == "side_chat" then row_of(tab.chat) else nil
+	if row and row.title and row.title ~= "" then
+		return row.title
 	end
 	if tab.title and tab.title ~= "" then
 		return tab.title
 	end
-	return locale.s(if tab.kind == "subagent" then "chat.lane_tab.subagent" else "chat.lane_tab.side_chat")
+	return locale.s(if tab.kind == "subagent" then "chat.lane_tab.subagent" elseif thread(tab) then "chat.lane_tab.child_thread" else "chat.lane_tab.side_chat")
 end
 
-function M.icon(_tab: any): string
-	return "side-chat"
+function M.icon(tab: any): string
+	return if thread(tab) then "bot" else "side-chat"
 end
 
 local finders: { [string]: any } = {}
@@ -493,7 +508,10 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			return true
 		end,
 		focus = focus,
-		placeholder = locale.s("chat.lane_tab.placeholder"),
+		placeholder = function(): string
+			local row = row_of(chat)
+			return locale.s(if row and kids.is_child_thread(row) then "chat.lane_tab.thread_placeholder" else "chat.lane_tab.placeholder")
+		end,
 		running = running,
 		access = access,
 		access_auto = function(): boolean

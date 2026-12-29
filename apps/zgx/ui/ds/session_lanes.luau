@@ -13,10 +13,12 @@ export type Sub = { ref: string, title: string, status: string?, agent: string?,
 export type Props = {
 	session: () -> string?,
 	side: () -> { Child },
+	child_threads: (() -> { Child })?,
 	subagents: () -> { Sub },
 	on_new: () -> (),
 	on_fork: () -> (),
 	on_open_side: (child: Child) -> (),
+	on_open_child_thread: ((child: Child) -> ())?,
 	on_open_subagent: (sub: Sub) -> (),
 	w: number?,
 }
@@ -132,11 +134,13 @@ end
 
 return ui.component(function(props: Props): Node
 	local side_shown = ui.use_state(FIRST)
+	local threads_shown = ui.use_state(FIRST)
 	local subs_shown = ui.use_state(FIRST)
 	local finished_open = ui.use_state(false)
 	ui.effect(function()
 		props.session()
 		side_shown:set(FIRST)
+		threads_shown:set(FIRST)
 		subs_shown:set(FIRST)
 		finished_open:set(false)
 	end)
@@ -145,6 +149,14 @@ return ui.component(function(props: Props): Node
 		local all = props.side()
 		local out = {}
 		for i = 1, math.min(#all, side_shown:get()) do
+			table.insert(out, all[i])
+		end
+		return out
+	end)
+	local threads = ui.computed(function(): { Child }
+		local all = if props.child_threads then props.child_threads() else {}
+		local out = {}
+		for i = 1, math.min(#all, threads_shown:get()) do
 			table.insert(out, all[i])
 		end
 		return out
@@ -197,6 +209,31 @@ return ui.component(function(props: Props): Node
 			fallback_icon = "side-chat",
 			on_click = function()
 				props.on_open_side(now:peek())
+			end,
+		}
+	end
+	local function thread_row(_c: Child, _i: number, now: State<any>): Node
+		return lane {
+			label = function(): string
+				return locale.s("ds.session_lanes.open_child_thread", { title = now:get().title })
+			end,
+			name = function(): string
+				return now:get().title
+			end,
+			kind = function(): string?
+				return now:get().status
+			end,
+			agent = function(): string?
+				return now:get().agent
+			end,
+			at = function(): number?
+				return now:get().updated
+			end,
+			fallback_icon = "bot",
+			on_click = function()
+				if props.on_open_child_thread then
+					props.on_open_child_thread(now:peek())
+				end
 			end,
 		}
 	end
@@ -291,6 +328,18 @@ return ui.component(function(props: Props): Node
 		show_more(side_shown, function(): number
 			return #props.side()
 		end),
+		ui.show(function(): boolean
+			return props.child_threads ~= nil and #props.child_threads() > 0
+		end, ui.column {
+			w_full = true,
+			gap = "$zeron.list.gap",
+			ui.div { w_full = true, h = 1, my = "$space.1", bg = "$zeron.settings.rule" },
+			heading(locale.t("ds.session_lanes.child_threads")),
+			ui.column { w_full = true, gap = "$zeron.list.gap", ui.each(threads, thread_row, { key = by_id, w_full = true }) },
+			show_more(threads_shown, function(): number
+				return if props.child_threads then #props.child_threads() else 0
+			end),
+		}),
 		ui.show(function(): boolean
 			local s = split:get()
 			return #s.active + #s.finished > 0

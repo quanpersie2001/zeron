@@ -120,6 +120,7 @@ export type Props = {
 	new_side_chat: ((session: string, at: { project: string?, device: string? }?) -> ())?,
 	fork: ((session: string) -> ())?,
 	side: ((session: string) -> { any })?,
+	child_threads: ((session: string) -> { any })?,
 	subagents: (() -> { any })?,
 	open_side: ((session: string, child: any) -> ())?,
 	open_subagent: ((session: string, sub: any) -> ())?,
@@ -770,11 +771,11 @@ local function lanes(props: Props, sid: string): Node
 		end
 		return status
 	end
-	local side = ui.computed(function(): { any }
+	local function children(list: { any }): { any }
 		local out = {}
 		local parent = chat_of(sid)
 		local project = if parent then parent.project else nil
-		for _, c in (if props.side then props.side(sid) else {}) do
+		for _, c in list do
 			table.insert(out, {
 				id = c.id,
 				title = c.title,
@@ -788,6 +789,12 @@ local function lanes(props: Props, sid: string): Node
 			})
 		end
 		return out
+	end
+	local side = ui.computed(function(): { any }
+		return children(if props.side then props.side(sid) else {})
+	end)
+	local threads = ui.computed(function(): { any }
+		return children(if props.child_threads then props.child_threads(sid) else {})
 	end)
 	local subs = ui.computed(function(): { any }
 		local s = store.session:get()
@@ -829,7 +836,7 @@ local function lanes(props: Props, sid: string): Node
 	end
 	local function unread(): { any }
 		local out = {}
-		for _, list in { side:get(), subs:get() } do
+		for _, list in { side:get(), threads:get(), subs:get() } do
 			for _, l in list do
 				if l.status == "done" or l.status == "failed" then
 					table.insert(out, { id = l.id, at = l.at })
@@ -1040,6 +1047,17 @@ local function lanes(props: Props, sid: string): Node
 				props.open_side(sid, l.child)
 			end
 		end, side_menu, nil, false, side_archive, nil, true),
+		part("panel-home-threads", "panel-home-thread-list", "panel.home.child_threads", "threads", function(): { any }
+			return threads:get()
+		end, function(l: any): string
+			return locale.s("panel.home.open_child_thread", { title = l.title })
+		end, function(l: any)
+			if props.open_side then
+				props.open_side(sid, l.child)
+			end
+		end, side_menu, { icon = function(l: any): string?
+			return if l.agent then nil else "bot"
+		end }, false, side_archive, nil, true),
 		part("panel-home-subagents", "panel-home-subagent-list", "panel.home.subagents", "subagents", function(): { any }
 			return subs:get()
 		end, function(l: any): string

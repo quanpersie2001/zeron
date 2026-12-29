@@ -733,15 +733,24 @@ function M.Lanes(props: LanesProps): Node
 				end,
 				class = "panel-home-lane",
 				lead = if props.icon
-					then ui.div {
-						color = "$text.tertiary",
-						Icon {
-							name = function(): Icon.Name
-								return (props.icon :: (Lane) -> Icon.Name?)(lane()) or "global"
-							end :: any,
-							size = 14,
+					then ui.switch(function(): string
+						return if (props.icon :: (Lane) -> Icon.Name?)(lane()) then "icon" else "mark"
+					end, {
+						icon = ui.div {
+							color = "$text.tertiary",
+							Icon {
+								name = function(): Icon.Name
+									return (props.icon :: (Lane) -> Icon.Name?)(lane()) or "global"
+								end :: any,
+								size = 14,
+							},
 						},
-					}
+						mark = SessionRow.mark(function(): SessionRow.Session
+							return as_session(lane())
+						end, function(): boolean
+							return lane().status ~= nil
+						end),
+					})
 					else nil,
 				cur = function(): SessionRow.Session
 					return as_session(lane())

@@ -4,6 +4,7 @@ local ds = require("@ds")
 local locale = require("@ds/locale")
 local SessionLanes = require("@ds/session_lanes")
 local sessions = require("@account/sessions")
+local kids = require("@app/screens/shell/kids")
 local route = require("@app/screens/shell/route")
 local store = require("@app/screens/chat/store")
 
@@ -43,11 +44,27 @@ function M.badge(): number
 	if not c then
 		return 0
 	end
-	return (c.running_subagents or 0) + (c.working_side_chats or 0)
+	return (c.running_subagents or 0) + (c.working_side_chats or 0) + (c.working_child_threads or 0)
 end
 
 function M.side(id: string?): { sessions.Child }
-	return sessions.children(id)
+	local out = {}
+	for _, c in sessions.children(id) do
+		if not kids.is_child_thread(c) then
+			table.insert(out, c)
+		end
+	end
+	return out
+end
+
+function M.child_threads(id: string?): { sessions.Child }
+	local out = {}
+	for _, c in sessions.children(id) do
+		if kids.is_child_thread(c) then
+			table.insert(out, c)
+		end
+	end
+	return out
 end
 
 function M.subagents_of(messages: { any }): { any }
@@ -134,9 +151,10 @@ function M.tasks(session: string?): { any }
 		return (a.created or 0) < (b.created or 0)
 	end)
 	for _, c in children do
-		if c.child_kind ~= nil then
+		if kids.is_child_thread(c) then
 			local task: any = {
 				id = CHILD .. c.id,
+				thread = true,
 				kind = "agent",
 				name = c.title,
 				detail = sessions.ran_on(c),
@@ -366,6 +384,9 @@ function M.Card(): Node
 		side = function(): { any }
 			return M.side(session())
 		end,
+		child_threads = function(): { any }
+			return M.child_threads(session())
+		end,
 		subagents = function(): { any }
 			local s = store.session:get()
 			return if s and s.id == session() then M.subagents() else {}
@@ -377,6 +398,12 @@ function M.Card(): Node
 			M.fork(session())
 		end,
 		on_open_side = function(child: any)
+			local s = session()
+			if s then
+				M.open(s, { kind = "side_chat", id = child.id, title = child.title })
+			end
+		end,
+		on_open_child_thread = function(child: any)
 			local s = session()
 			if s then
 				M.open(s, { kind = "side_chat", id = child.id, title = child.title })

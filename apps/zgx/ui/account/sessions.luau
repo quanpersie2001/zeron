@@ -18,6 +18,7 @@ export type Chat = {
 	running_subagents: number?,
 	side_chats: number?,
 	working_side_chats: number?,
+	working_child_threads: number?,
 	waiting: { WaitingOn }?,
 	waiting_since: number?,
 	working_since: number?,

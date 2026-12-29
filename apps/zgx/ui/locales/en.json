@@ -118,7 +118,9 @@
       "subagents": "Subagents",
       "collapse_finished": "Collapse {n} finished subagents",
       "expand_finished": "Expand {n} finished subagents",
-      "finished": "{n} finished"
+      "finished": "{n} finished",
+      "child_threads": "Child threads",
+      "open_child_thread": "Open child thread {title}"
     },
     "session_card": {
       "ago": "{when} ago",
@@ -446,7 +448,7 @@
         "tooltip_untitled": "{state} pull request",
         "label": "Pull request {n}, {state, select, open {open} merged {merged} closed {closed} other {draft}}"
       },
-      "subagents_running": "{n, plural, one {# subagent running} other {# subagents running}}",
+      "subagents_running": "{n, plural, one {# agent running} other {# agents running}}",
       "session_name": "Session name",
       "archive": "Archive",
       "unarchive": "Unarchive",
@@ -779,8 +781,8 @@
       "delegated": {
         "stopped": "Stopped",
         "open_chat": "Open {title}",
-        "delegating": "{n, plural, one {Delegating to a subagent} other {Delegating to # subagents}}",
-        "delegated": "{n, plural, one {Delegated to a subagent} other {Delegated to # subagents}}",
+        "delegating": "{n, plural, one {Delegating to a child thread} other {Delegating to # child threads}}",
+        "delegated": "{n, plural, one {Delegated to a child thread} other {Delegated to # child threads}}",
         "starting": "{n, plural, one {Starting a chat} other {Starting # chats}}",
         "started": "{n, plural, one {Started a chat} other {Started # chats}}",
         "messaging": "{n, plural, one {Messaging a chat} other {Messaging # chats}}",
@@ -790,7 +792,7 @@
         "needs_approval": "Needs approval",
         "asks": "Has a question",
         "failed": "Failed",
-        "untitled": "Subagent"
+        "untitled": "Child thread"
       }
     },
     "user_message": {
@@ -906,7 +908,9 @@
       "show_finished": "Show {n} finished",
       "hide_finished": "Hide {n} finished",
       "queued_messages": "Queued messages",
-      "queued": "Queued"
+      "queued": "Queued",
+      "child_threads": "Child threads",
+      "agents_mixed": "Subagents and child threads"
     },
     "composer_mentions": {
       "files": "Files",
@@ -1676,7 +1680,7 @@
       "native_subagents": {
         "label": "Native subagents",
         "terms": "subagent delegate side chats tasks spawn",
-        "description": "Off, it delegates through side chats."
+        "description": "Off, it delegates through child threads."
       },
       "code_mode": {
         "label": "Code mode",
@@ -3041,8 +3045,8 @@
         "will_delete_some": "{n, plural, one {# session} other {# sessions}} will be permanently deleted. This can’t be undone.",
         "will_delete_with": "{will} {also}",
         "also_deletes_side": "{n, plural, one {This also deletes {of, plural, one {its} other {their}} side chat.} other {This also deletes {of, plural, one {its} other {their}} # side chats.}}",
-        "also_deletes_subagents": "{n, plural, one {This also deletes {of, plural, one {its} other {their}} subagent.} other {This also deletes {of, plural, one {its} other {their}} # subagents.}}",
-        "also_deletes_both": "This also deletes {of, plural, one {its} other {their}} {subagents, plural, one {# subagent} other {# subagents}} and {sides, plural, one {# side chat} other {# side chats}}.",
+        "also_deletes_subagents": "{n, plural, one {This also deletes {of, plural, one {its} other {their}} child thread.} other {This also deletes {of, plural, one {its} other {their}} # child threads.}}",
+        "also_deletes_both": "This also deletes {of, plural, one {its} other {their}} {subagents, plural, one {# child thread} other {# child threads}} and {sides, plural, one {# side chat} other {# side chats}}.",
         "delete_title": "Delete session?",
         "delete_title_some": "{n, plural, one {Delete # session?} other {Delete # sessions?}}",
         "couldnt_delete": "Couldn’t delete “{title}”",
@@ -3290,8 +3294,8 @@
       "wake_failed": "Couldn't wake this chat",
       "waiting_more": "{first} and {n} more",
       "waiting_on_chat": "Another chat",
-      "stop_delegated": "Stop subagents",
-      "stop_delegated_failed": "Couldn't stop the subagents"
+      "stop_delegated": "Stop child threads",
+      "stop_delegated_failed": "Couldn't stop the child threads"
     }
   },
   "onboarding": {
@@ -3447,7 +3451,9 @@
       "file_too_large": "That file is too large to upload (24 MB max).",
       "couldnt_fork": "Couldn't fork this chat",
       "forking": "Forking…",
-      "retry": "Retry"
+      "retry": "Retry",
+      "child_thread": "Child thread",
+      "thread_placeholder": "Message this child thread…"
     },
     "lanes": {
       "subagent": "Subagent",
@@ -3713,8 +3719,8 @@
       "deny": "Deny",
       "answer": "Answer in its chat",
       "other": "Something else",
-      "failed": "Couldn't answer that subagent",
-      "stop_failed": "Couldn't stop that subagent"
+      "failed": "Couldn't answer that child thread",
+      "stop_failed": "Couldn't stop that child thread"
     }
   },
   "panel": {
@@ -3925,7 +3931,9 @@
       "port_copy": "Copy URL",
       "port_copied": "URL copied",
       "port_closed": "Closed",
-      "previews_unavailable": "Local previews aren't available right now"
+      "previews_unavailable": "Local previews aren't available right now",
+      "child_threads": "Child threads",
+      "open_child_thread": "Open child thread {title}"
     },
     "host_file": {
       "outside": "Outside the chat's folder",

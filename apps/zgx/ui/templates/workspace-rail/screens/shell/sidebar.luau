@@ -219,7 +219,7 @@ local function asked_under(c: sessions.Chat, asked: { [string]: string }): strin
 	local found: string? = nil
 	for _, child in sessions.children(c.id) do
 		local ask = asked[child.id]
-		if child.child_kind == "subagent" and ask then
+		if kid_tree.is_child_thread(child) and ask then
 			if ask == "approval" then
 				return "approval"
 			elseif c.status == nil or c.status == "done" or c.status == "waiting" then
@@ -482,9 +482,9 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 			agent = c.agent :: any,
 			device = names[c.device] or locale.s("shell.sidebar.unknown_device"),
 			branch = c.branch,
-			subagents = (c.running_subagents or 0) + (c.working_side_chats or 0),
+			subagents = (c.running_subagents or 0) + (c.working_child_threads or 0),
 			running_subagents = c.running_subagents or 0,
-			working_side_chats = c.working_side_chats or 0,
+			working_child_threads = c.working_child_threads or 0,
 		}) :: any)
 	end
 	if #loose.sessions > 0 then

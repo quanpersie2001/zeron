@@ -88,6 +88,7 @@ struct RowWith {
     running_subagents: u32,
     side_chats: usize,
     working_side_chats: u32,
+    working_child_threads: u32,
     known_project: bool,
     agent_icon: Option<String>,
     turn: Option<String>,
@@ -342,16 +343,22 @@ struct Kids {
     ids: Vec<String>,
     value: Value,
     working: u32,
+    working_threads: u32,
 }
 
 impl Kids {
     fn sort(&mut self, rows: &HashMap<String, Row>) {
         let mut list: Vec<(f64, Value)> = Vec::with_capacity(self.ids.len());
         self.working = 0;
+        self.working_threads = 0;
         for id in &self.ids {
             let Some(row) = rows.get(id) else { continue };
             if matches!(row.with.status, Some("working" | "waiting")) {
-                self.working += 1;
+                if row.value.field("child_kind").map(crate::auth::text).as_deref() == Some("subagent") {
+                    self.working_threads += 1;
+                } else {
+                    self.working += 1;
+                }
             }
             list.push((row.updated, row.value.clone()));
         }
@@ -419,7 +426,7 @@ impl Layout {
                 child_row(rows, c, id, parent, known, live(id), at);
                 let i = *layout.parent_at.entry(parent.clone()).or_insert_with(|| {
                     layout.parents.push(parent.clone());
-                    layout.kids.push(Kids { ids: Vec::new(), value: Value::Nil, working: 0 });
+                    layout.kids.push(Kids { ids: Vec::new(), value: Value::Nil, working: 0, working_threads: 0 });
                     layout.kids.len() - 1
                 });
                 layout.kids[i].ids.push(id.to_owned());
@@ -431,14 +438,14 @@ impl Layout {
         }
         layout.children = layout.children_value();
         layout.unlisted = unlisted(all);
-        let counts = |layout: &Layout, id: &str| layout.parent_at.get(id).map_or((0, 0), |&i| (layout.kids[i].ids.len(), layout.kids[i].working));
+        let counts = |layout: &Layout, id: &str| layout.parent_at.get(id).map_or((0, 0, 0), |&i| (layout.kids[i].ids.len(), layout.kids[i].working, layout.kids[i].working_threads));
         let mut gone: Vec<(i64, &Json)> = Vec::new();
         for c in all {
             let Some(id) = c["id"].as_str() else { continue };
             match place_of(c) {
                 Place::Top => {
-                    let (side_chats, working) = counts(&layout, id);
-                    let value = top_row(rows, c, id, known, live(id), at, side_chats, working);
+                    let (side_chats, working, working_threads) = counts(&layout, id);
+                    let value = top_row(rows, c, id, known, live(id), at, side_chats, working, working_threads);
                     layout.top_at.insert(id.to_owned(), layout.top.len());
                     layout.top.push(value);
                 }
@@ -449,8 +456,8 @@ impl Layout {
         gone.sort_by_key(|(moved, _)| std::cmp::Reverse(*moved));
         for (_, c) in gone {
             let id = c["id"].as_str().unwrap_or_default();
-            let (side_chats, working) = counts(&layout, id);
-            let value = top_row(rows, c, id, known, live(id), at, side_chats, working);
+            let (side_chats, working, working_threads) = counts(&layout, id);
+            let value = top_row(rows, c, id, known, live(id), at, side_chats, working, working_threads);
             layout.gone_at.insert(id.to_owned(), layout.gone.len());
             layout.gone.push(value);
         }
@@ -492,6 +499,7 @@ fn child_row(
         running_subagents: 0,
         side_chats: 0,
         working_side_chats: 0,
+        working_child_threads: 0,
         known_project: project.is_some(),
         agent_icon: harness.and_then(crate::agents::registry_icon),
         turn: None,
@@ -506,7 +514,7 @@ fn child_row(
         .as_str()
         .filter(|t| !t.trim().is_empty())
         .or(c["lastMessagePreview"].as_str().filter(|t| !t.trim().is_empty()))
-        .unwrap_or("New side chat");
+        .unwrap_or(if c["childKind"].as_str() == Some("subagent") { "New child thread" } else { "New side chat" });
     let value = Value::record([
         ("id", Value::from(id)),
         ("parent", Value::from(parent)),
@@ -540,6 +548,7 @@ fn top_row(
     at: chrono::DateTime<chrono::Utc>,
     side_chats: usize,
     working_side_chats: u32,
+    working_child_threads: u32,
 ) -> Value {
     let harness = c["config"]["harness"].as_str();
     let project = c["spaceId"].as_str().filter(|s| known.contains(s));
@@ -560,6 +569,7 @@ fn top_row(
         running_subagents: zeron_proto::view::running_subagents(session, at),
         side_chats,
         working_side_chats,
+        working_child_threads,
         known_project: project.is_some(),
         agent_icon: harness.and_then(crate::agents::registry_icon),
         turn: finished_turn(session, at).0,
@@ -590,6 +600,7 @@ fn top_row(
         ("running_subagents", Value::from(with.running_subagents as f64)),
         ("side_chats", Value::from(with.side_chats as f64)),
         ("working_side_chats", Value::from(with.working_side_chats as f64)),
+        ("working_child_threads", Value::from(with.working_child_threads as f64)),
         ("waiting", with.waiting.as_deref().map_or(Value::Nil, waiting_value)),
         ("waiting_since", with.since.map_or(Value::Nil, |at| Value::from(at as f64))),
         ("working_since", with.working_since.map_or(Value::Nil, |at| Value::from(at as f64))),
@@ -1241,8 +1252,8 @@ impl Sessions {
                 _ => continue,
             };
             let Some(c) = entry(id, &mut index) else { continue };
-            let (side_chats, working) = layout.parent_at.get(id).map_or((0, 0), |&i| (layout.kids[i].ids.len(), layout.kids[i].working));
-            let value = top_row(&mut rows, c, id, known, live(id), at, side_chats, working);
+            let (side_chats, working, working_threads) = layout.parent_at.get(id).map_or((0, 0, 0), |&i| (layout.kids[i].ids.len(), layout.kids[i].working, layout.kids[i].working_threads));
+            let value = top_row(&mut rows, c, id, known, live(id), at, side_chats, working, working_threads);
             if !matches!((&list[pos], &value), (Value::Map(a), Value::Map(b)) if zgx_script::Map::ptr_eq(a, b)) {
                 list[pos] = value;
                 *changed = true;
@@ -2084,7 +2095,7 @@ mod tests {
         let mut rows = HashMap::new();
         let mut working_since = |live: &HashMap<String, Session>, id: &str| {
             let chat = json!({ "id": id, "deviceId": "d", "lastMessageAt": stamp(now - 43_200), "lastSeenAt": stamp(now - 43_200) });
-            top_row(&mut rows, &chat, id, &known, live.get(id), at, 0, 0).field("working_since").and_then(|v| v.as_f64())
+            top_row(&mut rows, &chat, id, &known, live.get(id), at, 0, 0, 0).field("working_since").and_then(|v| v.as_f64())
         };
         let live = sessions(now - 42);
         assert_eq!(working_since(&live, "w"), Some((now - 42) as f64));
@@ -2194,8 +2205,34 @@ mod tests {
         assert!(kids[0].field("child_kind").is_none_or(|k| matches!(k, zgx_script::Value::Nil)));
         let p = chat(&v, "p");
         assert_eq!(p.field("side_chats").and_then(|n| n.as_f64()), Some(2.));
-        assert_eq!(p.field("working_side_chats").and_then(|n| n.as_f64()), Some(1.));
+        assert_eq!(p.field("working_side_chats").and_then(|n| n.as_f64()), Some(0.));
+        assert_eq!(p.field("working_child_threads").and_then(|n| n.as_f64()), Some(1.));
         assert_eq!(p.field("running_subagents").and_then(|n| n.as_f64()), Some(2.));
+    }
+
+    #[test]
+    fn working_children_are_counted_by_role_and_role_changes_republish_the_parent() {
+        let s = with_children("2099-01-01T00:00:00Z");
+        let mut chats = s.chats.borrow().clone();
+        chats[1]["lastMessagePreview"] = json!(null);
+        s.heard(super::Slot::Chats, chats.clone());
+        let first = s.value();
+        let kid = &first.field("children").unwrap().field("p").unwrap().list()[1];
+        assert_eq!(kid.field("title").map(crate::auth::text).as_deref(), Some("New child thread"));
+        s.heard(super::Slot::Live, json!([
+            { "chatId": "a", "deviceId": "d", "status": "working", "updatedAt": "2099-01-01T00:00:00Z" },
+            { "chatId": "b", "deviceId": "d", "status": "working", "updatedAt": "2099-01-01T00:00:00Z" },
+        ]));
+        let both = s.value();
+        assert_eq!(chat(&both, "p").field("working_side_chats").and_then(|n| n.as_f64()), Some(1.));
+        assert_eq!(chat(&both, "p").field("working_child_threads").and_then(|n| n.as_f64()), Some(1.));
+        chats[1]["childKind"] = json!("side");
+        s.heard(super::Slot::Chats, chats);
+        let after = s.value();
+        assert_eq!(chat(&after, "p").field("working_side_chats").and_then(|n| n.as_f64()), Some(2.));
+        assert_eq!(chat(&after, "p").field("working_child_threads").and_then(|n| n.as_f64()), Some(0.));
+        assert!(matches!((chat(&both, "p"), chat(&after, "p")),
+            (zgx_script::Value::Map(a), zgx_script::Value::Map(b)) if !zgx_script::Map::ptr_eq(a, b)));
     }
 
     #[test]
@@ -2338,6 +2375,7 @@ mod tests {
         assert!(!same(chat(&first, "p"), chat(&waiting, "p")));
         assert_eq!(chat(&waiting, "p").field("status").map(crate::auth::text).as_deref(), Some("input"));
         assert_eq!(chat(&waiting, "p").field("working_side_chats").and_then(|n| n.as_f64()), Some(0.));
+        assert_eq!(chat(&waiting, "p").field("working_child_threads").and_then(|n| n.as_f64()), Some(0.));
         chats.as_array_mut().unwrap().remove(2);
         s.heard(super::Slot::Chats, chats);
         assert!(!s.rows.borrow().contains_key("b"));
