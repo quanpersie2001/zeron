@@ -98,6 +98,37 @@ mod tests {
         assert!(!is_fixed_width(&face(include_bytes!("../fonts/InstrumentSerif-Regular.ttf"))));
     }
 
+    /// Code in a heading or in bold is semibold. A family without that weight has its strokes
+    /// thickened to stand in for it, unevenly from letter to letter.
+    #[test]
+    fn both_families_carry_every_weight_the_interface_asks_for() {
+        for family in BUNDLED {
+            let mut weights: Vec<u16> = crate::FONTS
+                .iter()
+                .map(|bytes| face(bytes))
+                .filter(|face| !face.is_italic())
+                .filter(|face| {
+                    let names = face.names().into_iter();
+                    let named = |id| {
+                        names
+                            .clone()
+                            .filter(|name| name.name_id == id)
+                            .find_map(|name| name.to_string())
+                    };
+                    named(ttf_parser::name_id::TYPOGRAPHIC_FAMILY)
+                        .or_else(|| named(ttf_parser::name_id::FAMILY))
+                        .as_deref()
+                        == Some(family)
+                })
+                .map(|face| face.weight().to_number())
+                .collect();
+            weights.sort_unstable();
+            for wanted in [400, 500, 600] {
+                assert!(weights.contains(&wanted), "{family} has {weights:?}, not {wanted}");
+            }
+        }
+    }
+
     #[test]
     fn the_app_s_own_and_hidden_families_are_left_out() {
         let families = BTreeMap::from([

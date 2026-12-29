@@ -1894,20 +1894,21 @@ fn missing_bundled_ui_message() -> String {
     }
 }
 
+const FONTS: &[&[u8]] = &[
+    include_bytes!("../fonts/Geist.ttf"),
+    include_bytes!("../fonts/Geist-Italic.ttf"),
+    include_bytes!("../fonts/Geist-Medium.ttf"),
+    include_bytes!("../fonts/Geist-SemiBold.ttf"),
+    include_bytes!("../fonts/Geist-Bold.ttf"),
+    include_bytes!("../fonts/GeistMono.ttf"),
+    include_bytes!("../fonts/GeistMono-Medium.ttf"),
+    include_bytes!("../fonts/GeistMono-SemiBold.ttf"),
+    include_bytes!("../fonts/InstrumentSerif-Regular.ttf"),
+    include_bytes!("../fonts/InstrumentSerif-Italic.ttf"),
+];
+
 fn fonts() -> impl Iterator<Item = Result<FontData, Box<dyn std::error::Error>>> {
-    [
-        &include_bytes!("../fonts/Geist.ttf")[..],
-        include_bytes!("../fonts/Geist-Italic.ttf"),
-        include_bytes!("../fonts/Geist-Medium.ttf"),
-        include_bytes!("../fonts/Geist-SemiBold.ttf"),
-        include_bytes!("../fonts/Geist-Bold.ttf"),
-        include_bytes!("../fonts/GeistMono.ttf"),
-        include_bytes!("../fonts/GeistMono-Medium.ttf"),
-        include_bytes!("../fonts/InstrumentSerif-Regular.ttf"),
-        include_bytes!("../fonts/InstrumentSerif-Italic.ttf"),
-    ]
-    .into_iter()
-    .map(|bytes| FontData::new(Arc::<[u8]>::from(bytes)).map_err(Into::into))
+    FONTS.iter().map(|bytes| FontData::new(Arc::<[u8]>::from(*bytes)).map_err(Into::into))
 }
 
 #[cfg(test)]
