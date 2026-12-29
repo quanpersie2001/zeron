@@ -111,8 +111,7 @@ impl EngineRpc {
             let boundary = match p.mode {
                 Mode::Side => turns.iter().rev().find(|turn| turn.outcome == Some(TurnOutcome::Completed)),
                 Mode::Branch => turns.iter().find(|turn| turn.outcome == Some(TurnOutcome::Completed)
-                    && (Some(&turn.last_id) == p.through_entry_id.as_ref()
-                        || Some(&entries[turn.end].id) == p.through_entry_id.as_ref())),
+                    && Some(&turn.last_id) == p.through_entry_id.as_ref()),
             };
             if boundary.is_none() {
                 if kind == ForkKind::Branch {

@@ -222,16 +222,18 @@ async fn a_branch_holds_the_conversation_through_its_answer() {
     tail.continuation_of = Some("a1".into());
     let entries = vec![user("u1"), entry("a1", MessageRole::Assistant), user("steer"), tail, user("later")];
     write(&core, "main", &entries);
-    for (id, through) in [("branch", "a1"), ("raw-branch", "continuation")] {
-        let chat = create(&core, id, "main", "branch", Some(through)).await.unwrap();
-        assert_eq!(chat.parent_chat_id, None);
-        assert_eq!(chat.child_kind, None);
-        assert_eq!(chat.title.as_deref(), Some("Original title"));
-        let copied = read(&core, id);
-        assert_eq!(&copied[..4], &entries[..4]);
-        assert_eq!(copied.len(), 5);
-        assert!(matches!(seam(&copied), MessagePart::Fork { fork_kind: Some(ForkKind::Branch), through_entry_id: Some(id), .. } if id == "a1"));
-    }
+    let chat = create(&core, "branch", "main", "branch", Some("a1")).await.unwrap();
+    assert_eq!(chat.parent_chat_id, None);
+    assert_eq!(chat.child_kind, None);
+    assert_eq!(chat.title.as_deref(), Some("Original title"));
+    let copied = read(&core, "branch");
+    assert_eq!(&copied[..4], &entries[..4]);
+    assert_eq!(copied.len(), 5);
+    assert!(matches!(seam(&copied), MessagePart::Fork { fork_kind: Some(ForkKind::Branch), through_entry_id: Some(id), .. } if id == "a1"));
+    assert_eq!(create(&core, "branch", "main", "branch", Some("a1")).await.unwrap(), chat);
+    assert!(create(&core, "raw-branch", "main", "branch", Some("continuation"))
+        .await.unwrap_err().contains("Only a completed response can be branched from"));
+    assert!(core.workspace.chat("raw-branch").unwrap().is_none());
     core.shutdown().await;
 }
 
