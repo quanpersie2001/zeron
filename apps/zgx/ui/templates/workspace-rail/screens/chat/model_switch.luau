@@ -56,7 +56,7 @@ function M.has_history(messages: { any }, running: boolean?, loaded: boolean?): 
 		return true
 	end
 	for _, m in messages do
-		if (m.role ~= "system" and m.role ~= "switch") or m.line == "handoff" or m.handoff == true then
+		if (m.role ~= "system" and m.role ~= "switch" and m.role ~= "origin") or m.line == "handoff" or m.handoff == true then
 			return true
 		end
 	end

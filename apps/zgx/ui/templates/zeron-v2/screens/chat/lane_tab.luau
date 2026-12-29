@@ -3,6 +3,7 @@
 local ds = require("@ds")
 local Dictation = require("@app/screens/chat/dictation")
 local T = require("@ds/transcript")
+local branching = require("@app/screens/chat/branching")
 local lanes = require("@app/screens/chat/lanes")
 local TurnGlue = require("@app/screens/chat/turn_glue")
 local store = require("@app/screens/chat/store")
@@ -866,6 +867,12 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		focus:add(1)
 	end
 	local transcript = T.Transcript {
+		on_branch = if tab.kind ~= "subagent" and branching.offered(function(): any? return lane_session() or row_of(chat) end) then function(m: any)
+			if branching.offered(function(): any? return lane_session() or row_of(chat) end) then branching.branch(chat, m.id) end
+		end else nil,
+		branch_locked = function(): string?
+			return branching.locked(function(): any? return lane_session() or row_of(chat) end)
+		end,
 		name = `lane.{slot}`,
 		measure = function(): number
 			return prefs.conversation_width:get()

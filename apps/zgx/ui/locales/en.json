@@ -794,7 +794,11 @@
         "untitled": "Child thread"
       },
       "add_to_chat": "Add to chat",
-      "ask_side": "Ask in side chat"
+      "ask_side": "Ask in side chat",
+      "more": "More actions",
+      "branch": "Branch in new chat",
+      "branched_from": "Branched from {title}",
+      "context_omitted": "{n, plural, one {The agent got the original request and the most recent part of this conversation. # message in the middle was left out.} other {The agent got the original request and the most recent part of this conversation. # messages in the middle were left out.}}"
     },
     "user_message": {
       "open_named": "Open {name}",
@@ -3723,6 +3727,11 @@
       "other": "Something else",
       "failed": "Couldn't answer that child thread",
       "stop_failed": "Couldn't stop that child thread"
+    },
+    "branch": {
+      "old_host": "Update Zeron on this chat's computer to branch it.",
+      "offline": "This chat's computer is offline.",
+      "failed": "Couldn't branch this chat"
     }
   },
   "panel": {

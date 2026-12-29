@@ -794,7 +794,11 @@
         "untitled": "子对话"
       },
       "add_to_chat": "添加到对话",
-      "ask_side": "在侧边对话中提问"
+      "ask_side": "在侧边对话中提问",
+      "more": "更多操作",
+      "branch": "在新对话中创建分支",
+      "branched_from": "分支自 {title}",
+      "context_omitted": "{n, plural, other {智能体收到了最初的请求和对话的最近部分，中间的 # 条消息已省略。}}"
     },
     "user_message": {
       "open_named": "打开 {name}",
@@ -3723,6 +3727,11 @@
       "other": "其他",
       "failed": "无法回复该子对话",
       "stop_failed": "无法停止该子对话"
+    },
+    "branch": {
+      "old_host": "请更新此对话所在电脑上的 Zeron 以创建分支。",
+      "offline": "此对话所在的电脑已离线。",
+      "failed": "无法为此对话创建分支"
     }
   },
   "panel": {

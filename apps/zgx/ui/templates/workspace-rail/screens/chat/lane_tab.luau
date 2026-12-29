@@ -4,6 +4,7 @@ local ds = require("@ds")
 local Dictation = require("@app/screens/chat/dictation")
 local QuoteSide = require("@app/screens/chat/quote_side")
 local T = require("@ds/transcript")
+local branching = require("@app/screens/chat/branching")
 local FileCards = require("@app/screens/chat/file_cards")
 local FileLinks = require("@app/screens/chat/file_links")
 local lanes = require("@app/screens/chat/lanes")
@@ -1113,6 +1114,12 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 	end
 	local function make_transcript(): Node
 		return T.Transcript {
+		on_branch = if tab.kind ~= "subagent" and branching.offered(function(): any? return lane_session() or row_of(chat) end) then function(m: any)
+			if branching.offered(function(): any? return lane_session() or row_of(chat) end) then branching.branch(chat, m.id) end
+		end else nil,
+		branch_locked = function(): string?
+			return branching.locked(function(): any? return lane_session() or row_of(chat) end)
+		end,
 		ref = transcript_list,
 		name = `lane.{slot}`,
 		quote_key = chat,
