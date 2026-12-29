@@ -1145,10 +1145,16 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		compact = function(): boolean
 			return prefs.compact_transcript:get()
 		end,
-		on_side_chat = if tab.kind == "subagent" or thread(tab) then nil else function(q: any)
-			QuoteSide.ask(chat, home_session(), q)
+		can_ask_side = function(): boolean
+			return not thread(tab)
 		end,
-		on_add_to_chat = if tab.kind == "side_chat" and not split and not thread(tab) then function(m: any)
+		on_side_chat = if tab.kind == "side_chat" and not split then function(q: any)
+			QuoteSide.ask(chat, home_session(), q)
+		end else nil,
+		can_add_to_chat = function(): boolean
+			return not thread(tab)
+		end,
+		on_add_to_chat = if tab.kind == "side_chat" and not split then function(m: any)
 			local parent = lanes.side_owner(chat)
 			if parent == chat then return end
 			local row = row_of(chat)

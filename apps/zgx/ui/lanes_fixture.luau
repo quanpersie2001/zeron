@@ -89,6 +89,12 @@ ui.command { id = "children_missing", title = "The child registry has not arrive
 	now.children = {}
 	sessions.now:set(now)
 end }
+ui.command { id = "side_selection_stub", title = "Select a side transcript passage", run = function()
+	local selection = require("@ds/selection_menu")
+	local payload = ui.state("test_side_selection", nil :: any)
+	selection.read = function(): any return payload:peek() end
+	selection.clear = function() payload:set(nil) end
+end }
 local lane_role = ui.state("test_lane_role", "")
 local lane_title = ui.state("test_lane_title", "")
 local native_title = ui.state("test_native_title", "")

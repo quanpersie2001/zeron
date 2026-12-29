@@ -214,3 +214,62 @@ test("side creation: Add to chat keeps the main draft and files and never sends"
 	expect(app:tree("#main-compose")).to_contain("This is side-a")
 	expect(calls(app)).never.to_contain("send:")
 end)
+
+local PASSAGE = '.side-chat-tab >> "This is side-a"'
+local TRANSCRIPT = '.side-chat-tab >> #transcript'
+
+local function select_side_passage(app: any)
+	local x, y, w, h = app:tree(PASSAGE):match(" ([%-%d%.]+),([%-%d%.]+) ([%d%.]+)x([%d%.]+)")
+	local rect = { x = tonumber(x), y = tonumber(y), w = tonumber(w), h = tonumber(h) }
+	app:set_state("test_side_selection", { text = "This is side-a", top = rect, bottom = rect })
+end
+
+for _, role in { "child_thread", "explicit_side" } do
+	test(`side creation: transcript actions follow late registry role {role} without remounting`, function()
+		local app = open()
+		app:command("children_missing")
+		app:command("side_selection_stub")
+		app:set_state("panel_sessions", {
+			["chat:chat-1"] = {
+				tabs = { { id = "saved-side", kind = "side_chat", chat = "side-a", title = "" } },
+				active = "saved-side",
+				visited = { "saved-side" },
+			},
+		})
+		app:frames(30)
+		local mounted = app:tree(TRANSCRIPT):match("@(%d+)")
+		expect(mounted).never.to_be_nil()
+		app:hover(PASSAGE)
+		app:frames(20)
+		expect(app:has('.side-chat-tab >> role:button "Add to chat"')).to_be(true)
+		select_side_passage(app)
+		app:right_click(PASSAGE)
+		app:frames(10)
+		local rail = app:has('role:menuitem "Ask in side chat"')
+		expect(rail or app:has('role:menuitem "Mention"')).to_be(true)
+		if rail then expect(app:has('role:menuitem "Add to chat"')).to_be(true) end
+		app:key("Escape")
+		app:command(role)
+		app:frames(30)
+		expect(app:tree(TRANSCRIPT):match("@(%d+)")).to_be(mounted)
+		app:hover(PASSAGE)
+		app:frames(20)
+		local allowed = role == "explicit_side"
+		expect(app:has('.side-chat-tab >> role:button "Add to chat"')).to_be(allowed)
+		select_side_passage(app)
+		app:drag(PASSAGE, TRANSCRIPT)
+		app:frames(12)
+		if rail then
+			expect(app:has('role:button "Ask in side chat"')).to_be(allowed)
+			expect(app:has('role:button "Add to chat"')).to_be(allowed)
+		end
+		select_side_passage(app)
+		app:right_click(PASSAGE)
+		app:frames(10)
+		if rail then
+			expect(app:has('role:menuitem "Ask in side chat"')).to_be(allowed)
+			expect(app:has('role:menuitem "Add to chat"')).to_be(allowed)
+		end
+		expect(app:error()).to_be(nil)
+	end)
+end

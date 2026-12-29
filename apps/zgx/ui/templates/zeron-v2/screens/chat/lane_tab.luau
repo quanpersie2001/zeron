@@ -884,7 +884,10 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 			return prefs.compact_transcript:get()
 		end,
 		on_mention = quote,
-		on_add_to_chat = if tab.kind == "side_chat" and not thread(tab) then function(m: any)
+		can_add_to_chat = function(): boolean
+			return not thread(tab)
+		end,
+		on_add_to_chat = if tab.kind == "side_chat" and data.split ~= true then function(m: any)
 			local parent = lanes.side_owner(chat)
 			if parent == chat then return end
 			local row = row_of(chat)
