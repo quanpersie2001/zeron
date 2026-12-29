@@ -1615,6 +1615,42 @@ async fn a_stopped_turns_delayed_duplicate_result_is_dropped() {
 }
 
 #[tokio::test]
+async fn a_synthetic_stop_does_not_checkpoint_the_previous_assistant_on_the_next_turn() {
+    let (controls, steer, _token) = controls("A");
+    let turn = controls.turn.clone();
+    let mut stream = harness().run(request("scenario:stop-checkpoint"), controls).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if matches!(stream.next().await.unwrap().unwrap(), AgentEvent::TextDelta { text } if text == "working") {
+                break;
+            }
+        }
+        turn.stop_turn();
+        loop {
+            match stream.next().await.unwrap().unwrap() {
+                AgentEvent::Checkpoint { .. } => panic!("stopped turn emitted a checkpoint"),
+                AgentEvent::Done { status, .. } => {
+                    assert_eq!(status, DoneStatus::Interrupted);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        steer.send(steer_msg("Again.")).await.unwrap();
+        loop {
+            match stream.next().await.unwrap().unwrap() {
+                AgentEvent::Checkpoint { .. } => panic!("new turn reused the stopped assistant's checkpoint"),
+                AgentEvent::Done { status, .. } => {
+                    assert_eq!(status, DoneStatus::Completed);
+                    break;
+                }
+                _ => {}
+            }
+        }
+    }).await.unwrap();
+}
+
+#[tokio::test]
 async fn a_stop_the_cli_never_reports_settles_its_typed_fork() {
     use zeron_harness::TurnControl;
     let (mut controls, steer, _token) = controls("A");

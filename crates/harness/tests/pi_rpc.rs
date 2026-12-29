@@ -991,7 +991,7 @@ async fn unsupported_checkpoint_rpc_does_not_break_the_next_turn() {
 }
 
 #[tokio::test]
-async fn a_leaf_response_from_an_earlier_epoch_is_not_emitted_for_the_new_turn() {
+async fn a_replaced_leaf_response_is_ignored_after_the_next_turn_settles() {
     let dir = tempfile::tempdir().unwrap();
     let (controls, steering, _) = controls();
     let mut stream = harness().with_session_store(dir.path().join("index"))
@@ -1000,15 +1000,29 @@ async fn a_leaf_response_from_an_earlier_epoch_is_not_emitted_for_the_new_turn()
         while !matches!(stream.next().await.unwrap().unwrap(), AgentEvent::Done { .. }) {}
     }).await.unwrap();
     steering.send(SteerMessage { prompt: "second".into(), message_id: None, attachments: vec![], config: None }).await.unwrap();
+    let mut checkpoints = Vec::new();
     tokio::time::timeout(Duration::from_secs(5), async {
         let mut done = false;
         loop {
             match stream.next().await.unwrap().unwrap() {
                 AgentEvent::Done { status, .. } => { assert_eq!(status, DoneStatus::Completed); done = true; }
-                AgentEvent::Checkpoint { id } => { assert!(done); assert_eq!(id, "leaf-2"); break; }
+                AgentEvent::Checkpoint { id } => {
+                    assert!(done);
+                    let current = id == "leaf-2";
+                    checkpoints.push(id);
+                    if current { break; }
+                }
                 _ => {}
             }
         }
     }).await.unwrap();
     drop(steering);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(event) = stream.next().await {
+            if let AgentEvent::Checkpoint { id } = event.unwrap() {
+                checkpoints.push(id);
+            }
+        }
+    }).await.unwrap();
+    assert_eq!(checkpoints, ["leaf-2"]);
 }

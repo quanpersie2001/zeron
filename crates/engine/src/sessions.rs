@@ -839,24 +839,42 @@ impl SessionsEngine {
             while chats.changed().await.is_ok() {
                 let now: std::collections::HashSet<String> =
                     chats.borrow_and_update().iter().map(|c| c.id.clone()).collect();
-                let Some(inner) = weak.upgrade() else { return };
-                let sessions = SessionsEngine { inner };
+                if weak.upgrade().is_none() { return; }
                 for gone in known.difference(&now) {
-                    let sessions = sessions.clone();
+                    let weak = weak.clone();
                     let chat_id = gone.clone();
                     tokio::spawn(async move {
-                        if sessions.has_run(&chat_id) {
-                            tracing::info!(chat = %chat_id, "chat deleted; ending its run");
-                            if let Err(err) = sessions.terminate(&chat_id).await {
-                                tracing::warn!(chat = %chat_id, error = %err, "ending a deleted chat's run failed");
+                        {
+                            let Some(inner) = weak.upgrade() else { return };
+                            let sessions = SessionsEngine { inner };
+                            if sessions.has_run(&chat_id) {
+                                tracing::info!(chat = %chat_id, "chat deleted; ending its run");
+                                if let Err(err) = sessions.terminate(&chat_id).await {
+                                    tracing::warn!(chat = %chat_id, error = %err, "ending a deleted chat's run failed");
+                                }
                             }
                         }
-                        if !sessions.has_run(&chat_id)
-                            && sessions.inner.workspace().is_some_and(|ws| ws.chat_deleted(&chat_id))
-                            && let Err(err) = sessions.inner.journal.discard(&chat_id)
-                            && !matches!(err, crate::run_journal::JournalError::InvalidChatId(_))
-                        {
-                            tracing::warn!(chat = %chat_id, error = %err, "deleted chat journal cleanup failed");
+                        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(600);
+                        loop {
+                            {
+                                let Some(inner) = weak.upgrade() else { return };
+                                let sessions = SessionsEngine { inner };
+                                if !sessions.has_run(&chat_id) {
+                                    if sessions.inner.workspace().is_some_and(|ws| ws.chat_deleted(&chat_id))
+                                        && !sessions.has_run(&chat_id)
+                                        && let Err(err) = sessions.inner.journal.discard(&chat_id)
+                                        && !matches!(err, crate::run_journal::JournalError::InvalidChatId(_))
+                                    {
+                                        tracing::warn!(chat = %chat_id, error = %err, "deleted chat journal cleanup failed");
+                                    }
+                                    return;
+                                }
+                            }
+                            if tokio::time::Instant::now() >= deadline {
+                                tracing::warn!(chat = %chat_id, "deleted chat run did not end before journal cleanup deadline");
+                                return;
+                            }
+                            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
                         }
                     });
                 }

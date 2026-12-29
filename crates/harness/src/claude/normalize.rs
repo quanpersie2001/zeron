@@ -807,6 +807,10 @@ impl Normalizer {
         (norm, transcript)
     }
 
+    pub(crate) fn clear_checkpoint(&mut self) {
+        self.last_assistant = None;
+    }
+
     pub fn rotate_for_steer(&mut self) -> (String, String) {
         let prev = std::mem::replace(&mut self.assistant_message_id, new_message_id());
         (prev, self.assistant_message_id.clone())

@@ -92,6 +92,9 @@ fn main() {
                     checkpoint_delayed = false;
                     delayed_entries = Some(v.clone());
                 } else {
+                    if let Some(entries) = delayed_entries.take() {
+                        response(&entries, json!({"entries":[],"leafId":"old-leaf"}));
+                    }
                     response(&v, json!({"entries":[],"leafId":format!("leaf-{leaf}")}));
                 }
             }
@@ -127,9 +130,6 @@ fn main() {
                 let mut text = v["message"].as_str().unwrap_or("").to_owned();
                 checkpoint_error = text == "checkpoint-error";
                 checkpoint_delayed = text == "checkpoint-delayed";
-                if let Some(entries) = delayed_entries.take() {
-                    response(&entries, json!({"entries":[],"leafId":"old-leaf"}));
-                }
                 if text == "env" {
                     text = format!("env:{}", std::env::var_os("CLAUDECODE").is_some());
                 }

@@ -639,6 +639,7 @@ impl Runner {
             }
             match self.process.transport.client.request(command) {
                 Ok(id) => {
+                    self.pending.retain(|_, pending| !matches!(pending, Pending::Leaf(..)));
                     self.pending.insert(id, Pending::Leaf(self.epoch, since));
                 }
                 Err(error) => tracing::debug!(%error, "Pi checkpoint request failed"),

@@ -2003,6 +2003,7 @@ async fn run_session(session: Session) {
                 if stop_settle_at.is_some() => {
                 stop_settle_at = None;
                 if stopping.take().is_some() {
+                    norm.clear_checkpoint();
                     let done = stopped_end.take().unwrap_or(AgentEvent::Done {
                         status: DoneStatus::Interrupted,
                         result: None,
@@ -2088,6 +2089,7 @@ async fn run_session(session: Session) {
 
     if !event_tx.is_closed() {
         if interrupted && !done_after_interrupt {
+            norm.clear_checkpoint();
             let _ = event_tx
                 .send(Ok(AgentEvent::Done {
                     status: DoneStatus::Interrupted,
@@ -2097,6 +2099,7 @@ async fn run_session(session: Session) {
                 }))
                 .await;
         } else if !interrupted && turn_open {
+            norm.clear_checkpoint();
             #[cfg(unix)]
             if let Some(pid) = child.id() {
                 for pid in crate::process::descendants(pid).await {
