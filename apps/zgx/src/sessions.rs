@@ -1113,6 +1113,7 @@ impl Sessions {
                     ("cloud", Value::Bool(is_cloud(d))),
                     ("here", Value::Bool(here.as_deref() == Some(id))),
                     ("online", Value::Bool(online)),
+                    ("history", Value::Bool(has_history(&self.devices.borrow(), id))),
                 ];
                 if let Some(at) = seen.filter(|_| !online) {
                     fields.push(("seen", Value::Num(at as f64)));
@@ -2726,6 +2727,18 @@ mod bench {
         *s.here.borrow_mut() = Some("dev-0".into());
         *s.devices.borrow_mut() = devices.clone();
         s.devices_value(now)
+    }
+
+    #[test]
+    fn device_rows_expose_history_capability_for_branch_actions() {
+        let rows = devices_shown(&json!([
+            { "id": "dev-0", "capabilities": ["chat-history-v1"] },
+            { "id": "old", "capabilities": [] },
+            { "id": "unknown" }
+        ]), 1_900_000_000);
+        assert_eq!(rows.list()[0].field("history"), Some(&Value::Bool(true)));
+        assert_eq!(rows.list()[1].field("history"), Some(&Value::Bool(false)));
+        assert_eq!(rows.list()[2].field("history"), Some(&Value::Bool(false)));
     }
 
     #[test]

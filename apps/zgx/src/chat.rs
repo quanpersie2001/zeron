@@ -6240,6 +6240,7 @@ pub(crate) fn message(entry: &Json, model: Option<&str>) -> Option<Value> {
                 ("at", stamp(created as i64).map_or(Value::Nil, |at| Value::from(at.as_str()))),
                 ("copy", copy_value(&words)),
                 ("sender", sender),
+                ("omitted", entry["contextOmitted"].as_u64().filter(|n| *n > 0).map_or(Value::Nil, |n| Value::Num(n as f64))),
             ]))
         }
         "assistant" => {
@@ -6269,6 +6270,9 @@ pub(crate) fn message(entry: &Json, model: Option<&str>) -> Option<Value> {
                 fields.push(("model", Value::from(model)));
             }
             if !streaming {
+                if entry["turn"]["outcome"].as_str() == Some("completed") {
+                    fields.push(("branches", Value::Bool(true)));
+                }
                 if let Some(at) = stamp(created as i64) {
                     fields.push(("at", Value::from(at.as_str())));
                 }
@@ -6289,7 +6293,16 @@ pub(crate) fn message(entry: &Json, model: Option<&str>) -> Option<Value> {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .find(|p| p["kind"].as_str() == Some("switch"))?;
+                .find(|p| p["kind"].as_str() == Some("switch")
+                    || p["kind"].as_str() == Some("fork") && p["forkKind"].as_str() == Some("branch"))?;
+            if part["kind"].as_str() == Some("fork") {
+                return Some(Value::record([
+                    ("id", Value::from(id)),
+                    ("role", Value::from("origin")),
+                    ("text", Value::from("")),
+                    ("from", Value::from(single_line(part["sourceTitle"].as_str().unwrap_or_default()).as_str())),
+                ]));
+            }
             let side = |name: &str, harness: &str| {
                 let mark = part[harness].as_str().and_then(switch_mark);
                 (
@@ -8006,9 +8019,47 @@ mod tests {
     }
 
     #[test]
+    fn branch_actions_require_a_completed_turn_not_a_complete_status() {
+        let mut entry = json!({ "id": "a", "role": "assistant", "status": "complete",
+            "parts": [{ "id": "t", "kind": "text", "text": "Done" }] });
+        assert!(message(&entry, None).unwrap().field("branches").is_none());
+        for outcome in ["completed", "failed", "stopped", "interrupted", "running"] {
+            entry["turn"] = json!({ "openedBy": "u", "outcome": outcome });
+            let row = message(&entry, None).unwrap();
+            assert_eq!(row.field("branches"), (outcome == "completed").then_some(&Value::Bool(true)), "{outcome}");
+        }
+        entry["turn"]["outcome"] = json!("completed");
+        entry["status"] = json!("streaming");
+        assert!(message(&entry, None).unwrap().field("branches").is_none());
+        entry["role"] = json!("user");
+        assert!(message(&entry, None).unwrap().field("branches").is_none());
+    }
+
+    #[test]
+    fn omitted_context_and_branch_origins_are_transcript_rows() {
+        let mut user = json!({ "id": "u", "role": "user", "parts": [], "contextOmitted": 7 });
+        assert_eq!(message(&user, None).unwrap().field("omitted"), Some(&Value::Num(7.)));
+        for omitted in [Json::Null, json!(0)] {
+            user["contextOmitted"] = omitted;
+            assert_eq!(message(&user, None).unwrap().field("omitted"), Some(&Value::Nil));
+        }
+        let mut origin = json!({ "id": "o", "role": "system", "parts": [
+            { "kind": "fork", "forkKind": "branch", "sourceTitle": "  Source\n title  " }
+        ] });
+        let row = message(&origin, None).unwrap();
+        assert_eq!(row.field("role"), Some(&Value::from("origin")));
+        assert_eq!(row.field("from"), Some(&Value::from("Source title")));
+        origin["parts"][0]["forkKind"] = json!("side");
+        assert!(message(&origin, None).is_none());
+        origin["parts"][0].as_object_mut().unwrap().remove("forkKind");
+        assert!(message(&origin, None).is_none());
+    }
+
+    #[test]
     fn a_folded_row_opens_to_the_row_it_was() {
         let entry = serde_json::json!({
             "id": "e1", "role": "assistant", "status": "complete", "createdAt": 1000.0,
+            "turn": { "openedBy": "u", "outcome": "completed" },
             "parts": [
                 { "id": "t", "kind": "text", "text": "Some words ".repeat(200) },
                 { "id": "k", "kind": "tool", "subagentRef": "doc--sub--1", "subagentStatus": "done",
@@ -8023,6 +8074,7 @@ mod tests {
         let Some(Value::Folded(_)) = folded.row else { panic!("folded") };
         let (whole_row, folded_row) = (whole.row.unwrap(), folded.row.unwrap());
         assert_eq!(folded_row.to_json(), whole_row.to_json());
+        assert_eq!(folded_row.field("branches"), Some(&Value::Bool(true)));
         assert_eq!(folded_row.field("id").map(text).as_deref(), Some("e1"));
         assert_eq!(folded.subagents.as_deref().map(<[Value]>::len), Some(1));
         assert_eq!(folded.subagents, whole.subagents);
@@ -8468,6 +8520,18 @@ mod tests {
         );
         assert_eq!(agent(&chats).as_deref(), Some("codex"));
         assert!(matches!(session_value(&chats, &open, false).field("model"), None | Some(Value::Nil)));
+    }
+
+    #[test]
+    fn a_made_branch_is_ready_before_the_registry_lists_it() {
+        let chats = Chats::default();
+        chats.chats_heard.set(true);
+        let open = Open { id: "branch".into(), heard: true, ..Open::default() };
+        assert_eq!(session_value(&chats, &open, false).field("state"), Some(&Value::from("missing")));
+        chats.made("branch", json!({ "id": "branch", "deviceId": "mac", "spaceId": "p" }));
+        let session = session_value(&chats, &open, false);
+        assert_eq!(session.field("state"), Some(&Value::from("ready")));
+        assert_eq!(session.field("device"), Some(&Value::from("mac")));
     }
 
     #[test]
@@ -10365,6 +10429,33 @@ mod tests {
             assert_eq!(here, engine, "after frame {n}: {}", step["frame"]);
         }
         assert_eq!(view.generation.get(), 0, "no frame asked for the whole copy again");
+    }
+
+    #[test]
+    fn a_turn_marker_arriving_after_completion_updates_the_published_row() {
+        use super::{Entry, Open, View, draft_value};
+        use std::cell::{Cell, RefCell};
+        use zgx_script::{ScriptHost, testing::TestApp};
+        let app = TestApp::new(|runtime| ScriptHost::inline(runtime, "branch-row", "return ui.text { \"x\" }"));
+        let mut entry = json!({ "id": "a", "role": "assistant", "status": "streaming",
+            "parts": [{ "id": "t", "kind": "text", "text": "Done" }] });
+        let view = Rc::new(View {
+            session: app.host.shared("t.session", Value::Nil),
+            messages: app.host.shared("t.messages", Value::List(zgx_script::List::from([]))),
+            subagents: app.host.shared("t.subagents", Value::List(zgx_script::List::from([]))),
+            draft: app.host.shared("t.draft", draft_value("", "")),
+            rpc: RefCell::default(),
+            open: RefCell::new(Some(Open { id: "c".into(), entries: vec![Entry::new(entry.clone())], heard: true, ..Open::default() })),
+            pending: RefCell::default(), generation: Cell::new(0), snapshot: Cell::new(false),
+        });
+        for (status, marked) in [("streaming", false), ("complete", false), ("complete", true)] {
+            entry["status"] = json!(status);
+            if marked { entry["turn"] = json!({ "openedBy": "u", "outcome": "completed" }); }
+            view.heard_frame(json!({ "upsert": [{ "after": null, "entry": entry }], "count": 1 }));
+            let row = view.messages.signal().with_untracked(Clone::clone).to_json();
+            assert_eq!(row[0]["streaming"], json!(status == "streaming"));
+            assert_eq!(row[0]["branches"].as_bool() == Some(true), marked);
+        }
     }
 
     #[test]
