@@ -155,17 +155,22 @@ side chats, or start empty when no completed response exists, but cannot branch.
 
 The copy resolves open questions and marks running spawn chips failed, keeping
 their `subagentRef`. A system `fork` part records `sourceChatId`, `sourceTitle`,
-`forkKind`, `throughEntryId` and an optional `runningRequest`. The desktop draws
-an origin line only for `forkKind: "branch"`, not for side or legacy untyped
-forks. Branches live in the sidebar independently of the source. Side chats and
+`forkKind` and optional `throughEntryId` and `runningRequest` fields.
+`throughEntryId` is absent when the source has no completed turn; a branch
+creation request still requires it. The desktop draws an origin line only for
+`forkKind: "branch"`, not for side or legacy untyped forks. Branches live in the
+sidebar independently of the source. Side chats and
 **Child threads** have a parent and open beside it; only child threads are
 delegated work. Provider-native **Subagents** remain transcript spawn chips.
 
-The desktop opens a side-chat draft with **Side chat**, `/side`, or `/side <question>`.
-It creates the chat and captures context only on the first send. **Branch in new
-chat**, on a completed answer, creates and opens the branch immediately without
-sending. A side chat's **Add to chat** quotes its answer into the main composer's
-existing draft; it does not send it.
+The desktop opens a side-chat draft with **Side chat** or `/side`.
+`/side <question>` opens the side chat and sends the question immediately,
+including the composer's attachments. If the provider has its own `side` command,
+`/side` belongs to the provider and Zeron's command is `/zeron:side` (with the
+same optional question). A draft creates the chat and captures context only on
+the first send. **Branch in new chat**, on a completed answer, creates and opens
+the branch immediately without sending. A side chat's **Add to chat** quotes its
+answer into the main composer's existing draft; it does not send it.
 
 ## Tools
 
@@ -513,13 +518,18 @@ Use `send_messages` with the same envelope for existing chats; each item uses
 `send_message` arguments. Both accept 1–32 requests, run them concurrently,
 and return `results` in input order with `index`, `isError`, and either `result`
 or `error`. A failed request does not cancel or roll back successful requests.
-Each request defaults to `wait: false`; explicit waits also run concurrently.
+For delegated children, each request defaults to `mode: "async"` and returns
+at once. Carry on with other work, then end the turn to be woken with results;
+do not poll or call `wait_for_turn` to collect them. Use `mode: "wait"` only
+when the reply must block further work. Explicit waits also run concurrently.
 Only batch independent work, not ordered messages to the same chat.
 
-When using individual tools, launch **all** chats/messages with `wait: false`
-first, then collect replies with `wait_for_turn`. Waiting on each individual
-launch before issuing the next serializes work at the caller, even though
-both the MCP transport and engine support concurrent chat runs.
+Without background delegation, requests instead expose `wait`, defaulting to
+`false`. Launch **all** chats/messages with `wait: false` before collecting
+replies with `wait_for_turn`. That tool also remains appropriate for chats that
+are not your children, or when the person explicitly asks you to wait. Waiting
+on each individual launch before issuing the next serializes work at the caller,
+even though both the MCP transport and engine support concurrent chat runs.
 
 ## CLI-first tools, 2-tool sandboxed bridge & external MCP pool
 
