@@ -7,7 +7,7 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 use zeron_doc::{
     DocError, MessagePart, MessageRole, MessageStatus, STREAM_COMMIT_MS, SegmentWriter, SessionDoc,
-    SessionMessageEntry, fold_event_into_parts, sanitize_tool_call,
+    SessionMessageEntry, TurnMark, TurnOutcome, fold_event_into_parts, sanitize_tool_call,
 };
 use zeron_harness::{CancellationToken, Harness, RunControls, SteerMessage, TurnControl};
 use zeron_proto::{
@@ -216,6 +216,7 @@ struct RoutedSteerLedger {
 }
 
 struct RunHandle {
+    opened_by: Arc<Mutex<Option<String>>>,
     voice: Option<zeron_harness::codex::realtime::RealtimeHandle>,
     voice_active: Arc<VoiceActivity>,
     run_id: String,
@@ -1742,6 +1743,12 @@ impl SessionsEngine {
                 tracing::info!(chat = %chat_id, "auto-resume skipped: the chat moved on");
             } else {
                 tracing::info!(chat = %chat_id, stopped, "start retry abandoned");
+                if let Err(err) = handle.doc().set_turn_mark(&user_id, &TurnMark {
+                    opened_by: user_id.clone(),
+                    outcome: TurnOutcome::Interrupted,
+                }) {
+                    tracing::warn!(chat = %chat_id, error = %err, "abandoned turn mark failed");
+                }
                 self.inner.abandon_retry(chat_id, shutting_down && !stopped);
             }
             return Ok(String::new());
@@ -1749,9 +1756,11 @@ impl SessionsEngine {
         if !idle {
             self.inner.journal.clear_user_stop(chat_id);
         }
+        let opened_by = Arc::new(Mutex::new((!idle).then(|| user_id.clone())));
         runs.insert(
             chat_id.to_string(),
             RunHandle {
+                opened_by: opened_by.clone(),
                 voice: (harness_id == HarnessId::Codex).then_some(voice_handle),
                 voice_active: voice_active.clone(),
                 run_id: run_id.clone(),
@@ -1824,6 +1833,7 @@ impl SessionsEngine {
             engine_rx,
             cancel_rx,
             RunResumeState {
+                opened_by,
                 idle,
                 voice_active,
                 user_message_id: user_id,
@@ -2453,6 +2463,10 @@ impl SessionsEngine {
         Ok(true)
     }
 
+    pub fn running_turn(&self, chat_id: &str) -> Option<String> {
+        lock(&self.inner.runs).get(chat_id).and_then(|run| lock(&run.opened_by).clone())
+    }
+
     pub fn has_run(&self, chat_id: &str) -> bool {
         lock(&self.inner.runs).contains_key(chat_id)
     }
@@ -2620,6 +2634,9 @@ impl SessionsEngine {
                 if let Some(last) = entries.last().filter(|e| e.role == MessageRole::User) {
                     handle.note_turn_failure(&last.id, &note)?;
                 }
+            }
+            if !(crashed && tail.finished) {
+                handle.settle_lost_turn()?;
             }
             if pickup == Pickup::Resume {
                 lock(&self.inner.resuming).insert(chat_id.clone());
@@ -5926,7 +5943,31 @@ fn finish_segment<'a>(
     .1)
 }
 
+/// The turn a run is on, until it settles.
+struct OpenTurn {
+    opened_by: String,
+    tail: Option<String>,
+    continued: bool,
+}
+
+fn settle(
+    doc: &SessionDoc,
+    open_turn: &mut Option<OpenTurn>,
+    slot: &Mutex<Option<String>>,
+    outcome: TurnOutcome,
+) {
+    let Some(turn) = open_turn.take() else { return };
+    let tail = turn.tail.as_ref().or_else(|| (!turn.continued).then_some(&turn.opened_by));
+    if let Some(tail) = tail {
+        if let Err(err) = doc.set_turn_mark(tail, &TurnMark { opened_by: turn.opened_by.clone(), outcome }) {
+            tracing::warn!(entry = %tail, error = %err, "turn mark write failed");
+        }
+    }
+    *lock(slot) = None;
+}
+
 struct RunResumeState {
+    opened_by: Arc<Mutex<Option<String>>>,
     idle: bool,
     voice_active: Arc<VoiceActivity>,
     user_message_id: String,
@@ -6063,6 +6104,12 @@ async fn drive_run(
     zeron_mcp_only: bool,
     mut title: Option<crate::titles::TitleAfterFirstOutput>,
 ) {
+    let mut open_turn = (!resume_state.idle).then(|| OpenTurn {
+        opened_by: resume_state.user_message_id.clone(),
+        tail: None,
+        continued: false,
+    });
+    let mut last_opener = open_turn.as_ref().map(|turn| turn.opened_by.clone());
     let device_id = inner.device_id.clone();
     let harness_id = harness.id();
     let started_image_root = inner.generated_images.get().map(|(_, root)| root());
@@ -6552,8 +6599,8 @@ async fn drive_run(
                 || inner
                     .shutting_down
                     .load(std::sync::atomic::Ordering::Acquire);
-            if writer.is_some()
-                && let Err(err) = finish_segment(
+            if writer.is_some() {
+                match finish_segment(
                     doc_ref,
                     writer.take(),
                     &entry_id,
@@ -6566,9 +6613,16 @@ async fn drive_run(
                         MessageStatus::Complete
                     },
                     false,
-                )
-            {
-                tracing::warn!(chat = %chat_id, error = %err, "setup entry finish failed");
+                ) {
+                    Ok(_) => {
+                        if let Some(turn) = open_turn.as_mut() {
+                            turn.tail = Some(entry_id.clone());
+                        }
+                    }
+                    Err(err) => {
+                        tracing::warn!(chat = %chat_id, error = %err, "setup entry finish failed");
+                    }
+                }
             }
             let ours = lock(&inner.runs)
                 .get(&chat_id)
@@ -6579,6 +6633,7 @@ async fn drive_run(
             let cut = stopped && inner.mark_shutdown_cut(&chat_id, &run_id);
             inner.remove_run(&chat_id, &run_id);
             if stopped {
+                settle(doc_ref, &mut open_turn, &resume_state.opened_by, TurnOutcome::Interrupted);
                 inner.publish(
                     &chat_id,
                     &AgentEvent::Done {
@@ -6656,6 +6711,10 @@ async fn drive_run(
             ) {
                 tracing::warn!(chat = %chat_id, error = %err, "start failure entry failed");
             }
+            if let Some(turn) = open_turn.as_mut() {
+                turn.tail = Some(entry_id.clone());
+            }
+            settle(doc_ref, &mut open_turn, &resume_state.opened_by, TurnOutcome::Errored);
             inner.publish(
                 &chat_id,
                 &AgentEvent::Error {
@@ -6847,6 +6906,10 @@ async fn drive_run(
                     waiting_dropped_in_turn = false;
                     last_waiting = waiting_on.borrow_and_update().clone();
                     self_continued_turn = true;
+                    if open_turn.is_none() && let Some(opener) = &last_opener {
+                        open_turn = Some(OpenTurn { opened_by: opener.clone(), tail: None, continued: true });
+                        *lock(&resume_state.opened_by) = Some(opener.clone());
+                    }
                     last_stream_activity = tokio::time::Instant::now();
                     entry_id = new_id();
                     segment_started = now_ms();
@@ -7119,6 +7182,10 @@ async fn drive_run(
                             cli_grant_active,
                         ) {
                             tracing::warn!(chat = %chat_id, error = %err, "segment sync failed");
+                        } else if let Some(turn) = open_turn.as_mut() {
+                            if writer.is_some() {
+                                turn.tail = Some(entry_id.clone());
+                            }
                         }
                         dirty = false;
                     }
@@ -7202,14 +7269,21 @@ async fn drive_run(
                             MessageStatus::Complete,
                             cli_grant_active,
                         ) {
-                            Ok(Some(withheld)) => withheld_parent_segments.push(withheld),
-                            Ok(None) => {}
+                            Ok(withheld) => {
+                                if let Some(withheld) = withheld {
+                                    withheld_parent_segments.push(withheld);
+                                }
+                                if let Some(turn) = open_turn.as_mut() {
+                                    turn.tail = Some(entry_id.clone());
+                                }
+                            }
                             Err(err) => {
                                 tracing::warn!(chat = %chat_id, error = %err, "quiesce segment finish failed");
                             }
                         }
                         inner.note_message(&chat_id, &folded_text(&folded));
                     }
+                    settle(doc_ref, &mut open_turn, &resume_state.opened_by, TurnOutcome::Completed);
                     exec_correlator.finalize_turn(&inner.journal, &chat_id, cli_grant_active);
                     folded.clear();
                     dirty = false;
@@ -7564,6 +7638,10 @@ async fn drive_run(
                 waiting_dropped_in_turn = false;
                 last_waiting = waiting_on.borrow_and_update().clone();
                 self_continued_turn = true;
+                if open_turn.is_none() && let Some(opener) = &last_opener {
+                    open_turn = Some(OpenTurn { opened_by: opener.clone(), tail: None, continued: true });
+                    *lock(&resume_state.opened_by) = Some(opener.clone());
+                }
                 entry_id = new_id();
                 segment_started = now_ms();
                 if let Some(turn_state) = lock(&inner.runs)
@@ -7938,6 +8016,9 @@ async fn drive_run(
                         withheld_parent_segments.push(withheld);
                     }
                     if let Some((entry_index, written)) = state {
+                        if let Some(turn) = open_turn.as_mut() {
+                            turn.tail = Some(entry_id.clone());
+                        }
                         let open_in_seg: Vec<String> = folded
                             .iter()
                             .filter_map(|p| match p {
@@ -7993,6 +8074,21 @@ async fn drive_run(
                     cur_gen,
                 );
             }
+            if let Some(confirmed) = &confirmed {
+                if let Some(turn) = open_turn.as_mut() {
+                    turn.tail = Some(confirmed.message_id.clone());
+                } else {
+                    last_opener = Some(confirmed.message_id.clone());
+                    open_turn = Some(OpenTurn {
+                        opened_by: confirmed.message_id.clone(),
+                        tail: None,
+                        continued: false,
+                    });
+                }
+            } else if open_turn.is_none() && let Some(opener) = &last_opener {
+                open_turn = Some(OpenTurn { opened_by: opener.clone(), tail: None, continued: true });
+            }
+            *lock(&resume_state.opened_by) = open_turn.as_ref().map(|turn| turn.opened_by.clone());
             if confirmed.is_some_and(|steer| steer.fork_history)
                 && let Some(session) = lock(&inner.harness_sessions)
                     .get(&chat_id)
@@ -8260,6 +8356,9 @@ async fn drive_run(
                         if let Some(withheld) = withheld {
                             withheld_parent_segments.push(withheld);
                         }
+                        if state.is_some() && let Some(turn) = open_turn.as_mut() {
+                            turn.tail = Some(entry_id.clone());
+                        }
                         if stays_alive
                             && let Some((entry_index, written)) = state
                         {
@@ -8291,6 +8390,11 @@ async fn drive_run(
                 }
                 inner.note_message(&chat_id, &folded_text(&folded));
             }
+            settle(doc_ref, &mut open_turn, &resume_state.opened_by, match status {
+                DoneStatus::Completed => TurnOutcome::Completed,
+                DoneStatus::Errored => TurnOutcome::Errored,
+                DoneStatus::Interrupted => TurnOutcome::Interrupted,
+            });
             if !open_tools.is_empty() {
                 open_tools.clear();
                 publish_open(&open_tools);
@@ -8493,6 +8597,7 @@ async fn drive_run(
         }
     };
 
+    settle(doc_ref, &mut open_turn, &resume_state.opened_by, TurnOutcome::Interrupted);
     drop(_mcp_grant);
     drop(_extra_mcp_grants);
 
@@ -11234,6 +11339,7 @@ mod tests {
         lock(&sessions.inner.runs).insert(
             chat.to_owned(),
             RunHandle {
+                opened_by: Arc::new(Mutex::new(None)),
                 voice: None,
                 voice_active: Arc::new(VoiceActivity::default()),
                 run_id: "run-closing".into(),
