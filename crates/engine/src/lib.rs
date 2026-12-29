@@ -463,6 +463,7 @@ impl EngineCore {
             workspace.clone(),
             registry.clone(),
             repos.clone(),
+            doc_host.clone(),
         ));
         let diff_sync = CheckoutDiffSync::start(repos.clone(), workspace.clone(), &device_id, edge);
         let turn_diff = diff_sync.clone();

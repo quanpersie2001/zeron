@@ -1,0 +1,408 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use futures::{StreamExt, stream::BoxStream};
+use serde_json::{Value, json};
+use zeron_doc::{ForkKind, MessagePart, MessageRole, MessageStatus, SessionMessageEntry, TurnMark, TurnOutcome};
+use zeron_engine::{EngineCore, HarnessRegistry};
+use zeron_harness::{Harness, HarnessError, RunControls};
+use zeron_proto::{AgentEvent, Chat, ChildKind, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SandboxLevel, SteeringMode};
+use zeron_rpc::methods;
+
+struct Answer {
+    gate: Option<Arc<tokio::sync::Semaphore>>,
+}
+
+#[async_trait]
+impl Harness for Answer {
+    fn id(&self) -> HarnessId { HarnessId::Mock }
+    fn display_name(&self) -> &str { "History test" }
+    fn supports_steering(&self) -> bool { false }
+    fn steering_mode(&self) -> SteeringMode { SteeringMode::TurnBoundary }
+    fn reasoning_levels(&self) -> &[ReasoningLevel] { &[] }
+    async fn models(&self) -> Result<Vec<Model>, HarnessError> { Ok(vec![]) }
+    async fn run(&self, _: RunRequest, controls: RunControls) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+        let gate = self.gate.clone();
+        Ok(futures::stream::once(async move {
+            if let Some(gate) = gate {
+                tokio::select! {
+                    permit = gate.acquire() => permit.unwrap().forget(),
+                    _ = controls.interrupt.cancelled() => return Ok(AgentEvent::Done {
+                        status: DoneStatus::Interrupted, result: None, error: None, session_id: None,
+                    }),
+                }
+            }
+            assert!(!controls.interrupt.is_cancelled(), "forking must not interrupt the source");
+            Ok(AgentEvent::TextDelta { text: "A new answer".into() })
+        }).chain(futures::stream::iter(vec![Ok(AgentEvent::Done {
+            status: DoneStatus::Completed, result: None, error: None, session_id: Some("provider-session".into()),
+        })])).boxed())
+    }
+}
+
+fn engine(path: &std::path::Path, gate: Option<Arc<tokio::sync::Semaphore>>) -> EngineCore {
+    let registry = Arc::new(HarnessRegistry::new());
+    registry.register(Arc::new(Answer { gate }));
+    let core = EngineCore::assemble(path, registry, HarnessId::Mock, None).unwrap();
+    core.sessions.set_ipc_port(27699);
+    core
+}
+
+fn source(core: &EngineCore, id: &str) {
+    core.workspace.create_chat(id, None, Some(&core.device_id), None, Some("/tmp".into())).unwrap();
+    core.workspace.rename_chat(id, "Original title").unwrap();
+}
+
+fn entry(id: &str, role: MessageRole) -> SessionMessageEntry {
+    SessionMessageEntry {
+        id: id.into(), role,
+        parts: vec![MessagePart::Text { id: format!("{id}:text"), text: id.into() }],
+        created_at: 1, device_id: "device".into(), status: Some(MessageStatus::Complete),
+        continuation_of: None, duration_ms: None, turn: None, context_omitted: None,
+    }
+}
+
+fn user(id: &str) -> SessionMessageEntry { entry(id, MessageRole::User) }
+fn reply(id: &str, opener: &str, outcome: TurnOutcome) -> SessionMessageEntry {
+    let mut entry = entry(id, MessageRole::Assistant);
+    entry.turn = Some(TurnMark { opened_by: opener.into(), outcome });
+    entry
+}
+fn write(core: &EngineCore, id: &str, entries: &[SessionMessageEntry]) {
+    core.doc_host.open(id).unwrap().doc().push_messages(entries).unwrap();
+}
+fn read(core: &EngineCore, id: &str) -> Vec<SessionMessageEntry> {
+    core.doc_host.open(id).unwrap().doc().read_entries().unwrap()
+}
+async fn rpc(core: &EngineCore, method: &str, params: Value) -> Result<Value, String> {
+    zeron_rpc::memory_client(core.rpc_service()).call(method, params).await.map_err(|e| e.to_string())
+}
+async fn create(core: &EngineCore, id: &str, from: &str, mode: &str, through: Option<&str>) -> Result<Chat, String> {
+    let value = rpc(core, methods::CREATE_FROM_HISTORY, json!({
+        "chatId": id, "sourceChatId": from, "mode": mode, "throughEntryId": through,
+        "targetDeviceId": core.device_id,
+    })).await?;
+    serde_json::from_value(value).map_err(|e| e.to_string())
+}
+fn seam(entries: &[SessionMessageEntry]) -> &MessagePart { &entries.last().unwrap().parts[0] }
+
+fn request(prompt: &str) -> RunRequest {
+    RunRequest {
+        mcp: None, prompt: prompt.into(), harness: Some(HarnessId::Mock), model: None,
+        reasoning: None, model_options: Default::default(), cwd: "/tmp".into(),
+        sandbox: SandboxLevel::WorkspaceWrite, auto_approve: true, access: Default::default(),
+        plan: false, code_mode: false, zeron_mcp_only: false, resume: None, attachments: vec![],
+        worktree: None, env: Default::default(), extra_mcp: vec![], system_instructions: None,
+        disable_native_subagents: false,
+    }
+}
+async fn completed(core: &EngineCore, id: &str, opener: &str) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if read(core, id).iter().any(|entry| entry.turn.as_ref().is_some_and(|mark| {
+                mark.opened_by == opener && mark.outcome == TurnOutcome::Completed
+            })) { break; }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.expect("the turn completes");
+}
+
+#[tokio::test]
+async fn a_side_chat_takes_the_newest_successful_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = engine(dir.path(), None);
+    source(&core, "main");
+    let mut entries = vec![
+        user("u1"), reply("a1", "u1", TurnOutcome::Completed),
+        user("u2"), reply("a2", "u2", TurnOutcome::Completed),
+        user("u3"), reply("a3", "u3", TurnOutcome::Errored),
+        user("u4"), reply("a4", "u4", TurnOutcome::Interrupted),
+    ];
+    entries[0].context_omitted = Some(42);
+    write(&core, "main", &entries);
+    create(&core, "side", "main", "side", None).await.unwrap();
+    let copied = read(&core, "side");
+    let mut expected = entries[..4].to_vec();
+    expected[0].context_omitted = None;
+    assert_eq!(&copied[..4], expected);
+    assert_eq!(copied.len(), 5);
+    assert!(matches!(seam(&copied), MessagePart::Fork { fork_kind: Some(ForkKind::Side), through_entry_id: Some(id), .. } if id == "a2"));
+    assert_eq!(read(&core, "main"), entries);
+    // A legacy transcript still goes through the same boundary reader.
+    source(&core, "legacy");
+    write(&core, "legacy", &[user("old-u"), entry("old-a", MessageRole::Assistant)]);
+    create(&core, "old-side", "legacy", "side", None).await.unwrap();
+    assert_eq!(read(&core, "old-side").len(), 3);
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_side_chat_of_a_busy_chat_notes_what_it_works_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let core = engine(dir.path(), Some(gate.clone()));
+    source(&core, "main");
+    write(&core, "main", &[user("u1"), reply("a1", "u1", TurnOutcome::Completed)]);
+    let prompt = "é".repeat(8_001);
+    core.sessions.dispatch("main", HarnessId::Mock, request(&prompt), Some("u2".into())).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while core.sessions.running_turn("main").as_deref() != Some("u2") {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
+    core.doc_host.queue_message_with_behavior("main", "queued, not running", vec![], true).unwrap();
+    let before = core.doc_host.open("main").unwrap().doc().read_queue().unwrap();
+    let source_before = read(&core, "main");
+    create(&core, "side", "main", "side", None).await.unwrap();
+    let copied = read(&core, "side");
+    assert_eq!(copied.len(), 3);
+    assert!(matches!(seam(&copied), MessagePart::Fork { running_request: Some(text), .. } if text == &"é".repeat(8_000)));
+    create(&core, "branch", "main", "branch", Some("a1")).await.unwrap();
+    assert_eq!(core.sessions.running_turn("main").as_deref(), Some("u2"));
+    assert_eq!(read(&core, "main"), source_before);
+    assert_eq!(core.doc_host.open("main").unwrap().doc().read_queue().unwrap(), before);
+    gate.add_permits(1);
+    completed(&core, "main", "u2").await;
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_side_chat_starts_before_any_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = engine(dir.path(), None);
+    source(&core, "main");
+    write(&core, "main", &[user("u1")]);
+    let chat = create(&core, "side", "main", "side", None).await.unwrap();
+    assert_eq!(chat.child_kind, Some(ChildKind::Side));
+    let copied = read(&core, "side");
+    assert_eq!(copied.len(), 1);
+    assert!(matches!(seam(&copied), MessagePart::Fork { through_entry_id: None, running_request: None, .. }));
+    let error = rpc(&core, methods::FORK_SIDE_CHAT, json!({"chatId":"old-side", "sourceChatId":"main"})).await.unwrap_err();
+    assert!(error.contains("Wait for a completed response"));
+    assert!(core.workspace.chat("old-side").unwrap().is_none());
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_side_chat_from_a_side_chat_is_its_sibling() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = engine(dir.path(), None);
+    source(&core, "main");
+    create(&core, "side", "main", "side", None).await.unwrap();
+    write(&core, "side", &[user("side-u"), reply("side-a", "side-u", TurnOutcome::Completed)]);
+    let sibling = create(&core, "sibling", "side", "side", None).await.unwrap();
+    assert_eq!(sibling.parent_chat_id.as_deref(), Some("main"));
+    assert_eq!(sibling.child_kind, Some(ChildKind::Side));
+    assert_eq!(&read(&core, "sibling")[..3], read(&core, "side"));
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_child_thread_has_no_side_chats() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = engine(dir.path(), None);
+    source(&core, "child");
+    let mut child = core.workspace.chat("child").unwrap().unwrap();
+    child.parent_chat_id = Some("parent".into());
+    child.child_kind = Some(ChildKind::Subagent);
+    core.workspace.import_chat_row(&child).unwrap();
+    assert!(create(&core, "side", "child", "side", None).await.unwrap_err().contains("A child thread has no side chats"));
+    assert!(core.workspace.chat("side").unwrap().is_none());
+    assert!(read(&core, "side").is_empty());
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_branch_holds_the_conversation_through_its_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = engine(dir.path(), None);
+    source(&core, "main");
+    let mut tail = reply("continuation", "u1", TurnOutcome::Completed);
+    tail.continuation_of = Some("a1".into());
+    let entries = vec![user("u1"), entry("a1", MessageRole::Assistant), user("steer"), tail, user("later")];
+    write(&core, "main", &entries);
+    for (id, through) in [("branch", "a1"), ("raw-branch", "continuation")] {
+        let chat = create(&core, id, "main", "branch", Some(through)).await.unwrap();
+        assert_eq!(chat.parent_chat_id, None);
+        assert_eq!(chat.child_kind, None);
+        assert_eq!(chat.title.as_deref(), Some("Original title"));
+        let copied = read(&core, id);
+        assert_eq!(&copied[..4], &entries[..4]);
+        assert_eq!(copied.len(), 5);
+        assert!(matches!(seam(&copied), MessagePart::Fork { fork_kind: Some(ForkKind::Branch), through_entry_id: Some(id), .. } if id == "a1"));
+    }
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn only_a_completed_answer_can_be_branched() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = engine(dir.path(), None);
+    source(&core, "main");
+    let entries = vec![user("u1"), entry("intermediate", MessageRole::Assistant), user("steer"),
+        reply("a1", "u1", TurnOutcome::Completed), user("u2"), reply("a2", "u2", TurnOutcome::Errored),
+        user("u3"), reply("a3", "u3", TurnOutcome::Interrupted), user("u4"), entry("unmarked", MessageRole::Assistant)];
+    write(&core, "main", &entries);
+    for through in ["intermediate", "a2", "a3", "u4", "unmarked", "missing"] {
+        assert!(create(&core, "rejected", "main", "branch", Some(through)).await.unwrap_err().contains("Only a completed response can be branched from"));
+        assert!(core.workspace.chat("rejected").unwrap().is_none());
+        assert!(read(&core, "rejected").is_empty());
+    }
+    assert!(create(&core, "missing-cut", "main", "branch", None).await.is_err());
+    assert!(create(&core, "", "main", "side", None).await.is_err());
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_branch_of_a_child_thread_is_a_main_chat() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = engine(dir.path(), None);
+    source(&core, "child");
+    let mut child = core.workspace.chat("child").unwrap().unwrap();
+    child.parent_chat_id = Some("parent".into());
+    child.child_kind = Some(ChildKind::Subagent);
+    core.workspace.import_chat_row(&child).unwrap();
+    write(&core, "child", &[user("u1"), reply("a1", "u1", TurnOutcome::Completed)]);
+    let branch = create(&core, "branch", "child", "branch", Some("a1")).await.unwrap();
+    assert_eq!(branch.parent_chat_id, None);
+    assert_eq!(branch.child_kind, None);
+    source(&core, "new-child");
+    let mut new_child = core.workspace.chat("new-child").unwrap().unwrap();
+    new_child.parent_chat_id = Some("branch".into());
+    new_child.child_kind = Some(ChildKind::Subagent);
+    core.workspace.import_chat_row(&new_child).unwrap();
+    let registered = rpc(&core, methods::REGISTER_DELEGATED_TASK, json!({
+        "chatId":"branch", "childChatId":"new-child", "messageId":"task-message", "title":"Work",
+    })).await.unwrap();
+    assert!(registered["taskId"].is_string());
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_new_row_carries_only_whats_allowed() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = engine(dir.path(), None);
+    source(&core, "child");
+    let mut original = core.workspace.chat("child").unwrap().unwrap();
+    original.parent_chat_id = Some("parent".into());
+    original.child_kind = Some(ChildKind::Subagent);
+    original.sleep = Some(zeron_proto::ChatSleep { until: chrono::Utc::now(), at: chrono::Utc::now() });
+    original.harness_session_id = Some("provider".into());
+    original.harness_session_cwd = Some("/old".into());
+    original.harness_session_harness = Some("mock".into());
+    original.archived = true;
+    original.last_seen_at = Some(chrono::Utc::now());
+    core.workspace.import_chat_row(&original).unwrap();
+    write(&core, "child", &[user("u1"), reply("a1", "u1", TurnOutcome::Completed)]);
+    let chat = create(&core, "branch", "child", "branch", Some("a1")).await.unwrap();
+    assert_eq!(chat.device_id, original.device_id);
+    assert_eq!(chat.cwd, original.cwd);
+    assert_eq!(chat.branch, original.branch);
+    assert_eq!(chat.checkout_id, original.checkout_id);
+    assert_eq!(chat.space_id, original.space_id);
+    assert_eq!(chat.source_context, original.source_context);
+    assert_eq!(chat.config, original.config);
+    assert_eq!(chat.sleep, None);
+    assert_eq!(chat.harness_session_id, None);
+    assert_eq!(chat.harness_session_cwd, None);
+    assert_eq!(chat.harness_session_harness, None);
+    assert_eq!(chat.last_seen_at, None);
+    assert_eq!(chat.last_message_at, None);
+    assert_eq!(chat.last_message_preview, None);
+    assert_eq!(chat.room_gen, Some(2));
+    assert!(!chat.archived);
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_same_id_is_the_same_chat() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = engine(dir.path(), None);
+    for id in ["main", "other"] {
+        source(&core, id);
+        write(&core, id, &[user("u1"), reply("a1", "u1", TurnOutcome::Completed), user("u2"), reply("a2", "u2", TurnOutcome::Completed)]);
+    }
+    let first = create(&core, "branch", "main", "branch", Some("a1")).await.unwrap();
+    let before = read(&core, "branch");
+    assert_eq!(create(&core, "branch", "main", "branch", Some("a1")).await.unwrap(), first);
+    for (from, mode, through) in [("other", "branch", Some("a1")), ("main", "branch", Some("a2")), ("main", "side", None)] {
+        assert!(create(&core, "branch", from, mode, through).await.unwrap_err().contains("Chat id already exists"));
+        assert_eq!(core.workspace.chat("branch").unwrap().unwrap(), first);
+        assert_eq!(read(&core, "branch"), before);
+    }
+    source(&core, "unrelated");
+    assert!(create(&core, "unrelated", "main", "side", None).await.unwrap_err().contains("Chat id already exists"));
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_create_cut_off_before_its_row_finishes_on_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = engine(dir.path(), None);
+    source(&core, "main");
+    let mut entries = vec![user("u1"), reply("a1", "u1", TurnOutcome::Completed)];
+    write(&core, "main", &entries);
+    let mut marker = entry("fork:branch", MessageRole::System);
+    marker.parts = vec![MessagePart::Fork {
+        id: "fork:branch".into(), source_chat_id: "main".into(), source_title: "Original title".into(),
+        fork_kind: Some(ForkKind::Branch), through_entry_id: Some("a1".into()), running_request: None,
+    }];
+    entries.push(marker);
+    write(&core, "branch", &entries);
+    for id in ["branch", "main"] {
+        let bytes = core.doc_host.open(id).unwrap().doc().export_snapshot().unwrap();
+        core.doc_host.store().save_snapshot(id, &bytes).unwrap();
+    }
+    assert!(core.workspace.chat("branch").unwrap().is_none());
+    core.shutdown().await;
+    drop(core);
+    let reopened = engine(dir.path(), None);
+    let branch = create(&reopened, "branch", "main", "branch", Some("a1")).await.unwrap();
+    assert_eq!(branch.parent_chat_id, None);
+    assert_eq!(read(&reopened, "branch"), entries);
+    assert_eq!(create(&reopened, "branch", "main", "branch", Some("a1")).await.unwrap(), branch);
+    reopened.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_branch_outlives_its_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = engine(dir.path(), None);
+    source(&core, "main");
+    write(&core, "main", &[user("u1"), reply("a1", "u1", TurnOutcome::Completed)]);
+    create(&core, "branch", "main", "branch", Some("a1")).await.unwrap();
+    let before = read(&core, "branch");
+    rpc(&core, methods::MUTATE, json!({"op":"deleteChat", "chatId":"main"})).await.unwrap();
+    assert!(core.workspace.chat("main").unwrap().is_none());
+    assert_eq!(read(&core, "branch"), before);
+    core.sessions.dispatch("branch", HarnessId::Mock, request("Continue here"), Some("new-u".into())).await.unwrap();
+    completed(&core, "branch", "new-u").await;
+    assert_eq!(&read(&core, "branch")[..before.len()], before);
+    assert!(core.workspace.chat("main").unwrap().is_none());
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_branch_is_renamed_by_its_first_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = engine(dir.path(), None);
+    source(&core, "main");
+    write(&core, "main", &[user("u1"), reply("a1", "u1", TurnOutcome::Completed)]);
+    for id in ["auto", "manual"] {
+        create(&core, id, "main", "branch", Some("a1")).await.unwrap();
+    }
+    core.workspace.rename_chat("manual", "My chosen name").unwrap();
+    for id in ["auto", "manual"] {
+        core.sessions.dispatch(id, HarnessId::Mock, request("Investigate this new direction"), Some(format!("{id}-u"))).await.unwrap();
+        completed(&core, id, &format!("{id}-u")).await;
+    }
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if core.workspace.chat("auto").unwrap().unwrap().title.as_deref() == Some("Investigate this new direction") { break; }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.expect("the temporary branch title is replaced");
+    assert_eq!(core.workspace.chat("manual").unwrap().unwrap().title.as_deref(), Some("My chosen name"));
+    core.shutdown().await;
+}
