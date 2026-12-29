@@ -239,6 +239,11 @@ stub_store.interrupt = function(id: string)
 	note(`stop:{id}`)
 end
 local stub_lanes = lanes :: any
+ui.command { id = "host_error", title = "Use a rejected first-send promise", run = function()
+	stub_lanes.send_first = function(_: string, _text: string, _picks: any, _place: any): any
+		return ui.call("test.reject_history")
+	end
+end }
 stub_lanes.watch = function(slot: string, id: string?, frozen: boolean?, _chat: string?)
 	note(`watch:{id or "none"}{if frozen then ":frozen" else ""}`)
 	if id then

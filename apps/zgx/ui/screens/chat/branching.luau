@@ -41,7 +41,7 @@ function M.branch(source: string, through: string)
 		route.open_session(id)
 	end, function(err: any)
 		creating[key] = nil
-		local message = if type(err) == "table" then err.message else if type(err) == "string" then err else nil
+		local message = if type(err) == "table" or type(err) == "userdata" then err.message else if type(err) == "string" then err else nil
 		toast.show {
 			title = ui.t("chat.branch.failed"):get(),
 			body = if message == "old_host" then ui.t("chat.branch.old_host"):get() else message,

@@ -551,7 +551,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 				quotes:set(said_quotes)
 			end)
 			Shared.restore_cargo_of(chat, chips)
-			local why = if type(err) == "table" and err.message then tostring(err.message) elseif type(err) == "string" then err else nil
+			local why = if type(err) == "table" or type(err) == "userdata" then err.message elseif type(err) == "string" then err else nil
 			notice:set({
 				tone = "danger",
 				text = if why == "too_large"

@@ -8023,7 +8023,7 @@ mod tests {
         let mut entry = json!({ "id": "a", "role": "assistant", "status": "complete",
             "parts": [{ "id": "t", "kind": "text", "text": "Done" }] });
         assert!(message(&entry, None).unwrap().field("branches").is_none());
-        for outcome in ["completed", "failed", "stopped", "interrupted", "running"] {
+        for outcome in ["completed", "errored", "interrupted"] {
             entry["turn"] = json!({ "openedBy": "u", "outcome": outcome });
             let row = message(&entry, None).unwrap();
             assert_eq!(row.field("branches"), (outcome == "completed").then_some(&Value::Bool(true)), "{outcome}");

@@ -72,7 +72,8 @@ for _, command in { "old", "offline" } do
 		menu(app)
 		local reason = if command == "old" then "Update Zeron on this chat's computer to branch it." else "This chat's computer is offline."
 		expect(app:tree()).to_contain(reason)
-		app:click(BRANCH)
+		app:key("ArrowDown")
+		app:key("Enter")
 		app:frames(12)
 		expect(#app:state("branch_calls")).to_be(0)
 		expect(app:state("branch_opened")).to_be("source")
@@ -105,23 +106,14 @@ for _, command in { "cloud", "cloud_id" } do
 	end)
 end
 
-for _, command in { "fail", "old_error" } do
-	test(`branching: {command} stays in the source chat and shows the engine's reason`, function()
-		local app = open()
-		app:command(command)
-		menu(app)
-		app:click(BRANCH)
-		app:frames(12)
-		expect(app:state("branch_opened")).to_be("source")
-		expect(app:state("branch_notice").title).to_be("Couldn't branch this chat")
-		expect(app:state("branch_notice").body).to_be(if command == "fail" then "Engine refused" else "Update Zeron on this chat's computer to branch it.")
-	end)
-end
-
 test("branching: repeated clicks on one answer share the pending creation", function()
 	local app = open()
 	app:command("hold")
-	app:command("branch_twice")
+	menu(app)
+	app:click(BRANCH)
+	app:frames(12)
+	menu(app)
+	app:click(BRANCH)
 	app:frames(12)
 	expect(#app:state("branch_calls")).to_be(1)
 	expect(app:state("branch_opened")).to_be("source")

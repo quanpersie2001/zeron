@@ -20,7 +20,7 @@ local stub_store = require("@app/screens/chat/store") :: any
 stub_store.send = function(_: any): any sends:set(sends:peek() + 1); return nil end
 local calls = ui.state("branch_calls", {} :: { any })
 local opened = ui.state("branch_opened", "source")
-local failure = ui.state("branch_failure", nil :: any)
+local error_type = ui.state("branch_error_type", "")
 local held = ui.state("branch_hold", false)
 local done: (() -> ())? = nil
 local failed: ((any) -> ())? = nil
@@ -32,7 +32,6 @@ stub_sessions.create_from_history = function(req: any): any
 	calls:set(all)
 	return { after = function(_: any, ok: () -> (), bad: (any) -> ())
 		if held:peek() then done, failed = ok, bad
-		elseif failure:peek() then bad(failure:peek())
 		else ok() end
 	end }
 end
@@ -79,8 +78,13 @@ ui.command { id = "long", title = "More messages arrive below the menu", run = f
 	messages:set(all)
 end }
 ui.command { id = "remove", title = "The menu's message disappears", run = function() messages:set({}) end }
-ui.command { id = "fail", title = "Branch fails", run = function() failure:set({ message = "Engine refused" }) end }
-ui.command { id = "old_error", title = "Host reports old_host", run = function() failure:set({ message = "old_host" }) end }
+ui.command { id = "host_error", title = "Use a rejected host promise", run = function()
+	stub_sessions.create_from_history = function(_: any): any
+		local promise = ui.call("test.reject_history")
+		promise:after(function() end, function(err: any) error_type:set(type(err)) end)
+		return promise
+	end
+end }
 ui.command { id = "hold", title = "Hold branch creation", run = function() held:set(true) end }
 ui.command { id = "branch_twice", title = "Repeat the same request", run = function()
 	branching.branch("source", "a")

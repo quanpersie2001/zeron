@@ -298,6 +298,7 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean, ad
 							return if locked then locked() or "" else ""
 						end, function(reason: string): Node
 							return Menu.Row {
+								role = "menuitem",
 								label = locale.t("ds.transcript.branch"),
 								icon = "git-branch",
 								disabled = reason ~= "",
