@@ -354,3 +354,31 @@ async fn deleting_a_parent_deletes_its_local_children_and_ends_their_runs() {
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(alive(stranger) && rig.core.sessions.has_run("stranger"), "and keeps its run");
 }
+
+#[tokio::test]
+async fn a_deleted_chat_leaves_no_journal() {
+    use std::io::Write;
+
+    for ready in [Some(SessionStatus::Working), Some(SessionStatus::Idle), None] {
+        let rig = rig();
+        tokio::task::yield_now().await;
+        let pid = match ready {
+            Some(status) => Some(start(&rig, if status == SessionStatus::Working { "hold work" } else { "work" }, status).await),
+            None => None,
+        };
+        let dir = rig._dir.path().join("orgs/dev-org/dev-user/journals");
+        let extensions = ["jsonl", "tool-policy", "resume", "shutdown", "stopped", "checkpoints"];
+        for ext in extensions {
+            std::fs::OpenOptions::new().create(true).append(true)
+                .open(dir.join(format!("{CHAT}.{ext}"))).unwrap().write_all(b"\n").unwrap();
+            std::fs::write(dir.join(format!("other.{ext}")), b"untouched").unwrap();
+        }
+        delete_chat(&rig).await;
+        if let Some(pid) = pid { assert_ended(&rig, pid).await; }
+        wait_for(|| extensions.iter().all(|ext| !dir.join(format!("{CHAT}.{ext}")).exists()), "journal cleanup").await;
+        for ext in extensions {
+            assert_eq!(std::fs::read(dir.join(format!("other.{ext}"))).unwrap(), b"untouched");
+        }
+        rig.core.shutdown().await;
+    }
+}

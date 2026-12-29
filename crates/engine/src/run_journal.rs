@@ -6,7 +6,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Serialize};
 
-use zeron_proto::{AgentEvent, ToolCall};
+use zeron_proto::{AgentEvent, HarnessId, ToolCall};
 
 #[derive(Debug, thiserror::Error)]
 pub enum JournalError {
@@ -16,6 +16,16 @@ pub enum JournalError {
     Json(#[from] serde_json::Error),
     #[error("invalid journal chat id: {0:?}")]
     InvalidChatId(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnCheckpoint {
+    pub entry_id: String,
+    pub harness: HarnessId,
+    pub session_id: String,
+    pub cwd: String,
+    pub checkpoint: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -606,15 +616,76 @@ impl RunJournal {
         Ok(decision)
     }
 
-    pub fn discard(&self, chat_id: &str) -> Result<(), JournalError> {
-        let path = self.path_for(chat_id)?;
-        let policy = self.tool_output_policy_path(chat_id)?;
-        self.lock().remove(chat_id);
-        if path.exists() {
-            std::fs::remove_file(path)?;
+    pub fn note_checkpoint(
+        &self,
+        chat_id: &str,
+        checkpoint: &TurnCheckpoint,
+    ) -> Result<(), JournalError> {
+        let path = validated_journal_path(&self.dir, chat_id, "checkpoints")?;
+        let _guard = self
+            .tool_output_policy_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .append(true)
+            .open(path)?;
+        if file.metadata()?.len() > 0 {
+            file.seek(SeekFrom::End(-1))?;
+            let mut last = [0];
+            file.read_exact(&mut last)?;
+            if last[0] != b'\n' {
+                file.write_all(b"\n")?;
+            }
         }
-        if policy.exists() {
-            std::fs::remove_file(policy)?;
+        let mut line = serde_json::to_vec(checkpoint)?;
+        line.push(b'\n');
+        file.write_all(&line)?;
+        file.flush()?;
+        Ok(())
+    }
+
+    pub fn checkpoint(
+        &self,
+        chat_id: &str,
+        entry_id: &str,
+    ) -> Result<Option<TurnCheckpoint>, JournalError> {
+        let path = validated_journal_path(&self.dir, chat_id, "checkpoints")?;
+        let _guard = self
+            .tool_output_policy_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let file = match File::open(path) {
+            Ok(file) => file,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(err.into()),
+        };
+        let mut found = None;
+        for line in BufReader::new(file).split(b'\n') {
+            if let Ok(checkpoint) = serde_json::from_slice::<TurnCheckpoint>(&line?)
+                && checkpoint.entry_id == entry_id
+            {
+                found = Some(checkpoint);
+            }
+        }
+        Ok(found)
+    }
+
+    pub fn discard(&self, chat_id: &str) -> Result<(), JournalError> {
+        let _ = self.path_for(chat_id)?;
+        let _guard = self
+            .tool_output_policy_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.lock().remove(chat_id);
+        for ext in ["jsonl", "tool-policy", "resume", "shutdown", "stopped", "checkpoints"] {
+            let path = validated_journal_path(&self.dir, chat_id, ext)?;
+            match std::fs::remove_file(path) {
+                Ok(()) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(err.into()),
+            }
         }
         Ok(())
     }
@@ -844,6 +915,44 @@ mod tests {
             error: None,
             session_id: None,
         }
+    }
+
+    #[test]
+    fn checkpoints_append_and_last_valid_record_wins() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = RunJournal::open(dir.path()).unwrap();
+        let mut checkpoint = TurnCheckpoint {
+            entry_id: "answer".into(), harness: HarnessId::Pi,
+            session_id: "session".into(), cwd: "/tmp".into(), checkpoint: "leaf-1".into(),
+        };
+        assert_eq!(journal.checkpoint("chat", "answer").unwrap(), None);
+        journal.note_checkpoint("chat", &checkpoint).unwrap();
+        assert_eq!(journal.checkpoint("chat", "answer").unwrap(), Some(checkpoint.clone()));
+        let path = dir.path().join("chat.checkpoints");
+        OpenOptions::new().append(true).open(&path).unwrap().write_all(b"broken\n{\"entryId\":").unwrap();
+        checkpoint.checkpoint = "leaf-2".into();
+        journal.note_checkpoint("chat", &checkpoint).unwrap();
+        OpenOptions::new().append(true).open(&path).unwrap().write_all(b"\xff").unwrap();
+        assert_eq!(journal.checkpoint("chat", "answer").unwrap(), Some(checkpoint));
+        assert_eq!(journal.checkpoint("chat", "missing").unwrap(), None);
+        assert!(journal.stale_sessions().unwrap().is_empty());
+        assert!(matches!(journal.checkpoint("../bad", "answer"), Err(JournalError::InvalidChatId(_))));
+    }
+
+    #[test]
+    fn discard_removes_every_chat_sidecar_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = RunJournal::open(dir.path()).unwrap();
+        journal.append("chat", &text("hello")).unwrap();
+        for ext in ["tool-policy", "resume", "shutdown", "stopped", "checkpoints"] {
+            std::fs::write(dir.path().join(format!("chat.{ext}")), b"record").unwrap();
+        }
+        std::fs::write(dir.path().join("other.checkpoints"), b"other").unwrap();
+        journal.discard("chat").unwrap();
+        journal.discard("chat").unwrap();
+        let files: Vec<_> = std::fs::read_dir(dir.path()).unwrap()
+            .map(|entry| entry.unwrap().file_name()).collect();
+        assert_eq!(files, vec![std::ffi::OsString::from("other.checkpoints")]);
     }
 
     #[test]

@@ -842,15 +842,21 @@ impl SessionsEngine {
                 let Some(inner) = weak.upgrade() else { return };
                 let sessions = SessionsEngine { inner };
                 for gone in known.difference(&now) {
-                    if !sessions.has_run(gone) {
-                        continue;
-                    }
-                    tracing::info!(chat = %gone, "chat deleted; ending its run");
                     let sessions = sessions.clone();
                     let chat_id = gone.clone();
                     tokio::spawn(async move {
-                        if let Err(err) = sessions.terminate(&chat_id).await {
-                            tracing::warn!(chat = %chat_id, error = %err, "ending a deleted chat's run failed");
+                        if sessions.has_run(&chat_id) {
+                            tracing::info!(chat = %chat_id, "chat deleted; ending its run");
+                            if let Err(err) = sessions.terminate(&chat_id).await {
+                                tracing::warn!(chat = %chat_id, error = %err, "ending a deleted chat's run failed");
+                            }
+                        }
+                        if !sessions.has_run(&chat_id)
+                            && sessions.inner.workspace().is_some_and(|ws| ws.chat_deleted(&chat_id))
+                            && let Err(err) = sessions.inner.journal.discard(&chat_id)
+                            && !matches!(err, crate::run_journal::JournalError::InvalidChatId(_))
+                        {
+                            tracing::warn!(chat = %chat_id, error = %err, "deleted chat journal cleanup failed");
                         }
                     });
                 }
@@ -5956,15 +5962,40 @@ fn settle(
     open_turn: &mut Option<OpenTurn>,
     slot: &Mutex<Option<String>>,
     outcome: TurnOutcome,
-) {
-    let Some(turn) = open_turn.take() else { return };
+) -> Option<String> {
+    let turn = open_turn.take()?;
     let tail = turn.tail.as_ref().or_else(|| (!turn.continued).then_some(&turn.opened_by));
+    let mut marked = None;
     if let Some(tail) = tail {
-        if let Err(err) = doc.set_turn_mark(tail, &TurnMark { opened_by: turn.opened_by.clone(), outcome }) {
-            tracing::warn!(entry = %tail, error = %err, "turn mark write failed");
+        match doc.set_turn_mark(tail, &TurnMark { opened_by: turn.opened_by.clone(), outcome }) {
+            Ok(true) => marked = Some(tail.clone()),
+            Ok(false) => {}
+            Err(err) => tracing::warn!(entry = %tail, error = %err, "turn mark write failed"),
         }
     }
     *lock(slot) = None;
+    marked
+}
+
+fn note_turn_checkpoint(
+    journal: &RunJournal,
+    chat_id: &str,
+    harness: HarnessId,
+    session: &Option<(String, String)>,
+    entry_id: String,
+    checkpoint: String,
+) {
+    let Some((session_id, cwd)) = session.as_ref().filter(|(id, _)| !id.is_empty()) else { return };
+    let checkpoint = crate::run_journal::TurnCheckpoint {
+        entry_id,
+        harness,
+        session_id: session_id.clone(),
+        cwd: cwd.clone(),
+        checkpoint,
+    };
+    if let Err(err) = journal.note_checkpoint(chat_id, &checkpoint) {
+        tracing::warn!(chat = %chat_id, error = %err, "turn checkpoint write failed");
+    }
 }
 
 struct RunResumeState {
@@ -6110,6 +6141,8 @@ async fn drive_run(
         tail: None,
         continued: false,
     });
+    let mut pending_checkpoint = None;
+    let mut settled = None;
     let mut last_opener = open_turn.as_ref().map(|turn| turn.opened_by.clone());
     let device_id = inner.device_id.clone();
     let harness_id = harness.id();
@@ -6633,7 +6666,7 @@ async fn drive_run(
             }
             let cut = stopped && inner.mark_shutdown_cut(&chat_id, &run_id);
             if stopped {
-                settle(doc_ref, &mut open_turn, &resume_state.opened_by, TurnOutcome::Interrupted);
+                let _ = settle(doc_ref, &mut open_turn, &resume_state.opened_by, TurnOutcome::Interrupted);
             }
             inner.remove_run(&chat_id, &run_id);
             if stopped {
@@ -6722,7 +6755,7 @@ async fn drive_run(
             if let Some(turn) = open_turn.as_mut() {
                 turn.tail = Some(entry_id.clone());
             }
-            settle(doc_ref, &mut open_turn, &resume_state.opened_by, TurnOutcome::Errored);
+            let _ = settle(doc_ref, &mut open_turn, &resume_state.opened_by, TurnOutcome::Errored);
             inner.publish(
                 &chat_id,
                 &AgentEvent::Error {
@@ -6915,6 +6948,8 @@ async fn drive_run(
                     last_waiting = waiting_on.borrow_and_update().clone();
                     self_continued_turn = true;
                     if open_turn.is_none() && let Some(opener) = &last_opener {
+                        pending_checkpoint = None;
+                        settled = None;
                         open_turn = Some(OpenTurn { opened_by: opener.clone(), tail: None, continued: true });
                         *lock(&resume_state.opened_by) = Some(opener.clone());
                     }
@@ -7061,7 +7096,8 @@ async fn drive_run(
                         let report = started
                             || matches!(
                                 event,
-                                AgentEvent::ContextUsage { .. }
+                                AgentEvent::Checkpoint { .. }
+                                    | AgentEvent::ContextUsage { .. }
                                     | AgentEvent::PlanUsage { .. }
                                     | AgentEvent::Usage { .. }
                                     | AgentEvent::AvailableCommands { .. }
@@ -7291,7 +7327,11 @@ async fn drive_run(
                         }
                         inner.note_message(&chat_id, &folded_text(&folded));
                     }
-                    settle(doc_ref, &mut open_turn, &resume_state.opened_by, TurnOutcome::Completed);
+                    settled = settle(doc_ref, &mut open_turn, &resume_state.opened_by, TurnOutcome::Completed);
+                    if let (Some(entry_id), Some(checkpoint)) = (settled.clone(), pending_checkpoint.take()) {
+                        note_turn_checkpoint(&inner.journal, &chat_id, harness_id, &run_session, entry_id, checkpoint);
+                        settled = None;
+                    }
                     exec_correlator.finalize_turn(&inner.journal, &chat_id, cli_grant_active);
                     folded.clear();
                     dirty = false;
@@ -7623,6 +7663,16 @@ async fn drive_run(
             }
             continue;
         }
+        if let AgentEvent::Checkpoint { id } = &event {
+            if !id.is_empty() {
+                if open_turn.is_some() {
+                    pending_checkpoint = Some(id.clone());
+                } else if let Some(entry_id) = settled.take() {
+                    note_turn_checkpoint(&inner.journal, &chat_id, harness_id, &run_session, entry_id, id.clone());
+                }
+            }
+            continue;
+        }
         let turn_was_active = idle_since.is_none();
         const RESUME_GATE: std::time::Duration = std::time::Duration::from_secs(1);
         if idle_since.is_some() {
@@ -7647,6 +7697,8 @@ async fn drive_run(
                 last_waiting = waiting_on.borrow_and_update().clone();
                 self_continued_turn = true;
                 if open_turn.is_none() && let Some(opener) = &last_opener {
+                    pending_checkpoint = None;
+                    settled = None;
                     open_turn = Some(OpenTurn { opened_by: opener.clone(), tail: None, continued: true });
                     *lock(&resume_state.opened_by) = Some(opener.clone());
                 }
@@ -8092,6 +8144,8 @@ async fn drive_run(
                     turn.tail = Some(confirmed.message_id.clone());
                 } else {
                     last_opener = Some(confirmed.message_id.clone());
+                    pending_checkpoint = None;
+                    settled = None;
                     open_turn = Some(OpenTurn {
                         opened_by: confirmed.message_id.clone(),
                         tail: None,
@@ -8099,6 +8153,8 @@ async fn drive_run(
                     });
                 }
             } else if open_turn.is_none() && let Some(opener) = &last_opener {
+                pending_checkpoint = None;
+                settled = None;
                 open_turn = Some(OpenTurn { opened_by: opener.clone(), tail: None, continued: true });
             }
             *lock(&resume_state.opened_by) = open_turn.as_ref().map(|turn| turn.opened_by.clone());
@@ -8403,11 +8459,22 @@ async fn drive_run(
                 }
                 inner.note_message(&chat_id, &folded_text(&folded));
             }
-            settle(doc_ref, &mut open_turn, &resume_state.opened_by, match status {
-                DoneStatus::Completed => TurnOutcome::Completed,
-                DoneStatus::Errored => TurnOutcome::Errored,
-                DoneStatus::Interrupted => TurnOutcome::Interrupted,
-            });
+            if open_turn.is_some() {
+                settled = settle(doc_ref, &mut open_turn, &resume_state.opened_by, match status {
+                    DoneStatus::Completed => TurnOutcome::Completed,
+                    DoneStatus::Errored => TurnOutcome::Errored,
+                    DoneStatus::Interrupted => TurnOutcome::Interrupted,
+                });
+            }
+            if *status == DoneStatus::Completed {
+                if let (Some(entry_id), Some(checkpoint)) = (settled.clone(), pending_checkpoint.take()) {
+                    note_turn_checkpoint(&inner.journal, &chat_id, harness_id, &run_session, entry_id, checkpoint);
+                    settled = None;
+                }
+            } else {
+                pending_checkpoint = None;
+                settled = None;
+            }
             if !open_tools.is_empty() {
                 open_tools.clear();
                 publish_open(&open_tools);
@@ -8610,7 +8677,7 @@ async fn drive_run(
         }
     };
 
-    settle(doc_ref, &mut open_turn, &resume_state.opened_by, TurnOutcome::Interrupted);
+    let _ = settle(doc_ref, &mut open_turn, &resume_state.opened_by, TurnOutcome::Interrupted);
     drop(_mcp_grant);
     drop(_extra_mcp_grants);
 
