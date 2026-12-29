@@ -3106,10 +3106,9 @@ async fn since_doc_messages_stream(
     let (preview, handle, known) = match tokio::task::spawn_blocking(move || {
         let handle = host.open(&chat_id)?;
         let tail = match handle.transcript_is_long() {
-            true => handle.doc().read_newest_entries(SINCE_TAIL_ENTRIES, SINCE_TAIL_PARTS)?,
+            true => handle.newest_entries_with_turns(SINCE_TAIL_ENTRIES, SINCE_TAIL_PARTS)?,
             false => Vec::new(),
         };
-        let tail = handle.with_tail_turns(tail);
         let (changed, holds) = zeron_doc::tail_since_known(&known, &tail);
         if changed.is_empty() {
             return since_stream(&handle, options, &known).map(Err);
