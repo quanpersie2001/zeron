@@ -120,7 +120,7 @@ test("workspace quotes: Transcript legacy text and rectangles still attach one e
 	expect(saved.cargo[1].byte_range.end_byte).to_be(6)
 end)
 
-test("workspace quotes: side helper targets MRU and real lanes fork or reuse keyed cargo and focus", function()
+test("workspace quotes: side helper targets MRU and opens unsent lanes or reuses keyed cargo and focus", function()
 	local app = fixture()
 	app:command("selection.side")
 	app:frames(3)

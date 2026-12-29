@@ -182,7 +182,7 @@ test("another device's session: its name, away when it can't be reached; no proj
 	expect(app:has("#panel-home-actions")).to_be(false)
 end)
 
-test("each row opens what it says: browser, file viewer, terminal, side chat, fork", function()
+test("each row opens what it says: browser, file viewer, terminal, side chat", function()
 	local app = home()
 	app:click("#panel-open-browser")
 	expect(eventually(app, function(): boolean
@@ -205,16 +205,13 @@ test("each row opens what it says: browser, file viewer, terminal, side chat, fo
 	end)).to_be(true)
 	expect(calls(app)).never.to_contain("create:")
 	back_home(app)
-	app:click("#panel-open-fork")
-	expect(eventually(app, function(): boolean
-		return home_kinds(app) == "browser,files,terminal,side_chat,side_chat" and calls(app):find("fork:chat-1:", 1, true) ~= nil
-	end)).to_be(true)
+	expect(app:has("#panel-open-fork")).to_be(false)
 end)
 
-test("the letters work from a button outside the panel, and S and K make a side chat and a fork", function()
+test("S opens an unsent side chat and K has no launcher", function()
 	local app = home()
 	expect(app:has('#panel-open-side-chat >> "S"')).to_be(true)
-	expect(app:has('#panel-open-fork >> "K"')).to_be(true)
+	expect(app:has('#panel-open-fork >> "K"')).to_be(false)
 	app:click("#outside")
 	app:key("s")
 	expect(eventually(app, function(): boolean
@@ -223,13 +220,12 @@ test("the letters work from a button outside the panel, and S and K make a side 
 	back_home(app)
 	app:click("#outside")
 	app:key("k")
-	expect(eventually(app, function(): boolean
-		return calls(app):find("fork:chat-1:", 1, true) ~= nil and home_kinds(app) == "side_chat,side_chat"
-	end)).to_be(true)
-	back_home(app)
+	app:frames(10)
+	expect(home_kinds(app)).to_be("side_chat")
+	expect(calls(app)).never.to_contain("history:")
 	app:type('role:textbox "Message"', "tfb")
 	app:frames(10)
-	expect(home_kinds(app)).to_be("side_chat,side_chat")
+	expect(home_kinds(app)).to_be("side_chat")
 end)
 
 test("a letter the home has no row for is passed on to plugins' rows; none from a text field", function()

@@ -43,7 +43,7 @@ local NOW = os.time()
 local parent_place = { branch = "main", cwd = "/proj" }
 local with_chat_2 = false
 local children = {
-	{ id = "side-a", parent = "chat-1", title = "Looking at the tests", device = "d", status = "working", updated = NOW - 60, created = NOW - 120, agent = "openai" },
+	{ id = "side-a", parent = "chat-1", title = "Looking at the tests", project = "p1", harness = "codex", model = "codex/gpt-6.1", device = "d", status = "working", updated = NOW - 60, created = NOW - 120, agent = "openai" },
 	{ id = "side-b", parent = "chat-1", title = "New side chat", device = "d", updated = NOW - 600, created = NOW - 700 },
 }
 local function publish()
@@ -138,13 +138,10 @@ store.messages:set({
 local create_hold = ui.state("test_create_hold", false)
 local create_held: { () -> () } = {}
 local stub_sessions = sessions :: any
-stub_sessions.create = function(req: any): any
-	note(`create:{req.parent}:{req.id}`)
+local function created(req: any): any
 	if req.project or req.device or req.no_project then
 		note(`place:{req.id}:{req.project or ""}:{req.device or ""}:{req.branch or ""}:{req.cwd or ""}:{if req.no_project then "none" else ""}`)
 	end
-	table.insert(children, 1, { id = req.id, parent = req.parent, title = "New side chat", device = "d", updated = os.time(), created = os.time() })
-	publish()
 	if create_hold:peek() then
 		create_hold:set(false)
 		return {
@@ -157,7 +154,13 @@ stub_sessions.create = function(req: any): any
 			end,
 		}
 	end
+	table.insert(children, 1, { id = req.id, parent = req.parent, title = "New side chat", device = "d", updated = os.time(), created = os.time() })
+	publish()
 	return settled(true, req.id)
+end
+stub_sessions.create = function(req: any): any
+	note(`create:{req.parent}:{req.id}`)
+	return created(req)
 end
 ui.command { id = "create_hold", title = "A new side chat's create waits", run = function()
 	create_hold:set(true)
@@ -169,9 +172,6 @@ ui.command { id = "create_fail", title = "A held side chat create fails", run = 
 		f()
 	end
 end }
-local fork_fails = ui.state("test_fork_fails", false)
-local fork_hold = ui.state("test_fork_hold", false)
-local held: { () -> () } = {}
 stub_sessions.deleted_with = function(id: string): any
 	note(`deleted_with:{id}`)
 	return settled(true, { subagents = 0, sides = 0 })
@@ -184,21 +184,13 @@ stub_sessions.link = function(id: string): any
 	note(`link:{id}`)
 	return settled(true, `https://zeron.sh/c/{id}`)
 end
-stub_sessions.fork = function(source: string, _parent: string?, id: string?): any
-	note(`fork:{source}:{id}`)
-	if fork_fails:peek() then
-		return settled(false, { message = "Wait for a completed response before starting a side chat" })
+stub_sessions.create_from_history = function(req: any): any
+	note(`history:{req.source}:{req.id}:{req.mode}`)
+	note(`owner:{req.id}:{req.parent}`)
+	if req.branch or req.cwd then
+		note(`place:{req.id}:p1:d:{req.branch or ""}:{req.cwd or ""}:`)
 	end
-	if fork_hold:peek() then
-		return {
-			after = function(_self: any, done: (any) -> (), _failed: any)
-				table.insert(held, function()
-					done(id)
-				end)
-			end,
-		}
-	end
-	return settled(true, id)
+	return created(req)
 end
 ui.command { id = "side_on_registry", title = "A side chat on Factory Droid", run = function()
 	ui.shared("agent_icons", {} :: { [string]: string }):set({
@@ -206,19 +198,6 @@ ui.command { id = "side_on_registry", title = "A side chat on Factory Droid", ru
 	})
 	children[1].agent = "acp.factory-droid"
 	publish()
-end }
-ui.command { id = "fork_hold", title = "Forks wait", run = function()
-	fork_hold:set(true)
-end }
-ui.command { id = "fork_settle", title = "Held forks finish", run = function()
-	local now = held
-	held = {}
-	for _, f in now do
-		f()
-	end
-end }
-ui.command { id = "fork_ok", title = "Forks work", run = function()
-	fork_fails:set(false)
 end }
 local stub_store = store :: any
 local send_fails = ui.state("test_send_fails", false)
@@ -256,7 +235,7 @@ local stub_lanes = lanes :: any
 stub_lanes.watch = function(slot: string, id: string?, frozen: boolean?, _chat: string?)
 	note(`watch:{id or "none"}{if frozen then ":frozen" else ""}`)
 	if id then
-		lanes.view(slot).messages:set({ { id = `{id}-m`, role = "assistant", text = `This is {id}` } })
+		lanes.view(slot).messages:set({ { id = `{id}-m`, role = "assistant", text = `This is {id}`, copy = `This is {id}` } })
 		if id == "chat-2" then
 			lanes.view(slot).session:set({ id = id, state = "ready", harness = "codex", model = "codex/gpt-6.1", project = "p2", device = "d", branch = "main", cwd = "/zephyr" })
 		end
@@ -434,9 +413,6 @@ end }
 ui.command { id = "panel_back", title = "Back to the tab", run = function()
 	panel_state.activate("chat:chat-1", was_active)
 end }
-ui.command { id = "fork_fails", title = "Forks fail", run = function()
-	fork_fails:set(true)
-end }
 ui.command { id = "many", title = "Many side chats", run = function()
 	for i = 1, 10 do
 		table.insert(children, { id = `side-{i}`, parent = "chat-1", title = `Side {i}`, device = "d", updated = NOW - 1000 - i, created = NOW - 2000 })
@@ -587,10 +563,28 @@ ui.effect(function()
 	route_now:set(if s and s.id then s.id else "")
 end)
 
+ui.command { id = "launch_side", title = "Open a side chat from the main chat", run = function()
+	require("@app/screens/chat/zeron_commands").run("side", "chat-1")
+end }
+ui.command { id = "main_busy", title = "The main chat is working", run = function()
+	local now = table.clone(store.session:peek())
+	now.running = true
+	now.queue = { { id = "main-q", text = "keep queued" } }
+	store.session:set(now)
+end }
+ui.command { id = "no_session", title = "A conversation has not started", run = function() route.new_chat() end }
+ui.command { id = "main_draft", title = "Keep a main-chat draft and file", run = function()
+	local shared = require("@app/screens/chat/shared")
+	shared.show("chat-1")
+	shared.text:set("keep this draft")
+	shared.push_cargo("chat-1", { id = "main-file", kind = "file", name = "keep.txt", path = "/tmp/keep.txt", on_host = true })
+end }
 route.open_session("chat-1")
 lanes.enabled:set(true)
 lanes.visible:set(true)
 
+local main_composer = ui.state("test_main_composer", false)
+ui.command { id = "main_composer", title = "Show the main composer", run = function() main_composer:set(true) end }
 local session = ui.state("test_lanes_session", { id = "chat-1", cwd = "/proj" } :: any)
 
 return ui.row {
@@ -602,6 +596,9 @@ return ui.row {
 		p = "$space.3",
 		gap = "$space.4",
 		lanes.Card(),
+		ui.presence(function(): string? return if main_composer:get() then "shown" else nil end, function(): Node
+			return ui.column { id = "main-compose", w = 420, h = 420, relative = true, require("@app/screens/chat/composer")() }
+		end),
 		ui.row {
 			gap = "$space.2",
 			ui.div { id = "carry-session", w = 40, h = 20, on_drag = function(): any

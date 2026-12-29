@@ -99,9 +99,9 @@ stub_sessions.create = function(req: any): any
 	end
 	return settled(true, req.id)
 end
-stub_sessions.fork = function(source: string, _parent: string?, id: string?): any
-	note(`fork:{source}:{id}`)
-	return settled(true, id)
+stub_sessions.create_from_history = function(req: any): any
+	note(`history:{req.source}:{req.id}:{req.mode}`)
+	return settled(true, req.id)
 end
 stub_sessions.seen = function(id: string)
 	note(`seen:{id}`)

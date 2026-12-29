@@ -72,7 +72,7 @@ fn workspace_rail_overlay_tests() {
 /// What every template Zeron ships must do alike: the default interface's own tests, over each.
 #[test]
 fn every_official_template_passes_the_shared_feature_tests() {
-    const SHARED: [&str; 3] = ["sidebar_kids_shell.test.luau", "hidden_models.test.luau", "child_threads.test.luau"];
+    const SHARED: [&str; 5] = ["sidebar_kids_shell.test.luau", "hidden_models.test.luau", "child_threads.test.luau", "side_chat_create.test.luau", "zeron_commands.test.luau"];
     let tests = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui/tests");
     for official in crate::plugins::official::OFFICIAL {
         let root = tempfile::tempdir().unwrap();
