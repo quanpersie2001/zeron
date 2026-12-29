@@ -64,14 +64,16 @@ instructions in the stored prompt for agents.
 | Input | Placement |
 | --- | --- |
 | `kind: "chat"` | Standalone session, visible in the left **Sessions** sidebar; no `parentChatId` is written. |
-| `kind: "side"` | Child of the explicit `parent` or origin chat. Requires one of those. |
-| Kind omitted, origin or parent supplied | Child, preserving the previous default. |
+| `kind: "subagent"` | Delegated child of the explicit `parent` or origin chat. Requires one of those. |
+| Kind omitted, origin or parent supplied | Subagent child, preserving the previous default. |
 | Kind omitted, no origin or parent | Standalone, preserving terminal usage. |
 
-`kind: "chat"` with a nonempty `parent`, `kind: "side"` without an origin/parent,
-and unknown kinds fail before any writes. Empty `parent` uses the default.
+Agents cannot create side chats: only the person opens them in Zeron.
+`kind: "side"` is always refused. `kind: "chat"` with a nonempty `parent`,
+`kind: "subagent"` without an origin/parent, and unknown kinds fail before any writes. Empty `parent` uses the default.
 The creation result includes the effective `kind`, `chatId`, `deviceId`,
-`project` and `parentChatId`. Kind is derived from the parent; it is not persisted.
+`project` and `parentChatId`. Children persist `childKind: "subagent"`;
+standalone sessions have no child kind.
 
 Children record `Chat.parent_chat_id` (proto) ⇄ `parentChatId` on the registry
 row (`Mutate createChat { parentChatId? }`). Any chat may delegate to any provider.
@@ -387,7 +389,7 @@ A mixed `create_chats` batch, with an origin chat or explicit top-level parent:
 {
   "requests": [
     {"kind":"chat", "device":"<device-id>", "project":"<project-id>", "title":"Feature", "prompt":"Implement the feature"},
-    {"kind":"side", "parent":"<parent-chat-id>", "project":"<project-id>", "prompt":"Review the API"}
+    {"kind":"subagent", "parent":"<parent-chat-id>", "project":"<project-id>", "prompt":"Review the API"}
   ]
 }
 ```

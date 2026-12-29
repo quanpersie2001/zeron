@@ -3395,13 +3395,18 @@ impl EngineRpc {
                     .map_err(|e| RpcError::Failed(e.to_string()))?
                     .filter(|child| child.parent_chat_id.as_deref() == Some(p.chat_id.as_str()))
                     .ok_or_else(|| RpcError::Failed("That chat isn't a child of this one".into()))?;
+                if child.child_kind != Some(zeron_proto::ChildKind::Subagent) {
+                    return Err(RpcError::Failed(
+                        "That chat isn't delegated work: only a subagent child reports to this chat".into(),
+                    ));
+                }
                 let sessions = self.workspace.merged_sessions(&self.sessions.watch_sessions());
                 let title = [p.title.as_deref(), child.title.as_deref()]
                     .into_iter()
                     .flatten()
                     .map(zeron_proto::view::single_line)
                     .find(|t| !t.trim().is_empty())
-                    .unwrap_or_else(|| "Subagent".into());
+                    .unwrap_or_else(|| "Child thread".into());
                 let task = self
                     .sessions
                     .delegations()

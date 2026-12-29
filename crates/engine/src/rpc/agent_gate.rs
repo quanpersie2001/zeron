@@ -186,6 +186,9 @@ impl EngineRpc {
         if super::agent_settings_method(method) {
             return Err(refused("Only the person can change agent settings in Zeron."));
         }
+        if matches!(method, methods::CREATE_FROM_HISTORY | methods::FORK_SIDE_CHAT | methods::EDIT_MESSAGE) {
+            return Err(refused("Only the person opens side chats, branches a chat or edits a message in Zeron."));
+        }
         // Serde also reads a struct from an array, whose fields the checks below wouldn't see.
         if !params.is_object() && !params.is_null() {
             return Err(RpcError::BadParams(format!("{method}: expected named fields")));
@@ -255,6 +258,15 @@ impl EngineRpc {
         match method {
             methods::MUTATE => match params["op"].as_str().unwrap_or_default() {
                 "createChat" => {
+                    let has_parent = params.get("parentChatId").is_some_and(|parent| {
+                        !parent.is_null() && parent.as_str().is_none_or(|id| !id.trim().is_empty())
+                    });
+                    if has_parent
+                        && params["childKind"].as_str().and_then(zeron_proto::ChildKind::parse)
+                            != Some(zeron_proto::ChildKind::Subagent)
+                    {
+                        return Err(refused("An agent's child chat is delegated work: childKind must be \"subagent\". Only the person opens side chats"));
+                    }
                     let Some(config) = params.get_mut("config").filter(|c| c.is_object()) else {
                         return Err(refused("An agent's new chat names its config (harness, sandbox, access)"));
                     };
@@ -451,6 +463,90 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_agent_opens_no_side_chat_branch_or_edit() {
+        let (_temp, core) = core().await;
+        let rpc = core.rpc_service();
+        for method in [methods::CREATE_FROM_HISTORY, methods::FORK_SIDE_CHAT, methods::EDIT_MESSAGE] {
+            for target in [None, Some("another-device")] {
+                let mut params = json!({"chatId":"new", "sourceChatId":"main"});
+                if let Some(target) = target {
+                    params["targetDeviceId"] = json!(target);
+                }
+                let refused = with_caller(agent("main"), rpc.handle(method, params)).await;
+                assert!(matches!(refused, Err(zeron_rpc::RpcError::Failed(message)) if message.contains("Only the person")));
+            }
+        }
+        let params = json!({"chatId":"new", "sourceChatId":"main"});
+        assert_eq!(rpc.agent_gate(methods::FORK_SIDE_CHAT, params.clone()).unwrap(), params);
+        assert!(core.workspace.chat("new").unwrap().is_none());
+        core.sessions.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn an_agents_child_is_always_delegated_work() {
+        let (_temp, core) = core().await;
+        chat(&core, "parent", "Parent", "read-only", "supervised").await;
+        let rpc = core.rpc_service();
+        for parent in [json!("parent"), json!(true), json!(42)] {
+            for kind in [None, Some(json!("side")), Some(json!("weird")), Some(Value::Null)] {
+                let mut params = json!({"op":"createChat", "chatId":"refused", "deviceId":core.device_id,
+                    "parentChatId":parent, "config":{"harness":"codex","sandbox":"read-only","access":"supervised"}});
+                if let Some(kind) = kind {
+                    params["childKind"] = kind;
+                }
+                let refused = with_caller(agent("parent"), rpc.handle(methods::MUTATE, params)).await;
+                assert!(matches!(refused, Err(zeron_rpc::RpcError::Failed(message)) if message.contains("childKind must be")));
+                assert!(core.workspace.chat("refused").unwrap().is_none());
+            }
+        }
+        for parent in [None, Some(Value::Null), Some(json!("  "))] {
+            let mut params = json!({"op":"createChat", "config":{"harness":"codex"}});
+            if let Some(parent) = parent {
+                params["parentChatId"] = parent;
+            }
+            with_caller(agent("parent"), async { rpc.agent_gate(methods::MUTATE, params) }).await.unwrap();
+        }
+        for (id, kind) in [("human-side", Some("side")), ("human-legacy", None), ("delegated", Some("subagent"))] {
+            let mut params = json!({"op":"createChat", "chatId":id, "deviceId":core.device_id,
+                "parentChatId":"parent", "config":{"harness":"codex","sandbox":"read-only","access":"supervised"}});
+            if let Some(kind) = kind {
+                params["childKind"] = json!(kind);
+            }
+            if kind == Some("subagent") {
+                with_caller(agent("parent"), rpc.handle(methods::MUTATE, params)).await.unwrap();
+            } else {
+                rpc.handle(methods::MUTATE, params).await.unwrap();
+            }
+            assert!(core.workspace.chat(id).unwrap().is_some());
+        }
+        core.sessions.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn an_agent_deletes_no_chat() {
+        let (_temp, core) = core().await;
+        let folder = tempfile::tempdir().unwrap();
+        create_space(&core, "space", folder.path());
+        chat(&core, "mine", "Mine", "danger-full-access", "full-access").await;
+        core.workspace.create_chat_hosted(
+            "other", Some("space"), None, None, None, None, None, None,
+        ).unwrap();
+        let rpc = core.rpc_service();
+        for params in [
+            json!({"op":"deleteChat", "chatId":"mine"}),
+            json!({"op":"deleteChat", "chatId":"other"}),
+            json!({"op":"deleteSpace", "spaceId":"space"}),
+        ] {
+            let refused = with_caller(agent("mine"), rpc.handle(methods::MUTATE, params)).await;
+            assert!(matches!(refused, Err(zeron_rpc::RpcError::Failed(_))));
+            assert!(core.workspace.chat("mine").unwrap().is_some());
+            assert!(core.workspace.chat("other").unwrap().is_some());
+            assert!(core.workspace.space("space").unwrap().is_some());
+        }
+        core.sessions.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn an_agents_new_chat_never_has_more_access_than_its_own() {
         let (_temp, core) = core().await;
         chat(&core, "careful", "Careful", "read-only", "supervised").await;
@@ -459,7 +555,7 @@ mod tests {
             agent("careful"),
             rpc.handle(
                 methods::MUTATE,
-                json!({"op":"createChat", "chatId":"child", "deviceId":core.device_id, "parentChatId":"careful",
+                json!({"op":"createChat", "chatId":"child", "deviceId":core.device_id, "parentChatId":"careful", "childKind":"subagent",
                     "config":{"harness":"codex","sandbox":"danger-full-access","access":"full-access"}}),
             ),
         )

@@ -857,3 +857,22 @@ async fn a_child_the_engines_stop_cut_off_goes_on_after_it() {
     assert_eq!(rig.wakes()[0].0.tasks[0].status, DelegatedStatus::Completed);
     rig.core.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_side_chat_is_never_a_task() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path(), true);
+    for (id, kind) in [("side", Some(ChildKind::Side)), ("legacy", None)] {
+        rig.core.workspace.create_chat_hosted(
+            id, None, Some(&rig.core.device_id), None, Some(config(HarnessId::Codex)),
+            Some(std::env::temp_dir().display().to_string()), Some("parent".into()), kind,
+        ).unwrap();
+        let error = rig.rpc(
+            methods::REGISTER_DELEGATED_TASK,
+            json!({"chatId":"parent", "childChatId":id, "messageId":"m"}),
+        ).await.unwrap_err();
+        assert!(error.contains("only a subagent child reports to this chat"), "{error}");
+        assert!(rig.tasks().await.is_empty());
+    }
+    rig.core.shutdown().await;
+}

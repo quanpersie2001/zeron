@@ -191,11 +191,11 @@ fn catalog() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "create_chat",
-            description: "Create a child of your chat to delegate work to (kind subagent, the default when you speak from a chat or pass parent: listed under that chat's Subagents and in its transcript's subagent block), a side chat (kind side: only when the person should treat it as a side conversation of their own), or a standalone session (kind chat, no parent). Any connected provider works (see list_harnesses), whichever provider you run on. Delegation is one level deep: a chat that has a parent cannot create chats. With cloud, the chat runs on a Cloud machine of its own (any built-in agent), from a Cloud chat or a project with a GitHub repository. Select a project and/or device; catalogs are validated on that host. A delegated child's cwd must be its space's checkout or a worktree of that repository; isolation \"worktree\" needs a prompt in the same request. Optionally send a first prompt and wait for the reply. For parallel delegation use create_chats, or launch with wait=false and wait only after all chats have started.",
+            description: "Create a child of your chat to delegate work to (kind subagent, the default when you speak from a chat or pass parent: listed under that chat's child threads and in its transcript's subagent block), or a standalone session (kind chat, no parent). Any connected provider works (see list_harnesses), whichever provider you run on. Delegation is one level deep: a chat that has a parent cannot create chats. With cloud, the chat runs on a Cloud machine of its own (any built-in agent), from a Cloud chat or a project with a GitHub repository. Select a project and/or device; catalogs are validated on that host. A delegated child's cwd must be its space's checkout or a worktree of that repository; isolation \"worktree\" needs a prompt in the same request. Optionally send a first prompt and wait for the reply. For parallel delegation use create_chats, or launch with wait=false and wait only after all chats have started.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "kind": { "type": "string", "enum": ["subagent", "side", "chat"], "description": "subagent (default with a parent or origin chat): delegated work, listed under the parent's Subagents. side: a side conversation for the person, needs a parent or origin. chat: standalone, no parent allowed. Omitted: subagent with a parent/origin, chat otherwise." },
+                    "kind": { "type": "string", "enum": ["subagent", "chat"], "description": "subagent (default with a parent or origin chat): delegated work, listed under the parent's Subagents. chat: standalone, no parent allowed. Omitted: subagent with a parent/origin, chat otherwise." },
                     "project": { "type": "string", "description": "Project id, path, or name. Belongs to a specific device; when device is supplied, search only there. Optional." },
                     "device": { "type": "string", "description": "Host device (id or name). With project, it must own that project. Without either, use the local engine." },
                     "parent": { "type": "string", "description": "Parent chat to record (id, prefix, or title). Defaults to the chat you are speaking from." },
@@ -208,7 +208,7 @@ fn catalog() -> Vec<ToolDef> {
                     "title": { "type": "string", "description": "Sidebar title. Otherwise the engine titles it from the first exchange." },
                     "branch": { "type": "string", "description": "Branch label to record on the chat." },
                     "cwd": { "type": "string", "description": "Working directory override: the space's checkout or a worktree of its repository. Defaults to the project folder; read other directories by absolute path instead." },
-                    "isolation": { "type": "string", "enum": ["shared", "worktree"], "default": "shared", "description": "For a subagent: shared uses the parent's checkout; worktree creates a separate worktree of the same repository and requires prompt in the same request. Not for cloud or kind chat/side, or with branch/cwd." },
+                    "isolation": { "type": "string", "enum": ["shared", "worktree"], "default": "shared", "description": "For a subagent: shared uses the parent's checkout; worktree creates a separate worktree of the same repository and requires prompt in the same request. Not for cloud or kind chat, or with branch/cwd." },
                     "cloud": { "type": "boolean", "default": false, "description": "Run on a Cloud machine of its own (cloning the project's GitHub repository) instead of the project's device. From a Cloud chat, the child clones the same repository; without cloud it shares this machine, unless device or project names another of the person's devices." },
                     "prompt": { "type": "string", "description": "First message to send right away." },
                     "wait": { "type": "boolean", "default": false, "description": "With prompt: block until the first turn finishes and return the reply." },
@@ -278,7 +278,7 @@ fn catalog() -> Vec<ToolDef> {
         (
             "create_chats",
             "create_chat",
-            "Create multiple chats concurrently: subagents of your chat by default, or side/standalone chats (kind per request, as create_chat). Put each chat's prompt in its request to start all work together. Prefer this for parallel delegation, including harnesses that execute tool calls sequentially. Each request has create_chat arguments, including isolation; isolation \"worktree\" needs that request's prompt, and cwd must be the space's checkout or a worktree of its repository. wait defaults to false. Results preserve request order and include per-request errors; successful requests are not rolled back.",
+            "Create multiple chats concurrently: subagents of your chat by default, or standalone chats (kind per request, as create_chat). Put each chat's prompt in its request to start all work together. Prefer this for parallel delegation, including harnesses that execute tool calls sequentially. Each request has create_chat arguments, including isolation; isolation \"worktree\" needs that request's prompt, and cwd must be the space's checkout or a worktree of its repository. wait defaults to false. Results preserve request order and include per-request errors; successful requests are not rolled back.",
         ),
         (
             "send_messages",
@@ -1745,6 +1745,10 @@ impl Tools {
     }
 
     async fn create_chat(&self, args: CreateChatArgs, index: usize) -> anyhow::Result<Value> {
+        anyhow::ensure!(
+            args.kind != Some(ChatKind::Side),
+            "kind side is not available to agents: only the person opens side chats. Use kind \"subagent\" to delegate work, or kind \"chat\" for a standalone session."
+        );
         let explicit_parent = args
             .parent
             .as_deref()
@@ -1764,14 +1768,13 @@ impl Tools {
             .filter(|parent| !zeron_proto::voice::is_orchestrator_chat(parent))
         };
         anyhow::ensure!(
-            !matches!(args.kind, Some(ChatKind::Side | ChatKind::Subagent)) || parent_chat_id.is_some(),
-            "kind {} requires a parent or origin chat",
-            if args.kind == Some(ChatKind::Side) { "side" } else { "subagent" }
+            args.kind != Some(ChatKind::Subagent) || parent_chat_id.is_some(),
+            "kind subagent requires a parent or origin chat"
         );
-        let kind = match (args.kind, parent_chat_id.is_some()) {
-            (_, false) => ChatKind::Chat,
-            (Some(ChatKind::Side), true) => ChatKind::Side,
-            (_, true) => ChatKind::Subagent,
+        let kind = if parent_chat_id.is_some() {
+            ChatKind::Subagent
+        } else {
+            ChatKind::Chat
         };
 
         let mut ceiling = AccessMode::FullAccess;
@@ -1796,7 +1799,7 @@ impl Tools {
             let parent = self.zeron.resolve_chat(parent).await?;
             anyhow::ensure!(
                 parent.parent_chat_id.is_none(),
-                "{} is itself a delegated chat: only top-level chats have side chats.",
+                "{} is itself a delegated chat: only top-level chats have child threads.",
                 parent.title.as_deref().unwrap_or(&parent.id)
             );
             parent_chat = Some(parent);
@@ -1990,10 +1993,7 @@ impl Tools {
         }
         if let Some(parent) = &parent_chat_id {
             mutate["parentChatId"] = json!(parent);
-            mutate["childKind"] = json!(match kind {
-                ChatKind::Side => zeron_proto::ChildKind::Side,
-                _ => zeron_proto::ChildKind::Subagent,
-            });
+            mutate["childKind"] = json!(zeron_proto::ChildKind::Subagent);
         }
         if let Some(branch) = args
             .branch
@@ -2100,11 +2100,7 @@ impl Tools {
                 harness_session_cwd: None,
                 harness_session_harness: None,
                 parent_chat_id: parent_chat_id.clone(),
-                child_kind: match kind {
-                    ChatKind::Side => Some(zeron_proto::ChildKind::Side),
-                    ChatKind::Subagent => Some(zeron_proto::ChildKind::Subagent),
-                    ChatKind::Chat => None,
-                },
+                child_kind: parent_chat_id.as_ref().map(|_| zeron_proto::ChildKind::Subagent),
                 space_id: space.as_ref().map(|s| s.id.clone()),
                 last_seen_at: None,
                 room_gen: None,
@@ -3798,14 +3794,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn worktree_isolation_refuses_foreign_cwd_side_cloud_and_projectless_parents() {
+    async fn worktree_isolation_refuses_foreign_cwd_standalone_cloud_and_projectless_parents() {
         let (_tmp, repo) = git_repo();
         let world = world_with_parent(&repo, &repo);
         let tools = parent_tools(&world, "chat-tree-7");
         for (args, expected) in [
             (json!({ "isolation": "worktree", "prompt": "go", "branch": "chosen" }), "cannot be combined with branch"),
             (json!({ "isolation": "worktree", "prompt": "go", "cwd": repo.to_string_lossy() }), "cannot be combined with cwd"),
-            (json!({ "isolation": "worktree", "prompt": "go", "kind": "side" }), "only meaningful for kind subagent"),
+            (json!({ "isolation": "worktree", "prompt": "go", "kind": "chat" }), "only meaningful for kind subagent"),
             (json!({ "isolation": "worktree", "prompt": "go", "cloud": true }), "cannot be combined with cloud"),
             (json!({ "isolation": "worktree", "prompt": "go", "device": "dev-remote" }), "parent chat's device"),
         ] {
@@ -3875,12 +3871,13 @@ mod tests {
         let tools = parent_tools(&world, "chat-alpha-1");
         for args in [
             json!({ "title": "no prompt" }),
-            json!({ "kind": "side", "prompt": "chat with them" }),
             json!({ "kind": "chat", "prompt": "on its own" }),
         ] {
             let made = tools.call("create_chat", args).await.unwrap();
             assert!(made.get("taskId").is_none(), "{made}");
         }
+        let error = tools.call("create_chat", json!({ "kind": "side", "prompt": "chat with them" })).await.unwrap_err();
+        assert!(error.contains("only the person"), "{error}");
         let off = self::tools(
             world.clone(),
             Origin { chat_id: Some("chat-alpha-1".into()), ..Default::default() },
@@ -4351,10 +4348,10 @@ mod tests {
         assert_eq!(listed["harnesses"][0]["connected"], true);
         assert_eq!(listed["harnesses"][1]["connected"], false);
         let created = top
-            .call("create_chat", json!({"kind":"side", "device":"Worker"}))
+            .call("create_chat", json!({"kind":"subagent", "device":"Worker"}))
             .await
             .unwrap();
-        assert_eq!(created["kind"], "side");
+        assert_eq!(created["kind"], "subagent");
         assert_eq!(created["parentChatId"], "chat-alpha-1");
         assert_eq!(created["deviceId"], "dev-remote");
         assert_eq!(created["harness"], "codex");
@@ -4364,7 +4361,7 @@ mod tests {
                 .call(
                     "create_chats",
                     json!({"requests":[
-                        {"kind":"side", "device":"Worker"},
+                        {"kind":"subagent", "device":"Worker"},
                         {"kind":"chat", "device":"Worker"},
                         {"parent":"Alpha", "device":"Worker"}
                     ]}),
@@ -4397,6 +4394,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn agents_cannot_open_side_chats() {
+        let world = Arc::new(World::default());
+        for tools in [
+            tools(world.clone(), Origin::default()),
+            tools(world.clone(), origin("chat-alpha-1")),
+            parent_tools(&world, "chat-alpha-1"),
+        ] {
+            for args in [json!({"kind":"side"}), json!({"kind":"side", "parent":"Alpha"})] {
+                let error = tools.call("create_chat", args).await.unwrap_err();
+                assert!(error.contains("only the person"), "{error}");
+            }
+            for tool in tools.list().into_iter().filter(|t| matches!(t.name, "create_chat" | "create_chats")) {
+                assert!(!tool.input_schema.to_string().contains("side"));
+                assert!(!tool.description.contains("kind side"));
+                assert!(!tool.description.contains("side chat"));
+            }
+        }
+        assert!(world.writes.lock().unwrap().is_empty());
+        assert!(world.reads.lock().unwrap().is_empty());
+        let result = parent_tools(&world, "chat-alpha-1").call("create_chats", json!({"requests":[
+            {"kind":"side"}, {"kind":"subagent"}, {"kind":"chat"}
+        ]})).await.unwrap();
+        assert_eq!(result["results"][0]["isError"], true);
+        assert!(result["results"][0]["error"].as_str().unwrap().contains("only the person"));
+        assert_eq!(result["results"][1]["isError"], false);
+        assert_eq!(result["results"][2]["isError"], false);
+        assert_eq!(world.writes.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
     async fn kinds_default_children_to_subagents_and_reject_invalid_arguments_before_writing() {
         let world = Arc::new(World::default());
         let root = tools(world.clone(), Origin::default());
@@ -4420,11 +4447,11 @@ mod tests {
         for (args, kind, parent) in [
             (json!({"kind":"chat"}), "chat", Value::Null),
             (json!({"kind":"chat", "parent":"  "}), "chat", Value::Null),
-            (json!({"kind":"side"}), "side", json!("chat-alpha-1")),
+            (json!({"kind":"subagent", "parent":"  "}), "subagent", json!("chat-alpha-1")),
             (json!({"kind":"subagent"}), "subagent", json!("chat-alpha-1")),
             (json!({}), "subagent", json!("chat-alpha-1")),
             (json!({"parent":"Beta"}), "subagent", json!("chat-beta-2")),
-            (json!({"kind":"side", "parent":"Beta"}), "side", json!("chat-beta-2")),
+            (json!({"kind":"subagent", "parent":"Beta"}), "subagent", json!("chat-beta-2")),
         ] {
             let created = from_chat.call("create_chat", args).await.unwrap();
             assert_eq!(created["kind"], kind);
@@ -4444,10 +4471,10 @@ mod tests {
             "chat"
         );
         assert_eq!(
-            root.call("create_chat", json!({"kind":"side", "parent":"Alpha"}))
+            root.call("create_chat", json!({"kind":"subagent", "parent":"Alpha"}))
                 .await
                 .unwrap()["kind"],
-            "side"
+            "subagent"
         );
         assert_eq!(
             root.call("create_chat", json!({"parent":"Alpha"})).await.unwrap()["kind"],
@@ -4626,7 +4653,7 @@ mod tests {
                 json!({"requests":[
                     {"kind":"chat", "device":"Worker", "project":"comet"},
                     {"kind":"chat", "parent":"Alpha"},
-                    {"kind":"side", "project":"space-1"},
+                    {"kind":"subagent", "project":"space-1"},
                     {"kind":"bogus"}
                 ]}),
             )
@@ -4636,7 +4663,7 @@ mod tests {
         assert_eq!(results[0]["result"]["kind"], "chat");
         assert_eq!(results[0]["result"]["deviceId"], "dev-remote");
         assert_eq!(results[1]["isError"], true);
-        assert_eq!(results[2]["result"]["kind"], "side");
+        assert_eq!(results[2]["result"]["kind"], "subagent");
         assert_eq!(results[2]["result"]["parentChatId"], "chat-alpha-1");
         assert_eq!(results[3]["isError"], true);
         for i in 0..4 {
