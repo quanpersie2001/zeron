@@ -574,7 +574,7 @@ async fn rows_from_before_the_owner_tag_resume_and_are_tagged_from_the_journal()
 }
 
 #[tokio::test]
-async fn replayed_history_is_capped_to_the_newest_messages() {
+async fn replayed_history_keeps_the_first_request_and_the_newest_messages() {
     let rig = rig(None);
     let doc = rig.core.doc_host.open("main").unwrap();
     let big = "x".repeat(7_000);
@@ -617,10 +617,11 @@ async fn replayed_history_is_capped_to_the_newest_messages() {
         "newest message survives"
     );
     assert!(
-        !received.prompt.contains("msg-0 "),
-        "oldest message is dropped"
+        received.prompt.contains("msg-0 "),
+        "first request survives"
     );
-    assert!(received.prompt.contains("earlier messages omitted"));
+    assert!(received.prompt.contains("messages between the first request"));
+    assert!(received.prompt.contains("read_chat tool, chat id main"));
 }
 
 #[tokio::test]

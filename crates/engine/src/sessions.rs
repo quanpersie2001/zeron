@@ -1498,7 +1498,10 @@ impl SessionsEngine {
             let accepted = if steerable && same_runtime {
                 bootstrap =
                     self.warm_fork_history(chat_id, harness_id, &request.prompt, &history_sent);
-                let delivered = bootstrap.as_deref().unwrap_or(&request.prompt);
+                let delivered = bootstrap
+                    .as_ref()
+                    .map(|carried| carried.prompt.as_str())
+                    .unwrap_or(&request.prompt);
                 let message = SteerMessage {
                     prompt: if harness_id == HarnessId::Opencode {
                         delivered.to_owned()
@@ -1518,6 +1521,9 @@ impl SessionsEngine {
                             return Ok(false);
                         }
                         handle.write_user_message(&user_id, &request.prompt, now_ms())?;
+                        if let Some(carried) = &bootstrap {
+                            note_context_omitted(handle.doc(), &user_id, carried);
+                        }
                         let scoped = turn.generation_scoped_stop();
                         let turn_gen = st.assign_steer_generation(scoped);
                         if scoped {
@@ -2080,7 +2086,7 @@ impl SessionsEngine {
         harness_id: HarnessId,
         prompt: &str,
         sent: &std::sync::atomic::AtomicBool,
-    ) -> Option<String> {
+    ) -> Option<Carried> {
         if sent.load(std::sync::atomic::Ordering::Acquire) {
             return None;
         }
@@ -2164,7 +2170,10 @@ impl SessionsEngine {
             .map_err(EngineError::Other)?;
         let user_id = message_id.unwrap_or_else(new_id);
         let bootstrap = self.warm_fork_history(chat_id, harness_id, prompt, &history_sent);
-        let delivered = bootstrap.as_deref().unwrap_or(prompt);
+        let delivered = bootstrap
+            .as_ref()
+            .map(|carried| carried.prompt.as_str())
+            .unwrap_or(prompt);
         let sent_with = self.last_request(chat_id).map(|mut request| {
             request.prompt = prompt.to_string();
             request.attachments = attachments.clone();
@@ -2191,6 +2200,9 @@ impl SessionsEngine {
                 return Ok(false);
             }
             handle.write_user_message(&user_id, prompt, issued_at.min(now_ms()))?;
+            if let Some(carried) = &bootstrap {
+                note_context_omitted(handle.doc(), &user_id, carried);
+            }
             let scoped = turn.generation_scoped_stop();
             let turn_gen = st.assign_steer_generation(scoped);
             if scoped {
@@ -4197,6 +4209,7 @@ impl Inner {
         session_id: &str,
         cwd: &str,
         through: Option<&str>,
+        advance: bool,
     ) {
         if session_id.is_empty() || !doc.provider_switched() {
             return;
@@ -4210,7 +4223,10 @@ impl Inner {
         let previous = doc
             .provider_session(harness.as_str())
             .filter(|mark| mark.session_id == session_id);
-        let seen = match (previous.and_then(|mark| mark.seen), seen) {
+        let seen = match (
+            previous.and_then(|mark| mark.seen),
+            seen.filter(|_| advance),
+        ) {
             (Some(old), Some(new)) if position(&old) > position(&new) => Some(old),
             (old, new) => new.or(old),
         };
@@ -4411,6 +4427,21 @@ fn session_cwd_matches(session_cwd: &str, cwd: &str) -> bool {
             .is_ok_and(|a| std::fs::canonicalize(cwd).is_ok_and(|b| a == b))
 }
 
+/// A prompt with the history it carries, and how many messages didn't fit.
+struct Carried {
+    prompt: String,
+    omitted: usize,
+}
+
+fn note_context_omitted(doc: &SessionDoc, message_id: &str, carried: &Carried) {
+    if carried.omitted > 0
+        && let Err(err) = doc.set_context_omitted(message_id, carried.omitted as u32)
+    {
+        tracing::warn!(error = %err, "context omitted count write failed");
+    }
+}
+
+const RECOVERY_HISTORY_INTRO: &str = "Your previous session could not be restored, so this turn is continuing in a fresh session. The earlier conversation is below as context; answer the final request as the direct continuation of that conversation. Tool calls listed below ran in the previous session — do not assume their state is still live.";
 const HISTORY_REPLAY_CHARS: usize = 80_000;
 const HISTORY_MESSAGE_CHARS: usize = 8_000;
 const HISTORY_TOOL_OUTPUT_CHARS: usize = 600;
@@ -4493,16 +4524,52 @@ impl Inner {
         prompt: &str,
         current: Option<&str>,
         provider: ProviderSession<'_>,
-    ) -> Option<String> {
-        let side_chat = self
+    ) -> Option<Carried> {
+        if native_command(prompt, harness_id) {
+            return None;
+        }
+        self.owed_history_prompt(chat_id, doc, harness_id, prompt, current, provider)
+    }
+
+    fn owed_history_prompt(
+        &self,
+        chat_id: &str,
+        doc: &SessionDoc,
+        harness_id: HarnessId,
+        prompt: &str,
+        current: Option<&str>,
+        provider: ProviderSession<'_>,
+    ) -> Option<Carried> {
+        let child = self
             .workspace()
             .and_then(|ws| ws.chat(chat_id).ok().flatten())
             .is_some_and(|chat| chat.parent_chat_id.is_some());
         let switched = doc.provider_switched();
-        if native_command(prompt, harness_id) || !(side_chat || switched) {
+        let mut entries = doc.read_entries().unwrap_or_default();
+        let seam = entries
+            .iter()
+            .rev()
+            .flat_map(|entry| entry.parts.iter().rev())
+            .find_map(|part| match part {
+                zeron_doc::MessagePart::Fork {
+                    source_title,
+                    fork_kind,
+                    running_request,
+                    ..
+                } => Some((
+                    zeron_proto::view::single_line(source_title),
+                    *fork_kind,
+                    running_request.clone(),
+                )),
+                _ => None,
+            });
+        let eligible = match provider {
+            ProviderSession::Fresh => seam.is_some() || switched || child,
+            ProviderSession::Continued(_) => seam.is_some() || switched,
+        };
+        if !eligible {
             return None;
         }
-        let mut entries = doc.read_entries().unwrap_or_default();
         let watermark = match provider {
             ProviderSession::Continued(session) if switched => doc
                 .provider_session(harness_id.as_str())
@@ -4537,33 +4604,51 @@ impl Inner {
                 })?
             }
         };
-        let intro = if watermark.is_some() {
-            "While you were away, this conversation continued with a different AI provider. The messages you missed are below; answer the final request as the continuation of the whole conversation. Tool calls listed below ran on the other provider — do not assume their state is still live."
+        let side = seam
+            .as_ref()
+            .is_some_and(|(_, kind, _)| *kind != Some(zeron_doc::ForkKind::Branch));
+        let mut intro = if watermark.is_some() {
+            "While you were away, this conversation continued with a different AI provider. The messages you missed are below; answer the final request as the continuation of the whole conversation. Tool calls listed below ran on the other provider — do not assume their state is still live.".to_owned()
         } else if switched {
-            "This conversation was started with a different AI provider and you are now taking over. The earlier messages are below as context; answer the final request as the continuation of that conversation. Tool calls listed below ran on the previous provider — do not assume their state is still live."
+            "This conversation was started with a different AI provider and you are now taking over. The earlier messages are below as context; answer the final request as the continuation of that conversation. Tool calls listed below ran on the previous provider — do not assume their state is still live.".to_owned()
+        } else if let Some((title, kind, _)) = &seam {
+            if *kind == Some(zeron_doc::ForkKind::Branch) {
+                format!("You are continuing a conversation branched from \"{title}\". The conversation so far is below as context; answer the final request as its direct continuation. Tool calls listed below already ran there — do not assume their state is still live.")
+            } else {
+                format!("You are in a side chat next to the main conversation \"{title}\", which may still be running in the same folder. Use the conversation below as background. Answer the person's question here; do not continue or redo the main task unless they ask you to change something.")
+            }
         } else {
-            "Continue this side conversation using the following prior conversation as context."
+            RECOVERY_HISTORY_INTRO.to_owned()
         };
-        format_history_prompt(&entries[..end], prompt, intro)
+        if let Some((title, _, running_request)) = &seam
+            && side
+        {
+            if watermark.is_some() || switched {
+                intro.push_str(&format!(" This is a side chat next to the main conversation \"{title}\": answer the person's question here; do not continue or redo the main task unless they ask you to change something."));
+            }
+            if let Some(running_request) = running_request {
+                intro.push_str(&format!(
+                    "\nThe main conversation is currently working on: {running_request}"
+                ));
+            }
+        }
+        format_history_prompt(&entries[..end], prompt, &intro, chat_id, side)
     }
 
     fn recovery_history_prompt(
         &self,
+        chat_id: &str,
         doc: &SessionDoc,
         harness_id: HarnessId,
         prompt: &str,
         current: Option<&str>,
-    ) -> Option<String> {
+    ) -> Option<Carried> {
         if native_command(prompt, harness_id) {
             return None;
         }
         let mut entries = doc.read_entries().unwrap_or_default();
         entries.retain(|entry| Some(entry.id.as_str()) != current);
-        format_history_prompt(
-            &entries,
-            prompt,
-            "Your previous session could not be restored, so this turn is continuing in a fresh session. The earlier conversation is below as context; answer the final request as the direct continuation of that conversation. Tool calls listed below ran in the previous session — do not assume their state is still live.",
-        )
+        format_history_prompt(&entries, prompt, RECOVERY_HISTORY_INTRO, chat_id, false)
     }
 }
 
@@ -4647,7 +4732,9 @@ fn format_history_prompt(
     entries: &[zeron_doc::SessionMessageEntry],
     prompt: &str,
     intro: &str,
-) -> Option<String> {
+    chat_id: &str,
+    always: bool,
+) -> Option<Carried> {
     let history: Vec<_> = entries
         .iter()
         .map(|entry| {
@@ -4687,33 +4774,57 @@ fn format_history_prompt(
         .filter(|(_, text)| !text.is_empty())
         .map(|(role, text)| serde_json::json!({ "role": role, "text": text }))
         .collect();
-    let mut budget = HISTORY_REPLAY_CHARS;
-    let mut kept = history
-        .iter()
-        .rev()
-        .take_while(|message| {
-            let cost = message.to_string().len();
-            let fits = cost <= budget;
-            budget = budget.saturating_sub(cost);
-            fits
-        })
-        .count();
-    kept = kept.max(1.min(history.len()));
-    let omitted = history.len() - kept;
-    let history = &history[omitted..];
     if history.is_empty() {
-        return None;
+        return always.then(|| Carried {
+            prompt: format!(
+                "{}\n\n{prompt}",
+                intro.replace(" Use the conversation below as background.", ""),
+            ),
+            omitted: 0,
+        });
     }
-    let omitted_note = if omitted > 0 {
-        format!("({omitted} earlier messages omitted for length.)\n")
+    let costs: Vec<_> = history
+        .iter()
+        .map(|message| message.to_string().len())
+        .collect();
+    let mut selected = vec![true; history.len()];
+    if costs.iter().sum::<usize>() > HISTORY_REPLAY_CHARS {
+        selected.fill(false);
+        let first = history.iter().position(|message| message["role"] == "user");
+        let mut budget = HISTORY_REPLAY_CHARS;
+        if let Some(first) = first {
+            selected[first] = true;
+            budget = budget.saturating_sub(costs[first]);
+        }
+        for ix in (0..history.len()).rev() {
+            if selected[ix] {
+                continue;
+            }
+            if costs[ix] > budget && ix != history.len() - 1 {
+                break;
+            }
+            selected[ix] = true;
+            budget = budget.saturating_sub(costs[ix]);
+        }
+    }
+    let kept: Vec<_> = history
+        .iter()
+        .zip(&selected)
+        .filter_map(|(message, selected)| selected.then_some(message))
+        .collect();
+    let omitted = history.len() - kept.len();
+    let note = if omitted > 0 {
+        format!("({omitted} messages between the first request and the most recent ones were left out for length. Read them with Zeron's read_chat tool, chat id {chat_id}.)\n")
     } else {
         String::new()
     };
-    Some(format!(
-        "{intro}\n{omitted_note}<conversation>\n{}\n</conversation>\n\n{}",
-        serde_json::to_string(history).unwrap_or_default(),
-        prompt
-    ))
+    Some(Carried {
+        prompt: format!(
+            "{intro}\n{note}<conversation>\n{}\n</conversation>\n\n{prompt}",
+            serde_json::to_string(&kept).unwrap_or_default(),
+        ),
+        omitted,
+    })
 }
 
 fn native_command(prompt: &str, harness: HarnessId) -> bool {
@@ -6317,8 +6428,20 @@ async fn drive_run(
         None => ProviderSession::Fresh,
         resumed => ProviderSession::Continued(resumed),
     };
+    let mut history_owed = !resume_state.idle
+        && native_command(&request.prompt, harness_id)
+        && inner
+            .owed_history_prompt(
+                &chat_id,
+                &doc,
+                harness_id,
+                &request.prompt,
+                Some(&resume_state.user_message_id),
+                provider,
+            )
+            .is_some();
     if !resume_state.idle
-        && let Some(prompt) = inner.fork_history_prompt(
+        && let Some(carried) = inner.fork_history_prompt(
             &chat_id,
             &doc,
             harness_id,
@@ -6327,19 +6450,25 @@ async fn drive_run(
             provider,
         )
     {
-        request.prompt = prompt;
+        note_context_omitted(&doc, &resume_state.user_message_id, &carried);
+        request.prompt = carried.prompt;
         carried_history = true;
         resume_state
             .fork_history_sent
             .store(true, std::sync::atomic::Ordering::Release);
     }
     if !resume_state.idle && request.resume.is_some() && !carried_history {
-        controls.turn.set_recovery_prompt(inner.recovery_history_prompt(
-            &doc,
-            harness_id,
-            &request.prompt,
-            Some(&resume_state.user_message_id),
-        ));
+        controls.turn.set_recovery_prompt(
+            inner
+                .recovery_history_prompt(
+                    &chat_id,
+                    &doc,
+                    harness_id,
+                    &request.prompt,
+                    Some(&resume_state.user_message_id),
+                )
+                .map(|carried| carried.prompt),
+        );
     }
     let active_tools_mode = lock(&inner.runs)
         .get(&chat_id)
@@ -6421,14 +6550,16 @@ async fn drive_run(
         && lock(&inner.fresh_start_notices).remove(&chat_id)
     {
         if !carried_history
-            && let Some(prompt) = inner.recovery_history_prompt(
+            && let Some(carried) = inner.recovery_history_prompt(
+                &chat_id,
                 &doc,
                 harness_id,
                 &request.prompt,
                 Some(&resume_state.user_message_id),
             )
         {
-            request.prompt = prompt;
+            note_context_omitted(&doc, &resume_state.user_message_id, &carried);
+            request.prompt = carried.prompt;
             carried_history = true;
         }
         prepared_events.push_back(AgentEvent::Error {
@@ -8176,13 +8307,15 @@ async fn drive_run(
                 open_turn = Some(OpenTurn { opened_by: opener.clone(), tail: None, continued: true });
             }
             *lock(&resume_state.opened_by) = open_turn.as_ref().map(|turn| turn.opened_by.clone());
-            if confirmed.is_some_and(|steer| steer.fork_history)
-                && let Some(session) = lock(&inner.harness_sessions)
+            if confirmed.is_some_and(|steer| steer.fork_history) {
+                history_owed = false;
+                if let Some(session) = lock(&inner.harness_sessions)
                     .get(&chat_id)
                     .map(|known| known.session_id.clone())
                     .filter(|id| !id.is_empty())
-            {
-                let _ = doc.set_fork_history_session(&session);
+                {
+                    let _ = doc.set_fork_history_session(&session);
+                }
             }
             continue;
         }
@@ -8223,6 +8356,7 @@ async fn drive_run(
                         session_id,
                         cwd,
                         Some(&resume_state.user_message_id),
+                        !history_owed,
                     );
                 }
                 run_session = Some((session_id.clone(), cwd.clone()));
@@ -8511,7 +8645,7 @@ async fn drive_run(
                 exec_correlator.finalize_turn(&inner.journal, &chat_id, cli_grant_active);
             }
             if let Some((session_id, cwd)) = &run_session {
-                Inner::note_provider_session(&doc, harness_id, session_id, cwd, None);
+                Inner::note_provider_session(&doc, harness_id, session_id, cwd, None, !history_owed);
             }
             if *status == DoneStatus::Completed {
                 inner.journal.clear_resume_attempts(&chat_id);
@@ -11828,6 +11962,97 @@ mod tests {
         assert!(exit_code.is_none());
     }
 
+    fn history_entry(
+        ix: usize,
+        role: zeron_doc::MessageRole,
+        text: String,
+    ) -> zeron_doc::SessionMessageEntry {
+        zeron_doc::SessionMessageEntry {
+            id: format!("m{ix}"),
+            role,
+            parts: vec![zeron_doc::MessagePart::Text {
+                id: format!("t{ix}"),
+                text,
+            }],
+            created_at: ix as i64,
+            device_id: "device".into(),
+            status: Some(zeron_doc::MessageStatus::Complete),
+            continuation_of: None,
+            duration_ms: None,
+            turn: None,
+            context_omitted: None,
+        }
+    }
+
+    fn history_json(prompt: &str) -> Vec<serde_json::Value> {
+        serde_json::from_str(
+            prompt.split("<conversation>\n").nth(1).unwrap()
+                .split("\n</conversation>").next().unwrap(),
+        ).unwrap()
+    }
+
+    #[test]
+    fn long_history_keeps_the_first_request_and_the_newest() {
+        for first_user in [1, 199] {
+            let entries: Vec<_> = (0..200)
+                .map(|ix| history_entry(
+                    ix,
+                    if ix == first_user {
+                        zeron_doc::MessageRole::User
+                    } else {
+                        zeron_doc::MessageRole::Assistant
+                    },
+                    format!("msg-{ix} {}", "x".repeat(7_000)),
+                ))
+                .collect();
+            let carried =
+                format_history_prompt(&entries, "final request", "intro", "chat-1", false).unwrap();
+            let history = history_json(&carried.prompt);
+            assert_eq!(carried.omitted, 189);
+            assert_eq!(history.len(), 11);
+            let indices: Vec<usize> = history
+                .iter()
+                .map(|message| {
+                    message["text"].as_str().unwrap().split_whitespace().next().unwrap()
+                        .strip_prefix("msg-").unwrap().parse().unwrap()
+                })
+                .collect();
+            assert!(indices.windows(2).all(|pair| pair[0] < pair[1]), "{indices:?}");
+            assert_eq!(indices.iter().filter(|ix| **ix == first_user).count(), 1);
+            assert_eq!(indices.last(), Some(&199));
+            assert!(carried.prompt.contains("189 messages between the first request"));
+            assert!(carried.prompt.contains("read_chat tool, chat id chat-1"));
+            assert!(carried.prompt.ends_with("final request"));
+            assert!(carried.prompt.len() < HISTORY_REPLAY_CHARS + 1_000);
+        }
+    }
+
+    #[test]
+    fn history_that_fits_is_whole() {
+        let entries = [
+            history_entry(0, zeron_doc::MessageRole::User, "first".into()),
+            history_entry(1, zeron_doc::MessageRole::Assistant, "last".into()),
+        ];
+        let carried = format_history_prompt(&entries, "next", "intro", "chat", false).unwrap();
+        assert_eq!(carried.omitted, 0);
+        let history = history_json(&carried.prompt);
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0]["text"], "first");
+        assert_eq!(history[1]["text"], "last");
+        assert!(!carried.prompt.contains("left out"));
+        assert!(carried.prompt.ends_with("next"));
+    }
+
+    #[test]
+    fn an_empty_side_chat_still_says_what_it_is() {
+        let intro = "You are in a side chat. Use the conversation below as background. Answer the question.";
+        let carried = format_history_prompt(&[], "hello", intro, "chat", true).unwrap();
+        assert_eq!(carried.omitted, 0);
+        assert_eq!(carried.prompt, "You are in a side chat. Answer the question.\n\nhello");
+        assert!(!carried.prompt.contains("<conversation>"));
+        assert!(format_history_prompt(&[], "hello", intro, "chat", false).is_none());
+    }
+
     #[test]
     fn history_replay_omits_privacy_suppressed_exec_output() {
         let entry = zeron_doc::SessionMessageEntry {
@@ -11867,7 +12092,9 @@ mod tests {
             turn: None,
             context_omitted: None,
         };
-        let prompt = format_history_prompt(&[entry], "next", "intro").unwrap();
+        let prompt = format_history_prompt(&[entry], "next", "intro", "chat", false)
+            .unwrap()
+            .prompt;
         assert!(!prompt.contains("PRIVATE_ARG"), "{prompt}");
         assert!(!prompt.contains("PRIVATE_OUTPUT"), "{prompt}");
         assert!(!prompt.contains("[redacted]"), "{prompt}");
