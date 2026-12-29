@@ -178,6 +178,19 @@ async fn reasoning_preserves_summary_parts_and_item_boundaries_per_thread() {
 }
 
 #[tokio::test]
+async fn completed_turn_emits_its_checkpoint_immediately_before_done() {
+    let (controls, steer, _) = controls("Yes");
+    drop(steer);
+    let events = run_to_end(&harness(), request("scenario:publication"), controls).await;
+    let checkpoints: Vec<_> = events.iter().filter_map(|event| match event {
+        AgentEvent::Checkpoint { id } => Some(id.as_str()), _ => None,
+    }).collect();
+    assert_eq!(checkpoints, ["publication-turn"]);
+    let done = events.iter().position(|event| matches!(event, AgentEvent::Done { .. })).unwrap();
+    assert!(matches!(&events[done - 1], AgentEvent::Checkpoint { id } if id == "publication-turn"));
+}
+
+#[tokio::test]
 async fn happy_path_maps_deltas_items_usage_and_done() {
     let (controls, _steer, _token) = controls("Yes");
     let mut req = request("scenario:happy");

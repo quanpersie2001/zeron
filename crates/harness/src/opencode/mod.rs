@@ -1637,6 +1637,7 @@ struct PartState {
 #[derive(Default)]
 struct SessionFeed {
     assistant_messages: HashMap<String, bool>,
+    last_assistant: Option<String>,
     pending_parts: Vec<Value>,
     parts: HashMap<String, PartState>,
 }
@@ -2020,6 +2021,7 @@ async fn run_session(session: Session) {
                 break $label;
             }
             if interrupt_requested || stopping {
+                main_feed.last_assistant = None;
                 settle_children(&mut children, &event_tx, DoneStatus::Interrupted).await;
                 let _ = send(&event_tx, AgentEvent::Done {
                     status: DoneStatus::Interrupted,
@@ -2120,6 +2122,11 @@ async fn run_session(session: Session) {
             }
             let errored = turn.aborted_for_retry
                 || (turn.error.is_some() && !turn.saw_content);
+            if let Some(id) = main_feed.last_assistant.take().filter(|_| !errored)
+                && !send(&event_tx, AgentEvent::Checkpoint { id }).await
+            {
+                break $label;
+            }
             let _ = send(&event_tx, AgentEvent::Done {
                 status: if errored {
                     DoneStatus::Errored
@@ -3440,6 +3447,9 @@ async fn handle_bus_event(ctx: BusCtx<'_>) -> BusOutcome {
                 return BusOutcome::Continue;
             };
             if session == session_id {
+                if role == "assistant" && !main_feed.assistant_messages.contains_key(message) {
+                    main_feed.last_assistant = Some(message.to_owned());
+                }
                 main_feed
                     .assistant_messages
                     .entry(message.to_owned())

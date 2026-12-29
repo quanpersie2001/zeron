@@ -926,3 +926,89 @@ async fn a_rejected_steer_reports_and_the_turn_goes_on() {
         "{events:?}"
     );
 }
+
+#[tokio::test]
+async fn leaf_checkpoints_follow_done_and_use_since_on_the_next_query() {
+    let dir = tempfile::tempdir().unwrap();
+    let (controls, steering, _) = controls();
+    let mut stream = harness().with_session_store(dir.path().join("index"))
+        .run(request(dir.path(), "first"), controls).await.unwrap();
+    for (turn, expected) in [(1, "leaf-1"), (2, "leaf-2")] {
+        let mut done = false;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match stream.next().await.unwrap().unwrap() {
+                    AgentEvent::Done { status, .. } => {
+                        assert_eq!(status, DoneStatus::Completed);
+                        done = true;
+                    }
+                    AgentEvent::Checkpoint { id } => {
+                        assert!(done);
+                        assert_eq!(id, expected);
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        }).await.unwrap();
+        if turn == 1 {
+            steering.send(SteerMessage { prompt: "second".into(), message_id: None, attachments: vec![], config: None }).await.unwrap();
+        }
+    }
+    let queries: Vec<serde_json::Value> = std::fs::read_to_string(dir.path().join("entries-requests")).unwrap()
+        .lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    assert_eq!(queries.len(), 2);
+    assert!(queries[0].get("since").is_none());
+    assert_eq!(queries[1]["since"], "leaf-1");
+    drop(steering);
+    tokio::time::timeout(Duration::from_secs(5), async { while stream.next().await.is_some() {} }).await.unwrap();
+}
+
+#[tokio::test]
+async fn unsupported_checkpoint_rpc_does_not_break_the_next_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let (controls, steering, _) = controls();
+    let mut stream = harness().with_session_store(dir.path().join("index"))
+        .run(request(dir.path(), "checkpoint-error"), controls).await.unwrap();
+    for turn in 1..=2 {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match stream.next().await.unwrap().unwrap() {
+                    AgentEvent::Done { status, .. } => { assert_eq!(status, DoneStatus::Completed); break; }
+                    AgentEvent::Checkpoint { .. } => panic!("unsupported provider emitted a checkpoint"),
+                    _ => {}
+                }
+            }
+        }).await.unwrap();
+        if turn == 1 {
+            steering.send(SteerMessage { prompt: "second".into(), message_id: None, attachments: vec![], config: None }).await.unwrap();
+        }
+    }
+    drop(steering);
+    tokio::time::timeout(Duration::from_secs(5), async { while stream.next().await.is_some() {} }).await.unwrap();
+    let queries = std::fs::read_to_string(dir.path().join("entries-requests")).unwrap();
+    assert_eq!(queries.lines().count(), 1);
+}
+
+#[tokio::test]
+async fn a_leaf_response_from_an_earlier_epoch_is_not_emitted_for_the_new_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let (controls, steering, _) = controls();
+    let mut stream = harness().with_session_store(dir.path().join("index"))
+        .run(request(dir.path(), "checkpoint-delayed"), controls).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !matches!(stream.next().await.unwrap().unwrap(), AgentEvent::Done { .. }) {}
+    }).await.unwrap();
+    steering.send(SteerMessage { prompt: "second".into(), message_id: None, attachments: vec![], config: None }).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let mut done = false;
+        loop {
+            match stream.next().await.unwrap().unwrap() {
+                AgentEvent::Done { status, .. } => { assert_eq!(status, DoneStatus::Completed); done = true; }
+                AgentEvent::Checkpoint { id } => { assert!(done); assert_eq!(id, "leaf-2"); break; }
+                _ => {}
+            }
+        }
+    }).await.unwrap();
+    drop(steering);
+}

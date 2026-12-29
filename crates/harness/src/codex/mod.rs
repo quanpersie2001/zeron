@@ -2137,6 +2137,11 @@ async fn run_session(session: Session) {
                         {
                             break 'main;
                         }
+                        if status == DoneStatus::Completed && !id.is_empty()
+                            && !send(&event_tx, AgentEvent::Checkpoint { id: id.clone() }).await
+                        {
+                            break 'main;
+                        }
                         stopping = false;
                         done_current = true;
                         if !send(

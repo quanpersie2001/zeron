@@ -596,6 +596,7 @@ struct TypedFork {
 pub(crate) struct Normalizer {
     saw_init: bool,
     last_model: Option<String>,
+    last_assistant: Option<String>,
     agent_tasks: std::collections::HashMap<String, String>,
     agent_tool_spawns: std::collections::HashMap<String, String>,
     skill_calls: std::collections::HashMap<String, Value>,
@@ -617,6 +618,7 @@ impl Normalizer {
         Self {
             saw_init: false,
             last_model: None,
+            last_assistant: None,
             agent_tasks: std::collections::HashMap::new(),
             agent_tool_spawns: std::collections::HashMap::new(),
             skill_calls: std::collections::HashMap::new(),
@@ -1129,6 +1131,7 @@ impl Normalizer {
                     }
                     return subagent_message(&mut self.tool_paths, parent, &f);
                 }
+                self.last_assistant = f.uuid.clone();
                 for b in f.message.blocks() {
                     if b.kind != "tool_use" {
                         continue;
@@ -1311,6 +1314,9 @@ impl Normalizer {
                     };
                     let mut out: Vec<AgentEvent> = limit.into_iter().collect();
                     out.extend(self.settle_typed_fork(status));
+                    if let Some(id) = self.last_assistant.take().filter(|_| status == DoneStatus::Completed) {
+                        out.push(AgentEvent::Checkpoint { id });
+                    }
                     out.push(AgentEvent::Done {
                         status,
                         result: None,
@@ -1419,6 +1425,9 @@ impl Normalizer {
                 out.push(usage);
                 if let AgentEvent::Done { status, .. } = &done {
                     out.extend(self.settle_typed_fork(*status));
+                    if let Some(id) = self.last_assistant.take().filter(|_| *status == DoneStatus::Completed) {
+                        out.push(AgentEvent::Checkpoint { id });
+                    }
                 }
                 out.push(done);
                 out
@@ -1436,6 +1445,33 @@ impl Normalizer {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn checkpoints_use_the_last_main_assistant_only_on_success() {
+        for (result, interrupted, expected) in [
+            (json!({"type":"result","subtype":"success","session_id":"s"}), false, true),
+            (json!({"type":"result","subtype":"error_during_execution","session_id":"s"}), false, false),
+            (json!({"type":"result","subtype":"success","session_id":"s"}), true, false),
+        ] {
+            let mut norm = Normalizer::new();
+            for (id, parent) in [("first", None), ("last", None), ("child", Some("tool"))] {
+                let raw = json!({"type":"assistant","uuid":id,"parent_tool_use_id":parent,"message":{"content":[]}});
+                let events = feed_one(&mut norm, &raw.to_string());
+                assert!(!events.iter().any(|event| matches!(event, AgentEvent::Checkpoint { .. })));
+            }
+            let events = norm.normalize(crate::claude::wire::parse_frame(&result.to_string()).unwrap(), interrupted);
+            let checkpoints: Vec<_> = events.iter().filter_map(|event| match event {
+                AgentEvent::Checkpoint { id } => Some(id.as_str()), _ => None,
+            }).collect();
+            assert_eq!(checkpoints, if expected { vec!["last"] } else { vec![] });
+            if expected {
+                assert!(matches!(&events[events.len() - 2], AgentEvent::Checkpoint { id } if id == "last"));
+                assert!(matches!(events.last(), Some(AgentEvent::Done { status: DoneStatus::Completed, .. })));
+            }
+            let events = feed_one(&mut norm, TURN_END);
+            assert!(!events.iter().any(|event| matches!(event, AgentEvent::Checkpoint { .. })));
+        }
+    }
 
     #[test]
     fn decodes_typed_tools() {
@@ -3178,6 +3214,15 @@ mod tests {
         ] {
             assert_eq!(done_of(&normalize_one(raw)).0, expected, "{raw}");
         }
+    }
+
+    #[test]
+    fn an_unreadable_success_result_keeps_the_assistant_checkpoint() {
+        let mut norm = Normalizer::new();
+        feed_one(&mut norm, r#"{"type":"assistant","uuid":"last","message":{"content":[]}}"#);
+        let events = feed_one(&mut norm, r#"{"type":"result","subtype":"success","usage":{"input_tokens":"x"}}"#);
+        assert!(matches!(&events[events.len() - 2], AgentEvent::Checkpoint { id } if id == "last"));
+        assert!(matches!(events.last(), Some(AgentEvent::Done { status: DoneStatus::Completed, .. })));
     }
 
     #[test]
