@@ -774,6 +774,22 @@ impl SessionDoc {
     }
 
     pub fn push_message(&self, entry: &SessionMessageEntry) -> Result<(), DocError> {
+        let _change = self.change.lock();
+        self.write_message(entry)?;
+        self.commit();
+        Ok(())
+    }
+
+    pub fn push_messages(&self, entries: &[SessionMessageEntry]) -> Result<(), DocError> {
+        let _change = self.change.lock();
+        for entry in entries {
+            self.write_message(entry)?;
+        }
+        self.commit();
+        Ok(())
+    }
+
+    fn write_message(&self, entry: &SessionMessageEntry) -> Result<(), DocError> {
         let messages = self.doc.get_list("messages");
         let map = messages.push_container(LoroMap::new())?;
         write_entry_scalar_fields(&map, entry)?;
@@ -781,7 +797,6 @@ impl SessionDoc {
         for part in &entry.parts {
             push_part(&parts, part)?;
         }
-        self.commit();
         Ok(())
     }
 
@@ -2880,6 +2895,24 @@ mod tests {
             turn: None,
             context_omitted: None,
         }
+    }
+
+    #[test]
+    fn push_messages_is_one_commit() {
+        use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+        let doc = SessionDoc::init("batch").unwrap();
+        let commits = Arc::new(AtomicUsize::new(0));
+        let observed = commits.clone();
+        let _sub = doc.doc().subscribe_root(Arc::new(move |_| {
+            observed.fetch_add(1, Ordering::SeqCst);
+        }));
+        let entries = vec![user_entry("u1", "first"), user_entry("u2", "second")];
+        doc.push_messages(&entries).unwrap();
+        assert_eq!(commits.load(Ordering::SeqCst), 1);
+        assert_eq!(doc.read_entries().unwrap(), entries);
+        let restored = SessionDoc::from_doc(LoroDoc::new());
+        restored.import(&doc.export_snapshot().unwrap()).unwrap();
+        assert_eq!(restored.read_entries().unwrap(), entries);
     }
 
     #[test]
