@@ -249,6 +249,14 @@ async fn a_steer_inside_a_turn_does_not_settle_the_first_segment() {
     let first = reply_id(&core, "first");
     assert!(entries(&core).iter().find(|entry| entry.id == first).unwrap().turn.is_none());
     assert_eq!(marks(&core), vec![("a2".into(), mark("u1", TurnOutcome::Completed))]);
+    let entries = entries(&core);
+    assert_eq!(zeron_doc::turns(&entries, None), vec![zeron_doc::Turn {
+        opened_by: Some("u1".into()),
+        outcome: Some(TurnOutcome::Completed),
+        start: entries.iter().position(|entry| entry.id == "u1").unwrap(),
+        end: entries.iter().position(|entry| entry.id == "a2").unwrap(),
+        last_id: "a2".into(),
+    }]);
     core.shutdown().await;
 }
 

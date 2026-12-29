@@ -22,7 +22,11 @@ pub fn turns<E: Borrow<SessionMessageEntry>>(entries: &[E], running: Option<&str
     let running_start = running.and_then(|id| {
         entries.iter().position(|entry| entry.id == id).map(|i| i.max(after_last_mark))
     });
-    let inferred_end = first_mark.unwrap_or(entries.len()).min(running_start.unwrap_or(entries.len()));
+    let marked_start = first_mark.map(|end| {
+        let mark = entries[end].turn.as_ref().unwrap();
+        entries.iter().position(|entry| entry.id == mark.opened_by).unwrap_or(end).min(end)
+    });
+    let inferred_end = marked_start.unwrap_or(entries.len()).min(running_start.unwrap_or(entries.len()));
     let last_id = |end: usize| {
         entries[end].continuation_of.as_ref().unwrap_or(&entries[end].id).clone()
     };
@@ -157,6 +161,19 @@ mod tests {
         assert_eq!(turns(&entries, None), vec![
             turn(Some("before"), Some(TurnOutcome::Completed), 0, 0, "before"),
             turn(Some("u1"), Some(TurnOutcome::Completed), 1, 4, "a2"),
+        ]);
+    }
+
+    #[test]
+    fn the_first_marked_turn_keeps_its_steer() {
+        let entries = vec![
+            user("u0"), assistant("a0"),
+            user("u1"), assistant("a1"), user("u2"),
+            marked(assistant("a2"), "u1", TurnOutcome::Completed),
+        ];
+        assert_eq!(turns(&entries, None), vec![
+            turn(Some("u0"), Some(TurnOutcome::Completed), 0, 1, "a0"),
+            turn(Some("u1"), Some(TurnOutcome::Completed), 2, 5, "a2"),
         ]);
     }
 
