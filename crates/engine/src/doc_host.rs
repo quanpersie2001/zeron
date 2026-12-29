@@ -562,6 +562,21 @@ struct InferredTurns {
     entries: HashMap<String, (Arc<SessionMessageEntry>, Arc<SessionMessageEntry>)>,
 }
 
+fn inferred_turn_marks<'a, E: std::borrow::Borrow<SessionMessageEntry>>(
+    entries: &'a [E],
+    running: Option<&str>,
+) -> impl Iterator<Item = (String, TurnMark)> + 'a {
+    zeron_doc::turns(entries, running).into_iter().filter_map(move |turn| {
+        if entries[turn.end].borrow().turn.is_some() {
+            return None;
+        }
+        turn.outcome.map(|outcome| (turn.last_id, TurnMark {
+            opened_by: turn.opened_by.unwrap_or_default(),
+            outcome,
+        }))
+    })
+}
+
 /// The joined transcript with the turn ends inferred for entries from before turns were marked.
 fn with_inferred_turns(
     raw: &[Arc<SessionMessageEntry>],
@@ -569,17 +584,9 @@ fn with_inferred_turns(
     running: Option<&str>,
     kept: &mut InferredTurns,
 ) -> Vec<Arc<SessionMessageEntry>> {
-    let mut marks = HashMap::new();
-    for turn in zeron_doc::turns(raw, running) {
-        if let Some(outcome) = turn.outcome {
-            if raw[turn.end].turn.is_none() {
-                marks.insert(turn.last_id, (TurnMark {
-                    opened_by: turn.opened_by.unwrap_or_default(),
-                    outcome,
-                }, false));
-            }
-        }
-    }
+    let mut marks: HashMap<_, _> = inferred_turn_marks(raw, running)
+        .map(|(id, mark)| (id, (mark, false)))
+        .collect();
     for entry in &mut joined {
         if entry.turn.is_some() {
             continue;
@@ -1433,6 +1440,23 @@ impl ChatDocHandle {
 
     pub(crate) fn track_turn(&self, opened_by: Arc<Mutex<Option<String>>>) {
         *lock(&self.running) = Some(opened_by);
+    }
+
+    pub(crate) fn with_tail_turns(&self, mut tail: Vec<SessionMessageEntry>) -> Vec<SessionMessageEntry> {
+        if tail.iter().find_map(|entry| entry.turn.as_ref()).is_some_and(|mark| {
+            !tail.iter().any(|entry| entry.id == mark.opened_by)
+        }) {
+            // The first marked turn may have swallowed earlier replies in this tail.
+            return tail;
+        }
+        let running = lock(&self.running).as_ref().and_then(|opened_by| lock(opened_by).clone());
+        let mut marks: HashMap<_, _> = inferred_turn_marks(&tail, running.as_deref()).collect();
+        for entry in &mut tail {
+            if entry.turn.is_none() {
+                entry.turn = marks.remove(&entry.id);
+            }
+        }
+        tail
     }
 
     pub fn watch_messages(&self) -> watch::Receiver<TranscriptSnapshot> {
@@ -7608,6 +7632,35 @@ mod inferred_turn_tests {
         drop(watch);
         handle.publish_messages_if_watched();
         assert!(lock(&handle.inferred_turns).entries.is_empty());
+    }
+
+    #[test]
+    fn a_cold_tail_carries_the_same_marks_as_the_published_transcript() {
+        let (_dir, host) = host();
+        for (chat, opener) in [("old-tail", None), ("mixed-tail", Some("u2")), ("outside-tail", Some("u0"))] {
+            let handle = host.open(chat).unwrap();
+            append_turn(&handle, "u0", "a0");
+            append_turn(&handle, "u1", "a1");
+            handle.doc().push_message(&entry("u2", MessageRole::User)).unwrap();
+            let mut reply = entry("a2", MessageRole::Assistant);
+            reply.turn = opener.and_then(|id| mark(id, TurnOutcome::Completed));
+            handle.doc().push_message(&reply).unwrap();
+
+            let tail = handle.doc().read_newest_entries(4, 100).unwrap();
+            assert_eq!(tail[0].id, "u1");
+            let marked = handle.with_tail_turns(tail.clone());
+            if opener == Some("u0") {
+                assert_eq!(marked, tail);
+                assert!(marked[1].turn.is_none());
+            } else {
+                let watch = handle.watch_messages();
+                let published = watch.borrow().entries.clone();
+                let expected: Vec<_> = published[2..].iter().map(|entry| (**entry).clone()).collect();
+                assert_eq!(marked, expected);
+                assert_eq!(marked[1].turn, mark("u1", TurnOutcome::Completed));
+                assert_eq!(marked[3].turn, mark("u2", TurnOutcome::Completed));
+            }
+        }
     }
 
     #[test]

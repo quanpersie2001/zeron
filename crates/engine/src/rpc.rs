@@ -3109,6 +3109,7 @@ async fn since_doc_messages_stream(
             true => handle.doc().read_newest_entries(SINCE_TAIL_ENTRIES, SINCE_TAIL_PARTS)?,
             false => Vec::new(),
         };
+        let tail = handle.with_tail_turns(tail);
         let (changed, holds) = zeron_doc::tail_since_known(&known, &tail);
         if changed.is_empty() {
             return since_stream(&handle, options, &known).map(Err);
