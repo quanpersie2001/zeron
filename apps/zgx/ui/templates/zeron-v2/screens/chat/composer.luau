@@ -683,6 +683,9 @@ local function Composer(): Node
 			local p = route.project:peek()
 			return if p then { space = p.id, device = p.device } else nil
 		end,
+		takes_side = function(): boolean
+			return lanes.takes_side(session_id:get())
+		end,
 		in_chat = function(): boolean
 			return session_id:get() ~= nil
 		end,
@@ -758,7 +761,30 @@ local function Composer(): Node
 			end_edit("commit")
 			return
 		end
-		local zeron = completions.command_of(shared.text:peek())
+		local zeron, arg = completions.command_of(shared.text:peek())
+		if zeron == "side" then
+			local id = session_id:peek()
+			if not id then
+				lanes.new_side_chat(nil)
+				return
+			end
+			local handoff: any = nil
+			if arg then
+				local quotes = shared.quotes:peek()
+				local _, cargo, raw, atoms = shared.take()
+				local start = string.match(raw, "^/[%w%./_:%-]+%s+()") or 1
+				local shifted = ComposerAtoms.shift(atoms, -ComposerAtoms.char_len(string.sub(raw, 1, start - 1)))
+				local kept = {}
+				for _, atom in shifted do
+					if atom.from >= 0 and atom.to <= ComposerAtoms.char_len(arg) then table.insert(kept, atom) end
+				end
+				handoff = { text = arg, atoms = kept, quotes = quotes, cargo = cargo, send = true }
+			else
+				ui.batch(function() shared.text:set("") shared.atoms:set({}) end)
+			end
+			lanes.new_side_chat(lanes.side_owner(id), nil, { source = lanes.side_source(id), handoff = handoff })
+			return
+		end
 		if zeron then
 			ui.batch(function()
 				shared.text:set("")

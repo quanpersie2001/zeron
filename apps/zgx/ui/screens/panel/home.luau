@@ -118,7 +118,6 @@ export type Props = {
 	open_plugin_tab: (session: string, tab: { [string]: any }) -> (),
 	open_action: (title: string, run: { [string]: any }) -> (),
 	new_side_chat: ((session: string, at: { project: string?, device: string? }?) -> ())?,
-	fork: ((session: string) -> ())?,
 	side: ((session: string) -> { any })?,
 	child_threads: ((session: string) -> { any })?,
 	subagents: (() -> { any })?,
@@ -1119,13 +1118,10 @@ M.Page = ui.component(function(props: Props): Node
 	if props.key == "no-project" then
 		table.remove(choices, 2)
 	end
-	if sid and props.new_side_chat and props.fork then
-		local new_side, fork = props.new_side_chat, props.fork
+	if sid and props.new_side_chat then
+		local new_side = props.new_side_chat
 		table.insert(choices, { id = "panel-open-side-chat", icon = "side-chat", label = "panel.empty.side_chat", key = "S", run = function()
 			new_side(sid)
-		end })
-		table.insert(choices, { id = "panel-open-fork", icon = "git-branch", label = "panel.empty.fork", key = "K", run = function()
-			fork(sid)
 		end })
 	end
 	local letters: { [string]: () -> () } = {}

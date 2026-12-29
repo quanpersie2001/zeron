@@ -37,6 +37,7 @@ export type Bind = {
 	target: () -> Invocations.Target?,
 	files: () -> any?,
 	in_chat: () -> boolean,
+	takes_side: (() -> boolean)?,
 	run: (name: string) -> (),
 	cargo: (() -> { any })?,
 	chat: (() -> string?)?,
@@ -159,7 +160,7 @@ function M.bind(b: Bind): { [string]: any }
 				table.insert(slash, skill)
 			end
 		end
-		for _, row in ZeronCommands.rows(taken, b.in_chat()) do
+		for _, row in ZeronCommands.rows(taken, b.in_chat(), if b.takes_side then b.takes_side() else nil) do
 			table.insert(slash, row)
 		end
 		given["/"] = slash
@@ -278,8 +279,16 @@ function M.bind(b: Bind): { [string]: any }
 				return nil
 			end,
 		}) :: any,
-		command_of = function(draft: string): string?
-			return ZeronCommands.of_text(draft, (lists:peek() or {})["/"] or {})
+		command_of = function(draft: string): (string?, string?)
+			local rows = (lists:peek() or {})["/"] or {}
+			local command, arg = ZeronCommands.of_text(draft, rows)
+			if command or b.in_chat() or (b.chat and b.chat() ~= nil) then return command, arg end
+			-- A typed /side before a conversation exists keeps the draft and explains why.
+			local taken = {}
+			for _, row in rows do if not row.zeron then taken[row.value] = true end end
+			command, arg = ZeronCommands.of_text(draft, ZeronCommands.rows(taken, true, true))
+			if command == "side" then return command, arg end
+			return nil, nil
 		end,
 	}
 end

@@ -228,6 +228,16 @@ function M.view(slot: string): any
 	return views[slot]
 end
 
+function M.session_of(id: string): any
+	local open = store.session:get()
+	if open and open.id == id then return open end
+	for _, view in views do
+		local session = view.session:get()
+		if session and session.id == id then return session end
+	end
+	return nil
+end
+
 function M.watch(slot: string, id: string?, frozen: boolean?, chat: string?)
 	ui.invoke("chat.open_lane", {
 		slot = slot,
@@ -272,6 +282,8 @@ function M.open_subagent(session: string, sub: any, owner: { id: string, cwd: st
 end
 
 M.unsent = ui.state("chat_lanes_unsent", {} :: { [string]: string })
+M.sources = ui.state("chat_lanes_sources", {} :: { [string]: string })
+M.handoff = ui.state("chat_lanes_handoff", {} :: { [string]: any })
 M.take_keys = ui.state("chat_lanes_take_keys", {} :: { [string]: boolean })
 M.starts = ui.state("chat_lanes_starts", {} :: { [string]: { project: string?, device: string? } })
 
@@ -281,18 +293,60 @@ local function set_in(s: State<any>, key: string, value: any)
 	s:set(now)
 end
 
-function M.new_side_chat(session: string?, at: { project: string?, device: string? }?)
+local function chat_row(id: string?): any
+	local now = sessions.now:get()
+	for _, list in { now.chats, now.archived or {} } do
+		for _, c in list do
+			if c.id == id then return c end
+		end
+	end
+	for _, list in now.children or {} do
+		for _, c in list do
+			if c.id == id then return c end
+		end
+	end
+	return nil
+end
+
+function M.takes_side(chat: string?): boolean
+	local row = chat_row(chat)
+	return chat ~= nil and (row == nil or not kids.is_child_thread(row))
+end
+
+function M.side_source(chat: string): string
+	return M.sources:get()[chat] or M.unsent:get()[chat] or chat
+end
+
+function M.side_owner(chat: string): string
+	local row = chat_row(chat)
+	return (if row then row.parent else nil) or M.unsent:get()[chat] or chat
+end
+
+function M.blank_reason(id: string, project: string?, device: string?): string?
+	local source = chat_row(M.side_source(id))
+	if not source then return nil end
+	if device ~= source.device then return "device" end
+	if (if project == "none" then nil else project) ~= source.project then return "project" end
+	return nil
+end
+
+function M.new_side_chat(session: string?, at: { project: string?, device: string? }?, from: { source: string?, handoff: { text: string, atoms: any?, quotes: any?, cargo: { any }?, send: boolean }? }?): string?
 	if not session then
 		ds.toast.show { title = locale.s("chat.lanes.need_conversation"), tone = "warning" }
-		return
+		return nil
 	end
+	local source = if from and from.source then from.source else session
+	if not M.takes_side(source) then return nil end
 	local id = M.new_id()
 	if at and (at.project or at.device) then
 		set_in(M.starts, id, { project = at.project, device = at.device })
 	end
 	set_in(M.unsent, id, session)
+	set_in(M.sources, id, source)
+	if from and from.handoff then set_in(M.handoff, id, from.handoff) end
 	set_in(M.take_keys, id, true)
 	M.open(session, { kind = "side_chat", id = id, title = locale.s("chat.lanes.new_side_chat") })
+	return id
 end
 
 function M.send_first(id: string, text: string, picks: { [string]: any }?, place: { [string]: any }?): any
@@ -326,8 +380,13 @@ function M.send_first(id: string, text: string, picks: { [string]: any }?, place
 		made.project, made.device, made.branch, made.cwd = place.project, place.device, place.branch, place.cwd
 		made.no_project = place.project == nil or nil
 	end
-	sessions.create(made):after(function()
+	local source = M.sources:peek()[id] or parent
+	local creating = if place == nil or M.blank_reason(id, place.project, place.device) == nil
+		then sessions.create_from_history { id = id, source = source, mode = "side", parent = parent, branch = if place then place.branch else nil, cwd = if place then place.cwd else nil }
+		else sessions.create(made)
+	creating:after(function()
 		set_in(M.unsent, id, nil)
+		set_in(M.sources, id, nil)
 		local req: { [string]: any } = if picks then table.clone(picks) else {}
 		req.session, req.text, req.fresh = id, text, true
 		if place then
@@ -343,35 +402,6 @@ function M.send_first(id: string, text: string, picks: { [string]: any }?, place
 		settle(false, { message = locale.s("chat.lanes.couldnt_create") })
 	end)
 	return promise
-end
-
-M.forks = ui.state("chat_lanes_forks", {} :: { [string]: any })
-
-local function start_fork(id: string, source: string)
-	set_in(M.forks, id, { source = source, state = "forking" })
-	sessions.fork(source, nil, id):after(function()
-		set_in(M.forks, id, nil)
-	end, function(err: any)
-		local why = if type(err) == "table" and err.message then tostring(err.message) else tostring(err)
-		set_in(M.forks, id, { source = source, state = "failed", error = why })
-	end)
-end
-
-function M.fork(session: string?)
-	if not session then
-		ds.toast.show { title = locale.s("chat.lanes.need_conversation"), tone = "warning" }
-		return
-	end
-	local id = M.new_id()
-	M.open(session, { kind = "side_chat", id = id, title = locale.s("chat.lanes.side_chat") })
-	start_fork(id, session)
-end
-
-function M.retry_fork(id: string)
-	local f = M.forks:peek()[id]
-	if f then
-		start_fork(id, f.source)
-	end
 end
 
 function M.Card(): Node
@@ -393,9 +423,6 @@ function M.Card(): Node
 		end,
 		on_new = function()
 			M.new_side_chat(session())
-		end,
-		on_fork = function()
-			M.fork(session())
 		end,
 		on_open_side = function(child: any)
 			local s = session()

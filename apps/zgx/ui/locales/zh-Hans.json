@@ -113,8 +113,7 @@
       "open_subagent": "打开子智能体 {title}",
       "show_more": "再显示 {n} 项",
       "side_chats": "侧边对话",
-      "new_side": "新建侧边对话",
-      "fork": "分叉对话",
+      "new_side": "侧边对话",
       "subagents": "子智能体",
       "collapse_finished": "收起 {n} 个已完成的子智能体",
       "expand_finished": "展开 {n} 个已完成的子智能体",
@@ -793,7 +792,9 @@
         "asks": "有问题",
         "failed": "失败",
         "untitled": "子对话"
-      }
+      },
+      "add_to_chat": "添加到对话",
+      "ask_side": "在侧边对话中提问"
     },
     "user_message": {
       "open_named": "打开 {name}",
@@ -1052,14 +1053,14 @@
       "key_provider": "提供方",
       "key_body": "{agent} 会用这个密钥调用 {name} 的模型。",
       "key_field": "API 密钥",
+      "key_base_url": "Base URL（可选）",
       "key_kept": "保存在此电脑上 {agent} 的设置中。",
       "key_name_label": "名称",
       "key_name_placeholder": "工作、个人…",
       "rename": "重命名",
       "rename_title": "重命名 API 密钥",
       "rename_hint": "留空则使用默认名称。",
-      "key_name_optional": "名称（可选）",
-      "key_base_url": "Base URL（可选）"
+      "key_name_optional": "名称（可选）"
     },
     "command_palette": {
       "scope": {
@@ -3449,11 +3450,11 @@
       "placeholder": "询问侧边对话…",
       "didnt_send": "消息未发送",
       "file_too_large": "文件太大，无法上传（最大 24 MB）。",
-      "couldnt_fork": "无法分叉此对话",
-      "forking": "正在分叉…",
-      "retry": "重试",
       "child_thread": "子对话",
-      "thread_placeholder": "给此子对话发消息…"
+      "thread_placeholder": "给此子对话发消息…",
+      "knows": "此侧边对话了解 {title} 的内容。",
+      "blank_device": "从空白开始：它在另一台电脑上运行。",
+      "blank_project": "从空白开始：它在另一个项目中工作。"
     },
     "lanes": {
       "subagent": "子智能体",
@@ -3470,7 +3471,8 @@
       "files": "Zeron：打开项目文件",
       "terminal": "Zeron：打开终端",
       "rename": "Zeron：重命名此对话",
-      "stop": "Zeron：停止当前运行"
+      "stop": "Zeron：停止当前运行",
+      "side": "Zeron：在侧边对话中提问"
     },
     "find": {
       "no_results": "无结果",
@@ -3748,8 +3750,7 @@
       "files": "文件查看器",
       "terminal": "终端",
       "title": "打开标签页",
-      "side_chat": "侧边对话",
-      "fork": "分叉对话"
+      "side_chat": "侧边对话"
     },
     "plugin_off": "其插件目前未启用。",
     "broken": {

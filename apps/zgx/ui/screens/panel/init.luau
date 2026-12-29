@@ -616,7 +616,7 @@ function M.tab_menu(tab: Tab): { any }
 	if tab.kind ~= "side_chat" or not tab.chat or not lanes_card then
 		return {}
 	end
-	if lanes_card.unsent:peek()[tab.chat] ~= nil or lanes_card.forks:peek()[tab.chat] ~= nil then
+	if lanes_card.unsent:peek()[tab.chat] ~= nil then
 		return {}
 	end
 	local sidebar: any = (require :: any)("@app/screens/shell/boundary").load("@app/screens/shell/sidebar")
@@ -1027,7 +1027,7 @@ M.Panel = ui.component(function(props: Props): Node
 							payload.root = if target then target.root else nil
 						end
 					elseif tab.kind == "side_chat" and tab.chat and lanes_card
-						and lanes_card.unsent:peek()[tab.chat] == nil and lanes_card.forks:peek()[tab.chat] == nil then
+						and lanes_card.unsent:peek()[tab.chat] == nil then
 						payload.session = tab.chat
 					end
 					return payload
@@ -1327,7 +1327,6 @@ M.Panel = ui.component(function(props: Props): Node
 				state.open(k, "terminal", { title = title, run = run })
 			end,
 			new_side_chat = if lanes_card then lanes_card.new_side_chat else nil,
-			fork = if lanes_card then lanes_card.fork else nil,
 			side = if lanes_card then lanes_card.side else nil,
 			child_threads = if lanes_card then lanes_card.child_threads else nil,
 			subagents = if lanes_card then lanes_card.subagents else nil,

@@ -367,18 +367,24 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		return lanes.unsent:get()[chat] ~= nil
 	end
 	local function parent_of(): (any?, any?)
-		local parent = lanes.unsent:get()[chat]
+		local parent = if lanes.unsent:get()[chat] then lanes.side_source(chat) else nil
 		if not parent then
 			return nil, nil
 		end
 		local row: any = nil
-		for _, c in sessions.now:get().chats do
-			if c.id == parent then
-				row = c
+		local now = sessions.now:get()
+		for _, list in { now.chats, now.archived or {} } do
+			for _, c in list do
+				if c.id == parent then row = c end
 			end
 		end
-		local open = store.session:get()
-		return row, if open and open.id == parent then open else nil
+		for _, list in now.children or {} do
+			for _, c in list do
+				if c.id == parent then row = c end
+			end
+		end
+		local open = lanes.session_of(parent)
+		return row, open
 	end
 	local function as_made(): (string?, string?, string?, string?)
 		local s = session:get()
@@ -563,8 +569,26 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		local s = session:get()
 		return if s then s.device else nil
 	end)
-	local function run_command(command: string)
-		if command == "model" then
+	local function run_command(command: string, arg: string?)
+		if command == "side" then
+			local handoff: any = nil
+			if arg then
+				local raw = draft:peek()
+				local start = string.match(raw, "^/[%w%./_:%-]+%s+()") or 1
+				local shifted = ComposerAtoms.shift(ComposerAtoms.live(atoms), -ComposerAtoms.char_len(string.sub(raw, 1, start - 1)))
+				local kept = {}
+				for _, atom in shifted do
+					if atom.from >= 0 and atom.to <= ComposerAtoms.char_len(arg) then table.insert(kept, atom) end
+				end
+				handoff = { text = arg, atoms = kept, quotes = quotes:peek(), cargo = Shared.take_cargo_of(chat), send = true }
+			end
+			lanes.new_side_chat(lanes.side_owner(chat), nil, { source = lanes.side_source(chat), handoff = handoff })
+			ui.batch(function()
+				draft:set("")
+				atoms:set({})
+				if arg then quotes:set({}) end
+			end)
+		elseif command == "model" then
 			open_model:add(1)
 		else
 			ZeronCommands.run(command, if unsent() then nil else chat)
@@ -594,6 +618,9 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 				local s = session:peek()
 				return { chat = chat, device = if s then s.device else nil }
 			end,
+			takes_side = function(): boolean
+				return lanes.takes_side(chat)
+			end,
 			in_chat = function(): boolean
 				return not unsent()
 			end,
@@ -614,6 +641,121 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			or (current ~= nil and (current.state == "missing" or current.state == "offline"))
 			or (focused ~= nil and not focused())
 	end, name)
+	local function on_send(text: string)
+		if editing:peek() then
+			edits.finish("commit")
+			return
+		end
+		local command: string? = nil
+		local arg: string? = nil
+		if completions then command, arg = completions.command_of(draft:peek()) end
+		if command == "side" then
+			run_command(command, arg)
+			return
+		end
+		if command then
+			ui.batch(function()
+				draft:set("")
+				atoms:set({})
+			end)
+			run_command(command)
+			return
+		end
+		local said_quotes = quotes:peek()
+		local said_atoms = ComposerAtoms.live(atoms)
+		local encoded = ComposerAtoms.encode(text, said_atoms)
+		local words = string.match(Quote.expand(encoded, Quote.kept(encoded, said_quotes)), "^%s*(.-)%s*$") or ""
+		if words == "" and #carried:peek() == 0 then
+			return
+		end
+		local is_unsent = lanes.unsent:peek()[chat] ~= nil
+		if is_unsent and where.blocked:peek() then
+			notice:set({ tone = "danger", text = where.blocked:peek(), dismissable = true })
+			return
+		end
+		ui.batch(function()
+			draft:set("")
+			atoms:set({})
+			quotes:set({})
+		end)
+		notice:set(nil)
+		local chips = Shared.take_cargo_of(chat)
+		local pack = Carried.pack(chips, words, words)
+		local typed = Carried.settle(Invocations.encode(pack.typed), chips)
+		local prompt = Carried.text(typed, pack)
+		local queued = not is_unsent and running:peek()
+		local req: { [string]: any } = picks()
+		req.attachments = pack.attachments
+		req.appshots = Appshots.of_cargo(chips)
+		local function failed(err: any)
+			ui.batch(function()
+				ComposerAtoms.apply(draft, atoms, text, said_atoms)
+				quotes:set(said_quotes)
+			end)
+			Shared.restore_cargo_of(chat, chips)
+			local why = if type(err) == "table" and err.message then tostring(err.message) elseif type(err) == "string" then err else nil
+			notice:set({
+				tone = "danger",
+				text = if why == "too_large"
+					then locale.s("chat.lane_tab.file_too_large")
+					elseif is_unsent and why then why
+					else locale.s("chat.lane_tab.didnt_send"),
+				dismissable = true,
+			})
+		end
+		if queued then
+			req.session, req.text = chat, prompt
+			store.send(req :: any):after(function() end, failed)
+			return
+		end
+		local mid = store.new_id()
+		req.message_id = mid
+		local catalog = store.catalog:peek()
+		local from_h = T.session_harness(catalog, session:peek())
+		local to_h = req.harness or (if type(req.model) == "string" then string.match(req.model, "^([^/]+)/") else nil)
+		local sw = if not is_unsent then T.switch_row(catalog, from_h, to_h, mid) else nil
+		local sent: any = nil
+		T.send(function()
+			local here = view.messages:index_of("id", mid) ~= nil
+			if not here then
+				if sw and view.messages:len() > 0 then
+					local tail = view.messages:at(view.messages:len())
+					if (not tail or tail.role ~= "switch") and view.messages:index_of("id", sw.id) == nil then
+						view.messages:push(sw)
+					end
+				end
+				view.messages:push { id = mid, role = "user", text = typed, attachments = Carried.shown(pack), waiting = "sending" }
+			end
+		end, mid, name)
+		if is_unsent then
+			sent = lanes.send_first(chat, prompt, req, place())
+		else
+			req.session, req.text = chat, prompt
+			sent = store.send(req :: any)
+		end
+		sent:after(function() end, failed)
+	end
+	local pending = ui.use_state(false)
+	ui.on_mount(function()
+		local handoff = lanes.handoff:peek()[chat]
+		if not handoff then return end
+		local left = table.clone(lanes.handoff:peek())
+		left[chat] = nil
+		lanes.handoff:set(left)
+		ui.batch(function()
+			ComposerAtoms.apply(draft, atoms, handoff.text, handoff.atoms or {})
+			quotes:set(handoff.quotes or {})
+			Shared.set_cargo_of(chat, handoff.cargo or {})
+			pending:set(handoff.send == true)
+		end)
+	end)
+	ui.effect(function()
+		local chosen = model:get()
+		if pending:get() and chosen and chosen ~= "" and (not unsent() or seed:get() ~= nil) then
+			pending:set(false)
+			ui.after(0, function() on_send(draft:peek()) end)
+		end
+	end)
 	return ds.Composer {
 		dictation = dictation,
 		on_sizes = if dock_target
@@ -737,94 +879,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 				add.open()
 			end
 		end,
-		on_send = function(text: string)
-			if editing:peek() then
-				edits.finish("commit")
-				return
-			end
-			local command = if completions then completions.command_of(draft:peek()) else nil
-			if command then
-				ui.batch(function()
-					draft:set("")
-					atoms:set({})
-				end)
-				run_command(command)
-				return
-			end
-			local said_quotes = quotes:peek()
-			local said_atoms = ComposerAtoms.live(atoms)
-			local encoded = ComposerAtoms.encode(text, said_atoms)
-			local words = string.match(Quote.expand(encoded, Quote.kept(encoded, said_quotes)), "^%s*(.-)%s*$") or ""
-			if words == "" and #carried:peek() == 0 then
-				return
-			end
-			local is_unsent = lanes.unsent:peek()[chat] ~= nil
-			if is_unsent and where.blocked:peek() then
-				notice:set({ tone = "danger", text = where.blocked:peek(), dismissable = true })
-				return
-			end
-			ui.batch(function()
-				draft:set("")
-				atoms:set({})
-				quotes:set({})
-			end)
-			notice:set(nil)
-			local chips = Shared.take_cargo_of(chat)
-			local pack = Carried.pack(chips, words, words)
-			local typed = Carried.settle(Invocations.encode(pack.typed), chips)
-			local prompt = Carried.text(typed, pack)
-			local queued = not is_unsent and running:peek()
-			local req: { [string]: any } = picks()
-			req.attachments = pack.attachments
-			req.appshots = Appshots.of_cargo(chips)
-			local function failed(err: any)
-				ui.batch(function()
-					ComposerAtoms.apply(draft, atoms, text, said_atoms)
-					quotes:set(said_quotes)
-				end)
-				Shared.restore_cargo_of(chat, chips)
-				local why = if type(err) == "table" and err.message then tostring(err.message) elseif type(err) == "string" then err else nil
-				notice:set({
-					tone = "danger",
-					text = if why == "too_large"
-						then locale.s("chat.lane_tab.file_too_large")
-						elseif is_unsent and why then why
-						else locale.s("chat.lane_tab.didnt_send"),
-					dismissable = true,
-				})
-			end
-			if queued then
-				req.session, req.text = chat, prompt
-				store.send(req :: any):after(function() end, failed)
-				return
-			end
-			local mid = store.new_id()
-			req.message_id = mid
-			local catalog = store.catalog:peek()
-			local from_h = T.session_harness(catalog, session:peek())
-			local to_h = req.harness or (if type(req.model) == "string" then string.match(req.model, "^([^/]+)/") else nil)
-			local sw = if not is_unsent then T.switch_row(catalog, from_h, to_h, mid) else nil
-			local sent: any = nil
-			T.send(function()
-				local here = view.messages:index_of("id", mid) ~= nil
-				if not here then
-					if sw and view.messages:len() > 0 then
-						local tail = view.messages:at(view.messages:len())
-						if (not tail or tail.role ~= "switch") and view.messages:index_of("id", sw.id) == nil then
-							view.messages:push(sw)
-						end
-					end
-					view.messages:push { id = mid, role = "user", text = typed, attachments = Carried.shown(pack), waiting = "sending" }
-				end
-			end, mid, name)
-			if is_unsent then
-				sent = lanes.send_first(chat, prompt, req, place())
-			else
-				req.session, req.text = chat, prompt
-				sent = store.send(req :: any)
-			end
-			sent:after(function() end, failed)
-		end,
+		on_send = on_send,
 		on_stop = function()
 			store.interrupt(chat)
 		end,
@@ -871,32 +926,6 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 	}
 end
 
-local function forking(chat: string): Node
-	return ui.presence(function(): string?
-		local f = lanes.forks:get()[chat]
-		return if f then f.state else nil
-	end, function(state: string): Node
-		if state == "failed" then
-			return ds.EmptyState {
-				icon = "git-branch",
-				size = "sm",
-				fill = true,
-				title = ui.t("chat.lane_tab.couldnt_fork") :: any,
-				body = function(): string
-					local f = lanes.forks:get()[chat]
-					return if f and f.error then f.error else ""
-				end,
-				action = {
-					label = ui.t("chat.lane_tab.retry") :: any,
-					on_click = function()
-						lanes.retry_fork(chat)
-					end,
-				},
-			}
-		end
-		return ds.EmptyState { icon = "git-branch", size = "sm", fill = true, title = ui.t("chat.lane_tab.forking") :: any }
-	end, { grow = 1, w_full = true })
-end
 
 function M.dock_height(slot: string): State<number>
 	return ui.state(`chat_lane_dock_h_{slot}`, Dock.REST)
@@ -908,10 +937,6 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 	local data = tab.data or {}
 	local view = lanes.view(slot)
 	local kind = ui.computed(function(): string
-		local f = lanes.forks:get()[chat]
-		if f then
-			return "fork"
-		end
 		return if lanes.unsent:get()[chat] then "unsent" else "chat"
 	end)
 	local focus = ui.use_state(0)
@@ -926,6 +951,8 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 			finders[slot], pickers[slot], focusers[slot] = nil, nil, nil
 		end
 	end)
+	local context_project = ui.state(`chat_lane_project_{chat}`, nil :: string?)
+	local context_device = ui.state(`chat_lane_device_{chat}`, nil :: string?)
 	local lane_draft = ui.state(`chat_lane_draft_{chat}`, "")
 	local lane_atoms = ui.state(`chat_lane_atoms_{chat}`, {} :: { ComposerAtoms.AtomEntry })
 	local zone, carrying, carrying_session = nil :: any, nil :: any, nil :: any
@@ -1086,6 +1113,13 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 			return prefs.compact_transcript:get()
 		end,
 		on_mention = quote,
+		on_add_to_chat = if tab.kind == "side_chat" and not split and not thread(tab) then function(m: any)
+			local parent = lanes.side_owner(chat)
+			if parent == chat then return end
+			local row = row_of(chat)
+			Shared.attach_quote({ text = m.copy, who = (if row then row.harness_name else nil) or "Side chat", from = M.title(tab) }, parent)
+			Shared.focus:add(1)
+		end else nil,
 		on_attach = attach_quote,
 		find = if split then nil else find.marks(),
 		turn_state = if tab.kind == "subagent" then nil else TurnGlue.of(function(): any
@@ -1160,11 +1194,8 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		w_full = true,
 		min_h = 0,
 		ui.presence(function(): string
-			return if kind:get() == "fork" then "fork" else "chat"
+			return "chat"
 		end, function(k: string): Node
-			if k == "fork" then
-				return forking(chat)
-			end
 			local body: { [any]: any } = {
 				grow = 1,
 				w_full = true,
@@ -1175,7 +1206,28 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 					h_full = true,
 					min_h = 0,
 					pb = Dock.page_pad(),
-					ui.column { w_full = true, grow = 1, min_h = 0, relative = true, transcript, if split then nil else find.Bar() },
+					ui.column { w_full = true, grow = 1, min_h = 0, relative = true, ui.show(function(): boolean return lanes.unsent:get()[chat] ~= nil end, ui.text {
+						class = "lane-context",
+						text_size = "$font.size.sm",
+						color = "$text.secondary",
+						p = "$space.3",
+						function(): string
+							local project = context_project:get()
+							local device = context_device:get()
+							local reason = lanes.blank_reason(chat, project, device)
+							if reason then return locale.s(`chat.lane_tab.blank_{reason}`) end
+							local source = lanes.side_source(chat)
+							local now = sessions.now:get()
+							local title = source
+							for _, list in { now.chats, now.archived or {} } do
+								for _, c in list do if c.id == source then title = c.title end end
+							end
+							for _, list in now.children or {} do
+								for _, c in list do if c.id == source then title = c.title end end
+							end
+							return locale.s("chat.lane_tab.knows", { title = title })
+						end,
+					}), transcript, if split then nil else find.Bar() },
 				},
 				ui.div {
 					absolute = true,

@@ -16,7 +16,6 @@ export type Props = {
 	child_threads: (() -> { Child })?,
 	subagents: () -> { Sub },
 	on_new: () -> (),
-	on_fork: () -> (),
 	on_open_side: (child: Child) -> (),
 	on_open_child_thread: ((child: Child) -> ())?,
 	on_open_subagent: (sub: Sub) -> (),
@@ -313,7 +312,6 @@ return ui.component(function(props: Props): Node
 			end, ui.row {
 				gap = "$zeron.space.hair",
 				IconButton { icon = "plus", label = locale.t("ds.session_lanes.new_side"), tooltip = locale.s("ds.session_lanes.new_side"), size = "sm", tone = "quiet", on_click = props.on_new },
-				IconButton { icon = "git-branch", label = locale.t("ds.session_lanes.fork"), tooltip = locale.s("ds.session_lanes.fork"), size = "sm", tone = "quiet", on_click = props.on_fork },
 			})
 		),
 		ui.show(function(): boolean
@@ -322,7 +320,6 @@ return ui.component(function(props: Props): Node
 			w_full = true,
 			gap = "$zeron.list.gap",
 			action("plus", locale.t("ds.session_lanes.new_side"), props.on_new),
-			action("git-branch", locale.t("ds.session_lanes.fork"), props.on_fork),
 		}),
 		ui.column { w_full = true, gap = "$zeron.list.gap", ui.each(side, side_row, { key = by_id, w_full = true }) },
 		show_more(side_shown, function(): number

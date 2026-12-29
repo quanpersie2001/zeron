@@ -113,8 +113,7 @@
       "open_subagent": "Open subagent {title}",
       "show_more": "Show {n} more",
       "side_chats": "Side chats",
-      "new_side": "New side chat",
-      "fork": "Fork chat",
+      "new_side": "Side chat",
       "subagents": "Subagents",
       "collapse_finished": "Collapse {n} finished subagents",
       "expand_finished": "Expand {n} finished subagents",
@@ -793,7 +792,9 @@
         "asks": "Has a question",
         "failed": "Failed",
         "untitled": "Child thread"
-      }
+      },
+      "add_to_chat": "Add to chat",
+      "ask_side": "Ask in side chat"
     },
     "user_message": {
       "open_named": "Open {name}",
@@ -3449,11 +3450,11 @@
       "placeholder": "Ask the side chat…",
       "didnt_send": "Your message didn't send",
       "file_too_large": "That file is too large to upload (24 MB max).",
-      "couldnt_fork": "Couldn't fork this chat",
-      "forking": "Forking…",
-      "retry": "Retry",
       "child_thread": "Child thread",
-      "thread_placeholder": "Message this child thread…"
+      "thread_placeholder": "Message this child thread…",
+      "knows": "This side chat knows what's in {title}.",
+      "blank_device": "Starts empty: it runs on another computer.",
+      "blank_project": "Starts empty: it works in another project."
     },
     "lanes": {
       "subagent": "Subagent",
@@ -3470,7 +3471,8 @@
       "files": "Zeron: open project files",
       "terminal": "Zeron: open a terminal",
       "rename": "Zeron: rename this conversation",
-      "stop": "Zeron: stop the active run"
+      "stop": "Zeron: stop the active run",
+      "side": "Zeron: ask in a side chat"
     },
     "find": {
       "no_results": "No results",
@@ -3748,8 +3750,7 @@
       "files": "File viewer",
       "terminal": "Terminal",
       "title": "Open a tab",
-      "side_chat": "Side chat",
-      "fork": "Fork chat"
+      "side_chat": "Side chat"
     },
     "plugin_off": "Its plugin isn't on right now.",
     "broken": {

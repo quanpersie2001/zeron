@@ -62,6 +62,7 @@ export type Props = {
 	draft: State<Draft>?,
 	on_mention: ((q: Quote.Quote) -> ())?,
 	on_attach: ((q: Quote.Quote) -> ())?,
+	on_add_to_chat: ((m: Message) -> ())?,
 	on_side_chat: ((q: Quote.Quote) -> ())?,
 	quote_key: string?,
 	on_retry: ((id: string) -> ())?,
@@ -176,7 +177,7 @@ local LANE_TOP = 8
 
 local COPIED = ui.state("transcript_copied", {} :: { [string]: boolean })
 
-local function strip(m: Message, row: State<Message>, hovered: () -> boolean): Node
+local function strip(m: Message, row: State<Message>, hovered: () -> boolean, add: ((m: Message) -> ())?): Node
 	local mine = m.role == "user"
 	local function set_copied(on: boolean)
 		local all = table.clone(COPIED:peek())
@@ -253,6 +254,20 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean): N
 						},
 					}
 				),
+				if add then ui.show(function(): boolean
+					local now = row:get()
+					return now.role == "assistant" and not now.streaming and now.copy ~= nil
+				end, ui.button {
+					label = locale.t("ds.transcript.add_to_chat"),
+					tooltip = locale.s("ds.transcript.add_to_chat"),
+					w = 24, h = 24, p = 0,
+					items = "center", justify = "center",
+					rounded = "$radius.md", bg = "#00000000", color = "$text.secondary",
+					hover = { bg = "$zeron.secondary.bg" }, active = { bg = "$zeron.secondary.hover" },
+					focus = control.ring, cursor = "pointer",
+					on_click = function() add(row:peek()) end,
+					Icon { name = "chat-add", size = 14 },
+				}) else nil,
 				ui.row { hook = "chat.message.actions", gap = "$space.2", items = "center" },
 			}
 		end, { enter = { opacity = { 0, 1 }, duration = 150 } }),
@@ -579,6 +594,7 @@ end
 -- (And the pictures its replies show: Props' `pictures`.)
 -- (`at_end`: whether the list rests at its end, the end then what it holds.)
 type View = {
+	on_add_to_chat: ((m: Message) -> ())?,
 	turn_state: ((m: Message, sending: boolean) -> TurnLine?)?,
 	view: Ref,
 	offset: State<number>,
@@ -1312,7 +1328,7 @@ local function reply(
 					},
 				}
 			end, { exit = { opacity = 0, duration = 160 } }),
-			strip(m, row, hovered),
+			strip(m, row, hovered, if view then view.on_add_to_chat else nil),
 		},
 	}
 end
@@ -2201,7 +2217,7 @@ local function Transcript(props: Props): Node
 		local out: { any } = {}
 		if props.on_attach then
 			table.insert(out, {
-				label = "Add to chat",
+				label = locale.s("ds.transcript.add_to_chat"),
 				icon = "chat-round-line",
 				on_select = function() comment(q, s) end,
 			})
@@ -2209,7 +2225,7 @@ local function Transcript(props: Props): Node
 		local side = props.on_side_chat or props.on_mention
 		if side then
 			table.insert(out, {
-				label = "Ask in side chat",
+				label = locale.s("ds.transcript.ask_side"),
 				icon = "chat-round-line",
 				on_select = function() take(side, q) end,
 			})
@@ -2287,14 +2303,14 @@ local function Transcript(props: Props): Node
 			items = "center",
 			shadow = "$shadow.md",
 			selectable = false,
-			if props.on_attach then word("Add to chat", "Add to chat", function(q)
+			if props.on_attach then word(locale.t("ds.transcript.add_to_chat"), locale.t("ds.transcript.add_to_chat"), function(q)
 				-- take clears the native selection before invoking us, so retain its payload on q.
 				comment(q, q.selection)
 			end) else nil,
 			if props.on_attach and (props.on_side_chat or props.on_mention) then ui.div {
 				w = 1, h = 14, bg = "$border.subtle",
 			} else nil,
-			if props.on_side_chat or props.on_mention then word("Ask in side chat", "Ask in side chat", props.on_side_chat or props.on_mention) else nil,
+			if props.on_side_chat or props.on_mention then word(locale.t("ds.transcript.ask_side"), locale.t("ds.transcript.ask_side"), props.on_side_chat or props.on_mention) else nil,
 		}
 		control.contain(glass.style(bar, "menu"), { radius = "$radius.full", inset = "$zeron.space.hair", border = 1 })
 		return ui.row(bar)
@@ -2465,7 +2481,7 @@ local function Transcript(props: Props): Node
 					size = "sm",
 					icon = true,
 					shrink = 0,
-					label = "Add to chat",
+					label = locale.s("ds.transcript.add_to_chat"),
 					on_press = spoken.on_send_press,
 					on_click = submit,
 					Icon { name = "arrow-up", size = 14 },
@@ -2651,7 +2667,7 @@ local function Transcript(props: Props): Node
 						strip(m, state, hovered),
 						waiting_line(state, props.on_retry, props.turn_state),
 					}
-					else reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = own.open, owner = own.web_owner, link_menu = own.link_menu, link_chip = own.link_chip, file_link = own.file_link, file_cards = own.file_cards, code = own.code, busy = own.busy, open_path = own.open_path, path_menu = own.path_menu, path_tip = own.path_tip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for }),
+					else reply(m, state, props.draft, hovered, props.compact, { on_add_to_chat = props.on_add_to_chat, turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = own.open, owner = own.web_owner, link_menu = own.link_menu, link_chip = own.link_chip, file_link = own.file_link, file_cards = own.file_cards, code = own.code, busy = own.busy, open_path = own.open_path, path_menu = own.path_menu, path_tip = own.path_tip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for }),
 			},
 		}
 	end

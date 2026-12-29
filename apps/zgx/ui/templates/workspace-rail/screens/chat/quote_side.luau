@@ -32,7 +32,7 @@ end
 function M.target(state: any, source: string): any
 	local function side(id: string?): any
 		for _, tab in state.tabs do
-			if tab.id == id and tab.kind == "side_chat" and tab.chat and tab.chat ~= source then
+			if tab.id == id and tab.kind == "side_chat" and tab.chat and tab.chat ~= source and lanes.takes_side(tab.chat) then
 				return tab
 			end
 		end
@@ -61,10 +61,10 @@ function M.ask(source: string, owner: string?, quote: any): string?
 		-- The opener also reveals a hidden panel, including a previously promoted tab.
 		lanes.open(home, { kind = "side_chat", id = tab.chat, title = tab.title or "Side chat", data = tab.data })
 	else
-		id = lanes.fork(source, home)
+		id = lanes.new_side_chat(home, nil, { source = lanes.side_source(source) })
 	end
 	if id then
-		-- Keyed cargo survives the asynchronous fork (and a failed fork/retry).
+		-- Keyed cargo also belongs to a tab before its first send.
 		Shared.attach_quote(quote, id)
 		M.focus(id):add(1)
 	end
