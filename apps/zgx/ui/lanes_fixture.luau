@@ -192,6 +192,7 @@ stub_sessions.link = function(id: string): any
 end
 stub_sessions.create_from_history = function(req: any): any
 	note(`history:{req.source}:{req.id}:{req.mode}`)
+	if req.mode == "branch" then note(`branch:{req.source}:{req.through}`) end
 	note(`owner:{req.id}:{req.parent}`)
 	if req.branch or req.cwd then
 		note(`place:{req.id}:p1:d:{req.branch or ""}:{req.cwd or ""}:`)
@@ -241,7 +242,7 @@ local stub_lanes = lanes :: any
 stub_lanes.watch = function(slot: string, id: string?, frozen: boolean?, _chat: string?)
 	note(`watch:{id or "none"}{if frozen then ":frozen" else ""}`)
 	if id then
-		lanes.view(slot).messages:set({ { id = `{id}-m`, role = "assistant", text = `This is {id}`, copy = `This is {id}` } })
+		lanes.view(slot).messages:set({ { id = `{id}-m`, role = "assistant", text = `This is {id}`, copy = `This is {id}`, branches = true } })
 		if id == "chat-2" then
 			lanes.view(slot).session:set({ id = id, state = "ready", harness = "codex", model = "codex/gpt-6.1", project = "p2", device = "d", branch = "main", cwd = "/zephyr" })
 		end
