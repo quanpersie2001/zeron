@@ -185,6 +185,7 @@ pub struct HostCapabilities {
     pub mid_turn_steering: Option<bool>,
     pub provider_switch: bool,
     pub attachment_store: bool,
+    pub chat_history: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

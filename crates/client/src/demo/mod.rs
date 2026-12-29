@@ -939,7 +939,7 @@ impl DemoHost {
                     .ok_or_else(|| ClientError::HostError("FetchToolBlob: no such blob".into()))?;
                 serde_json::json!({ "text": serde_json::to_string(&entries).unwrap_or_default() })
             }
-            m::FORK_SIDE_CHAT => {
+            m::FORK_SIDE_CHAT | m::CREATE_FROM_HISTORY => {
                 let source_id = params["sourceChatId"].as_str().unwrap_or_default();
                 let chat_id = params["chatId"].as_str().unwrap_or_default().to_owned();
                 let parent = params["parentChatId"]
@@ -950,10 +950,28 @@ impl DemoHost {
                     .workspace
                     .chat(source_id)
                     .ok_or_else(|| ClientError::HostError("Source chat no longer exists".into()))?;
+                if method == m::FORK_SIDE_CHAT {
+                    let source = lock(&self.forks).get(source_id).cloned()
+                        .unwrap_or_else(|| source_id.to_owned());
+                    let entries = transcripts::fixture(&source, &chat.device_id, now_ms());
+                    if !entries.iter().any(|entry| entry.role == MessageRole::Assistant
+                        && entry.status == Some(MessageStatus::Complete))
+                    {
+                        return Err(ClientError::HostError(
+                            "Wait for a completed response before starting a side chat".into(),
+                        ));
+                    }
+                }
                 lock(&self.forks).insert(chat_id.clone(), source_id.to_owned());
                 chat.title = chat.title.map(|t| format!("Fork of {t}"));
                 chat.id = chat_id;
-                chat.parent_chat_id = Some(parent);
+                let branch = method == m::CREATE_FROM_HISTORY && params["mode"] == "branch";
+                let parent = if method == m::CREATE_FROM_HISTORY {
+                    chat.parent_chat_id.clone().unwrap_or(parent)
+                } else { parent };
+                chat.parent_chat_id = if branch { None } else { Some(parent) };
+                chat.child_kind = if branch { None } else { Some(zeron_proto::ChildKind::Side) };
+                chat.sleep = None;
                 chat.created_at = Utc::now();
                 chat.last_message_at = Some(Utc::now());
                 chat.last_seen_at = Some(Utc::now());

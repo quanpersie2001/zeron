@@ -286,3 +286,27 @@ fn a_paste_past_the_hosts_write_cap_arrives_whole_and_in_order() {
     let echoed = &screen.text()[before..];
     assert_eq!(echoed.matches('x').count(), 150_000);
 }
+
+#[test]
+fn an_old_host_never_gets_a_branch_request() {
+    let (client, _dir) = demo();
+    client.set_network_online(false);
+    let error = block_on(client.create_from_history("chat-veil", zeron_client::HistoryMode::Branch {
+        through_entry_id: "answer".into(),
+    })).unwrap_err();
+    assert_eq!(error, zeron_client::ClientError::Unsupported(
+        "This chat's computer needs a newer Zeron to branch a chat.".into(),
+    ));
+}
+
+#[test]
+fn an_old_host_forks_a_side_chat_or_starts_it_empty() {
+    let (client, _dir) = demo();
+    let fork = block_on(client.create_from_history("chat-veil", zeron_client::HistoryMode::Side)).unwrap();
+    assert_eq!(client.workspace().session(&fork).unwrap().parent_chat_id.as_deref(), Some("chat-veil"));
+    let fresh = client.create_side_chat("chat-veil").unwrap();
+    let empty = block_on(client.create_from_history(&fresh, zeron_client::HistoryMode::Side)).unwrap();
+    assert_eq!(client.workspace().session(&empty).unwrap().parent_chat_id.as_deref(), Some("chat-veil"));
+    let copy = client.open_session(&empty).unwrap();
+    assert_eq!(copy.snapshot().transcript_len, 0);
+}

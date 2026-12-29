@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 pub mod capabilities {
+    pub const CHAT_HISTORY_V1: &str = "chat-history-v1";
     pub const COMPOSER_REFERENCES_V1: &str = "composer-references-v1";
     pub const MESSAGE_QUEUE_V1: &str = "message-queue-v1";
     pub const MESSAGE_QUEUE_ACTIONS_V1: &str = "message-queue-actions-v1";

@@ -130,6 +130,12 @@ lost the bind) gets no Zeron tools rather than a dead server.
 
 ### Forks and the session card
 
+`CreateFromHistory { chatId, sourceChatId, mode, throughEntryId? }` creates a
+side chat at the latest successful turn or a top-level branch at the selected
+completed turn (`throughEntryId` required). It needs `chat-history-v1` on the
+source host. `ForkSideChat` remains a compatibility wrapper for older clients,
+with an optional `parentChatId` and a required completed response.
+
 `ForkSideChat { chatId, sourceChatId, parentChatId? }` copies a chat's
 history through its latest completed response into a new chat and appends
 a `fork` part (a system entry: `sourceChatId`, `sourceTitle`) as the seam;
