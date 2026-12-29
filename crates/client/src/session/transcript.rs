@@ -243,6 +243,9 @@ impl Tracker {
                         for &i in &members[1..] {
                             if let Some(part) = self.slots[i].entry.as_ref() {
                                 message.parts.extend(part.parts.iter().cloned());
+                                if part.turn.is_some() {
+                                    message.turn = part.turn.clone();
+                                }
                                 if part.duration_ms.is_some() {
                                     message.duration_ms = part.duration_ms;
                                 }
@@ -279,6 +282,8 @@ fn append_hint(prev: &Entry, next: &SessionMessageEntry) -> Option<AppendHint> {
         || old.role != next.role
         || old.created_at != next.created_at
         || old.device_id != next.device_id
+        || old.context_omitted != next.context_omitted
+        || old.turn != next.turn
         || old.status != next.status
         || old.duration_ms != next.duration_ms
         || old.parts.len() != next.parts.len()
@@ -408,6 +413,23 @@ mod tests {
         let live = rig.tracker.entries().last().unwrap();
         let hint = live.append.expect("text growth is an append");
         assert_eq!(hint.part_index, 0);
+    }
+
+    #[test]
+    fn a_continuation_brings_its_turn_mark_to_the_root() {
+        let mut rig = Rig::new();
+        rig.doc.push_message(&user("root", "a")).unwrap();
+        let mut continuation = user("c1", "b");
+        continuation.continuation_of = Some("root".into());
+        rig.doc.push_message(&continuation).unwrap();
+        rig.refresh();
+        let mark = zeron_doc::TurnMark { opened_by: "u".into(), outcome: zeron_doc::TurnOutcome::Completed };
+        rig.doc.set_turn_mark("root", &mark).unwrap();
+        rig.refresh();
+        let entries = rig.tracker.entries();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].message.turn, Some(mark));
+        assert!(entries[0].append.is_none());
     }
 
     #[test]
