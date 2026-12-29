@@ -54,6 +54,7 @@ impl Harness for Capture {
 fn message(id: &str, role: MessageRole, text: &str, status: MessageStatus) -> SessionMessageEntry {
     SessionMessageEntry {
         duration_ms: None,
+        turn: None,
         id: id.into(),
         role,
         parts: vec![MessagePart::Text {
@@ -151,6 +152,9 @@ async fn fork_is_frozen_durable_idempotent_and_has_an_independent_provider_sessi
             id: "fork:side".into(),
             source_chat_id: "main".into(),
             source_title: "Main conversation".into(),
+            fork_kind: None,
+            through_entry_id: None,
+            running_request: None,
         }]
     );
     client.call(methods::FORK_SIDE_CHAT, params).await.unwrap();

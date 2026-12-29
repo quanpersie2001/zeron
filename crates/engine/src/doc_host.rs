@@ -215,6 +215,7 @@ fn sidecar_tombstone_body(part_id: &str, content_type: &str) -> Vec<u8> {
             status: Some(zeron_doc::MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            turn: None,
         };
         serde_json::to_vec(&vec![entry])
             .unwrap_or_else(|_| b"[]".to_vec())
@@ -1500,6 +1501,7 @@ impl ChatDocHandle {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            turn: None,
         })
     }
 
@@ -1545,6 +1547,7 @@ impl ChatDocHandle {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            turn: None,
         })?;
         self.doc.mark_provider_switched()?;
         Ok(true)
@@ -1601,6 +1604,7 @@ impl ChatDocHandle {
             status: Some(MessageStatus::Aborted),
             continuation_of: None,
             duration_ms: None,
+            turn: None,
         })?;
         self.doc
             .append_error_part(&id, &format!("{id}-note"), note)?;
@@ -7440,6 +7444,7 @@ mod transfer_progress_tests {
                     status: None,
                     continuation_of: None,
                     duration_ms: None,
+                    turn: None,
                 })
                 .unwrap();
         }
@@ -7499,6 +7504,7 @@ mod transfer_progress_tests {
                     status: None,
                     continuation_of: None,
                     duration_ms: None,
+                    turn: None,
                 })
                 .unwrap();
         }
@@ -7540,6 +7546,7 @@ mod transfer_progress_tests {
                     status: None,
                     continuation_of: None,
                     duration_ms: None,
+                    turn: None,
                 })
                 .unwrap();
         }

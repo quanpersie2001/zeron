@@ -1001,6 +1001,7 @@ fn derive_pending(
                             status: Some(MessageStatus::Complete),
                             continuation_of: None,
                             duration_ms: None,
+                            turn: None,
                         }),
                         echo: Some(LocalEcho {
                             state: pending.state,
@@ -1105,6 +1106,7 @@ fn refresh_setup_placeholder(st: &mut CoreState, machine: MachineWait) -> bool {
                 status: Some(MessageStatus::Streaming),
                 continuation_of: None,
                 duration_ms: None,
+                turn: None,
             }),
             echo: None,
             append: None,
@@ -1947,6 +1949,7 @@ mod setup_placeholder_tests {
                     status: Some(MessageStatus::Complete),
                     continuation_of: None,
                     duration_ms: None,
+                    turn: None,
                 }),
                 echo: Some(LocalEcho { state: pending.state, sent_at_ms: 1_000 }),
                 append: None,

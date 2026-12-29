@@ -1585,6 +1585,7 @@ fn entry_from_json(v: serde_json::Value) -> Result<SessionMessageEntry, DocError
             status: raw.status,
             continuation_of: raw.continuation_of,
             duration_ms: raw.duration_ms,
+            turn: None,
         }),
         Err(strict_err) => salvage_entry(v, strict_err),
     }
@@ -1640,6 +1641,7 @@ fn salvage_entry(
             .and_then(|s| serde_json::from_value(s.clone()).ok()),
         continuation_of: str_field("continuationOf"),
         duration_ms: obj.get("durationMs").and_then(|x| x.as_i64()),
+        turn: None,
     })
 }
 
@@ -1824,6 +1826,7 @@ impl<'a> SegmentWriter<'a> {
                 status: Some(MessageStatus::Streaming),
                 continuation_of: None,
                 duration_ms: None,
+                turn: None,
             },
         )?;
         map.insert_container("parts", LoroList::new())?;
@@ -2155,6 +2158,7 @@ mod tests {
             status: None,
             continuation_of: None,
             duration_ms: None,
+            turn: None,
         };
         for i in 0..200 {
             doc.push_message(&entry(&format!("row-{i}"))).unwrap();
@@ -2217,6 +2221,7 @@ mod tests {
             status: None,
             continuation_of: None,
             duration_ms: None,
+            turn: None,
         };
         let b = Arc::new(SessionDoc::init("b").unwrap());
         for i in 0..5 {
@@ -2262,6 +2267,7 @@ mod tests {
             status: None,
             continuation_of: None,
             duration_ms: None,
+            turn: None,
         };
         let shared: Arc<OnceLock<Arc<SessionDoc>>> = Arc::default();
         let update: Arc<Mutex<Option<Vec<u8>>>> = Arc::default();
@@ -2330,6 +2336,7 @@ mod tests {
             status: None,
             continuation_of: None,
             duration_ms: None,
+            turn: None,
         };
         let a = SessionDoc::init("moves").unwrap();
         for i in 0..20 {
@@ -2442,6 +2449,7 @@ mod tests {
             status: None,
             continuation_of: continuation_of.map(Into::into),
             duration_ms: None,
+            turn: None,
         };
         for i in 0..50 {
             doc.push_message(&entry(&format!("row-{i}"), None)).unwrap();
@@ -2513,9 +2521,13 @@ mod tests {
             id: "fork:side".into(),
             source_chat_id: "main".into(),
             source_title: "Main conversation".into(),
+            fork_kind: None,
+            through_entry_id: None,
+            running_request: None,
         };
         doc.push_message(&SessionMessageEntry {
             duration_ms: None,
+            turn: None,
             id: "fork:side".into(),
             role: MessageRole::System,
             parts: vec![seam.clone()],
@@ -2560,6 +2572,7 @@ mod tests {
         };
         doc.push_message(&SessionMessageEntry {
             duration_ms: None,
+            turn: None,
             id: "switch:1".into(),
             role: MessageRole::System,
             parts: vec![seam.clone()],
@@ -2593,6 +2606,7 @@ mod tests {
                 status: Some(MessageStatus::Complete),
                 continuation_of: (segment > 0).then(|| "segment-0".into()),
                 duration_ms: None,
+                turn: None,
             })
             .unwrap();
         }
@@ -2630,6 +2644,7 @@ mod tests {
                 status: Some(MessageStatus::Complete),
                 continuation_of: continuation_of.map(Into::into),
                 duration_ms: None,
+                turn: None,
             })
             .unwrap();
         };
@@ -2742,6 +2757,7 @@ mod tests {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            turn: None,
         }
     }
 
@@ -3004,6 +3020,7 @@ mod tests {
             status: Some(MessageStatus::Aborted),
             continuation_of: None,
             duration_ms: None,
+            turn: None,
         })
         .unwrap();
         let picked = vec![zeron_proto::UserInputAnswer {
@@ -3046,6 +3063,7 @@ mod tests {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            turn: None,
         })
         .unwrap();
         assert_eq!(doc.read_entries().unwrap()[0].parts[0], answered);
@@ -3476,6 +3494,7 @@ mod tests {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            turn: None,
         })
         .unwrap();
         let entries = doc.read_entries().unwrap();

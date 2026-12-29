@@ -5056,6 +5056,7 @@ impl SubagentSink {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            turn: None,
         };
         if let Err(err) = self.doc.push_message(&entry) {
             tracing::warn!(doc = %self.doc_id, error = %err, "subagent steer write failed");
@@ -8740,6 +8741,7 @@ mod tests {
             status: None,
             continuation_of: None,
             duration_ms: None,
+            turn: None,
         })
         .unwrap();
         let current = format!("Current {skill}\nKeep **Markdown**");
@@ -8781,6 +8783,7 @@ mod tests {
                 status: None,
                 continuation_of: None,
                 duration_ms: None,
+                turn: None,
             })
             .unwrap();
         }
@@ -10000,6 +10003,7 @@ mod tests {
             status: None,
             continuation_of: None,
             duration_ms: None,
+            turn: None,
         };
         let entries = vec![
             entry("u1", MessageRole::User, "first"),
@@ -11100,6 +11104,7 @@ mod tests {
                 device_id: "host".into(),
                 status: Some(MessageStatus::Complete),
                 duration_ms: None,
+                turn: None,
                 continuation_of: None,
             })
             .unwrap();
@@ -11418,6 +11423,7 @@ mod tests {
             status: Some(zeron_doc::MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            turn: None,
         };
         let legacy_entry = tool_entry(
             "m1",
@@ -11492,6 +11498,7 @@ mod tests {
             status: Some(zeron_doc::MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            turn: None,
         };
         journal
             .append_with_execution_key(
@@ -11646,6 +11653,7 @@ mod tests {
             status: Some(zeron_doc::MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            turn: None,
         };
         let prompt = format_history_prompt(&[entry], "next", "intro").unwrap();
         assert!(!prompt.contains("PRIVATE_ARG"), "{prompt}");
@@ -11986,6 +11994,7 @@ mod tests {
             status: Some(zeron_doc::MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            turn: None,
         };
         assert!(!history_used_legacy_zeron_mcp(
             &[normalized_entry],

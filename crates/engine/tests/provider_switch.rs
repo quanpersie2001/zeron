@@ -224,6 +224,7 @@ impl Rig {
                 status: Some(MessageStatus::Complete),
                 continuation_of: None,
                 duration_ms: None,
+                turn: None,
             })
             .unwrap();
         self.turn(harness, prompt, message_id).await
@@ -585,6 +586,7 @@ async fn replayed_history_is_capped_to_the_newest_messages() {
         doc.doc()
             .push_message(&SessionMessageEntry {
                 duration_ms: None,
+                turn: None,
                 id: id.clone(),
                 role,
                 parts: vec![MessagePart::Text {
@@ -747,12 +749,16 @@ async fn a_switched_side_chat_counts_only_its_own_seams() {
                 id: "fork:main".into(),
                 source_chat_id: "parent".into(),
                 source_title: "Parent".into(),
+                fork_kind: None,
+                through_entry_id: None,
+                running_request: None,
             },
         ),
     ] {
         doc.doc()
             .push_message(&SessionMessageEntry {
                 duration_ms: None,
+                turn: None,
                 id: id.into(),
                 role: MessageRole::System,
                 parts: vec![part],

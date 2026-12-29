@@ -23,6 +23,7 @@ fn main() {
         status: Some(MessageStatus::Complete),
         continuation_of: None,
         duration_ms: None,
+        turn: None,
     })
     .expect("push user message");
 

@@ -750,6 +750,7 @@ async fn a_row_on_a_machines_disk_waits_for_the_turn_the_kill_cut_off() {
         status: Some(MessageStatus::Complete),
         continuation_of: None,
         duration_ms: None,
+        turn: None,
     })
     .unwrap();
     doc.push_message(&zeron_doc::SessionMessageEntry {
@@ -764,6 +765,7 @@ async fn a_row_on_a_machines_disk_waits_for_the_turn_the_kill_cut_off() {
         status: Some(MessageStatus::Streaming),
         continuation_of: None,
         duration_ms: None,
+        turn: None,
     })
     .unwrap();
     doc.push_queued(&QueuedMessage::new("row-1", "and then this", "phone"))
