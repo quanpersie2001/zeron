@@ -702,7 +702,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
             if args.field("cloud").is_some_and(Value::truthy) {
                 a.create_on_cloud(args).await
             } else {
-                a.create(args).await.map_err(String::from)
+                a.create(args).await
             }
         }
     });
@@ -1277,7 +1277,7 @@ impl Sessions {
             .map_err(|error| fail(&error))
     }
 
-    async fn create(&self, args: Value) -> Result<Value, Outcome> {
+    async fn create(&self, args: Value) -> Result<Value, String> {
         let field = |key: &str| args.field(key).map(text).filter(|s| !s.is_empty());
         let id = field("id").filter(|id| plain_id(id)).unwrap_or_else(new_id);
         let config = args
@@ -1286,7 +1286,7 @@ impl Sessions {
             .and_then(|c| serde_json::from_str::<Json>(&c.to_json()).ok());
         let mut params = json!({ "op": "createChat", "chatId": id });
         if let Some(parent) = field("parent") {
-            let Some(at) = where_parent_is(&self.chats.borrow(), &parent) else { return Err("missing") };
+            let Some(at) = where_parent_is(&self.chats.borrow(), &parent) else { return Err("missing".into()) };
             for (k, v) in at.as_object().into_iter().flatten() {
                 params[k] = v.clone();
             }
@@ -1312,10 +1312,10 @@ impl Sessions {
         if field("project").is_none() && params["spaceId"].is_null() {
             match device {
                 Some(device) => params["deviceId"] = Json::from(device),
-                None => return Err("offline"),
+                None => return Err("offline".into()),
             }
         }
-        let reply = engine::get().call("Mutate", params.clone()).await.map_err(|error| fail(&error))?;
+        let reply = engine::get().call("Mutate", params.clone()).await?;
         if let Some(device) = reply["deviceId"].as_str().filter(|d| !d.is_empty()) {
             params["deviceId"] = Json::from(device);
         }
@@ -1370,7 +1370,16 @@ impl Sessions {
         let reply = match engine::get().call(method, params).await {
             Ok(reply) => reply,
             Err(error) if method == "ForkSideChat" && error.contains("completed response") => {
-                return self.create(args).await.map_err(str::to_owned);
+                let mut fields = vec![
+                    ("id", Value::from(id.as_str())),
+                    ("parent", Value::from(field("parent").as_deref().unwrap_or(&source))),
+                ];
+                for key in ["branch", "cwd"] {
+                    if let Some(value) = args.field(key) {
+                        fields.push((key, value.clone()));
+                    }
+                }
+                return self.create(Value::record(fields)).await;
             }
             Err(error) => return Err(error),
         };
@@ -2256,6 +2265,33 @@ mod tests {
         assert_eq!(p.field("working_side_chats").and_then(|n| n.as_f64()), Some(0.));
         assert_eq!(p.field("working_child_threads").and_then(|n| n.as_f64()), Some(1.));
         assert_eq!(p.field("running_subagents").and_then(|n| n.as_f64()), Some(2.));
+    }
+
+    #[test]
+    fn archived_parents_hide_side_chats_until_restored() {
+        let s = Sessions::default();
+        let mut rows = json!([
+            { "id": "parent", "deviceId": "d" },
+            { "id": "side", "parentChatId": "parent", "childKind": "side", "deviceId": "d" },
+            { "id": "own-archive", "parentChatId": "parent", "childKind": "side", "deviceId": "d", "archived": true },
+        ]);
+        s.set_chats(rows.clone());
+        let ids = |value: &zgx_script::Value, list: &str| -> Vec<String> {
+            value.field(list).unwrap().list().iter().filter_map(|c| c.field("id").map(crate::auth::text)).collect()
+        };
+        assert_eq!(ids(&s.value(), "chats"), ["parent"]);
+        rows[0]["archived"] = json!(true);
+        s.heard(super::Slot::Chats, rows.clone());
+        let archived = s.value();
+        assert!(ids(&archived, "chats").is_empty());
+        assert_eq!(ids(&archived, "archived"), ["parent"]);
+        rows[0]["archived"] = json!(false);
+        s.heard(super::Slot::Chats, rows);
+        let restored = s.value();
+        assert_eq!(ids(&restored, "chats"), ["parent"]);
+        let children = restored.field("children").unwrap().field("parent").unwrap().list();
+        assert_eq!(children.len(), 1);
+        assert_eq!(children[0].field("id").map(crate::auth::text).as_deref(), Some("side"));
     }
 
     #[test]
