@@ -153,3 +153,9 @@ test("sidebar kids: labels name another machine when known, its id when not, and
 		return "machine"
 	end)).to_be("Cloud · bb/l42-deploy")
 end)
+
+test("only registry subagent children are child threads", function()
+	expect(kids.is_child_thread({ child_kind = "subagent" })).to_be(true)
+	expect(kids.is_child_thread({ child_kind = "side" })).to_be(false)
+	expect(kids.is_child_thread({})).to_be(false)
+end)

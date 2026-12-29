@@ -67,6 +67,38 @@ local function publish()
 end
 publish()
 
+ui.command { id = "child_thread", title = "A saved side tab belongs to a child thread", run = function()
+	children[1] = table.clone(children[1])
+	children[1].child_kind = "subagent"
+	children[1].title = "Audit the parser"
+	publish()
+end }
+ui.command { id = "explicit_side", title = "A child is explicitly a side chat", run = function()
+	children[1] = table.clone(children[1])
+	children[1].child_kind = "side"
+	publish()
+end }
+ui.command { id = "thread_untitled", title = "An untitled child thread", run = function()
+	children[1] = table.clone(children[1])
+	children[1].child_kind = "subagent"
+	children[1].title = ""
+	publish()
+end }
+ui.command { id = "children_missing", title = "The child registry has not arrived", run = function()
+	local now = table.clone(sessions.now:peek())
+	now.children = {}
+	sessions.now:set(now)
+end }
+local lane_role = ui.state("test_lane_role", "")
+local lane_title = ui.state("test_lane_title", "")
+local native_title = ui.state("test_native_title", "")
+ui.command { id = "lane_role", title = "The saved tab's current role", run = function()
+	local lane = require("@app/screens/chat/lane_tab")
+	lane_role:set(lane.icon({ kind = "side_chat", chat = "side-a" }))
+	lane_title:set(lane.title({ kind = "side_chat", chat = "side-a" }))
+	native_title:set(lane.title({ kind = "subagent" }))
+end }
+
 store.session:set({ id = "chat-1", state = "ready", title = "Parent", harness = "claude-code", model = "claude-code/opus-5.5", effort = "high", access = "supervised", project = "p1", device = "d", branch = "main", cwd = "/proj" } :: any)
 ui.command { id = "parent_in_worktree", title = "The parent works in an existing worktree", run = function()
 	parent_place = { branch = "feature", cwd = "/proj/.zeron/worktrees/feature" }
@@ -140,6 +172,10 @@ end }
 local fork_fails = ui.state("test_fork_fails", false)
 local fork_hold = ui.state("test_fork_hold", false)
 local held: { () -> () } = {}
+stub_sessions.deleted_with = function(id: string): any
+	note(`deleted_with:{id}`)
+	return settled(true, { subagents = 0, sides = 0 })
+end
 stub_sessions.archive = function(id: string): any
 	note(`archive:{id}`)
 	return settled(true, nil)

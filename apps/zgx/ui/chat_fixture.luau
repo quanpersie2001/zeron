@@ -121,6 +121,17 @@ do
 		open_lane(session, lane)
 	end
 	ui.command {
+		id = "explicit_side_child",
+		title = "An explicit side child is not delegated work",
+		run = function()
+			local now = table.clone(sessions.now:peek() :: any)
+			local children = table.clone(now.children or {})
+			children.s2 = { { id = "side-only", parent = "s2", title = "Explicit side", device = "mac", status = "working", child_kind = "side" } }
+			now.children = children
+			sessions.now:set(now)
+		end,
+	}
+	ui.command {
 		id = "child_chats",
 		title = "s2 has child chats: two a Zeron chat started, one the person did",
 		run = function()
