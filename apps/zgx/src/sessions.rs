@@ -707,9 +707,9 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         }
     });
     let a = s.clone();
-    host.async_action("sessions.fork", move |args| {
+    host.async_action("sessions.create_from_history", move |args| {
         let a = a.clone();
-        async move { a.fork(args).await }
+        async move { a.create_from_history(args).await }
     });
     for (name, archived) in [("sessions.archive", true), ("sessions.unarchive", false)] {
         let a = s.clone();
@@ -1358,12 +1358,37 @@ impl Sessions {
         Ok(Value::record([("id", Value::from(id.as_str())), ("cwd", Value::from(cwd))]))
     }
 
-    async fn fork(&self, args: Value) -> Result<Value, String> {
+    async fn create_from_history(&self, args: Value) -> Result<Value, String> {
         let field = |key: &str| args.field(key).map(text).filter(|s| !s.is_empty());
         let source = field("source").ok_or("Start a conversation before creating a side chat.")?;
         let id = field("id").filter(|id| plain_id(id)).unwrap_or_else(new_id);
-        let params = fork_params(&self.chats.borrow(), &id, &source, field("parent").as_deref());
-        engine::get().call("ForkSideChat", params).await?;
+        let mode = field("mode").ok_or("missing mode")?;
+        let (method, params) = history_params(
+            &self.chats.borrow(), &self.devices.borrow(), &id, &source, &mode,
+            field("through").as_deref(), field("parent").as_deref(),
+        )?;
+        let reply = match engine::get().call(method, params).await {
+            Ok(reply) => reply,
+            Err(error) if method == "ForkSideChat" && error.contains("completed response") => {
+                return self.create(args).await.map_err(str::to_owned);
+            }
+            Err(error) => return Err(error),
+        };
+        let mut made = json!({ "chatId": id });
+        for wire in ["deviceId", "spaceId", "config", "cwd", "branch", "parentChatId"] {
+            if !reply[wire].is_null() {
+                made[wire] = reply[wire].clone();
+            }
+        }
+        for (key, op) in [("branch", "setChatBranch"), ("cwd", "setChatCwd")] {
+            if let Some(value) = field(key).filter(|v| reply[key].as_str() != Some(v.as_str())) {
+                let mut params = json!({ "op": op, "chatId": id });
+                params[key] = Json::from(value.as_str());
+                engine::get().call("Mutate", params).await?;
+                made[key] = Json::from(value);
+            }
+        }
+        crate::chat::made(&made);
         Ok(Value::from(id.as_str()))
     }
 
@@ -1499,7 +1524,7 @@ fn plain_id(id: &str) -> bool {
 
 fn where_parent_is(chats: &Json, parent: &str) -> Option<Json> {
     let found = chats.as_array()?.iter().find(|c| c["id"].as_str() == Some(parent))?;
-    let mut out = json!({ "parentChatId": parent });
+    let mut out = json!({ "parentChatId": parent, "childKind": "side" });
     for wire in ["deviceId", "spaceId", "config", "branch", "cwd"] {
         if !found[wire].is_null() {
             out[wire] = found[wire].clone();
@@ -1508,13 +1533,36 @@ fn where_parent_is(chats: &Json, parent: &str) -> Option<Json> {
     Some(out)
 }
 
-fn fork_params(chats: &Json, id: &str, source: &str, parent: Option<&str>) -> Json {
-    let device = chats.as_array().into_iter().flatten().find(|c| c["id"].as_str() == Some(source)).and_then(|c| c["deviceId"].as_str());
-    let mut params = json!({ "chatId": id, "sourceChatId": source, "parentChatId": parent.unwrap_or(source) });
-    if let Some(device) = device {
-        params["targetDeviceId"] = Json::from(device);
+fn has_history(devices: &Json, device_id: &str) -> bool {
+    devices.as_array().into_iter().flatten().any(|d| {
+        d["id"].as_str() == Some(device_id)
+            && d["capabilities"].as_array().is_some_and(|c| c.iter().any(|c| c.as_str() == Some("chat-history-v1")))
+    })
+}
+
+fn history_params(
+    chats: &Json, devices: &Json, id: &str, source: &str, mode: &str,
+    through: Option<&str>, parent: Option<&str>,
+) -> Result<(&'static str, Json), String> {
+    if !matches!(mode, "side" | "branch") {
+        return Err("invalid mode".into());
     }
-    params
+    let device = chats.as_array().into_iter().flatten().find(|c| c["id"].as_str() == Some(source)).and_then(|c| c["deviceId"].as_str()).ok_or("missing source device")?;
+    let supported = has_history(devices, device);
+    if mode == "branch" && !supported {
+        return Err("old_host".into());
+    }
+    let mut params = json!({ "chatId": id, "sourceChatId": source, "targetDeviceId": device });
+    if supported {
+        params["mode"] = Json::from(mode);
+        if let Some(through) = through {
+            params["throughEntryId"] = Json::from(through);
+        }
+        Ok(("CreateFromHistory", params))
+    } else {
+        params["parentChatId"] = Json::from(parent.unwrap_or(source));
+        Ok(("ForkSideChat", params))
+    }
 }
 
 fn chat_title(title: Option<&str>) -> &str {
@@ -2490,20 +2538,23 @@ mod tests {
     }
 
     #[test]
-    fn a_side_chat_is_made_where_its_parent_is_and_a_fork_on_its_device() {
+    fn side_chat_creation_and_history_routing() {
         let chats = serde_json::json!([
             { "id": "p", "deviceId": "mac", "spaceId": "proj", "branch": "main", "cwd": "/w", "config": { "harness": "codex" } },
         ]);
         assert_eq!(
             super::where_parent_is(&chats, "p").unwrap(),
-            serde_json::json!({ "parentChatId": "p", "deviceId": "mac", "spaceId": "proj", "branch": "main", "cwd": "/w", "config": { "harness": "codex" } })
+            serde_json::json!({ "parentChatId": "p", "childKind": "side", "deviceId": "mac", "spaceId": "proj", "branch": "main", "cwd": "/w", "config": { "harness": "codex" } })
         );
         assert!(super::where_parent_is(&chats, "nope").is_none());
-        assert_eq!(
-            super::fork_params(&chats, "new", "p", None),
-            serde_json::json!({ "chatId": "new", "sourceChatId": "p", "parentChatId": "p", "targetDeviceId": "mac" })
-        );
-        assert_eq!(super::fork_params(&chats, "new", "p", Some("top"))["parentChatId"], "top");
+        let devices = json!([{ "id": "mac", "capabilities": ["chat-history-v1"] }]);
+        assert_eq!(super::history_params(&chats, &devices, "new", "p", "side", None, None).unwrap(),
+            ("CreateFromHistory", json!({ "chatId": "new", "sourceChatId": "p", "mode": "side", "targetDeviceId": "mac" })));
+        assert_eq!(super::history_params(&chats, &devices, "new", "p", "branch", Some("entry"), None).unwrap().1["throughEntryId"], "entry");
+        assert_eq!(super::history_params(&chats, &json!([]), "new", "p", "side", None, Some("top")).unwrap(),
+            ("ForkSideChat", json!({ "chatId": "new", "sourceChatId": "p", "parentChatId": "top", "targetDeviceId": "mac" })));
+        assert_eq!(super::history_params(&chats, &json!([]), "new", "p", "branch", Some("entry"), None).unwrap_err(), "old_host");
+        assert!(!super::has_history(&json!([{ "id": "other", "capabilities": ["chat-history-v1"] }]), "mac"));
     }
 
     #[test]
