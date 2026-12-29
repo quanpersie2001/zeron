@@ -1016,7 +1016,7 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 	if tab.kind == "side_chat" and data.split ~= true then
 		zone, carrying, carrying_session = Shared.own_drop_zone(`lane.{slot}`, chat, function()
 			focus:add(1)
-		end, { text = lane_draft, atoms = lane_atoms })
+		end)
 	end
 	local split = data.split == true
 	ui.effect(function()

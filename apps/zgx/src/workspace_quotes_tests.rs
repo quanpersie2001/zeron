@@ -741,3 +741,68 @@ fn side_first_send_errors_from_host_promises_keep_their_reason_in_every_template
         assert_eq!(app.error(), None);
     }
 }
+
+/// A file dropped, dragged in from the files pane or pasted shows once, as its card, however it comes:
+/// no chip beside it among the words.
+#[test]
+fn workspace_rail_files_brought_in_show_once() {
+    use zgx::input::{InputEvent, PointerButton};
+    let root = tempfile::tempdir().unwrap();
+    let entry = composed(root.path()).join("chat_fixture.luau");
+    let open = |command: &str| {
+        let app = TestApp::with_desktop(|runtime| ScriptHost::new(runtime, entry.clone()));
+        app.ui.scene.borrow_mut().resize(960., 700.);
+        app.frames(2);
+        assert!(app.host.run_command(command));
+        app.frames(30);
+        app
+    };
+    let once = |app: &mut TestApp, how: &str, name: &str| {
+        app.frames(10);
+        assert_eq!(app.error(), None, "{how}");
+        let card = format!("#chat-composer >> role:button ~\"{name}\"");
+        assert!(app.find(&card).is_some(), "{how}: no card for {name}");
+        let tree = app.tree();
+        let field = tree.lines().find(|line| line.contains("textbox \"Message\"")).expect("the composer's field");
+        assert!(!field.contains(name), "{how}: {name} is among the words too: {field}");
+    };
+    let at = |app: &mut TestApp, target: &str, down: f32| {
+        let r = app.bounds(target);
+        (r.x + r.width / 2., r.y + r.height * down)
+    };
+
+    for (command, target, down) in
+        [("go_s6", "#transcript", 0.3), ("go_s6", "#chat-composer", 0.5), ("go_home", "#chat-home", 0.15)]
+    {
+        let mut app = open(command);
+        let (x, y) = at(&mut app, target, down);
+        let path = PathBuf::from("/tmp/zeron-drop/plan.pdf");
+        app.ui.dispatch(InputEvent::FileHover { x, y, path: path.clone() });
+        app.frames(2);
+        app.ui.dispatch(InputEvent::FilesDrop { x, y, paths: vec![path].into() });
+        once(&mut app, &format!("dropped on {target}"), "plan.pdf");
+    }
+
+    let mut app = open("go_s6");
+    let desktop = app.desktop.clone().expect("a clipboard");
+    desktop.copy_files(vec![PathBuf::from("/tmp/zeron-drop/sheet.xlsx")]);
+    app.click(r#"role:textbox "Message""#);
+    app.frames(5);
+    let editor = app.ui.focused_editor().expect("the message box has the keyboard");
+    app.ui.paste_into(&editor, None);
+    once(&mut app, "pasted", "sheet.xlsx");
+
+    let mut app = open("go_s6");
+    let (x, y) = at(&mut app, "#fixture-drag-files", 0.5);
+    let (to_x, to_y) = at(&mut app, "#transcript", 0.3);
+    let button = PointerButton::Primary;
+    app.ui.dispatch(InputEvent::PointerMove { x, y });
+    app.ui.dispatch(InputEvent::PointerDown { x, y, button });
+    for step in 1..=8u16 {
+        let part = f32::from(step) / 8.;
+        app.ui.dispatch(InputEvent::PointerMove { x: x + (to_x - x) * part, y: y + (to_y - y) * part });
+    }
+    app.frames(2);
+    app.ui.dispatch(InputEvent::PointerUp { x: to_x, y: to_y, button });
+    once(&mut app, "dragged from the files pane", "lib.rs");
+}

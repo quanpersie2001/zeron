@@ -1237,7 +1237,7 @@ local function Composer(): Node
 			end,
 			on_files = function(files: { any })
 				shared.dropping:set({})
-				shared.drop_files(files)
+				shared.attach_files(files)
 			end,
 			on_paste_image = function(): boolean
 				store.paste_image():after(function(path: string?)
