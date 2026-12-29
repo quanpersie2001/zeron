@@ -289,13 +289,15 @@ async fn the_new_row_carries_only_whats_allowed() {
     let mut original = core.workspace.chat("child").unwrap().unwrap();
     original.parent_chat_id = Some("parent".into());
     original.child_kind = Some(ChildKind::Subagent);
-    original.sleep = Some(zeron_proto::ChatSleep { until: chrono::Utc::now(), at: chrono::Utc::now() });
     original.harness_session_id = Some("provider".into());
     original.harness_session_cwd = Some("/old".into());
     original.harness_session_harness = Some("mock".into());
     original.archived = true;
     original.last_seen_at = Some(chrono::Utc::now());
     core.workspace.import_chat_row(&original).unwrap();
+    core.workspace.set_chat_sleep("child", Some(chrono::Utc::now() + chrono::Duration::hours(1))).unwrap();
+    let original = core.workspace.chat("child").unwrap().unwrap();
+    assert!(original.sleep.is_some());
     write(&core, "child", &[user("u1"), reply("a1", "u1", TurnOutcome::Completed)]);
     let chat = create(&core, "branch", "child", "branch", Some("a1")).await.unwrap();
     assert_eq!(chat.device_id, original.device_id);
@@ -326,6 +328,7 @@ async fn the_same_id_is_the_same_chat() {
         write(&core, id, &[user("u1"), reply("a1", "u1", TurnOutcome::Completed), user("u2"), reply("a2", "u2", TurnOutcome::Completed)]);
     }
     let first = create(&core, "branch", "main", "branch", Some("a1")).await.unwrap();
+    assert_eq!(first.created_at.timestamp_subsec_nanos() % 1_000_000, 0);
     let before = read(&core, "branch");
     assert_eq!(create(&core, "branch", "main", "branch", Some("a1")).await.unwrap(), first);
     for (from, mode, through) in [("other", "branch", Some("a1")), ("main", "branch", Some("a2")), ("main", "side", None)] {
@@ -388,15 +391,34 @@ async fn a_branch_outlives_its_source() {
 #[tokio::test]
 async fn a_branch_is_renamed_by_its_first_message() {
     let dir = tempfile::tempdir().unwrap();
-    let core = engine(dir.path(), None);
+    let repo = dir.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    let git = |cwd: &std::path::Path, args: &[&str]| {
+        let output = std::process::Command::new("git").args(args).current_dir(cwd).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    git(&repo, &["init"]);
+    git(&repo, &["-c", "user.name=History Test", "-c", "user.email=history@example.invalid",
+        "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "Initial"]);
+    let worktree = dir.path().join("shared-worktree");
+    git(&repo, &["worktree", "add", "-b", "zeron/shared-worktree", worktree.to_str().unwrap()]);
+    let core = engine(&dir.path().join("data"), None);
     source(&core, "main");
+    let mut original = core.workspace.chat("main").unwrap().unwrap();
+    original.cwd = Some(worktree.to_string_lossy().into_owned());
+    original.branch = Some("zeron/shared-worktree".into());
+    core.workspace.import_chat_row(&original).unwrap();
+    let original = core.workspace.chat("main").unwrap().unwrap();
     write(&core, "main", &[user("u1"), reply("a1", "u1", TurnOutcome::Completed)]);
     for id in ["auto", "manual"] {
         create(&core, id, "main", "branch", Some("a1")).await.unwrap();
     }
     core.workspace.rename_chat("manual", "My chosen name").unwrap();
     for id in ["auto", "manual"] {
-        core.sessions.dispatch(id, HarnessId::Mock, request("Investigate this new direction"), Some(format!("{id}-u"))).await.unwrap();
+        let mut run = request("Investigate this new direction");
+        run.cwd = worktree.to_string_lossy().into_owned();
+        core.sessions.dispatch(id, HarnessId::Mock, run, Some(format!("{id}-u"))).await.unwrap();
         completed(&core, id, &format!("{id}-u")).await;
     }
     tokio::time::timeout(Duration::from_secs(10), async {
@@ -406,5 +428,8 @@ async fn a_branch_is_renamed_by_its_first_message() {
         }
     }).await.expect("the temporary branch title is replaced");
     assert_eq!(core.workspace.chat("manual").unwrap().unwrap().title.as_deref(), Some("My chosen name"));
+    assert_eq!(git(&worktree, &["branch", "--show-current"]), "zeron/shared-worktree");
+    assert_eq!(core.workspace.chat("main").unwrap().unwrap(), original);
+    assert_eq!(core.workspace.chat("auto").unwrap().unwrap().branch, original.branch);
     core.shutdown().await;
 }

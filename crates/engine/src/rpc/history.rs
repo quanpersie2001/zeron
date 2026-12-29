@@ -105,8 +105,8 @@ impl EngineRpc {
             }
         } else {
             let source_doc = self.doc_host.open(&source.id).map_err(failed)?;
-            let entries = source_doc.doc().read_entries().map_err(|e| RpcError::Failed(e.to_string()))?;
             let running = self.sessions.running_turn(&source.id);
+            let entries = source_doc.doc().read_entries().map_err(|e| RpcError::Failed(e.to_string()))?;
             let turns = turns(&entries, running.as_deref());
             let boundary = match p.mode {
                 Mode::Side => turns.iter().rev().find(|turn| turn.outcome == Some(TurnOutcome::Completed)),
@@ -170,6 +170,7 @@ impl EngineRpc {
             target.doc().push_messages(&copied).map_err(|e| RpcError::Failed(e.to_string()))?;
         }
         self.doc_host.persist_fork(&target).map_err(failed)?;
+        let created_at = chrono::DateTime::from_timestamp_millis(chrono::Utc::now().timestamp_millis()).unwrap();
         let chat = Chat {
             id: p.chat_id,
             device_id: source.device_id,
@@ -179,7 +180,7 @@ impl EngineRpc {
             checkout_id: source.checkout_id,
             source_context: source.source_context,
             config: source.config,
-            created_at: chrono::Utc::now(),
+            created_at,
             parent_chat_id,
             child_kind: if kind == ForkKind::Side { Some(ChildKind::Side) } else { None },
             title: if kind == ForkKind::Branch { Some(source_title) } else { None },

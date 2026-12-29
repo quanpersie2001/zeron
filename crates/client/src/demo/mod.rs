@@ -68,6 +68,7 @@ pub(crate) struct DemoHost {
     cancel: Mutex<Option<CancellationToken>>,
     terminals: terminal::DemoTerminals,
     forks: Mutex<HashMap<String, String>>,
+    rpc_calls: Mutex<Option<Vec<String>>>,
 }
 
 fn doc_err(err: zeron_doc::DocError) -> ClientError {
@@ -90,7 +91,12 @@ impl DemoHost {
             cancel: Mutex::new(None),
             terminals: terminal::DemoTerminals::default(),
             forks: Mutex::new(HashMap::new()),
+            rpc_calls: Mutex::new(None),
         })
+    }
+
+    pub(crate) fn take_rpc_calls(&self) -> Vec<String> {
+        std::mem::take(lock(&self.rpc_calls).get_or_insert_with(Vec::new))
     }
 
     fn client(&self) -> Result<Arc<ClientInner>> {
@@ -754,6 +760,9 @@ impl DemoHost {
         params: serde_json::Value,
     ) -> Result<serde_json::Value> {
         use zeron_rpc::methods as m;
+        if let Some(calls) = lock(&self.rpc_calls).as_mut() {
+            calls.push(method.to_owned());
+        }
         let client = self.client()?;
         if !client.network_online() || !self.host_online(&client, device_id) {
             return Err(ClientError::HostUnavailable(device_id.to_owned()));

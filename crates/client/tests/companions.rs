@@ -290,6 +290,7 @@ fn a_paste_past_the_hosts_write_cap_arrives_whole_and_in_order() {
 #[test]
 fn an_old_host_never_gets_a_branch_request() {
     let (client, _dir) = demo();
+    client.take_demo_rpc_calls().unwrap();
     client.set_network_online(false);
     let error = block_on(client.create_from_history("chat-veil", zeron_client::HistoryMode::Branch {
         through_entry_id: "answer".into(),
@@ -297,16 +298,46 @@ fn an_old_host_never_gets_a_branch_request() {
     assert_eq!(error, zeron_client::ClientError::Unsupported(
         "This chat's computer needs a newer Zeron to branch a chat.".into(),
     ));
+    assert!(client.take_demo_rpc_calls().unwrap().is_empty());
 }
 
 #[test]
 fn an_old_host_forks_a_side_chat_or_starts_it_empty() {
     let (client, _dir) = demo();
-    let fork = block_on(client.create_from_history("chat-veil", zeron_client::HistoryMode::Side)).unwrap();
-    assert_eq!(client.workspace().session(&fork).unwrap().parent_chat_id.as_deref(), Some("chat-veil"));
-    let fresh = client.create_side_chat("chat-veil").unwrap();
+    let source = client.open_session("chat-deploy").unwrap();
+    wait_for("the source conversation", Duration::from_secs(5), || {
+        source.snapshot().transcript_len > 0
+    });
+    let original = source.snapshot().transcript_messages();
+    let boundary = original.iter().rposition(|entry| entry.role == MessageRole::Assistant
+        && entry.status == Some(MessageStatus::Complete)).unwrap();
+    client.take_demo_rpc_calls().unwrap();
+    let fork = block_on(client.create_from_history("chat-deploy", zeron_client::HistoryMode::Side)).unwrap();
+    assert_eq!(client.take_demo_rpc_calls().unwrap(), ["ForkSideChat"]);
+    assert_eq!(client.workspace().session(&fork).unwrap().parent_chat_id.as_deref(), Some("chat-deploy"));
+    let copy = client.open_session(&fork).unwrap();
+    wait_for("the forked conversation", Duration::from_secs(5), || {
+        copy.snapshot().transcript_len > 0
+    });
+    let copied = copy.snapshot().transcript_messages();
+    assert_eq!(copied.len(), boundary + 1);
+    for (copied, original) in copied.iter().zip(&original[..=boundary]) {
+        assert_eq!(copied.id, original.id);
+        assert_eq!(copied.role, original.role);
+        assert_eq!(copied.parts, original.parts);
+    }
+
+    let fresh = client.create_side_chat("chat-deploy").unwrap();
+    client.take_demo_rpc_calls().unwrap();
     let empty = block_on(client.create_from_history(&fresh, zeron_client::HistoryMode::Side)).unwrap();
-    assert_eq!(client.workspace().session(&empty).unwrap().parent_chat_id.as_deref(), Some("chat-veil"));
+    assert_eq!(client.take_demo_rpc_calls().unwrap(), ["ForkSideChat"]);
+    assert_eq!(client.workspace().session(&empty).unwrap().parent_chat_id.as_deref(), Some("chat-deploy"));
     let copy = client.open_session(&empty).unwrap();
     assert_eq!(copy.snapshot().transcript_len, 0);
+
+    client.set_network_online(false);
+    client.take_demo_rpc_calls().unwrap();
+    assert!(matches!(block_on(client.create_from_history("chat-deploy", zeron_client::HistoryMode::Side)),
+        Err(zeron_client::ClientError::HostUnavailable(_))));
+    assert_eq!(client.take_demo_rpc_calls().unwrap(), ["ForkSideChat"]);
 }

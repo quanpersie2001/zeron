@@ -77,8 +77,11 @@ impl TitleGenerator {
         let Some(title) = chat.title.as_deref().filter(|t| !t.trim().is_empty()) else {
             return Ok(false);
         };
+        if chat.parent_chat_id.is_some() {
+            return Ok(true);
+        }
         let doc = self.inner.doc_host.open(&chat.id)?;
-        let entries = doc.doc().read_entries()?;
+        let entries = doc.doc().read_entries_shared()?;
         let temporary = entries.iter().rev().flat_map(|entry| entry.parts.iter().rev())
             .find_map(|part| match part {
                 zeron_doc::MessagePart::Fork { fork_kind, source_title, .. } => {
@@ -125,8 +128,11 @@ impl TitleGenerator {
             return Ok(());
         }
 
+        // A history branch shares its source's checkout, so only its chat title may change.
+        let temporary_branch_title = latest.title.as_deref().is_some_and(|t| !t.trim().is_empty());
         if let (Some(chat_cwd), Some(branch)) = (&latest.cwd, &latest.branch)
             && branch.starts_with("zeron/")
+            && !temporary_branch_title
         {
             match self
                 .inner

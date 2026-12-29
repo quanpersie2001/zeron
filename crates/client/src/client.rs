@@ -806,6 +806,11 @@ impl Client {
         self.inner.is_demo()
     }
 
+    #[doc(hidden)]
+    pub fn take_demo_rpc_calls(&self) -> Option<Vec<String>> {
+        self.inner.demo().map(|demo| demo.take_rpc_calls())
+    }
+
     pub fn device_id(&self) -> &str {
         &self.inner.config.device_id
     }
@@ -1957,9 +1962,10 @@ mod tests {
         client.inner.registry_write(|doc| {
             let mut chat = doc.chat("chat-veil")?.unwrap();
             chat.child_kind = Some(zeron_proto::ChildKind::Subagent);
-            chat.sleep = Some(zeron_proto::ChatSleep { until: Utc::now(), at: Utc::now() });
             doc.upsert_chat(&chat)
         }).unwrap();
+        client.sleep_session("chat-veil", Some((Utc::now() + chrono::Duration::hours(1)).timestamp_millis())).unwrap();
+        assert!(client.inner.workspace.chat("chat-veil").unwrap().sleep.is_some());
         let id = client.create_side_chat("chat-veil").unwrap();
         let chat = client.inner.workspace.chat(&id).unwrap();
         assert_eq!(chat.child_kind, Some(zeron_proto::ChildKind::Side));
