@@ -11,7 +11,8 @@ use zeron_doc::{
 use zeron_engine::{EngineCore, HarnessRegistry, RunJournal};
 use zeron_harness::{Harness, HarnessError, RunControls};
 use zeron_proto::{
-    AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SandboxLevel, SteeringMode,
+    AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SandboxLevel, SessionStatus,
+    SteeringMode,
 };
 use zeron_sync::DocsStore;
 
@@ -82,6 +83,48 @@ impl Harness for Agent {
         });
         Ok(futures::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|event| (event, rx)) }).boxed())
     }
+}
+
+struct TransientStart(Arc<tokio::sync::Notify>);
+
+#[async_trait]
+impl Harness for TransientStart {
+    fn id(&self) -> HarnessId {
+        HarnessId::Mock
+    }
+    fn display_name(&self) -> &str {
+        "Transient start"
+    }
+    fn supports_steering(&self) -> bool {
+        false
+    }
+    fn steering_mode(&self) -> SteeringMode {
+        SteeringMode::TurnBoundary
+    }
+    fn reasoning_levels(&self) -> &[ReasoningLevel] {
+        &[ReasoningLevel::Medium]
+    }
+    async fn models(&self) -> Result<Vec<Model>, HarnessError> {
+        Ok(vec![])
+    }
+    async fn run(
+        &self,
+        _request: RunRequest,
+        _controls: RunControls,
+    ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+        self.0.notify_one();
+        Err(HarnessError::Io(std::io::Error::from(std::io::ErrorKind::ResourceBusy)))
+    }
+}
+
+fn transient_start() -> (tempfile::TempDir, EngineCore, Arc<tokio::sync::Notify>) {
+    let dir = tempfile::tempdir().unwrap();
+    let failed = Arc::new(tokio::sync::Notify::new());
+    let registry = HarnessRegistry::new();
+    registry.register(Arc::new(TransientStart(failed.clone())));
+    let core = EngineCore::assemble(dir.path(), Arc::new(registry), HarnessId::Mock, None).unwrap();
+    core.sessions.set_ipc_port(27699);
+    (dir, core, failed)
 }
 
 fn request() -> RunRequest {
@@ -217,6 +260,42 @@ async fn a_stop_before_output_marks_the_user_message() {
     core.sessions.interrupt(CHAT).await.unwrap();
     wait_for(|| marks(&core).len() == 1).await;
     assert_eq!(marks(&core), vec![("u1".into(), mark("u1", TurnOutcome::Interrupted))]);
+    core.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_retry_dispatch_marks_the_turn_errored() {
+    let (_dir, core, failed) = transient_start();
+    core.sessions
+        .dispatch(CHAT, HarnessId::Mock, request(), Some("u1".into()))
+        .await.unwrap();
+    failed.notified().await;
+    let descriptor = core.registry.descriptors().into_iter()
+        .find(|descriptor| descriptor.id == HarnessId::Mock).unwrap();
+    // Lose the harness before redispatch, rather than fail another spawned run.
+    core.registry.register_lazy(
+        descriptor,
+        Box::new(|| true),
+        Box::new(|| Err(HarnessError::NotInstalled("retry harness unavailable".into()))),
+    );
+    wait_for(|| core.sessions.session_status(CHAT).is_some_and(|session| {
+        session.status == SessionStatus::Errored
+    })).await;
+    assert_eq!(marks(&core), vec![("u1".into(), mark("u1", TurnOutcome::Errored))]);
+    core.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stop_during_spawn_retry_marks_the_turn_interrupted() {
+    let (_dir, core, failed) = transient_start();
+    core.sessions
+        .dispatch(CHAT, HarnessId::Mock, request(), Some("u1".into()))
+        .await.unwrap();
+    failed.notified().await;
+    assert_eq!(core.sessions.running_turn(CHAT).as_deref(), Some("u1"));
+    assert!(core.sessions.interrupt(CHAT).await.unwrap());
+    assert_eq!(marks(&core), vec![("u1".into(), mark("u1", TurnOutcome::Interrupted))]);
+    assert!(!core.sessions.has_run(CHAT));
     core.shutdown().await;
 }
 

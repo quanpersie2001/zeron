@@ -2636,7 +2636,7 @@ impl SessionsEngine {
                 }
             }
             if !(crashed && tail.finished) {
-                handle.settle_lost_turn()?;
+                handle.settle_lost_turn(TurnOutcome::Interrupted)?;
             }
             if pickup == Pickup::Resume {
                 lock(&self.inner.resuming).insert(chat_id.clone());
@@ -6631,9 +6631,11 @@ async fn drive_run(
                 return;
             }
             let cut = stopped && inner.mark_shutdown_cut(&chat_id, &run_id);
-            inner.remove_run(&chat_id, &run_id);
             if stopped {
                 settle(doc_ref, &mut open_turn, &resume_state.opened_by, TurnOutcome::Interrupted);
+            }
+            inner.remove_run(&chat_id, &run_id);
+            if stopped {
                 inner.publish(
                     &chat_id,
                     &AgentEvent::Done {
@@ -6679,6 +6681,11 @@ async fn drive_run(
                     .await
                 {
                     tracing::error!(chat = %chat_id, error = %err, "start retry dispatch failed");
+                    if let Err(err) = engine.doc_handle(&chat_id).and_then(|handle| {
+                        handle.settle_lost_turn(TurnOutcome::Errored).map_err(EngineError::from)
+                    }) {
+                        tracing::warn!(chat = %chat_id, error = %err, "failed retry turn mark failed");
+                    }
                     engine
                         .inner
                         .set_status(&chat_id, SessionStatus::Errored, false);
@@ -7933,6 +7940,11 @@ async fn drive_run(
                     .await
                 {
                     tracing::error!(chat = %chat, error = %err, "startup-crash retry dispatch failed");
+                    if let Err(err) = engine.doc_handle(&chat).and_then(|handle| {
+                        handle.settle_lost_turn(TurnOutcome::Errored).map_err(EngineError::from)
+                    }) {
+                        tracing::warn!(chat = %chat, error = %err, "failed retry turn mark failed");
+                    }
                     engine
                         .inner
                         .set_status(&chat, SessionStatus::Errored, false);
