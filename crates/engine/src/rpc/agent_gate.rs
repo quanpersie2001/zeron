@@ -68,13 +68,6 @@ impl EngineRpc {
                 "The parent chat is unknown here, so a delegated child can't be created",
             ));
         };
-        if params["childKind"]
-            .as_str()
-            .and_then(zeron_proto::ChildKind::parse)
-            != Some(zeron_proto::ChildKind::Subagent)
-        {
-            return Ok(());
-        }
         if params["cloud"].as_bool().unwrap_or(false) {
             return Ok(());
         }

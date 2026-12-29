@@ -195,7 +195,7 @@ fn catalog() -> Vec<ToolDef> {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "kind": { "type": "string", "enum": ["subagent", "chat"], "description": "subagent (default with a parent or origin chat): delegated work, listed under the parent's Subagents. chat: standalone, no parent allowed. Omitted: subagent with a parent/origin, chat otherwise." },
+                    "kind": { "type": "string", "enum": ["subagent", "chat"], "description": "subagent (default with a parent or origin chat): delegated work, listed under the parent's child threads. chat: standalone, no parent allowed. Omitted: subagent with a parent/origin, chat otherwise." },
                     "project": { "type": "string", "description": "Project id, path, or name. Belongs to a specific device; when device is supplied, search only there. Optional." },
                     "device": { "type": "string", "description": "Host device (id or name). With project, it must own that project. Without either, use the local engine." },
                     "parent": { "type": "string", "description": "Parent chat to record (id, prefix, or title). Defaults to the chat you are speaking from." },
@@ -2743,6 +2743,7 @@ mod tests {
 
     #[derive(Default)]
     struct World {
+        rpc_count: Mutex<usize>,
         writes: Mutex<Vec<(String, Value)>>,
         handed: Mutex<Vec<Value>>,
         dispatch_barrier: Option<tokio::sync::Barrier>,
@@ -2767,6 +2768,7 @@ mod tests {
     #[async_trait]
     impl RpcService for World {
         async fn handle(&self, method: &str, params: Value) -> Result<RpcReply, RpcError> {
+            *self.rpc_count.lock().unwrap() += 1;
             if matches!(
                 method,
                 methods::LIST_HARNESSES | methods::LIST_MODELS | methods::LIST_AGENT_ACCOUNTS
@@ -4412,7 +4414,7 @@ mod tests {
             }
         }
         assert!(world.writes.lock().unwrap().is_empty());
-        assert!(world.reads.lock().unwrap().is_empty());
+        assert_eq!(*world.rpc_count.lock().unwrap(), 0);
         let result = parent_tools(&world, "chat-alpha-1").call("create_chats", json!({"requests":[
             {"kind":"side"}, {"kind":"subagent"}, {"kind":"chat"}
         ]})).await.unwrap();
