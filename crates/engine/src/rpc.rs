@@ -3391,6 +3391,13 @@ impl EngineRpc {
         match method {
             methods::REGISTER_DELEGATED_TASK => {
                 let p: RegisterDelegatedParams = parse_params(params)?;
+                if self.workspace.chat(&p.chat_id).map_err(|e| RpcError::Failed(e.to_string()))?
+                    .is_some_and(|chat| chat.parent_chat_id.is_some())
+                {
+                    return Err(RpcError::Failed(
+                        "A delegated chat can't create chats of its own. Do the work in this chat, or ask the chat that started you.".into(),
+                    ));
+                }
                 let child = self
                     .workspace
                     .chat(&p.child_chat_id)
