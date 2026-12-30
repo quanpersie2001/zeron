@@ -111,6 +111,7 @@ export type Props = {
 	reach: State<string?>?,
 	reach_default: (() -> string?)?,
 	on_send: ((text: string) -> ())?,
+	clear_after_send: boolean?,
 	on_stop: (() -> ())?,
 	on_escape: (() -> boolean)?,
 	on_attach: (() -> ())?,
@@ -985,7 +986,9 @@ return ui.component(function(props: Props): Node
 		if props.on_send then
 			props.on_send(text)
 		end
-		value:set("")
+		if props.clear_after_send ~= false then
+			value:set("")
+		end
 	end
 	if spoken then
 		spoken.send = send

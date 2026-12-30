@@ -633,6 +633,9 @@ M.Panel = ui.component(function(props: Props): Node
 	end)
 	local function close_now(k: string, id: string)
 		local tab = state.find(k, id)
+		if tab and tab.kind == "side_chat" and tab.chat and lanes_card then
+			lanes_card.handoff:set_key(tab.chat, nil)
+		end
 		state.close(k, id)
 		if tab and tab.kind == "terminal" and Terminal and Terminal.close then
 			Terminal.close(tab)

@@ -3460,6 +3460,13 @@
       "blank_device": "Starts empty: it runs on another computer.",
       "blank_project": "Starts empty: it works in another project."
     },
+    "history_errors": {
+      "old_host": "Update Zeron on this chat's computer to continue in a new chat.",
+      "conflict": "This chat was already started elsewhere. Open a new chat to change its destination.",
+      "syncing": "The chat hasn't synced to this computer yet. Try again.",
+      "host_syncing": "The new folder hasn't synced to the host yet. Try again.",
+      "source_unknown": "The source chat's computer is not known yet. Try again once it has loaded."
+    },
     "lanes": {
       "subagent": "Subagent",
       "need_conversation": "Start a conversation before creating a side chat.",

@@ -112,7 +112,23 @@ function M.bind(c: Choices)
 	local function on_cloud(): boolean
 		return c.device:get() == M.CLOUD
 	end
+	-- Side chats can inherit an existing Cloud machine. Its project may be
+	-- registered on a desktop, whose checkout and refs don't apply here.
+	local function hosted(device: string?): boolean
+		return c.slot ~= nil and cloud.on_device(device)
+	end
+	local inherited = ui.state(if c.slot then `chat_where_origin.{c.slot}` else "chat_where_origin", nil :: { device: string, project: string }?)
+	ui.effect(function()
+		if not c.slot or not c.active() or inherited:peek() then return end
+		local device, project = c.device:get(), c.project:get()
+		if device and project then inherited:set { device = device, project = project } end
+	end)
 	local function on_device(device: string?): { sessions.Project }
+		if hosted(device) then
+			local origin = inherited:get()
+			local p = project_row(if origin and origin.device == device then origin.project else c.project:get())
+			return if p then { p } else {}
+		end
 		local out = {}
 		for _, p in sessions.projects:get() do
 			if if device == M.CLOUD then cloud_repo(p) ~= nil else p.device == device then
@@ -144,7 +160,12 @@ function M.bind(c: Choices)
 					else ui.t("chat.where.device.offline"):get(),
 			})
 		end
-		if cloud_offered() then
+		local device = c.device:get()
+		local origin = inherited:get()
+		local host = if origin and hosted(origin.device) then origin.device elseif hosted(device) then device else nil
+		if host then
+			table.insert(out, { value = host, label = "Cloud" })
+		elseif cloud_offered() then
 			table.insert(out, { value = M.CLOUD, label = "Cloud", cloud = true })
 		end
 		return out
@@ -212,7 +233,12 @@ function M.bind(c: Choices)
 		if not c.active() then
 			return
 		end
-		local p = project_row(c.project:get())
+		local id = c.project:get()
+		local origin = inherited:get()
+		if origin and c.device:peek() == origin.device and id == origin.project then
+			return
+		end
+		local p = project_row(id)
 		if lives_on_cloud(p) then
 			if cloud_repo(p) and c.device:peek() ~= M.CLOUD then
 				c.device:set(M.CLOUD)
@@ -240,7 +266,10 @@ function M.bind(c: Choices)
 			return
 		end
 		local d = c.device:get()
-		if d and (device_row(d) or d == M.CLOUD) then
+		-- A side's source is authoritative even while its device row is loading.
+		-- New-chat defaults must never retarget that pending first send.
+		if c.slot then return end
+		if d and (device_row(d) or d == M.CLOUD or hosted(d)) then
 			return
 		end
 		local last = M.remembered:peek().device
@@ -257,6 +286,11 @@ function M.bind(c: Choices)
 			return
 		end
 		device_was = d
+		local origin = inherited:get()
+		if origin and hosted(d) and d == origin.device then
+			c.project:set(origin.project)
+			return
+		end
 		local chosen = c.project:peek()
 		local here = on_device(d)
 		local function there(id: string?): boolean
@@ -367,7 +401,7 @@ function M.bind(c: Choices)
 			end)
 			return
 		end
-		if not p or not p.git then
+		if not p or not p.git or hosted(c.device:get()) then
 			if refs:peek().key ~= "" then
 				refs:set { key = "", state = "idle", list = {} }
 			end
@@ -481,6 +515,9 @@ function M.bind(c: Choices)
 			return { project = nil, device = c.device:peek(), branch = nil, cwd = nil, worktree = false }
 		end
 		local name = c.branch:peek()
+		if hosted(c.device:peek()) then
+			return { project = p.id, device = c.device:peek(), branch = name, worktree = c.checkout:peek() == "worktree" and p.git }
+		end
 		if c.device:peek() == M.CLOUD and cloud_repo(p) then
 			return { project = p.id, device = nil, branch = name, cwd = nil, worktree = false, cloud = true }
 		end

@@ -500,7 +500,7 @@ local kids = ui.computed(function(): { [string]: any }
 	local function row(child: kid_tree.Kid, elsewhere: boolean): ds.SidebarSession
 		return kept({
 			id = child.id,
-			title = child.title,
+			title = kid_tree.title(child),
 			status = (ASKED[asked[child.id] or ""] or child.status) :: any,
 			time = child.updated,
 			created = child.created,
@@ -1412,7 +1412,8 @@ local function project_dialogs(): Node
 end
 
 local function title_of(c: sessions.Chat?): string
-	return if c and c.title ~= "" then (string.gsub(c.title, "%s+", " ")) else locale.s("shell.sidebar.session.new_session")
+	local title = if c then kid_tree.title(c :: any) else ""
+	return if title ~= "" then (string.gsub(title, "%s+", " ")) else locale.s("shell.sidebar.session.new_session")
 end
 local function delete_dialog(): Node
 	local function says(): string
@@ -1566,7 +1567,9 @@ M.Sidebar = ui.component(function(props: Props): Node
 			ui.after(0, function()
 				local l = lanes()
 				if l then
-					l.open(parent, { kind = "side_chat", id = kid, title = title })
+					-- Keep a translated placeholder out of the saved tab.
+					local child = chat(kid)
+					l.open(parent, { kind = "side_chat", id = kid, title = if child then child.title else title })
 				end
 			end)
 		end,

@@ -68,12 +68,13 @@ test("branching: the menu works with keyboard selection", function()
 	expect(#app:state("branch_calls")).to_be(1)
 end)
 
-for _, command in { "old", "offline" } do
+for _, command in { "old", "offline", "removed" } do
 	test(`branching: {command} hosts lock the menu and explain why`, function()
 		local app = open()
+		if command == "removed" then menu(app) end
 		app:command(command)
 		app:frames(12)
-		menu(app)
+		if command ~= "removed" then menu(app) end
 		local reason = if command == "old" then "Update Zeron on this chat's computer to branch it." else "This chat's computer is offline."
 		expect(app:tree()).to_contain(reason)
 		app:key("ArrowDown")
@@ -126,6 +127,41 @@ test("branching: repeated clicks on one answer share the pending creation", func
 	expect(app:state("branch_opened")).to_be(app:state("branch_calls")[1].id)
 end)
 
+for _, back in { false, true } do
+	test(`branching: a late success respects navigation {if back then "away and back" else "away"}`, function()
+		local app = open()
+		app:command("hold")
+		app:command("branch_twice")
+		app:command("elsewhere")
+		app:frames(12)
+		if back then
+			app:command("return")
+			app:frames(12)
+		end
+		app:command("resolve")
+		app:frames(12)
+		expect(app:state("branch_opened")).to_be(if back then "source" else "other")
+		expect(app:error()).to_be(nil)
+	end)
+end
+
+for _, first in { "resolve", "resolve_latest" } do
+	test(`branching: only the latest request navigates when {first} runs first`, function()
+		local app = open()
+		app:command("hold")
+		app:command("branch_twice")
+		app:command("branch_other")
+		local latest = app:state("branch_calls")[2].id
+		app:command(first)
+		app:frames(12)
+		expect(app:state("branch_opened")).to_be(if first == "resolve" then "source" else latest)
+		app:command("resolve")
+		app:frames(12)
+		expect(app:state("branch_opened")).to_be(latest)
+		expect(app:error()).to_be(nil)
+	end)
+end
+
 test("branching: a removed open-menu row cleans up its menu", function()
 	local app = open()
 	menu(app)
@@ -165,6 +201,8 @@ for _, thread in { false, true } do
 		local calls = tostring(app:state("calls") or "")
 		expect(calls).to_contain("branch:side-a:side-a-m")
 		expect(calls).to_contain(":branch")
+		local id = assert(calls:match("history:side%-a:([^:]+):branch"))
+		expect(calls).to_contain(`open:{id}`)
 		expect(calls).never.to_contain("send:")
 	end)
 end
@@ -204,6 +242,25 @@ test("branching: a rejected pending request can be tried again", function()
 	expect(app:state("branch_calls")[3].id == app:state("branch_calls")[1].id).to_be(false)
 end)
 
+test("branching: a definitive destination conflict retries with a new id", function()
+	local app = open()
+	app:command("hold")
+	app:command("branch_twice")
+	app:command("conflict")
+	app:frames(12)
+	expect(app:state("branch_opened")).to_be("source")
+	expect(app:state("branch_notice").body).to_be("This chat was already started elsewhere. Open a new chat to change its destination.")
+	app:command("branch_twice")
+	app:frames(12)
+	local calls = app:state("branch_calls")
+	expect(#calls).to_be(2)
+	expect(calls[2].id == calls[1].id).to_be(false)
+	app:command("resolve")
+	app:frames(12)
+	expect(app:state("branch_opened")).to_be(calls[2].id)
+	expect(app:error()).to_be(nil)
+end)
+
 test("branching: scrolling the menu's message out of view closes it", function()
 	local app = open()
 	menu(app)
@@ -212,6 +269,17 @@ test("branching: scrolling the menu's message out of view closes it", function()
 	app:scroll("#transcript", 10000)
 	app:frames(30)
 	expect(app:has(BRANCH)).to_be(false)
+	expect(app:error()).to_be(nil)
+end)
+
+test("branching: destination conflicts use the selected language", function()
+	local app = open()
+	app:command("chinese")
+	app:command("hold")
+	app:command("branch_twice")
+	app:command("conflict")
+	app:frames(12)
+	expect(app:state("branch_notice").body).to_be("此对话已在别处开始。请新建对话以更改运行位置。")
 	expect(app:error()).to_be(nil)
 end)
 

@@ -8,6 +8,7 @@ local Tile = require("@ds/tile")
 local Tooltip = require("@ds/tooltip")
 local sessions = require("@account/sessions")
 local route = require("@app/screens/shell/route")
+local kids = require("@app/screens/shell/kids")
 local boundary = require("@app/screens/shell/boundary")
 local store = require("@app/screens/chat/store")
 local Dock = require("@app/screens/chat/dock")
@@ -773,18 +774,16 @@ local function lanes(props: Props, sid: string): Node
 	end
 	local function children(list: { any }): { any }
 		local out = {}
-		local parent = chat_of(sid)
-		local project = if parent then parent.project else nil
 		for _, c in list do
 			table.insert(out, {
 				id = c.id,
-				title = c.title,
+				title = kids.title(c),
 				status = showing(c.id, c.status, c.updated),
 				agent = c.agent,
 				at = c.updated,
 				created = c.created,
 				child = c,
-				project = project_data(project),
+				project = project_data(c.project),
 				device = device_data(c.device),
 			})
 		end

@@ -1112,6 +1112,9 @@ local function ask_card(t: Task, asked: () -> Ask?, props: Props): Node
 end
 
 local function task_row(t: Task, row: State<Task>, now: State<number>, props: Props, height: number): Node
+	local function name(): string
+		return row:get().name
+	end
 	local function ended(): boolean
 		return row:get().ended ~= nil
 	end
@@ -1134,7 +1137,7 @@ local function task_row(t: Task, row: State<Task>, now: State<number>, props: Pr
 		hover = { bg = "$hover" },
 	}
 	if opens then
-		p.label = locale.t("ds.composer_dock.open_agent", { name = t.name })
+		p.label = locale.t("ds.composer_dock.open_agent", { name = name })
 		p.cursor = "pointer"
 		p.focus = control.ring
 		p.active = { bg = "$pressed" }
@@ -1165,7 +1168,7 @@ local function task_row(t: Task, row: State<Task>, now: State<number>, props: Pr
 				else Icon { name = glyph, size = 14 },
 		},
 		FadeText {
-			t.name,
+			name,
 			literal = true,
 			shrink = 1,
 			min_w = 48,
@@ -1203,7 +1206,7 @@ local function task_row(t: Task, row: State<Task>, now: State<number>, props: Pr
 				end,
 				IconButton {
 					icon = "stop",
-					label = locale.t("ds.composer_dock.stop_named", { name = t.name }),
+					label = locale.t("ds.composer_dock.stop_named", { name = name }),
 					tooltip = locale.s("ds.composer_dock.stop"),
 					size = "sm",
 					tone = "quiet",

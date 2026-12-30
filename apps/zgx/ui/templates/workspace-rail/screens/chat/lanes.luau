@@ -156,7 +156,7 @@ function M.tasks(session: string?): { any }
 				id = CHILD .. c.id,
 				thread = true,
 				kind = "agent",
-				name = c.title,
+				name = kids.title(c),
 				detail = sessions.ran_on(c),
 			}
 			local st = c.status
@@ -287,6 +287,9 @@ M.sources = ui.state("chat_lanes_sources", {} :: { [string]: string })
 M.handoff = ui.state("chat_lanes_handoff", {} :: { [string]: any })
 M.take_keys = ui.state("chat_lanes_take_keys", {} :: { [string]: boolean })
 M.starts = ui.state("chat_lanes_starts", {} :: { [string]: { project: string?, device: string? } })
+local owners = ui.state("chat_lanes_owners", {} :: { [string]: string })
+local attempts = ui.state("chat_lanes_attempts", {} :: { [string]: any })
+local sending: { [string]: boolean } = {}
 
 local function set_in(s: State<any>, key: string, value: any)
 	local now = table.clone(s:peek())
@@ -324,12 +327,16 @@ function M.side_owner(chat: string): string
 	return (if row then row.parent else nil) or M.unsent:get()[chat] or chat
 end
 
-function M.blank_reason(id: string, project: string?, device: string?): string?
-	local source = chat_row(M.side_source(id)) or M.session_of(M.side_source(id))
+local function blank_reason(source: any, project: string?, device: string?): string?
 	if not source then return nil end
 	if device ~= source.device then return "device" end
 	if (if project == "none" then nil else project) ~= source.project then return "project" end
 	return nil
+end
+
+function M.blank_reason(id: string, project: string?, device: string?): string?
+	local source = M.side_source(id)
+	return blank_reason(chat_row(source) or M.session_of(source), project, device)
 end
 
 function M.new_side_chat(session: string?, at: { project: string?, device: string? }?, from: { source: string?, handoff: { text: string, atoms: any?, quotes: any?, cargo: { any }?, send: boolean }? }?): string?
@@ -345,13 +352,38 @@ function M.new_side_chat(session: string?, at: { project: string?, device: strin
 	end
 	set_in(M.unsent, id, M.side_owner(source))
 	set_in(M.sources, id, M.side_source(source))
-	if from and from.handoff then set_in(M.handoff, id, from.handoff) end
+	local known = chat_row(M.side_source(source))
+	if known then set_in(owners, id, known.parent or known.id) end
+	if from and from.handoff then
+		local handoff = table.clone(from.handoff)
+		handoff.cargo = {}
+		local origin = known or M.session_of(M.side_source(source))
+		for _, item in from.handoff.cargo or {} do
+			local carried = table.clone(item)
+			if carried.on_host then carried.device = carried.device or (if origin then origin.device else nil) end
+			table.insert(handoff.cargo, carried)
+		end
+		set_in(M.handoff, id, handoff)
+	end
 	set_in(M.take_keys, id, true)
 	M.open(session, { kind = "side_chat", id = id, title = locale.s("chat.lanes.new_side_chat") })
 	return id
 end
 
-function M.send_first(id: string, text: string, picks: { [string]: any }?, place: { [string]: any }?): any
+-- A resolved child wins over the picker: creation/retry may have assigned
+-- another host. An untouched picker follows the source's current host.
+function M.first_device(id: string, place: { [string]: any }?): string?
+	local child = chat_row(id) or M.session_of(id)
+	if child and child.device then return child.device end
+	local attempt = attempts:get()[id]
+	if attempt and attempt.created then return attempt.device end
+	if place then return place.device end
+	local source = M.side_source(id)
+	local origin = chat_row(source) or M.session_of(source)
+	return if origin then origin.device else nil
+end
+
+function M.send_first(id: string, text: string, picks: { [string]: any }?, place: { [string]: any }?, slot: string?): any
 	local parent = M.unsent:peek()[id]
 	local result = { ok = nil :: boolean?, err = nil :: any, waiting = {} :: { any } }
 	local promise = {
@@ -368,6 +400,7 @@ function M.send_first(id: string, text: string, picks: { [string]: any }?, place
 		end,
 	}
 	local function settle(ok: boolean, err: any)
+		sending[id] = nil
 		result.ok, result.err = ok, err
 		for _, w in result.waiting do
 			if ok then
@@ -377,33 +410,107 @@ function M.send_first(id: string, text: string, picks: { [string]: any }?, place
 			end
 		end
 	end
-	local made: { [string]: any } = { parent = parent, id = id }
-	if place then
-		made.project, made.device, made.branch, made.cwd = place.project, place.device, place.branch, place.cwd
-		made.no_project = place.project == nil or nil
+	local function conflict()
+		settle(false, { message = locale.s("chat.lanes.couldnt_create"), phase = "create" })
 	end
+	if sending[id] then
+		-- A second submit must not start another create or dispatch.
+		result.ok, result.err = false, { message = locale.s("chat.lanes.couldnt_create"), phase = "create" }
+		return promise
+	end
+	sending[id] = true
 	local source = M.sources:peek()[id] or parent
-	made.source = source
-	local creating = if place == nil or M.blank_reason(id, place.project, place.device) == nil
-		then sessions.create_from_history { id = id, source = source, device = (M.session_of(source) or {}).device, mode = "side", parent = parent, branch = if place then place.branch else nil, cwd = if place then place.cwd else nil }
-		else sessions.create(made)
-	creating:after(function()
-		set_in(M.unsent, id, nil)
-		set_in(M.sources, id, nil)
+	local function selection(): any
+		if not parent or not source then return nil end
+		local row = chat_row(source)
+		local origin = row or M.session_of(source)
+		local owner = if row then row.parent or row.id else owners:peek()[id]
+		if not origin or not origin.device or not owner then return nil end
+		local target = place or origin
+		return {
+			source = source, parent = owner,
+			history = place == nil or blank_reason(origin, place.project, place.device) == nil,
+			project = if target.project == "none" then nil else target.project,
+			device = target.device, branch = target.branch, cwd = target.cwd, worktree = target.worktree == true,
+		}
+	end
+	local function same(a: any, b: any): boolean
+		if not a or not b then return false end
+		for _, key in { "source", "parent", "history", "project", "device", "branch", "cwd", "worktree" } do
+			if a[key] ~= b[key] then return false end
+		end
+		return true
+	end
+	local function files_ok(): boolean
+		local device = M.first_device(id, place)
+		for _, item in (if picks then picks.attachments else nil) or {} do
+			if item.on_host and item.path and (not item.device or item.device ~= device) then
+				settle(false, { message = `{item.name or item.path} · {locale.s("panel.host_file.other_device")}`, phase = "create" })
+				return false
+			end
+		end
+		return true
+	end
+	local target = selection()
+	if not target then conflict(); return promise end
+	if not files_ok() then return promise end
+	-- The fork can be durable before its reply or registry row arrives. Only
+	-- retry this id with the same history choice and destination.
+	local prior = attempts:peek()[id]
+	if prior and not same(prior, target) then
+		conflict()
+		return promise
+	end
+	target.created = prior ~= nil and prior.created == true
+	set_in(attempts, id, target)
+	set_in(M.unsent, id, target.parent)
+	local function dispatch()
+		if not files_ok() then return end
+		-- Bind the new lane before chat.send selects its Rust pending owner.
+		if slot then M.watch(slot, id) end
+		-- The create call validates the synced destination before resolving.
+		-- Keep its chosen setup through dispatch and revalidate it on retries.
 		local req: { [string]: any } = if picks then table.clone(picks) else {}
+		if req._inherit_access then
+			-- A source downgrade can arrive while creation is awaiting the host.
+			local origin = M.session_of(target.source)
+			if origin and origin.configured == true and origin.access ~= nil then req.access = origin.access end
+		end
+		req._inherit_access = nil
 		req.session, req.text, req.fresh = id, text, true
 		if place then
 			req.project, req.branch, req.cwd = place.project, place.branch, place.cwd
 			req.worktree = place.worktree or nil
 		end
 		store.send(req :: any):after(function()
+			set_in(attempts, id, nil)
+			set_in(M.unsent, id, nil)
+			set_in(M.sources, id, nil)
+			set_in(owners, id, nil)
+			set_in(M.starts, id, nil)
 			settle(true, nil)
 		end, function(err: any)
 			settle(false, err)
 		end)
+	end
+	if target.created then dispatch(); return promise end
+	local creating = if target.history
+		then sessions.create_from_history {
+			id = id, source = source, parent = target.parent, mode = "side", device = target.device,
+			branch = if place then place.branch else nil, cwd = if place then place.cwd else nil,
+		}
+		else sessions.create {
+			id = id, source = source, parent = target.parent, device = target.device, project = target.project,
+			no_project = target.project == nil or nil, branch = target.branch, cwd = target.cwd,
+		}
+	creating:after(function()
+		local made = table.clone(target)
+		made.created = true
+		set_in(attempts, id, made)
+		dispatch()
 	end, function(err: any)
 		local message = if type(err) == "table" or type(err) == "userdata" then err.message elseif type(err) == "string" then err else nil
-		settle(false, { message = message or locale.s("chat.lanes.couldnt_create") })
+		settle(false, { message = message, phase = "create" })
 	end)
 	return promise
 end

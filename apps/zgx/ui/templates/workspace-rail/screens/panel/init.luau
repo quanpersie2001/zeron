@@ -812,6 +812,10 @@ M.Panel = ui.component(function(props: Props): Node
 		if not tab then
 			return
 		end
+		-- Accepting close cancels dispatch before the last tab's exit animation.
+		if tab.kind == "side_chat" and tab.chat and lanes_card then
+			lanes_card.handoff:set_key(tab.chat, nil)
+		end
 		local close_with_last = require("@app/screens/settings/prefs").close_panel_with_last_tab:peek() == true
 		local list = state.of(k).tabs
 		if close_with_last and #list == 1 and list[1].id == id and key:peek() == k then

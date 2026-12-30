@@ -3460,6 +3460,13 @@
       "blank_device": "从空白开始：它在另一台电脑上运行。",
       "blank_project": "从空白开始：它在另一个项目中工作。"
     },
+    "history_errors": {
+      "old_host": "请更新此对话所在电脑上的 Zeron，然后在新对话中继续。",
+      "conflict": "此对话已在别处开始。请新建对话以更改运行位置。",
+      "syncing": "此对话尚未同步到这台电脑。请重试。",
+      "host_syncing": "新文件夹尚未同步到主机。请重试。",
+      "source_unknown": "尚不清楚源对话所在的电脑。请在加载完成后重试。"
+    },
     "lanes": {
       "subagent": "子智能体",
       "need_conversation": "开始对话后才能创建侧边对话。",

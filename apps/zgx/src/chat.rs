@@ -3890,7 +3890,7 @@ impl View {
         let id = req.field("session").map(text).filter(|s| !s.is_empty()).ok_or("missing")?;
         let fresh = req.field("fresh").is_some_and(Value::truthy);
         let chat = chats.chat(&id).unwrap_or(Json::Null);
-        if chat.is_null() && !fresh {
+        if chat.is_null() && (!fresh || !chats.made_hosts.borrow().contains_key(&id)) {
             return Err("missing");
         }
         if fresh {
@@ -4071,8 +4071,11 @@ impl View {
             self.mark_failed(&id, &message_id, None);
             return Err("missing");
         }
-        let set_config = fresh.then(|| json!({ "op": "setChatConfig", "chatId": id, "config": config }));
-        let switching = fresh && changes_agent(&chat["config"], &config);
+        let side = chat["parentChatId"].is_string();
+        let configure_first = config_before_send(side, &chat["config"], &config);
+        let set_config = (fresh || access_downgrade(&chat["config"], &config)).then(|| config_mutation(
+            &id, &config, target.as_deref().filter(|_| configure_first),
+        ));
         let mut request = run_request(&config, &cwd);
         request["prompt"] = json!(prompt);
         if !paths.is_empty() {
@@ -4088,8 +4091,15 @@ impl View {
         let run = json!({ "kind": "run", "messageId": message_id, "request": request });
         let sent = match set_config {
             Some(params) => {
-                let engine = engine::get();
-                match first_send(switching, engine.call("Mutate", params), command_with(&id, run.clone(), &transfers)).await {
+                let configure = async {
+                    if side {
+                        let rpc = chats.rpc.borrow().clone().ok_or("offline")?;
+                        rpc.call_with_timeout("Mutate", params, std::time::Duration::from_secs(10)).await
+                    } else {
+                        engine::get().call("Mutate", params).await
+                    }
+                };
+                match first_send(configure_first, configure, command_with(&id, run.clone(), &transfers)).await {
                     Ok(sent) => sent,
                     Err(e) => {
                         eprintln!("zeron-zgx: chat: {id}: a new chat's agent wasn't set: {e}");
@@ -4768,12 +4778,37 @@ fn changes_agent(current: &Json, next: &Json) -> bool {
     current["harness"].as_str().is_some_and(|harness| next["harness"].as_str() != Some(harness))
 }
 
-async fn first_send<C, S>(switching: bool, configure: C, send: S) -> Result<S::Output, String>
+fn access_downgrade(current: &Json, next: &Json) -> bool {
+    let access = |config: &Json| {
+        serde_json::from_value::<zeron_proto::AccessMode>(config["access"].clone()).unwrap_or_default()
+    };
+    let sandbox = zeron_proto::SandboxLevel::WorkspaceWrite;
+    let (_, _, restricted) = zeron_proto::cap_access(
+        (sandbox, access(current)), (sandbox, access(next)),
+    );
+    restricted
+}
+
+fn config_before_send(side: bool, current: &Json, next: &Json) -> bool {
+    // Ordinary creation queues locally even while the host is provisioning.
+    // Existing side settings, provider switches and access downgrades need a host acknowledgement.
+    side || changes_agent(current, next) || access_downgrade(current, next)
+}
+
+fn config_mutation(chat: &str, config: &Json, target: Option<&str>) -> Json {
+    let mut params = json!({ "op": "setChatConfig", "chatId": chat, "config": config });
+    if let Some(target) = target {
+        params["targetDeviceId"] = json!(target);
+    }
+    params
+}
+
+async fn first_send<C, S>(configure_first: bool, configure: C, send: S) -> Result<S::Output, String>
 where
     C: Future<Output = Result<Json, String>>,
     S: Future,
 {
-    if switching {
+    if configure_first {
         configure.await?;
         return Ok(send.await);
     }
@@ -5038,7 +5073,7 @@ async fn upload_as(
 }
 
 fn runs_otherwise(chat: &Json, run: &Json) -> bool {
-    ["harness", "model", "reasoning", "modelOptions"].iter().any(|k| {
+    ["harness", "model", "reasoning", "modelOptions", "access"].iter().any(|k| {
         let a = chat.get(*k).filter(|v| !v.is_null());
         let b = run.get(*k).filter(|v| !v.is_null() && **v != json!({}));
         let a = a.filter(|v| **v != json!({}));
@@ -8258,11 +8293,43 @@ mod tests {
     }
 
     #[test]
-    fn a_new_chat_switching_agent_sends_its_message_only_once_the_config_landed() {
+    fn a_remote_first_send_addresses_its_config_to_the_chat_host() {
+        let config = json!({ "harness": "codex", "access": "supervised" });
+        let remote = super::config_mutation("side", &config, Some("host"));
+        assert_eq!(remote, json!({
+            "op": "setChatConfig", "chatId": "side", "config": config,
+            "targetDeviceId": "host",
+        }));
+        assert!(super::config_mutation("local", &config, None).get("targetDeviceId").is_none());
+    }
+
+    #[test]
+    fn first_send_waits_for_side_settings_and_access_downgrades_but_not_ordinary_provisioning() {
+        let full = json!({ "harness": "codex" });
+        let supervised = json!({ "harness": "codex", "access": "supervised" });
+        let edits = json!({ "harness": "codex", "access": "auto-accept-edits" });
+        assert!(super::config_before_send(false, &full, &supervised));
+        assert!(super::config_before_send(false, &Json::Null, &supervised));
+        assert!(super::config_before_send(false, &full, &edits));
+        assert!(super::config_before_send(false, &edits, &supervised));
+        assert!(!super::config_before_send(false, &supervised, &full));
+        assert!(super::config_before_send(true, &supervised, &supervised));
+        for current in [&Json::Null, &full, &supervised] {
+            let next = if current == &supervised { &supervised } else { &full };
+            let wait = super::config_before_send(false, current, next);
+            assert!(!wait, "ordinary creation can queue while a remote/Cloud host is offline");
+            let params = super::config_mutation("new", next, Some("cloud-provisioning").filter(|_| wait));
+            assert!(params.get("targetDeviceId").is_none());
+        }
+    }
+
+    #[test]
+    fn a_first_send_switching_agent_or_reducing_access_waits_until_the_config_lands() {
         use std::task::{Context, Poll, Waker};
         let claude = json!({ "harness": "claude-code", "model": "opus" });
         let codex = json!({ "harness": "codex", "model": "gpt" });
         assert!(super::changes_agent(&claude, &codex));
+        assert!(super::config_before_send(false, &claude, &codex));
         assert!(!super::changes_agent(&claude, &json!({ "harness": "claude-code", "model": "sonnet" })));
         assert!(!super::changes_agent(&Json::Null, &codex), "made with no agent: nothing to refuse");
 
@@ -8282,23 +8349,31 @@ mod tests {
             "sent"
         };
         let mut cx = Context::from_waker(Waker::noop());
-        let mut sending = std::pin::pin!(super::first_send(true, configure, send));
+        let supervised = json!({ "harness": "claude-code", "access": "supervised" });
+        let mut sending = std::pin::pin!(super::first_send(
+            super::config_before_send(false, &claude, &supervised), configure, send,
+        ));
         assert!(sending.as_mut().poll(&mut cx).is_pending());
         assert!(log.borrow().is_empty(), "the message went before the config landed");
         config_gate.set(true);
         assert_eq!(sending.as_mut().poll(&mut cx), Poll::Ready(Ok("sent")));
         assert_eq!(*log.borrow(), ["config landed", "message"]);
 
-        let went = Rc::new(std::cell::Cell::new(false));
-        let w = went.clone();
-        let refused = std::pin::pin!(super::first_send(
-            true,
-            async { Err::<Json, String>("Wait for the current turn to finish before switching provider".into()) },
-            async move { w.set(true) },
-        ))
-        .poll(&mut cx);
-        assert!(matches!(refused, Poll::Ready(Err(ref e)) if e.contains("switching provider")));
-        assert!(!went.get());
+        for error in [
+            "Wait for the current turn to finish before switching provider",
+            "The chat hasn't synced to this computer yet. Try again.",
+        ] {
+            let went = Rc::new(std::cell::Cell::new(false));
+            let w = went.clone();
+            let refused = std::pin::pin!(super::first_send(
+                super::config_before_send(false, &claude, &supervised),
+                async { Err::<Json, String>(error.into()) },
+                async move { w.set(true) },
+            ))
+            .poll(&mut cx);
+            assert_eq!(refused, Poll::Ready(Err(error.to_owned())));
+            assert!(!went.get());
+        }
 
         let went = Rc::new(std::cell::Cell::new(false));
         let w = went.clone();
@@ -9704,7 +9779,19 @@ mod tests {
     }
 
     #[test]
-    fn a_run_with_another_agent_model_or_effort_changes_the_chat_and_nothing_else_does() {
+    fn a_run_persists_access_changes_even_when_the_model_stays_the_same() {
+        let full = json!({ "harness": "codex", "model": "gpt" });
+        let limited = merged_config(&full, &Value::record([("access", Value::from("supervised"))]));
+        assert!(runs_otherwise(&full, &limited));
+        assert_eq!(limited["access"], "supervised");
+        assert!(!runs_otherwise(&limited, &merged_config(&limited, &Value::Nil)));
+        let reset = merged_config(&limited, &Value::record([("access", Value::from("full"))]));
+        assert!(runs_otherwise(&limited, &reset));
+        assert!(!runs_otherwise(&full, &reset));
+    }
+
+    #[test]
+    fn a_run_with_another_agent_model_or_effort_changes_the_chat() {
         let chat = json!({ "harness": "claude-code", "model": "sonnet", "reasoning": "medium", "modelOptions": {}, "sandbox": "workspace-write" });
         let same = merged_config(&chat, &Value::record([("text", Value::from("hi"))]));
         assert!(!runs_otherwise(&chat, &same));

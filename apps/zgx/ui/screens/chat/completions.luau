@@ -279,7 +279,25 @@ function M.bind(b: Bind): { [string]: any }
 				return nil
 			end,
 		}) :: any,
-		command_of = function(draft: string): (string?, string?)
+		-- A pending result must stop submission before the caller takes the draft.
+		-- Retry on the next send once discovery has settled; keep edits and cargo live.
+		command_of = function(draft: string): (string?, string?, boolean?)
+			local side_rows = ZeronCommands.rows({}, true, if b.takes_side then b.takes_side() else nil)
+			local side, text = ZeronCommands.of_text(draft, side_rows)
+			if side == "side" then
+				-- The explicit namespace does not depend on provider discovery.
+				if string.match(draft, "^/zeron:side") then return side, text end
+				local harness, target = b.agent(), b.target()
+				local key = Invocations.key(harness, target)
+				if key and harness and target then
+					local catalog = Invocations.catalog(key)
+					if catalog == nil then
+						Invocations.load(harness, target)
+						catalog = Invocations.catalog(key)
+					end
+					if catalog and catalog.state == "loading" then return nil, nil, true end
+				end
+			end
 			local rows = (lists:peek() or {})["/"]
 			local command, arg = ZeronCommands.of_text(draft, rows or {})
 			if command then return command, arg end

@@ -35,25 +35,8 @@ local look = require("@app/screens/shell/project_look")
 local Appshots = require("@app/screens/chat/appshots")
 local DropOverlay = require("@ds/drop_overlay")
 
-local function same(a: any, b: any): boolean
-	if a == b then
-		return true
-	end
-	if type(a) ~= "table" or type(b) ~= "table" then
-		return false
-	end
-	for k, v in a do
-		if not same(v, b[k]) then
-			return false
-		end
-	end
-	for k in b do
-		if a[k] == nil then
-			return false
-		end
-	end
-	return true
-end
+local SideHandoff = require("@app/screens/chat/side_handoff")
+local same = SideHandoff.same
 
 local M = {}
 
@@ -199,7 +182,7 @@ function M.focus_composer(tab: any): boolean
 	return true
 end
 
-local function composer(chat: string, view: any, name: string, focus: State<number>, open_model: State<number>, split: boolean?, focused: (() -> boolean)?, own_draft: State<string>?, own_atoms: State<{ ComposerAtoms.AtomEntry }>?, dock_target: State<number>?, home_session: () -> string?): Node
+local function composer(chat: string, view: any, name: string, focus: State<number>, open_model: State<number>, split: boolean?, focused: (() -> boolean)?, own_draft: State<string>?, own_atoms: State<{ ComposerAtoms.AtomEntry }>?, dock_target: State<number>?, home_session: () -> string?, slot: string): Node
 	local draft = if not split and own_draft then own_draft else ui.state(if split then `chat_split_draft_{chat}` else `chat_lane_draft_{chat}`, "")
 	local atoms = if not split and own_atoms then own_atoms else ui.state(if split then `chat_split_atoms_{chat}` else `chat_lane_atoms_{chat}`, {} :: { ComposerAtoms.AtomEntry })
 	local carried = ui.use_state({} :: { any })
@@ -389,7 +372,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 	end
 	local function as_made(): (string?, string?, string?, string?)
 		local s = session:get()
-		if s and s.configured == true then
+		if not unsent() and s and s.configured == true then
 			return s.harness, s.model, s.effort, s.access
 		end
 		local row, open = parent_of()
@@ -422,7 +405,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			now.model = want
 		end
 		local made = session:get()
-		if not made or made.configured ~= true then
+		if unsent() or not made or made.configured ~= true then
 			local _, open = parent_of()
 			made = if open and open.configured == true then open else nil
 		end
@@ -535,6 +518,18 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 	local function picks(): { [string]: any }
 		local m = model:peek()
 		local out: { [string]: any } = { model = m, effort = effort:peek(), access = access:peek(), fast = fast:peek(), options = options:peek(), plan = plan:peek() }
+		-- A registry row cannot seed modes. Leave untouched display defaults
+		-- absent so a history fork keeps the source's configured modes.
+		if unsent() then
+			if access:peek() == seeded:peek().access then
+				out._inherit_access = true
+				local _, _, _, inherited = as_made()
+				if inherited ~= nil then out.access = inherited end
+			end
+			for _, key in { "fast", "plan" } do
+				if seeded:peek()[key] == nil and out[key] == false then out[key] = nil end
+			end
+		end
 		for _, c in store.catalog:peek().models do
 			if c.value == m then
 				out.harness = c.harness
@@ -546,13 +541,14 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		return out
 	end
 	local function place(): { [string]: any }?
-		local was = seed:peek()
+		local was = seed:get()
+		local p, d, c, b = project:get(), device:get(), checkout:get(), branch:get()
 		if
 			was
-			and project:peek() == was.project
-			and device:peek() == was.device
-			and checkout:peek() == was.checkout
-			and branch:peek() == was.branch
+			and p == was.project
+			and d == was.device
+			and c == was.checkout
+			and b == was.branch
 		then
 			return nil
 		end
@@ -573,26 +569,19 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		local s = session:get()
 		return if s then s.device else nil
 	end)
-	local function run_command(command: string, arg: string?)
+	local side = SideHandoff.bind {
+		chat = chat, home = home_session, draft = draft, atoms = atoms, quotes = quotes,
+		settings = { model = model, effort = effort, access = access, fast = fast, options = options, plan = plan },
+		seeded = seeded, seed = seed, notice = notice,
+		target = function(): string? return lanes.first_device(chat, place()) end,
+		origin = function(): string?
+			local source = if unsent() then seed:get() else session:get()
+			return if source then source.device else nil
+		end,
+	}
+	local function run_command(command: string)
 		if command == "side" then
-			if not lanes.takes_side(chat) then return end
-			local handoff: any = nil
-			if arg then
-				local raw = draft:peek()
-				local start = string.match(raw, "^/[%w%./_:%-]+%s+()") or 1
-				local shifted = ComposerAtoms.shift(ComposerAtoms.live(atoms), -ComposerAtoms.char_len(string.sub(raw, 1, start - 1)))
-				local kept = {}
-				for _, atom in shifted do
-					if atom.from >= 0 and atom.to <= ComposerAtoms.char_len(arg) then table.insert(kept, atom) end
-				end
-				handoff = { text = arg, atoms = kept, quotes = quotes:peek(), cargo = Shared.take_cargo_of(chat), send = true }
-			end
-			lanes.new_side_chat(home_session(), nil, { source = lanes.side_source(chat), handoff = handoff })
-			ui.batch(function()
-				draft:set("")
-				atoms:set({})
-				if arg then quotes:set({}) end
-			end)
+			side.open(nil, false)
 		elseif command == "model" then
 			open_model:add(1)
 		else
@@ -652,19 +641,19 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			return
 		end
 		if not from_handoff and not lanes.takes_side(chat) and not (row_of(chat) and kids.is_child_thread(row_of(chat))) then
-			local side = ZeronCommands.of_text(draft:peek(), ZeronCommands.rows({}, true, true))
-			if side == "side" then
-				local held = ComposerAtoms.live(atoms)
-				-- The composer clears its value after on_send returns.
-				ui.after(0, function() ComposerAtoms.apply(draft, atoms, text, held) end)
+			if ZeronCommands.of_text(draft:peek(), ZeronCommands.rows({}, true, true)) == "side" then
 				return
 			end
 		end
 		local command: string? = nil
 		local arg: string? = nil
-		if completions and not from_handoff then command, arg = completions.command_of(draft:peek()) end
+		if completions and not from_handoff then
+			local pending: boolean? = nil
+			command, arg, pending = completions.command_of(draft:peek())
+			if pending then return end
+		end
 		if command == "side" then
-			run_command(command, arg)
+			side.open(arg, true)
 			return
 		end
 		if command then
@@ -683,6 +672,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			return
 		end
 		local is_unsent = lanes.unsent:peek()[chat] ~= nil
+		if side.file_notice:peek() then return end
 		if is_unsent and where.blocked:peek() then
 			notice:set({ tone = "danger", text = where.blocked:peek(), dismissable = true })
 			return
@@ -700,6 +690,14 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		local queued = not is_unsent and running:peek()
 		local req: { [string]: any } = picks()
 		req.attachments = pack.attachments
+		for _, item in chips do
+			if item.on_host and item.path then
+				-- Keep the host with the file through an asynchronous create/retry.
+				for _, attachment in req.attachments or {} do
+					if attachment.path == item.path then attachment.device = item.device or (if seed:peek() then seed:peek().device else nil) end
+				end
+			end
+		end
 		req.appshots = Appshots.of_cargo(chips)
 		local optimistic: string? = nil
 		local function failed(err: any)
@@ -725,7 +723,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 				tone = "danger",
 				text = if why == "too_large"
 					then locale.s("chat.lane_tab.file_too_large")
-					elseif is_unsent and why then why
+					elseif is_unsent then require("@app/screens/chat/history_error").message(err, "chat.lane_tab.didnt_send")
 					else locale.s("chat.lane_tab.didnt_send"),
 				dismissable = true,
 			})
@@ -756,46 +754,14 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			end
 		end, mid, name)
 		if is_unsent then
-			sent = lanes.send_first(chat, prompt, req, place())
+			sent = lanes.send_first(chat, prompt, req, place(), slot)
 		else
 			req.session, req.text = chat, prompt
 			sent = store.send(req :: any)
 		end
 		sent:after(function() end, failed)
 	end
-	local pending = ui.use_state(false)
-	local handed: any = nil
-	ui.on_mount(function()
-		local handoff = lanes.handoff:peek()[chat]
-		if not handoff then return end
-		handed = handoff
-		local left = table.clone(lanes.handoff:peek())
-		left[chat] = nil
-		lanes.handoff:set(left)
-		ui.batch(function()
-			ComposerAtoms.apply(draft, atoms, handoff.text, handoff.atoms or {})
-			quotes:set(handoff.quotes or {})
-			Shared.set_cargo_of(chat, handoff.cargo or {})
-			pending:set(handoff.send == true)
-		end)
-	end)
-	ui.effect(function()
-		local chosen = model:get()
-		local ready_access = access:get() ~= nil
-		local text, entries, attached, files = draft:get(), atoms:get(), quotes:get(), Shared.cargo_of(chat)
-		if pending:get() and handed and (text ~= handed.text or not ComposerAtoms.same(entries, handed.atoms or {}) or not same(attached, handed.quotes or {}) or not same(files, handed.cargo or {})) then
-			pending:set(false)
-			return
-		end
-		if pending:get() and ready_access and chosen and chosen ~= "" and (not unsent() or seed:get() ~= nil) then
-			ui.after(0, function()
-				if not pending:peek() then return end
-				pending:set(false)
-				if not handed or draft:peek() ~= handed.text or not ComposerAtoms.same(ComposerAtoms.live(atoms), handed.atoms or {}) or not same(quotes:peek(), handed.quotes or {}) or not same(Shared.peek_cargo(chat), handed.cargo or {}) then return end
-				on_send(draft:peek(), true)
-			end)
-		end
-	end)
+	side.resume(on_send)
 	return ds.Composer {
 		dictation = dictation,
 		on_sizes = if dock_target
@@ -868,6 +834,8 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		mention_empty = if completions then completions.empty else nil,
 		mention_sections = if completions then completions.sections else nil,
 		notice = ui.computed(function(): any
+			local file = side.file_notice:get()
+			if file then return { tone = "danger", text = file } end
 			local mine = notice:get()
 			if mine then
 				return mine
@@ -920,6 +888,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			end
 		end,
 		on_send = on_send,
+		clear_after_send = false,
 		on_stop = function()
 			store.interrupt(chat)
 		end,
@@ -1294,7 +1263,7 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 					hidden = function(): boolean
 						return split and focused_now()
 					end,
-					Dock.Dock { height = dock_h, composer = composer(chat, view, `lane.{slot}`, focus, open_model, data.split == true, if split then focused_now else nil, lane_draft, lane_atoms, dock_target, home_session), id = `lane-composer-{slot}` },
+					Dock.Dock { height = dock_h, composer = composer(chat, view, `lane.{slot}`, focus, open_model, data.split == true, if split then focused_now else nil, lane_draft, lane_atoms, dock_target, home_session, slot), id = `lane-composer-{slot}` },
 				},
 			}
 			if zone then

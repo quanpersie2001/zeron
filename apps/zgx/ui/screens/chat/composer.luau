@@ -29,6 +29,7 @@ local ZeronCommands = require("@app/screens/chat/zeron_commands")
 local Appshots = require("@app/screens/chat/appshots")
 local Carried = require("@app/screens/chat/carried")
 local ComposerAtoms = require("@ds/composer_atoms")
+local SideHandoff = require("@app/screens/chat/side_handoff")
 local Completions = require("@app/screens/chat/completions")
 
 local DOCK: SpringOptions = { stiffness = 730, damping = 54 }
@@ -771,34 +772,30 @@ local function Composer(): Node
 			end_edit("commit")
 			return
 		end
-		local zeron, arg = completions.command_of(shared.text:peek())
+		local zeron, arg, pending = completions.command_of(shared.text:peek())
+		if pending then return end
 		if zeron == "side" then
 			local id = session_id:peek()
 			if not id then
-				local atoms = ComposerAtoms.live(shared.atoms)
 				lanes.new_side_chat(nil)
-				-- The composer clears its value after on_send returns.
-				ui.after(0, function() ComposerAtoms.apply(shared.text, shared.atoms, text, atoms) end)
 				return
 			end
 			local handoff: any = nil
 			if arg then
 				local quotes = shared.quotes:peek()
-				local _, cargo, raw, atoms = shared.take()
-				local start = string.match(raw, "^/[%w%./_:%-]+%s+()") or 1
-				local shifted = ComposerAtoms.shift(atoms, -ComposerAtoms.char_len(string.sub(raw, 1, start - 1)))
-				local kept = {}
-				for _, atom in shifted do
-					if atom.from >= 0 and atom.to <= ComposerAtoms.char_len(arg) then table.insert(kept, atom) end
-				end
+				local cargo, raw, atoms = shared.cargo:peek(), shared.text:peek(), ComposerAtoms.live(shared.atoms)
+				local kept = SideHandoff.question_atoms(raw, arg, atoms)
 				handoff = { text = arg, atoms = kept, quotes = quotes, cargo = cargo, send = true }
+			end
+			if not lanes.new_side_chat(id, nil, { source = lanes.side_source(id), handoff = handoff }) then return end
+			if arg then
+				shared.take()
 			else
 				ui.batch(function()
 					shared.text:set("")
 					shared.atoms:set({})
 				end)
 			end
-			lanes.new_side_chat(id, nil, { source = lanes.side_source(id), handoff = handoff })
 			return
 		end
 		if zeron then
@@ -1232,6 +1229,7 @@ local function Composer(): Node
 			end,
 			drop_overlay = false,
 			on_send = send,
+			clear_after_send = false,
 			on_stop = function()
 				local id = session_id:peek()
 				if id then

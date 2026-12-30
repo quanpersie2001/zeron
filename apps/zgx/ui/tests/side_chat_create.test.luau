@@ -19,6 +19,16 @@ local function unsent(app: any): string
 	return ""
 end
 
+local function occurrences(value: string, token: string): number
+	local count, at = 0, 1
+	while true do
+		local first, last = string.find(value, token, at, true)
+		if not first then return count end
+		count += 1
+		at = (last :: number) + 1
+	end
+end
+
 test("side creation: there is one launcher and closing an unsent tab creates nothing", function()
 	local app = open()
 	expect(app:has('#session-lanes >> role:button "Side chat"')).to_be(true)
@@ -137,7 +147,7 @@ test("side creation: a failed handed-off send restores shifted Unicode atoms and
 end)
 
 for _, where in { "main", "unsent" } do
-	test(`side creation: pasted side question works before command catalogs load in {where}`, function()
+	test(`side creation: pasted side question waits for command discovery in {where}`, function()
 		local app = open(where == "main")
 		local source_tab: string? = nil
 		if where == "unsent" then
@@ -146,7 +156,29 @@ for _, where in { "main", "unsent" } do
 			source_tab = unsent(app)
 		end
 		app:command("invocations_wait")
+		local reads = occurrences(calls(app), "invocations:")
 		app:fill(if where == "main" then MAIN else BOX, "/side câu hỏi")
+		app:key("Enter")
+		app:frames(30)
+		expect(app:text(if where == "main" then MAIN else BOX)).to_contain("/side câu hỏi")
+		expect(calls(app)).never.to_contain("history:")
+		expect(calls(app)).never.to_contain("send:")
+		expect(occurrences(calls(app), "invocations:") > reads).to_be(true)
+		expect(calls(app)).to_contain(`invocations:claude-code:{if where == "main" then "chat-1" else "p1"}`)
+		local catalogs = table.clone(app:state("chat_invocations") :: any)
+		local found = false
+		for key, catalog in catalogs do
+			if catalog.state == "loading" then
+				found = true
+				catalogs[key] = { state = "ready", rows = {} }
+			end
+		end
+		expect(found).to_be(true)
+		app:set_state("chat_invocations", catalogs)
+		app:frames(20)
+		expect(app:text(if where == "main" then MAIN else BOX)).to_contain("/side câu hỏi")
+		expect(calls(app)).never.to_contain("send:")
+		expect(calls(app)).never.to_contain("history:")
 		app:key("Enter")
 		app:frames(60)
 		local id = calls(app):match("history:chat%-1:([%w%-]+)") :: string
@@ -155,6 +187,70 @@ for _, where in { "main", "unsent" } do
 		expect(calls(app)).to_contain(`send:{id}:câu hỏi:fresh`)
 		expect(calls(app)).never.to_contain("send:chat-1:")
 		if source_tab then expect(calls(app)).never.to_contain(`send:{source_tab}:`) end
+	end)
+end
+
+for _, where in { "main", "unsent" } do
+	test(`side creation: a delayed provider side command keeps precedence in {where}`, function()
+		local app = open(where == "main")
+		local source = "chat-1"
+		local box = MAIN
+		if where == "unsent" then
+			app:click('#session-lanes >> role:button "Side chat"')
+			app:frames(30)
+			source = unsent(app)
+			box = BOX
+		else
+			app:command("main_draft")
+		end
+		app:command("invocations_wait")
+		app:fill(box, "/side provider question")
+		app:key("Enter")
+		app:frames(30)
+		expect(app:text(box)).to_contain("/side provider question")
+		expect(calls(app)).never.to_contain("send:")
+		expect(calls(app)).never.to_contain("history:")
+		if where == "main" then expect(app:has('#main-compose >> role:button "Remove keep.txt"')).to_be(true) end
+		local catalogs = table.clone(app:state("chat_invocations") :: any)
+		local found = false
+		for key, catalog in catalogs do
+			if catalog.state == "loading" then
+				found = true
+				catalogs[key] = { state = "ready", rows = {
+					{ kind = "command", name = "side", label = "/side", detail = "Provider side", link = "[/side](zeron-invoke:side)" },
+				} }
+			end
+		end
+		expect(found).to_be(true)
+		app:set_state("chat_invocations", catalogs)
+		app:frames(20)
+		app:key("Enter")
+		app:frames(60)
+		if where == "main" then
+			expect(calls(app)).never.to_contain("history:")
+			expect(calls(app)).to_contain(`send:{source}:/side provider question`)
+		else
+			expect(calls(app)).to_contain(`history:chat-1:{source}:side`)
+			expect(calls(app)).to_contain(`send:{source}:/side provider question:fresh`)
+			local id = calls(app):match("history:chat%-1:([%w%-]+)")
+			expect(id).to_be(source)
+		end
+	end)
+
+	test(`side creation: explicit Zeron side bypasses delayed discovery in {where}`, function()
+		local app = open(where == "main")
+		if where == "unsent" then
+			app:click('#session-lanes >> role:button "Side chat"')
+			app:frames(30)
+		end
+		app:command("invocations_wait")
+		app:fill(if where == "main" then MAIN else BOX, "/zeron:side explicit question")
+		app:key("Enter")
+		app:frames(60)
+		local id = calls(app):match("history:chat%-1:([%w%-]+)") :: string
+		expect(id).never.to_be_nil()
+		expect(calls(app)).to_contain(`send:{id}:explicit question:fresh`)
+		expect(calls(app)).never.to_contain("send:chat-1:")
 	end)
 end
 
@@ -436,6 +532,100 @@ test("side creation: another device or project starts empty and explains the liv
 	expect(calls(app)).never.to_contain("history:")
 end)
 
+for _, move in { "same", "checkout", "device", "project" } do
+	test(`side creation: a Cloud source keeps its host for local-backed projects unless moved ({move})`, function()
+		local app = open()
+		local now = table.clone(app:state("sessions"))
+		local source = table.clone(app:state("chat.session"))
+		source.device, source.branch, source.cwd = "cloud-1", "cloud-only", "/machine/atlas"
+		now.chats = { table.clone(now.chats[1]) }
+		now.chats[1].device, now.chats[1].branch, now.chats[1].cwd = source.device, source.branch, source.cwd
+		app:set_state("sessions", now)
+		app:set_state("chat.session", source)
+		app:command("launch_side")
+		app:frames(30)
+		local id = unsent(app)
+		expect(app:state(`chat_lane_device_{id}`)).to_be("cloud-1")
+		expect(app:state(`chat_lane_branch_{id}`)).to_be("cloud-only")
+		if move ~= "same" then
+			app:set_state(`chat_lane_{move}_{id}`, if move == "device" then "d" elseif move == "project" then "p2" else "worktree")
+			app:frames(20)
+		end
+		local moved = move == "device" or move == "project"
+		expect(app:tree(".side-chat-tab >> .lane-context")).to_contain(if moved then "Starts empty" else "This side chat knows what's in Parent.")
+		app:fill(BOX, "check the host")
+		app:key("Enter")
+		app:frames(30)
+		if moved then
+			local project = if move == "device" then "p1" else "p2"
+			local cwd = if move == "device" then "/proj" else "/zephyr"
+			expect(calls(app)).to_contain(`place:{id}:{project}:d:main:{cwd}:`)
+			expect(calls(app)).never.to_contain("history:")
+		else
+			expect(calls(app)).to_contain(`history:chat-1:{id}:side`)
+			expect(calls(app)).to_contain("history_device:cloud-1")
+			if move == "same" then expect(calls(app)).never.to_contain(`place:{id}:`) end
+			expect(calls(app)).never.to_contain("/proj")
+			expect(calls(app)).never.to_contain("create:")
+		end
+		expect(calls(app)).to_contain(`send:{id}:check the host:fresh`)
+		expect(app:error()).to_be(nil)
+	end)
+end
+
+for _, move in { "project", "device" } do
+	test(`side creation: a lost history reply cannot turn the same id into an empty chat on another {move}`, function()
+		local app = open()
+		app:command("create_hold")
+		app:command("launch_side")
+		app:frames(30)
+		local id = unsent(app)
+		app:fill(BOX, "retry safely")
+		app:key("Enter")
+		app:frames(10)
+		app:command("create_fail")
+		app:frames(20)
+		expect(calls(app)).to_contain(`history:chat-1:{id}:side`)
+		app:set_state(`chat_lane_{move}_{id}`, if move == "project" then "p2" else "box")
+		app:frames(20)
+		app:key("Enter")
+		app:frames(30)
+		expect(calls(app)).never.to_contain("create:")
+		expect(calls(app)).never.to_contain("send:")
+		expect(unsent(app)).to_be(id)
+		expect(app:text(BOX)).to_contain("retry safely")
+		app:set_state(`chat_lane_device_{id}`, "d")
+		app:set_state(`chat_lane_project_{id}`, "p1")
+		app:frames(20)
+		app:key("Enter")
+		app:frames(30)
+		expect(calls(app)).to_contain(`send:{id}:retry safely:fresh`)
+		expect(app:error()).to_be(nil)
+	end)
+end
+
+test("side creation: an empty creation can retry at the same destination", function()
+	local app = open()
+	app:command("create_hold")
+	app:command("launch_side")
+	app:frames(30)
+	local id = unsent(app)
+	app:set_state(`chat_lane_project_{id}`, "p2")
+	app:frames(20)
+	app:fill(BOX, "retry empty")
+	app:key("Enter")
+	app:frames(10)
+	app:command("create_fail")
+	app:frames(20)
+	expect(app:text(BOX)).to_contain("retry empty")
+	app:key("Enter")
+	app:frames(30)
+	expect(calls(app)).to_contain(`place:{id}:p2:d:main:/zephyr:`)
+	expect(calls(app)).never.to_contain("history:")
+	expect(calls(app)).to_contain(`send:{id}:retry empty:fresh`)
+	expect(app:error()).to_be(nil)
+end)
+
 test("side creation: retrying a failed creation uses the same id and keeps the draft", function()
 	local app = open()
 	app:command("create_hold")
@@ -447,6 +637,8 @@ test("side creation: retrying a failed creation uses the same id and keeps the d
 	app:frames(10)
 	app:command("create_fail")
 	app:frames(20)
+	expect(app:has('"Couldn\'t create the side chat."')).to_be(true)
+	expect(app:has('"nope"')).to_be(false)
 	expect(app:state("chat_lanes_sources")[id]).to_be("chat-1")
 	expect(app:text(BOX)).to_contain("retry this")
 	app:key("Enter")
@@ -657,7 +849,7 @@ test("side creation: failed creation merges a newer Unicode draft and removes it
 	expect(app:has('.side-chat-tab >> role:button "Remove old.txt"')).to_be(true)
 	expect(app:has('.side-chat-tab >> role:button "Remove new.txt"')).to_be(true)
 	for _, message in app:state(`chat.lane.{slot}.messages`) do expect(message.waiting).never.to_be("sending") end
-	expect(app:has('"nope"')).to_be(true)
+	expect(app:has('"Couldn\'t create the side chat."')).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
 
@@ -996,3 +1188,210 @@ for _, empty in { false, true } do
 		expect(app:error()).to_be(nil)
 	end)
 end
+
+for _, move in { "branch", "checkout" } do
+	test(`side creation: a lost create reply cannot change the same id's {move}`, function()
+		local app = open()
+		app:command("create_hold")
+		app:command("launch_side")
+		app:frames(30)
+		local id = unsent(app)
+		app:fill(BOX, "keep the original checkout")
+		app:key("Enter")
+		app:frames(10)
+		app:command("create_fail")
+		app:frames(20)
+		app:set_state(`chat_lane_{move}_{id}`, if move == "branch" then "feature" else "worktree")
+		app:frames(20)
+		app:key("Enter")
+		app:frames(30)
+		expect(occurrences(calls(app), `history:chat-1:{id}:side`)).to_be(1)
+		expect(calls(app)).never.to_contain("send:")
+		expect(app:text(BOX)).to_contain("keep the original checkout")
+		expect(unsent(app)).to_be(id)
+		expect(app:error()).to_be(nil)
+	end)
+end
+
+for _, worktree in { false, true } do
+	test(`side creation: a failed first dispatch retries fresh once without recreating{if worktree then " its worktree" else ""}`, function()
+		local app = open()
+		app:command("launch_side")
+		app:frames(30)
+		local id = unsent(app)
+		if worktree then app:set_state(`chat_lane_checkout_{id}`, "worktree"); app:frames(20) end
+		app:command("send_fails")
+		app:fill(BOX, "retry the first dispatch")
+		app:key("Enter")
+		app:frames(30)
+		expect(unsent(app)).to_be(id)
+		expect(app:state("chat_lanes_sources")[id]).to_be("chat-1")
+		expect(app:state("chat_lanes_attempts")[id].created).to_be(true)
+		app:set_state("test_send_fails", false)
+		app:click(BOX)
+		app:key("Enter")
+		app:frames(30)
+		expect(occurrences(calls(app), `history:chat-1:{id}:side`)).to_be(1)
+		expect(occurrences(calls(app), `send:{id}:retry the first dispatch:fresh`)).to_be(2)
+		if worktree then expect(occurrences(calls(app), ":supervised:worktree")).to_be(2) end
+		expect(app:state("chat_lanes_unsent")[id]).to_be(nil)
+		expect(app:state("chat_lanes_attempts")[id]).to_be(nil)
+		expect(app:error()).to_be(nil)
+	end)
+end
+
+test("side creation: concurrent first submits cannot duplicate creation", function()
+	local app = open()
+	app:command("create_hold")
+	app:command("launch_side")
+	app:frames(30)
+	local id = unsent(app)
+	app:fill(BOX, "first submit")
+	app:key("Enter")
+	app:frames(10)
+	app:fill(BOX, "second submit")
+	app:key("Enter")
+	app:frames(20)
+	expect(occurrences(calls(app), `history:chat-1:{id}:side`)).to_be(1)
+	expect(calls(app)).never.to_contain("send:")
+	expect(app:text(BOX)).to_contain("second submit")
+	app:command("create_fail")
+	app:frames(20)
+	expect(app:text(BOX)).to_contain("first submit\n\nsecond submit")
+	expect(app:error()).to_be(nil)
+end)
+
+test("side creation: losing every source view refuses creation until it returns", function()
+	local app = open()
+	app:command("sender_tab")
+	app:frames(30)
+	local slot = app:state("panel_sessions")["chat:chat-1"].active
+	local source = app:state(`chat.lane.{slot}.session`)
+	app:fill(BOX, "/side")
+	app:key("Enter")
+	app:frames(30)
+	local id = unsent(app)
+	local registry = app:state("sessions")
+	local absent = table.clone(registry)
+	absent.chats = { registry.chats[1] }
+	app:set_state("sessions", absent)
+	app:set_state(`chat.lane.{slot}.session`, nil)
+	app:frames(20)
+	app:fill(BOX, "keep my destination")
+	app:key("Enter")
+	app:frames(20)
+	expect(calls(app)).never.to_contain("history:")
+	expect(calls(app)).never.to_contain("create:")
+	expect(calls(app)).never.to_contain("send:")
+	expect(app:text(BOX)).to_contain("keep my destination")
+	expect(unsent(app)).to_be(id)
+	app:set_state("sessions", registry)
+	app:set_state(`chat.lane.{slot}.session`, source)
+	app:frames(20)
+	app:click(BOX)
+	app:key("Enter")
+	app:frames(30)
+	expect(calls(app)).to_contain(`send:{id}:keep my destination:fresh`)
+	expect(app:error()).to_be(nil)
+end)
+
+for _, moved in { false, true } do
+	test(`side creation: an archived source keeps its authoritative place{if moved then " when moved" else ""}`, function()
+		local app = open()
+		app:command("launch_side")
+		app:frames(30)
+		local id = unsent(app)
+		local now = table.clone(app:state("sessions"))
+		now.archived, now.chats = now.chats, {}
+		app:set_state("sessions", now)
+		app:set_state("chat.session", nil)
+		if moved then app:set_state(`chat_lane_project_{id}`, "p2") end
+		app:frames(20)
+		app:fill(BOX, "use the archived source")
+		app:key("Enter")
+		app:frames(30)
+		expect(calls(app)).to_contain(if moved then `create:chat-1:{id}` else `history:chat-1:{id}:side`)
+		expect(calls(app)).to_contain(`send:{id}:use the archived source:fresh`)
+		expect(app:error()).to_be(nil)
+	end)
+end
+
+test("side creation: a promoted source resolves its owner after the registry arrives", function()
+	local app = open()
+	app:command("promote_side")
+	app:command("children_missing")
+	app:frames(20)
+	app:command("launch_side")
+	app:frames(30)
+	local id = unsent(app)
+	expect(id).never.to_be("")
+	app:command("explicit_side")
+	app:frames(20)
+	app:fill(BOX, "use the real owner")
+	app:key("Enter")
+	app:frames(30)
+	expect(calls(app)).to_contain(`owner:{id}:chat-1`)
+	expect(calls(app)).to_contain(`history:side-a:{id}:side`)
+	expect(calls(app)).never.to_contain(`owner:{id}:side-a`)
+	expect(calls(app)).to_contain(`send:{id}:use the real owner:fresh`)
+	expect(app:error()).to_be(nil)
+end)
+
+test("side creation: delayed remote devices cannot redirect a handed-off question", function()
+	local app = open(true)
+	local source = table.clone(app:state("chat.session"))
+	local now = table.clone(app:state("sessions"))
+	source.device = "remote-later"
+	now.chats = { table.clone(now.chats[1]) }
+	now.chats[1].device = source.device
+	now.projects = table.clone(now.projects)
+	now.projects[1] = table.clone(now.projects[1])
+	now.projects[1].device = source.device
+	app:set_state("sessions", now)
+	app:set_state("chat.session", source)
+	app:frames(20)
+	app:fill(MAIN, "/side keep the remote host")
+	app:key("Enter")
+	app:frames(40)
+	expect(calls(app)).to_contain("history_device:remote-later")
+	expect(calls(app)).never.to_contain("create:")
+	local id = calls(app):match("history:chat%-1:([%w%-]+)") :: string
+	expect(id).never.to_be(nil)
+	expect(app:state(`chat_lane_device_{id}`)).to_be("remote-later")
+	expect(app:error()).to_be(nil)
+end)
+
+test("side creation: the picker can return to its original Cloud host and project", function()
+	local app = open()
+	local source = table.clone(app:state("chat.session"))
+	local now = table.clone(app:state("sessions"))
+	source.device = "cloud-original"
+	now.chats = { table.clone(now.chats[1]) }
+	now.chats[1].device = source.device
+	app:set_state("sessions", now)
+	app:set_state("chat.session", source)
+	app:command("launch_side")
+	app:frames(30)
+	local id = unsent(app)
+	app:set_state(`chat_lane_project_{id}`, "p2")
+	app:frames(20)
+	expect(app:state(`chat_lane_device_{id}`)).to_be("d")
+	app:click('.side-chat-tab >> role:button "Branch"')
+	app:frames(15)
+	app:click('role:menuitem "Device"')
+	app:frames(15)
+	expect(app:has('role:option "Cloud"')).to_be(true)
+	app:click('role:option "Cloud"')
+	app:frames(20)
+	expect(app:state(`chat_lane_device_{id}`)).to_be("cloud-original")
+	expect(app:state(`chat_lane_project_{id}`)).to_be("p1")
+	app:key("Escape")
+	app:frames(15)
+	app:fill(BOX, "back on the original Cloud host")
+	app:key("Enter")
+	app:frames(30)
+	expect(calls(app)).to_contain(`history:chat-1:{id}:side`)
+	expect(calls(app)).to_contain("history_device:cloud-original")
+	expect(calls(app)).never.to_contain("create:")
+	expect(app:error()).to_be(nil)
+end)

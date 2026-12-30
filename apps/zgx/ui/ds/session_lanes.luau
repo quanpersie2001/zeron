@@ -213,13 +213,15 @@ return ui.component(function(props: Props): Node
 		}
 	end
 	local function thread_row(_c: Child, _i: number, now: State<any>): Node
+		local function name(): string
+			local title = now:get().title
+			return if title == "" then locale.s("ds.transcript.delegated.untitled") else title
+		end
 		return lane {
 			label = function(): string
-				return locale.s("ds.session_lanes.open_child_thread", { title = now:get().title })
+				return locale.s("ds.session_lanes.open_child_thread", { title = name() })
 			end,
-			name = function(): string
-				return now:get().title
-			end,
+			name = name,
 			kind = function(): string?
 				return now:get().status
 			end,

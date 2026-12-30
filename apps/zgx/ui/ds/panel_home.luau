@@ -694,6 +694,10 @@ function M.Lanes(props: LanesProps): Node
 			return (now:get() :: Item).lane :: Lane
 		end
 		local tip = props.tooltip
+		local function archivable(): boolean
+			local s = lane().status
+			return props.on_archive ~= nil and s ~= "working" and s ~= "waiting" and s ~= "running"
+		end
 		return ui.div {
 			w_full = true,
 			h = function(): number
@@ -710,7 +714,7 @@ function M.Lanes(props: LanesProps): Node
 				}
 				else nil,
 			tooltip_placement = if tip then require("@self/icon_button").placement("left") else nil,
-			SessionRow.Row {
+			ui.presence(archivable, function(can_archive: boolean): Node return SessionRow.Row {
 				compact = compact,
 				detail = function(): string
 					return detail_of(lane())
@@ -769,12 +773,12 @@ function M.Lanes(props: LanesProps): Node
 						return (props.menu :: (Lane) -> { any }?)(lane())
 					end
 					else nil,
-				action = if props.on_archive
+				action = if can_archive
 					then SessionRow.corner_button("ds.sidebar.archive", "archive-minimalistic", function()
-						(props.on_archive :: (Lane) -> ())(lane())
+						if archivable() then (props.on_archive :: (Lane) -> ())(lane()) end
 					end)
 					else nil,
-			},
+			} end),
 		}
 	end
 	local options = props.options

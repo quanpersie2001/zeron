@@ -357,11 +357,11 @@ files_stub.search = function(target: any, query: string): any
 	return settled(true, found)
 end
 local invocations_waiting = ui.state("test_invocations_waiting", false)
+local invocations_stub = require("@app/screens/chat/invocations") :: any
 ui.command { id = "invocations_wait", title = "Command catalogs are still loading", run = function()
 	invocations_waiting:set(true)
-	ui.state("chat_invocations", {} :: any):set({})
+	invocations_stub.forget()
 end }
-local invocations_stub = require("@app/screens/chat/invocations") :: any
 invocations_stub.read = function(harness: string, target: any): any
 	note(`invocations:{harness}:{target.chat or target.space or "?"}`)
 	if invocations_waiting:peek() then return { after = function() end } end

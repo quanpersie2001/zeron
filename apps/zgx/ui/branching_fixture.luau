@@ -22,19 +22,18 @@ local calls = ui.state("branch_calls", {} :: { any })
 local opened = ui.state("branch_opened", "source")
 local error_type = ui.state("branch_error_type", "")
 local held = ui.state("branch_hold", false)
-local done: (() -> ())? = nil
-local failed: ((any) -> ())? = nil
+local pending: { { done: () -> (), failed: (any) -> () } } = {}
 local notice = ui.state("branch_notice", nil :: any)
 local stub_sessions = sessions :: any
 stub_sessions.create_from_history = function(req: any): any
 	calls:push(req)
 	return { after = function(_: any, ok: () -> (), bad: (any) -> ())
-		if held:peek() then done, failed = ok, bad
+		if held:peek() then table.insert(pending, { done = ok, failed = bad })
 		else ok() end
 	end }
 end
-local stub_route = route :: any
-stub_route.open_session = function(id: string) opened:set(id) end
+route.opening = function(id: string) opened:set(id) end
+route.open_session("source")
 local stub_toast = toast :: any
 stub_toast.show = function(t: any): number notice:set(t); return 0 end
 local function current(): any? return session:get() end
@@ -45,6 +44,9 @@ ui.command { id = "old", title = "Old host", run = function()
 end }
 ui.command { id = "offline", title = "Offline host", run = function()
 	sessions.now:set_key("devices", { { id = "mac", name = "Mac", platform = "macos", here = true, history = true, online = false } })
+end }
+ui.command { id = "removed", title = "Host removed", run = function()
+	sessions.now:set_key("devices", {})
 end }
 ui.command { id = "cloud", title = "Cloud host", run = function()
 	sessions.now:set_key("devices", { { id = "mac", name = "Cloud", platform = "cloud", here = false, cloud = true } })
@@ -80,8 +82,14 @@ ui.command { id = "branch_twice", title = "Repeat the same request", run = funct
 	branching.branch("source", "a")
 	branching.branch("source", "a")
 end }
-ui.command { id = "resolve", title = "Finish held creation", run = function() if done then done() end end }
-ui.command { id = "reject", title = "Reject held creation", run = function() if failed then failed({ message = "Engine refused" }) end end }
+ui.command { id = "branch_other", title = "Branch at another answer", run = function() branching.branch("source", "b") end }
+ui.command { id = "elsewhere", title = "Open another chat", run = function() route.open_session("other") end }
+ui.command { id = "return", title = "Return to source", run = function() route.open_session("source") end }
+ui.command { id = "resolve", title = "Finish first creation", run = function() assert(table.remove(pending, 1)).done() end }
+ui.command { id = "resolve_latest", title = "Finish latest creation", run = function() assert(table.remove(pending)).done() end }
+ui.command { id = "reject", title = "Reject held creation", run = function() assert(table.remove(pending, 1)).failed({ message = "Engine refused" }) end }
+ui.command { id = "conflict", title = "Reject a conflicting destination", run = function() assert(table.remove(pending, 1)).failed({ message = "history_conflict" }) end }
+ui.command { id = "chinese", title = "Use Chinese messages", run = function() ui.locale:set("zh-Hans") end }
 return ui.component(function(): Node
 	return ui.column {
 		w_full = true, h_full = true,

@@ -48,14 +48,14 @@ function M.of_text(text: string, rows: { any }): (string?, string?)
 	local arg = if rest then string.match(rest, "^%s*(.-)%s*$") else nil
 	if arg == "" then arg = nil end
 	for _, r in rows do
-		if r.zeron and r.value == token and (arg == nil or r.takes_text) then
+		if r.zeron and (r.value == token or (r.zeron == "side" and token == "zeron:side")) and (arg == nil or r.takes_text) then
 			return r.zeron, arg
 		end
 	end
 	return nil, nil
 end
 
-function M.run(name: string, session: string?, arg: string?)
+function M.run(name: string, session: string?)
 	local req: any = require
 	if name == "model" then
 		req("@app/screens/chat/shared").open_model_picker()
@@ -69,7 +69,6 @@ function M.run(name: string, session: string?, arg: string?)
 		local lanes = req("@app/screens/chat/lanes")
 		lanes.new_side_chat(session, nil, {
 			source = if session then lanes.side_source(session) else nil,
-			handoff = if arg then { text = arg, send = true } else nil,
 		})
 	elseif name == "files" then
 		req("@app/screens/panel").show_files()
