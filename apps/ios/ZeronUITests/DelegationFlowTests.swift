@@ -61,6 +61,43 @@ final class DelegationFlowTests: XCTestCase {
         XCTAssertFalse(list.exists)
     }
 
+    func testSessionMenuOffersForkOnlyForOrdinarySideChatsAmongChildren() {
+        for (chat, canFork) in [("chat-release-branch", false), ("chat-side", true)] {
+            let app = XCUIApplication()
+            app.launchArguments = ["-demo", "-fast", "-route", "chat:\(chat)"]
+            app.launch()
+            let menu = app.buttons.matching(NSPredicate(format: "identifier IN {'session-menu', 'BottomOverflowBarButtonItem'}")).firstMatch
+            XCTAssertTrue(menu.waitForExistence(timeout: 10))
+            menu.tap()
+            XCTAssertTrue(app.buttons["New Side Chat"].waitForExistence(timeout: 5))
+            XCTAssertEqual(app.buttons["Fork Into Side Chat"].exists, canFork, chat)
+        }
+    }
+
+    func testDelegatedChildCompanionsOfferNewSideChatWithoutFork() {
+        for useMenu in [false, true] {
+            let app = launch()
+            let list = app.collectionViews["companions"]
+            delegatedRow(list, "chat-release-branch").buttons["delegated-open"].tap()
+            XCTAssertTrue(app.navigationBars.staticTexts["Subagent"].waitForExistence(timeout: 10))
+            app.buttons["session-companions"].tap()
+            let newSideChat = list.descendants(matching: .any)["companion-action-newSideChat"]
+            XCTAssertTrue(newSideChat.waitForExistence(timeout: 5))
+            XCTAssertFalse(list.descendants(matching: .any)["companion-action-fork"].exists)
+            if useMenu {
+                list.buttons["companions-add-sideChats"].tap()
+                XCTAssertTrue(app.buttons["New Side Chat"].waitForExistence(timeout: 5))
+                XCTAssertFalse(app.buttons["Fork This Chat"].exists)
+                app.buttons["New Side Chat"].tap()
+            } else {
+                for _ in 0..<4 where !newSideChat.isHittable { list.swipeUp(velocity: .slow) }
+                newSideChat.tap()
+            }
+            XCTAssertTrue(app.navigationBars.staticTexts["Side chat"].waitForExistence(timeout: 10))
+            XCTAssertTrue(app.navigationBars.staticTexts["Release check"].waitForExistence(timeout: 5))
+        }
+    }
+
     private func launch() -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-demo", "-fast", "-route", "chat:chat-release", "-companions"]

@@ -43,6 +43,7 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
     private var terminals: [ObjectIdentifier: TerminalTab] = [:]
     private var tokens: [AnyObject] = []
     private var ticker: Timer?
+    private var canFork = false
     private var forking = false
     private let inSheet: Bool
 
@@ -187,10 +188,13 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
             return c
         }())
         if section == .sideChats {
-            button.menu = UIMenu(children: [
+            var actions: [UIMenuElement] = [
                 UIAction(title: "New Side Chat", image: UIImage(systemName: "bubble.left.and.text.bubble.right")) { [weak self] _ in self?.perform(.newSideChat) },
-                UIAction(title: "Fork This Chat", image: UIImage(systemName: "arrow.triangle.branch")) { [weak self] _ in self?.perform(.fork) },
-            ])
+            ]
+            if canFork {
+                actions.append(UIAction(title: "Fork This Chat", image: UIImage(systemName: "arrow.triangle.branch")) { [weak self] _ in self?.perform(.fork) })
+            }
+            button.menu = UIMenu(children: actions)
             button.showsMenuAsPrimaryAction = true
             button.accessibilityLabel = "Add side chat"
         } else {
@@ -223,6 +227,9 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
         let sideRows = app.sideChats(of: chatId)
         let tabs = app.terminals.tabs(for: chatId)
         var changed: [Item] = []
+        let wasForkable = canFork
+        canFork = app.row(chatId)?.delegated == false
+        if canFork != wasForkable { changed.append(.header(.sideChats)) }
         let oldAgents = agents
         agents = Dictionary(agentRows.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         changed += agents.filter { oldAgents[$0.key] != $0.value }.map { .agent($0.key) }
@@ -244,7 +251,8 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
         s.appendSections([.sideChats])
         s.appendItems([.header(.sideChats)] + (sideRows.isEmpty ? [.empty(.sideChats)] : sideRows.map { .sideChat($0.id) }), toSection: .sideChats)
         if sideRows.isEmpty {
-            s.appendItems([.action(.newSideChat), .action(.fork)], toSection: .sideChats)
+            s.appendItems([.action(.newSideChat)], toSection: .sideChats)
+            if canFork { s.appendItems([.action(.fork)], toSection: .sideChats) }
         }
         s.appendSections([.terminals])
         s.appendItems([.header(.terminals)] + (tabs.isEmpty ? [.empty(.terminals), .action(.newTerminal)] : tabs.map { .terminal(ObjectIdentifier($0)) }), toSection: .terminals)
@@ -384,12 +392,13 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
     func perform(_ action: Action) {
         switch action {
         case .newSideChat:
-            guard let id = app.createSideChat(parentId: chatId) else {
+            let root = app.row(chatId)?.parentChatId ?? chatId
+            guard let id = app.createSideChat(parentId: root) else {
                 return Toast.show("Couldn't start a side chat", in: view.window)
             }
             openSideChat?(id)
         case .fork:
-            guard !forking else { return }
+            guard canFork, !forking else { return }
             forking = true
             reconfigure(.action(.fork))
             Task { @MainActor in
