@@ -3391,9 +3391,16 @@ impl EngineRpc {
         match method {
             methods::REGISTER_DELEGATED_TASK => {
                 let p: RegisterDelegatedParams = parse_params(params)?;
-                if self.workspace.chat(&p.chat_id).map_err(|e| RpcError::Failed(e.to_string()))?
-                    .is_some_and(|chat| chat.parent_chat_id.is_some())
+                let parent = self.workspace.chat(&p.chat_id)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                if !zeron_proto::voice::is_orchestrator_chat(&p.chat_id)
+                    && (parent.is_none() || self.workspace.parent_unknown(&p.chat_id))
                 {
+                    return Err(RpcError::Failed(
+                        "This chat isn't fully synced to this device yet, so it can't create chats: try again in a moment".into(),
+                    ));
+                }
+                if parent.is_some_and(|chat| chat.parent_chat_id.is_some()) {
                     return Err(RpcError::Failed(
                         "A delegated chat can't create chats of its own. Do the work in this chat, or ask the chat that started you.".into(),
                     ));

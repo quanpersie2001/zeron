@@ -136,11 +136,13 @@ impl EngineRpc {
                     .filter(|text| !text.is_empty())
             } else { None };
             let mut copied = boundary.map(|boundary| {
-                // A queued opener can be persisted before the response that precedes its turn.
+                // A queued opener can precede an earlier response, but continuations can reuse its opener.
                 let later_openers: std::collections::HashSet<&str> = turns.iter()
                     .filter(|turn| turn.end > boundary.end)
                     .filter_map(|turn| turn.opened_by.as_deref())
-                    .chain(running.as_deref().filter(|id| Some(*id) != boundary.opened_by.as_deref()))
+                    .chain(running.as_deref())
+                    .filter(|id| !turns.iter().any(|turn| turn.end <= boundary.end
+                        && turn.opened_by.as_deref() == Some(*id)))
                     .collect();
                 entries[..=boundary.end].iter()
                     .filter(|entry| entry.role != MessageRole::User || !later_openers.contains(entry.id.as_str()))

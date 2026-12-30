@@ -198,10 +198,15 @@ impl EngineRpc {
                 return Err(refused("Only an agent running in a Zeron chat waits on its work"));
             };
             if method == methods::REGISTER_DELEGATED_TASK
-                && self.workspace.chat(&chat).map_err(|e| refused(e.to_string()))?
-                    .is_some_and(|chat| chat.parent_chat_id.is_some())
+                && !zeron_proto::voice::is_orchestrator_chat(&chat)
             {
-                return Err(refused("A delegated chat can't create chats of its own. Do the work in this chat, or ask the chat that started you."));
+                let calling = self.workspace.chat(&chat).map_err(|e| refused(e.to_string()))?;
+                if calling.is_none() || self.workspace.parent_unknown(&chat) {
+                    return Err(refused("This chat isn't fully synced to this device yet, so it can't create chats: try again in a moment"));
+                }
+                if calling.is_some_and(|chat| chat.parent_chat_id.is_some()) {
+                    return Err(refused("A delegated chat can't create chats of its own. Do the work in this chat, or ask the chat that started you."));
+                }
             }
             params["chatId"] = json!(chat);
             return Ok(params);
@@ -266,16 +271,22 @@ impl EngineRpc {
                     {
                         return Err(refused("An agent's child chat is delegated work: childKind must be \"subagent\". Only the person opens side chats"));
                     }
-                    if has_parent {
-                        if chat.as_deref().filter(|id| !zeron_proto::voice::is_orchestrator_chat(id))
-                            .and_then(|id| chats.iter().find(|chat| chat.id == id))
-                            .is_some_and(|chat| chat.parent_chat_id.is_some())
-                        {
+                    if let Some(id) = chat.as_deref().filter(|id| !zeron_proto::voice::is_orchestrator_chat(id)) {
+                        let calling = chats.iter().find(|chat| chat.id == id);
+                        if calling.is_none() || self.workspace.parent_unknown(id) {
+                            return Err(refused("This chat isn't fully synced to this device yet, so it can't create chats: try again in a moment"));
+                        }
+                        if calling.is_some_and(|chat| chat.parent_chat_id.is_some()) {
                             return Err(refused("A delegated chat can't create chats of its own. Do the work in this chat, or ask the chat that started you."));
                         }
+                    }
+                    if has_parent {
                         let parent = params["parentChatId"].as_str().map(str::trim)
                             .and_then(|id| chats.iter().find(|chat| chat.id == id))
                             .ok_or_else(|| refused("The parent chat is unknown"))?;
+                        if self.workspace.parent_unknown(&parent.id) {
+                            return Err(refused("The parent chat isn't fully synced to this device yet, so it can't have child threads: try again in a moment"));
+                        }
                         if parent.parent_chat_id.is_some() {
                             return Err(refused("That chat is itself a delegated chat: only top-level chats have child threads."));
                         }
@@ -581,6 +592,19 @@ mod tests {
             assert!(matches!(refused, Err(zeron_rpc::RpcError::Failed(message)) if message.contains(error)));
             assert!(core.workspace.chat("refused").unwrap().is_none());
         }
+        for caller in ["child", "side"] {
+            for parent in [None, Some(Value::Null), Some(json!("  "))] {
+                let mut params = json!({"op":"createChat", "chatId":"refused",
+                    "deviceId":core.device_id,
+                    "config":{"harness":"codex","sandbox":"read-only","access":"supervised"}});
+                if let Some(parent) = parent {
+                    params["parentChatId"] = parent;
+                }
+                let refused = with_caller(agent(caller), rpc.handle(methods::MUTATE, params)).await;
+                assert!(matches!(refused, Err(zeron_rpc::RpcError::Failed(message)) if message.contains("can't create chats of its own")));
+                assert!(core.workspace.chat("refused").unwrap().is_none());
+            }
+        }
         for parent in ["child", "side"] {
             let registration = json!({"chatId":parent, "childChatId":"grandchild", "messageId":"task"});
             for caller in [Caller::Local, agent(parent)] {
@@ -588,6 +612,44 @@ mod tests {
                 assert!(matches!(refused, Err(zeron_rpc::RpcError::Failed(message)) if message.contains("can't create chats of its own")));
             }
         }
+        core.sessions.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn unsynced_chats_cannot_create_or_register_delegated_work() {
+        let (_temp, core) = core().await;
+        chat(&core, "parent", "Parent", "read-only", "supervised").await;
+        core.workspace.claim_chat("claimed", Some("/tmp")).unwrap();
+        assert!(core.workspace.parent_unknown("claimed"));
+        let rpc = core.rpc_service();
+        for caller in ["missing", "claimed"] {
+            for parent in [None, Some("parent")] {
+                let mut params = json!({"op":"createChat", "chatId":"refused", "deviceId":core.device_id,
+                    "config":{"harness":"codex","sandbox":"read-only","access":"supervised"}});
+                if let Some(parent) = parent {
+                    params["parentChatId"] = json!(parent);
+                    params["childKind"] = json!("subagent");
+                }
+                let refused = with_caller(agent(caller), rpc.handle(methods::MUTATE, params)).await;
+                assert!(matches!(refused, Err(zeron_rpc::RpcError::Failed(message)) if message.contains("isn't fully synced to this device yet")));
+            }
+            for identity in [Caller::Local, agent(caller)] {
+                let refused = with_caller(identity, rpc.handle(methods::REGISTER_DELEGATED_TASK,
+                    json!({"chatId":caller, "childChatId":"child", "messageId":"task"}))).await;
+                assert!(matches!(refused, Err(zeron_rpc::RpcError::Failed(message)) if message.contains("isn't fully synced to this device yet")));
+            }
+        }
+        let refused = with_caller(agent("parent"), rpc.handle(methods::MUTATE,
+            create_child(&core.device_id, "refused", "claimed", "/tmp"))).await;
+        assert!(matches!(refused, Err(zeron_rpc::RpcError::Failed(message)) if message.contains("parent chat isn't fully synced to this device yet")));
+        assert!(core.workspace.chat("refused").unwrap().is_none());
+        with_caller(Caller::Agent { chat: None }, async {
+            rpc.agent_gate(methods::MUTATE, json!({"op":"createChat", "config":{"harness":"codex"}}))
+        }).await.unwrap();
+        let orchestrator = format!("{}1", zeron_proto::voice::ORCHESTRATOR_CHAT_PREFIX);
+        with_caller(agent(&orchestrator), async {
+            rpc.agent_gate(methods::MUTATE, json!({"op":"createChat", "config":{"harness":"codex"}}))
+        }).await.unwrap();
         core.sessions.shutdown().await;
     }
 
@@ -687,15 +749,15 @@ mod tests {
         assert_eq!(gated["config"]["sandbox"], "read-only");
         assert_eq!(gated["config"]["access"], "supervised");
 
-        let gated = with_caller(agent("nowhere"), async {
+        let refused = with_caller(agent("nowhere"), async {
             rpc.agent_gate(
                 methods::MUTATE,
                 json!({"op":"createChat", "chatId":"x", "config":{"harness":"codex","sandbox":"danger-full-access"}}),
             )
         })
         .await
-        .unwrap();
-        assert_eq!((gated["config"]["sandbox"].as_str(), gated["config"]["access"].as_str()), (Some("read-only"), Some("supervised")));
+        .unwrap_err();
+        assert!(matches!(refused, zeron_rpc::RpcError::Failed(message) if message.contains("isn't fully synced to this device yet")));
 
         rpc.handle(
             methods::MUTATE,

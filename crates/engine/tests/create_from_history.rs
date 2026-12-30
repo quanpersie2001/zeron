@@ -186,6 +186,40 @@ async fn a_later_turns_early_opener_is_not_part_of_the_snapshot() {
 }
 
 #[tokio::test]
+async fn a_continuation_does_not_remove_the_copied_question() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = engine(dir.path(), None);
+    for (name, outcome) in [("completed", TurnOutcome::Completed),
+        ("errored", TurnOutcome::Errored), ("interrupted", TurnOutcome::Interrupted)]
+    {
+        source(&core, name);
+        let entries = vec![user("u1"), reply("a1", "u1", TurnOutcome::Completed),
+            reply("a1b", "u1", outcome)];
+        write(&core, name, &entries);
+        let branch = format!("branch-{name}");
+        create(&core, &branch, name, "branch", Some("a1")).await.unwrap();
+        assert_eq!(&read(&core, &branch)[..2], &entries[..2]);
+        if outcome != TurnOutcome::Completed {
+            let side = format!("side-{name}");
+            create(&core, &side, name, "side", None).await.unwrap();
+            assert_eq!(&read(&core, &side)[..2], &entries[..2]);
+        }
+    }
+    source(&core, "interleaved");
+    let entries = vec![user("u1"), reply("a0", "u1", TurnOutcome::Completed),
+        user("u2"), user("u3"), reply("a1", "u2", TurnOutcome::Completed),
+        reply("a1b", "u1", TurnOutcome::Errored), reply("a3", "u3", TurnOutcome::Errored)];
+    write(&core, "interleaved", &entries);
+    for (id, mode, through) in [("branch", "branch", Some("a1")), ("side", "side", None)] {
+        create(&core, id, "interleaved", mode, through).await.unwrap();
+        let copied = read(&core, id);
+        assert_eq!(&copied[..4], &[entries[0].clone(), entries[1].clone(), entries[2].clone(), entries[4].clone()]);
+        assert_eq!(copied.len(), 5);
+    }
+    core.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_running_turns_early_opener_is_not_part_of_the_snapshot() {
     let dir = tempfile::tempdir().unwrap();
     let gate = Arc::new(tokio::sync::Semaphore::new(0));
@@ -212,6 +246,38 @@ async fn a_running_turns_early_opener_is_not_part_of_the_snapshot() {
     assert_eq!(read(&core, "main"), before);
     gate.add_permits(1);
     completed(&core, "main", "u2").await;
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_running_continuation_keeps_an_earlier_turns_opener() {
+    let dir = tempfile::tempdir().unwrap();
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let core = engine(dir.path(), Some(gate.clone()));
+    source(&core, "main");
+    write(&core, "main", &[user("u1")]);
+    core.sessions.dispatch("main", HarnessId::Mock, request("continue"), Some("u1".into())).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while core.sessions.running_turn("main").as_deref() != Some("u1") {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
+    write(&core, "main", &[reply("a0", "u1", TurnOutcome::Completed),
+        user("u2"), reply("a1", "u2", TurnOutcome::Completed)]);
+    let before = read(&core, "main");
+    for (id, mode, through) in [("branch", "branch", Some("a1")), ("side", "side", None)] {
+        create(&core, id, "main", mode, through).await.unwrap();
+        let copied = read(&core, id);
+        assert_eq!(&copied[..before.len()], before.as_slice());
+        assert_eq!(copied.len(), before.len() + 1);
+    }
+    assert_eq!(read(&core, "main"), before);
+    gate.add_permits(1);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while core.sessions.running_turn("main").is_some() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
     core.shutdown().await;
 }
 

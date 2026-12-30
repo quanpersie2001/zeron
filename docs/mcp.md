@@ -154,8 +154,9 @@ wrapper. It still requires a completed response; `parentChatId` defaults to the
 source. Older hosts lack `CreateFromHistory`: clients can use the wrapper for
 side chats, or start empty when no completed response exists, but cannot branch.
 
-The copy excludes user messages that open later turns, even when they were
-persisted before the chosen response; steers belonging to the copied turn stay.
+The copy excludes user messages that open only later turns, even when they were
+persisted before the chosen response. An opener reused by a continuation stays
+when it also opened a copied turn; steers belonging to the copied turn stay.
 It resolves open questions and marks running spawn chips failed, keeping
 their `subagentRef`. A system `fork` part records `sourceChatId`, `sourceTitle`,
 `forkKind` and optional `throughEntryId` and `runningRequest` fields.
@@ -167,8 +168,12 @@ sidebar independently of the source. Side chats and
 delegated work. Provider-native **Subagents** remain transcript spawn chips.
 
 Delegation is one level deep, including direct RPC calls: neither the calling
-chat nor the selected parent may already have a parent. `RegisterDelegatedTask`
-also refuses a parent chat that is itself a child.
+chat nor the selected parent may already have a parent, even when `createChat`
+omits `parentChatId`. `RegisterDelegatedTask` also refuses a parent chat that is
+itself a child. Missing calling chats and chats whose parent metadata has not
+fully synced cannot create chats or register delegated work; retry once sync
+catches up. A selected parent with unsynced parent metadata is also refused.
+The voice orchestrator retains its calling-chat exception.
 
 Agents may archive or restore child threads and standalone chats, but not side
 chats (including legacy children without `childKind`) or branches. Branches are
