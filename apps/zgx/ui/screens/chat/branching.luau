@@ -7,6 +7,7 @@ local toast = require("@ds/toast")
 
 local M = {}
 local creating: { [string]: boolean } = {}
+local ids: { [string]: string } = {}
 
 local function device(session: () -> (any?)): sessions.Device?
 	local s = session()
@@ -35,9 +36,10 @@ function M.branch(source: string, through: string)
 	local key = `{source}\0{through}`
 	if creating[key] then return end
 	creating[key] = true
-	local id = lanes.new_id()
+	local id = ids[key] or lanes.new_id()
+	ids[key] = id
 	sessions.create_from_history { id = id, source = source, mode = "branch", through = through }:after(function()
-		creating[key] = nil
+		creating[key], ids[key] = nil, nil
 		route.open_session(id)
 	end, function(err: any)
 		creating[key] = nil
