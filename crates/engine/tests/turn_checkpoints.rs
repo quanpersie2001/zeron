@@ -1,156 +1,21 @@
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::Arc;
 
-use async_trait::async_trait;
-use futures::StreamExt;
-use futures::stream::BoxStream;
-use tokio::sync::mpsc;
+#[path = "support/turn_harness.rs"]
+mod turn_harness;
+use turn_harness::{Stage, done, request, steered, text, wait_for};
+
 use zeron_doc::{MessagePart, MessageRole, SessionMessageEntry, TurnOutcome};
-use zeron_engine::{EngineCore, HarnessRegistry, RunJournal};
-use zeron_harness::{Harness, HarnessError, RunControls};
-use zeron_proto::{
-    AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SandboxLevel,
-    SteeringMode,
-};
+use zeron_engine::{EngineCore, RunJournal};
+use zeron_proto::{AgentEvent, DoneStatus, HarnessId};
 
 const CHAT: &str = "turn-checkpoints";
 
-#[derive(Default)]
-struct Stage {
-    events: Mutex<Option<mpsc::UnboundedSender<Result<AgentEvent, HarnessError>>>>,
-    steers: Mutex<Vec<String>>,
-}
-
-impl Stage {
-    fn send(&self, event: AgentEvent) {
-        self.events
-            .lock().unwrap()
-            .as_ref().unwrap()
-            .send(Ok(event)).unwrap();
-    }
-}
-
-struct Agent(Arc<Stage>);
-
-#[async_trait]
-impl Harness for Agent {
-    fn id(&self) -> HarnessId {
-        HarnessId::Mock
-    }
-    fn display_name(&self) -> &str {
-        "Turn checkpoints"
-    }
-    fn supports_steering(&self) -> bool {
-        true
-    }
-    fn steering_mode(&self) -> SteeringMode {
-        SteeringMode::StepBoundary
-    }
-    fn deterministic_turn_end(&self) -> bool {
-        true
-    }
-    fn reasoning_levels(&self) -> &[ReasoningLevel] {
-        &[ReasoningLevel::Medium]
-    }
-    async fn models(&self) -> Result<Vec<Model>, HarnessError> {
-        Ok(vec![])
-    }
-    async fn run(
-        &self,
-        _request: RunRequest,
-        mut controls: RunControls,
-    ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
-        let (tx, rx) = mpsc::unbounded_channel();
-        *self.0.events.lock().unwrap() = Some(tx.clone());
-        let stage = self.0.clone();
-        tokio::spawn(async move {
-            loop {
-                tokio::select! {
-                    _ = controls.interrupt.cancelled() => {
-                        let _ = tx.send(Ok(done(DoneStatus::Interrupted)));
-                        return;
-                    }
-                    steer = controls.steering.recv() => {
-                        let Some(steer) = steer else { return };
-                        stage.steers.lock().unwrap().push(steer.message_id.unwrap());
-                    }
-                }
-            }
-        });
-        Ok(futures::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|event| (event, rx)) }).boxed())
-    }
-}
-
-fn request() -> RunRequest {
-    RunRequest {
-        prompt: "work".into(),
-        harness: None,
-        model: None,
-        reasoning: None,
-        model_options: Default::default(),
-        cwd: "/tmp".into(),
-        sandbox: SandboxLevel::WorkspaceWrite,
-        auto_approve: true,
-        access: Default::default(),
-        plan: false,
-        code_mode: false,
-        zeron_mcp_only: false,
-        attachments: Vec::new(),
-        worktree: None,
-        resume: None,
-        env: Default::default(),
-        mcp: None,
-        extra_mcp: Vec::new(),
-        system_instructions: None,
-        disable_native_subagents: false,
-    }
-}
-
-fn done(status: DoneStatus) -> AgentEvent {
-    AgentEvent::Done {
-        status,
-        result: None,
-        error: None,
-        session_id: Some("provider".into()),
-    }
-}
-
 fn started() -> AgentEvent {
-    AgentEvent::SessionStarted {
-        harness: HarnessId::Mock,
-        model: "mock".into(),
-        tools: Vec::new(),
-        cwd: "/provider-work".into(),
-        session_id: "provider".into(),
-        assistant_message_id: "provider-a".into(),
-    }
-}
-
-fn steered() -> AgentEvent {
-    AgentEvent::Steered {
-        assistant_message_id: None,
-        next_assistant_message_id: Some("a2".into()),
-    }
-}
-
-fn text(text: &str) -> AgentEvent {
-    AgentEvent::TextDelta { text: text.into() }
+    turn_harness::started("/provider-work")
 }
 
 fn assemble(dir: &std::path::Path, stage: Arc<Stage>) -> EngineCore {
-    let registry = HarnessRegistry::new();
-    registry.register(Arc::new(Agent(stage)));
-    let core = EngineCore::assemble(dir, Arc::new(registry), HarnessId::Mock, None).unwrap();
-    core.sessions.set_ipc_port(27699);
-    core
-}
-
-async fn wait_for(mut predicate: impl FnMut() -> bool) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    while !predicate() {
-        assert!(tokio::time::Instant::now() < deadline, "turn checkpoints did not settle");
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    turn_harness::assemble(dir, stage, false)
 }
 
 fn entries(core: &EngineCore) -> Vec<SessionMessageEntry> {
@@ -217,6 +82,24 @@ async fn errors_and_interruptions_never_save_checkpoints() {
 }
 
 #[tokio::test]
+async fn stopping_the_runtime_discards_its_pending_checkpoint() {
+    let (dir, core, stage) = begin().await;
+    stage.send(AgentEvent::Checkpoint { id: "not-completed".into() });
+    stage.send(text("partial"));
+    wait_for(|| entries(&core).iter().any(|entry| entry.parts.iter().any(|part| {
+        matches!(part, MessagePart::Text { text, .. } if text == "partial")
+    }))).await;
+    assert!(core.sessions.interrupt(CHAT).await.unwrap());
+    wait_for(|| marked(&core).is_some()).await;
+    assert!(!core.sessions.has_run(CHAT));
+    let entry = marked(&core).unwrap();
+    assert_eq!(entry.turn.unwrap().outcome, TurnOutcome::Interrupted);
+    core.shutdown().await;
+    assert_eq!(journal(&dir).checkpoint(CHAT, &entry.id).unwrap(), None);
+    assert!(!dir.path().join("orgs/dev-org/dev-user/journals").join(format!("{CHAT}.checkpoints")).exists());
+}
+
+#[tokio::test]
 async fn a_steered_turn_checkpoints_only_its_final_segment() {
     let (dir, core, stage) = begin().await;
     stage.send(text("first"));
@@ -233,6 +116,41 @@ async fn a_steered_turn_checkpoints_only_its_final_segment() {
     assert!(first.turn.is_none());
     assert_eq!(journal.checkpoint(CHAT, &first.id).unwrap(), None);
     assert_eq!(marked(&core).unwrap().id, "a2");
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_late_steer_without_more_output_checkpoints_the_physically_last_reply() {
+    let (dir, core, stage) = begin().await;
+    core.sessions.dispatch(CHAT, HarnessId::Mock, request(), Some("u2".into())).await.unwrap();
+    stage.send(text("first"));
+    stage.send(steered());
+    stage.send(done(DoneStatus::Completed));
+    stage.send(AgentEvent::Checkpoint { id: "last-leaf".into() });
+    let journal = journal(&dir);
+    wait_for(|| marked(&core).is_some()).await;
+    let reply = marked(&core).unwrap();
+    assert_eq!(reply.role, MessageRole::Assistant);
+    assert_eq!(reply.turn.unwrap().opened_by, "u1");
+    wait_for(|| journal.checkpoint(CHAT, &reply.id).unwrap().is_some()).await;
+    assert_eq!(journal.checkpoint(CHAT, "u2").unwrap(), None);
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_promoted_send_does_not_claim_the_previous_turns_late_checkpoint() {
+    let (dir, core, stage) = begin().await;
+    core.sessions.steer(CHAT, "next", Some("u2".into())).await.unwrap();
+    stage.send(text("first"));
+    stage.send(done(DoneStatus::Completed));
+    stage.send(AgentEvent::Checkpoint { id: "first-leaf".into() });
+    stage.send(steered());
+    stage.send(text("second"));
+    stage.send(done(DoneStatus::Completed));
+    let journal = journal(&dir);
+    wait_for(|| entries(&core).iter().filter(|entry| entry.turn.is_some()).count() == 2).await;
+    assert_eq!(journal.checkpoint(CHAT, &marked(&core).unwrap().id).unwrap().unwrap().checkpoint, "first-leaf");
+    assert_eq!(journal.checkpoint(CHAT, "a2").unwrap(), None);
     core.shutdown().await;
 }
 

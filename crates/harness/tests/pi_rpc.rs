@@ -170,6 +170,37 @@ async fn resumes_the_same_session_after_process_shutdown() {
 }
 
 #[tokio::test]
+async fn missing_resume_recovers_once_with_the_prepared_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let (c, tx, _) = controls();
+    drop(tx);
+    let turn = c.turn.clone();
+    let recovery = "Side chat history\n\nhello";
+    turn.set_recovery_prompt_with_omitted(Some((recovery.into(), 5)));
+    let mut req = request(dir.path(), "hello");
+    req.resume = Some("missing-session".into());
+    let stream = harness()
+        .with_session_store(dir.path().join("index"))
+        .run(req, c)
+        .await
+        .unwrap();
+    let events: Vec<_> =
+        tokio::time::timeout(Duration::from_secs(5), stream.map(Result::unwrap).collect())
+            .await
+            .unwrap();
+    let reply: String = events
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::TextDelta { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reply, format!("reply:{recovery}"));
+    assert_eq!(turn.take_recovery_omitted(), Some(5));
+    assert!(turn.take_recovery_prompt().is_none());
+}
+
+#[tokio::test]
 async fn unrestorable_session_starts_fresh_with_a_visible_notice() {
     let dir = tempfile::tempdir().unwrap();
     let (c, tx, _) = controls();

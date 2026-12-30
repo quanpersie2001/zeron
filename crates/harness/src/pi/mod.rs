@@ -459,23 +459,18 @@ impl Harness for PiHarness {
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
         let mut request = request;
         let store = sessions::Store::new(self.session_store.clone(), self.agent_dir.clone());
-        let mut lost_context = None;
-        let args = match &request.resume {
+        let mut restore_failure = None;
+        let mut args = match &request.resume {
             Some(id) => match store.resume_args(id, Path::new(&request.cwd)) {
                 Ok(args) => args,
                 Err(error) => {
-                    lost_context = Some(format!(
-                        "Pi could not restore session {id}; starting a new session without the previous context: {error}"
-                    ));
+                    restore_failure = Some((id.clone(), error));
+                    request.resume = None;
                     vec![]
                 }
             },
             None => vec![],
         };
-        if lost_context.is_some() {
-            request.resume = None;
-        }
-        let mut args = args;
         let launch = crate::agent_launch::get(HarnessId::Pi);
         if request.zeron_mcp_only {
             let version = self
@@ -518,7 +513,6 @@ impl Harness for PiHarness {
                 leaf: None,
                 leaf_unsupported: false,
                 assistant: uuid::Uuid::new_v4().to_string(),
-                lost_context,
                 recheck_state: false,
                 state_deadline: None,
                 idle_queue_timeout,
@@ -531,12 +525,12 @@ impl Harness for PiHarness {
                 request_input,
                 mut steering,
                 interrupt,
-                turn: _,
+                turn,
             } = controls;
             runner.process.dialogs.input = Some(std::sync::Arc::from(request_input));
             let consumer = runner.tx.clone();
             let result = tokio::select! {
-                result=runner.run(&mut steering)=>result,
+                result=runner.run(&mut steering, &turn, restore_failure)=>result,
                 _=interrupt.cancelled()=>{ runner.interrupt(interrupt_grace).await; Ok(()) },
                 _=consumer.closed()=>Ok(()),
             };
@@ -586,7 +580,6 @@ struct Runner {
     leaf: Option<String>,
     leaf_unsupported: bool,
     assistant: String,
-    lost_context: Option<String>,
     recheck_state: bool,
     state_deadline: Option<tokio::time::Instant>,
     idle_queue_timeout: Duration,
@@ -785,6 +778,8 @@ impl Runner {
     async fn run(
         &mut self,
         steering: &mut mpsc::Receiver<crate::SteerMessage>,
+        turn: &crate::TurnControl,
+        restore_failure: Option<(String, HarnessError)>,
     ) -> Result<(), HarnessError> {
         let mut backlog = vec![];
         let state = tokio::time::timeout(Duration::from_secs(120), self.bootstrap(&mut backlog))
@@ -811,9 +806,18 @@ impl Runner {
         }
         self.auto_compaction = state["autoCompactionEnabled"].as_bool().unwrap_or(true);
         self.norm.window = state["model"]["contextWindow"].as_u64();
+        let notice = restore_failure.map(|(id, error)| {
+            let context = if let Some(prompt) = turn.take_recovery_prompt_for(HarnessId::Pi) {
+                self.request.prompt = prompt;
+                "with prior conversation history"
+            } else {
+                "without the previous context"
+            };
+            format!("Pi could not restore session {id}; starting a new session {context}: {error}")
+        });
         self.started(state["model"]["id"].as_str().unwrap_or("default").into())
             .await?;
-        if let Some(message) = self.lost_context.take() {
+        if let Some(message) = notice {
             self.emit(AgentEvent::Error { message }).await?;
         }
         for frame in backlog {

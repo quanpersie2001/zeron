@@ -229,16 +229,17 @@ pub fn row_to_seed_op(row: &RegistryRow) -> RowOp {
             clocks: None,
         };
     }
+    // Null writes live only in clocks after application. Replay them too so
+    // reseeding keeps deletions and explicit top-level parent decisions.
+    let mut set = row.fields.clone();
+    for key in row.clocks.keys() {
+        set.entry(key.clone()).or_insert(Value::Null);
+    }
     RowOp {
         kind: row.kind.clone(),
         id: row.id.clone(),
         op: OpKind::Upsert,
-        set: Some(
-            row.fields
-                .iter()
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect(),
-        ),
+        set: Some(set),
         hlc: row
             .max_clock()
             .map(str::to_string)
@@ -1412,11 +1413,29 @@ impl RegistryDoc {
     }
 
     pub fn upsert_chat(&mut self, chat: &Chat) -> Result<(), DocError> {
+        self.write_chat(chat, false)
+    }
+
+    pub fn chat_id_used(&self, id: &str) -> bool {
+        [KIND_CHATS, KIND_SESSIONS].iter().any(|kind| {
+            self.overlay_row_or_tombstone(kind, id).is_some()
+        })
+    }
+
+    pub fn insert_history_chat(&mut self, chat: &Chat) -> Result<bool, DocError> {
+        if self.chat_id_used(&chat.id) {
+            return Ok(false);
+        }
+        self.write_chat(chat, chat.parent_chat_id.is_none())?;
+        Ok(true)
+    }
+
+    fn write_chat(&mut self, chat: &Chat, branch: bool) -> Result<(), DocError> {
         let config = match &chat.config {
             Some(config) => serde_json::to_value(config)?,
             None => Value::Null,
         };
-        let set = fields([
+        let mut set = fields([
             ("id", json!(chat.id)),
             ("deviceId", json!(chat.device_id)),
             ("title", opt_str(chat.title.as_deref())),
@@ -1461,7 +1480,10 @@ impl RegistryDoc {
             ("parentChatId", opt_str(chat.parent_chat_id.as_deref())),
             ("childKind", opt_str(chat.child_kind.map(zeron_proto::ChildKind::as_str))),
         ]);
-        self.write(KIND_CHATS, &chat.id.clone(), OpKind::Upsert, set);
+        if branch {
+            set.insert("branchTitleSeed".into(), json!(true));
+        }
+        self.write(KIND_CHATS, &chat.id, OpKind::Upsert, set);
         Ok(())
     }
 
@@ -1548,9 +1570,18 @@ impl RegistryDoc {
             .map(Chat::from))
     }
 
-    pub fn chat_parent_recorded(&self, chat_id: &str) -> bool {
-        self.overlay_row(KIND_CHATS, chat_id)
-            .is_some_and(|row| row.clocks.contains_key("parentChatId"))
+    pub fn chat_parent_unknown(&self, chat_id: &str) -> bool {
+        // Complete creates (including top-level chats) and legacy imports write
+        // parentChatId, even when null. Claims leave its clock absent. Reading
+        // the durable row also recognizes placeholders claimed before restart.
+        self.overlay_row(KIND_CHATS, chat_id).is_some_and(|row| {
+            // Old field-only seeds lost null clocks. A full create also wrote
+            // archived with id; a later archive/rename of a claim is not proof
+            // that its parent decision has arrived.
+            let complete_create = row.clocks.get("archived")
+                .is_some_and(|clock| row.clocks.get("id") == Some(clock));
+            !row.clocks.contains_key("parentChatId") && !complete_create
+        })
     }
 
     pub fn read_chats(&self) -> Result<Vec<Chat>, DocError> {
@@ -1558,6 +1589,17 @@ impl RegistryDoc {
             .read_cached::<crate::workspace::RawChat, Chat>(KIND_CHATS, Chat::from);
         chats.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(chats)
+    }
+
+    pub fn chat_needs_title(&self, chat_id: &str) -> bool {
+        self.overlay_row(KIND_CHATS, chat_id).is_some_and(|row| {
+            // The seed and the inherited title share one write. Any later title write,
+            // including an identical manual rename from an older client, ends eligibility.
+            row.fields.get("title").and_then(Value::as_str).is_none_or(|t| t.trim().is_empty())
+                || row.clocks.get("branchTitleSeed").is_some_and(|seed| {
+                    row.clocks.get("title") == Some(seed)
+                })
+        })
     }
 
     pub fn rename_chat(&mut self, chat_id: &str, title: &str) -> Result<bool, DocError> {
@@ -2091,3 +2133,67 @@ fn row_to<T: serde::de::DeserializeOwned>(row: &RegistryRow) -> Option<T> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod reseed_tests {
+    use super::*;
+
+    #[test]
+    fn reseeding_preserves_explicit_null_clocks_and_known_top_level_parents() {
+        let mut local = RegistryDoc::new("device");
+        local.set_local_only(true);
+        local.claim_chat("complete", None, None, Utc::now());
+        let chat = local.chat("complete").unwrap().unwrap();
+        local.upsert_chat(&chat).unwrap();
+        let original = local.overlay_row(KIND_CHATS, "complete").unwrap();
+        assert!(!local.chat_parent_unknown("complete"));
+        assert!(!original.fields.contains_key("parentChatId"));
+        assert!(original.clocks.contains_key("parentChatId"));
+
+        // Going online uses the same seed operation as a missing server row.
+        local.set_local_only(false);
+        let seed = local.take_pushable().pop().unwrap().ops.pop().unwrap();
+        let (seeded, _) = apply_op(None, &seed);
+        let seeded = seeded.unwrap();
+        assert_eq!(seeded.fields, original.fields);
+        assert_eq!(seeded.clocks, original.clocks);
+        let stale_parent = RowOp {
+            set: Some(fields([("parentChatId", json!("stale-parent"))])),
+            hlc: encode_hlc(1, 0, "stale"),
+            clocks: None,
+            ..seed
+        };
+        assert!(!apply_op(Some(&seeded), &stale_parent).1);
+        let mut remote = RegistryDoc::new("remote");
+        remote.apply_state(1, true, 0, vec![seeded]);
+        let restored = RegistryDoc::from_bytes(&remote.to_bytes().unwrap(), "remote").unwrap();
+        assert!(!restored.chat_parent_unknown("complete"));
+    }
+
+    #[test]
+    fn old_field_only_seeds_distinguish_complete_creates_from_updated_claims() {
+        let mut local = RegistryDoc::new("device");
+        local.set_local_only(true);
+        local.claim_chat("complete", None, None, Utc::now());
+        let chat = local.chat("complete").unwrap().unwrap();
+        local.upsert_chat(&chat).unwrap();
+        local.claim_chat("claimed", Some("/tmp"), Some("space"), Utc::now());
+        local.rename_chat("claimed", "Named placeholder").unwrap();
+        local.set_chat_archived("claimed", false).unwrap();
+
+        let rows = ["complete", "claimed"].map(|id| {
+            let row = local.overlay_row(KIND_CHATS, id).unwrap();
+            let mut seed = row_to_seed_op(&row);
+            // Older seed writers sent clocks for nulls without their writes;
+            // the server applies only fields present in set.
+            seed.set = Some(row.fields);
+            apply_op(None, &seed).0.unwrap()
+        });
+        assert!(rows.iter().all(|row| !row.clocks.contains_key("parentChatId")));
+        let mut remote = RegistryDoc::new("remote");
+        remote.apply_state(1, true, 0, rows.into());
+        let restored = RegistryDoc::from_bytes(&remote.to_bytes().unwrap(), "remote").unwrap();
+        assert!(!restored.chat_parent_unknown("complete"));
+        assert!(restored.chat_parent_unknown("claimed"));
+    }
+}

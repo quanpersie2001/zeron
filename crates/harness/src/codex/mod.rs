@@ -1306,10 +1306,14 @@ async fn send(tx: &mpsc::Sender<Result<AgentEvent, HarnessError>>, ev: AgentEven
 }
 
 fn prompt_input(text: &str) -> Value {
+    prompt_input_with_selections(text, text)
+}
+
+fn prompt_input_with_selections(text: &str, selections: &str) -> Value {
     use zeron_proto::invocation::{Invocation, invocation_links, invocation_prompt};
     let mut input = vec![json!({"type": "text", "text": invocation_prompt(text)})];
     let mut seen = std::collections::HashSet::new();
-    for (_, invocation) in invocation_links(text) {
+    for (_, invocation) in invocation_links(selections) {
         if let Invocation::Skill { name, path, .. } = invocation {
             if !zeron_proto::invocation::native_skill_identity(&path)
                 && seen.insert((name.clone(), path.clone()))
@@ -1671,7 +1675,7 @@ async fn run_session(session: Session) {
                     .insert("plugins".into(), plugins);
             }
         }
-        let mut restore_notice = None;
+        let mut restore_failure = None;
         let thread = if let Some(resume) = &request.resume {
             let mut p = start_params.clone();
             p.insert("threadId".into(), Value::String(resume.clone()));
@@ -1689,10 +1693,7 @@ async fn run_session(session: Session) {
                         "thread/resume failed (starting fresh): {}",
                         e
                     );
-                    restore_notice = Some(format!(
-                        "Couldn't restore the earlier Codex conversation ({reason}), so this \
-                         reply starts a new one without its context."
-                    ));
+                    restore_failure = Some(reason);
                     client
                         .request("thread/start", Value::Object(start_params.clone()))
                         .await?
@@ -1716,9 +1717,15 @@ async fn run_session(session: Session) {
             effort: thread["reasoningEffort"].as_str().map(str::to_owned),
             plan: thread.pointer("/collaborationMode/mode") == Some(&json!("plan")),
         };
-        Ok::<_, HarnessError>((thread_id, children, voice_context, restore_notice, thread_mode))
+        Ok::<_, HarnessError>((
+            thread_id,
+            children,
+            voice_context,
+            restore_failure,
+            thread_mode,
+        ))
     };
-    let (thread_id, mut children, voice_context, restore_notice, thread_mode) = tokio::select! {
+    let (thread_id, mut children, voice_context, restore_failure, thread_mode) = tokio::select! {
         res = setup => match res {
             Ok(thread_id) => thread_id,
             Err(e) => {
@@ -1751,12 +1758,15 @@ async fn run_session(session: Session) {
         }
     };
 
+    let recovered = restore_failure
+        .filter(|_| !idle)
+        .and_then(|_| turn.take_recovery_prompt_for(HarnessId::Codex));
     let mut live = request.clone();
     let mut names_mode = thread_mode.plan;
-    let mut turn_params = |live: &RunRequest, text: &str| -> Value {
+    let mut turn_params = |live: &RunRequest, input: Value| -> Value {
         let mut p = serde_json::Map::new();
         p.insert("threadId".into(), Value::String(thread_id.clone()));
-        p.insert("input".into(), prompt_input(text));
+        p.insert("input".into(), input);
         let (approval_policy, sandbox) = permissions(run_access(live), title_only);
         p.insert("approvalPolicy".into(), approval_policy.into());
         p.insert("sandboxPolicy".into(), sandbox_policy_value(sandbox));
@@ -1810,6 +1820,14 @@ async fn run_session(session: Session) {
         shutdown_child(&mut child, kill_grace).await;
         return;
     }
+    let restore_notice = restore_failure.map(|reason| {
+        let context = if recovered.is_some() {
+            "with prior conversation history"
+        } else {
+            "without its context"
+        };
+        format!("Couldn't restore the earlier Codex conversation ({reason}), so this reply starts a new one {context}.")
+    });
     if let Some(message) = restore_notice
         && !send(&event_tx, AgentEvent::Error { message }).await
     {
@@ -1829,7 +1847,10 @@ async fn run_session(session: Session) {
         )
     });
     if !idle {
-        match start_turn(&client, turn_params(&live, &request.prompt)).await {
+        // A skill quoted in recovered history is not a selection for this turn.
+        let prompt = recovered.as_deref().unwrap_or(&request.prompt);
+        let input = prompt_input_with_selections(prompt, &request.prompt);
+        match start_turn(&client, turn_params(&live, input)).await {
             Ok(id) => router.adopt_started(id),
             Err(e) => {
                 let error = setup_failure(e, &client, &mut child, &stderr_tail).await;
@@ -2169,7 +2190,7 @@ async fn run_session(session: Session) {
                             current_native = command_request(&text, &thread_id).ok().flatten().is_some();
                             if !steer_as_new_turn(
                                 &client,
-                                turn_params(&live, &text),
+                                turn_params(&live, prompt_input(&text)),
                                 &mut router,
                                 &event_tx,
                                 &mut assistant_message_id,
@@ -2378,7 +2399,7 @@ async fn run_session(session: Session) {
                                 } else {
                                     current_native = command_request(&text, &thread_id).ok().flatten().is_some();
                                     if !steer_as_new_turn(
-                                        &client, turn_params(&live, &text), &mut router, &event_tx,
+                                        &client, turn_params(&live, prompt_input(&text)), &mut router, &event_tx,
                                         &mut assistant_message_id, &mut done_current,
                                     ).await { break 'main; }
                                 }
@@ -2387,7 +2408,7 @@ async fn run_session(session: Session) {
                     } else {
                         current_native = command_request(&text, &thread_id).ok().flatten().is_some();
                         if !steer_as_new_turn(
-                            &client, turn_params(&live, &text), &mut router, &event_tx,
+                            &client, turn_params(&live, prompt_input(&text)), &mut router, &event_tx,
                             &mut assistant_message_id, &mut done_current,
                         ).await { break 'main; }
                     }

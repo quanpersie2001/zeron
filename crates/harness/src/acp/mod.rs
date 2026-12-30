@@ -5801,7 +5801,7 @@ async fn open_session(
         .unwrap_or_default()
         .to_owned();
     let recovered_prompt = if let Some((resume, e)) = fallback {
-        let recovery = turn_control.take_recovery_prompt();
+        let recovery = turn_control.take_recovery_prompt_for(harness);
         let message = if recovery.is_some() {
             format!(
                 "{agent_name} could not restore session {resume}; started a new session with prior conversation history: {e}"

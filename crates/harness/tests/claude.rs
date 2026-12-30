@@ -2225,6 +2225,45 @@ async fn an_unrestorable_session_is_relaunched_fresh() {
 }
 
 #[tokio::test]
+async fn missing_resume_recovers_the_initial_prompt_and_keeps_its_image_and_uuid() {
+    let config = tempfile::tempdir().unwrap();
+    let project = config.path().join("projects").join("-tmp");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("stale-empty.jsonl"), "").unwrap();
+    let image = config.path().join("shot.png");
+    std::fs::write(&image, b"\x89PNG").unwrap();
+    for (session, launches) in [("stale-empty", 1), ("stale-1", 2), ("stderr-only-1", 2)] {
+        let log = WarmLog::new();
+        let mut req = resume_request(session, config.path());
+        req.reasoning = Some(zeron_proto::ReasoningLevel::Ultrathink);
+        req.attachments.push(image.display().to_string());
+        log.logged(&mut req);
+        let (controls, _steer, _) = controls("A");
+        let turn = controls.turn.clone();
+        let recovery = format!("Side chat history\n\n{}", req.prompt);
+        turn.set_recovery_prompt_with_omitted(Some((recovery.clone(), 3)));
+        let events = run_to_end(&harness(), req, controls).await;
+        assert_eq!(done(&events).1.as_deref(), Some("resumed=none"));
+        assert_eq!(turn.take_recovery_omitted(), Some(3));
+        assert!(turn.take_recovery_prompt().is_none());
+        let prompts: Vec<serde_json::Value> =
+            std::fs::read_to_string(format!("{}.first", log.path()))
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+        assert_eq!(prompts.len(), launches);
+        let fresh = prompts.last().unwrap();
+        assert_eq!(user_text(fresh), format!("Ultrathink:\n{recovery}"));
+        assert_eq!(fresh["message"]["content"][0]["source"]["data"], "iVBORw==");
+        assert_eq!(fresh["uuid"], prompts[0]["uuid"]);
+        if launches == 2 {
+            assert_eq!(user_text(&prompts[0]), "Ultrathink:\nscenario:resume-check");
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_session_without_conversation_is_not_resumed() {
     let config = tempfile::tempdir().unwrap();
     let project = config.path().join("projects").join("-tmp");

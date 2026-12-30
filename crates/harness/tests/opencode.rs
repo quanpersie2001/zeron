@@ -220,6 +220,7 @@ impl FakeOpencode {
             ),
             ("GET", p) if p.starts_with("/session/") => ("404 Not Found", json!({})),
             ("POST", p) if p.ends_with("/prompt_async") => ("204 No Content", json!({})),
+            ("POST", p) if p.ends_with("/command") => ("200 OK", json!({})),
             ("POST", p) if p.ends_with("/abort") && *self.fail_aborts.lock().unwrap() => (
                 "500 Internal Server Error",
                 json!({ "name": "UnknownError", "data": { "message": "abort failed" } }),
@@ -1146,9 +1147,34 @@ async fn subagent_task_streams_tagged_and_settles_from_the_task_part() {
 }
 
 #[tokio::test]
+async fn missing_resume_recovers_once_with_the_current_attachment() {
+    let fake = FakeOpencode::start().await;
+    let (controls, _steer, _) = controls();
+    let turn = controls.turn.clone();
+    let recovery = "Side chat history\n\ncontinue";
+    turn.set_recovery_prompt_with_omitted(Some((recovery.into(), 2)));
+    let mut req = request("continue");
+    req.resume = Some("ses_missing".into());
+    req.attachments.push("/tmp/one.png".into());
+    let mut stream = harness(&fake).run(req, controls).await.expect("run starts");
+    let prompts = wait_posts(&fake, "/session/ses_test/prompt_async", 1).await;
+    assert_eq!(prompts.len(), 1);
+    let parts = &prompts[0]["parts"];
+    assert_eq!(parts[0]["text"], recovery);
+    assert_eq!(parts[1]["url"], "file:///tmp/one.png");
+    assert_eq!(turn.take_recovery_omitted(), Some(2));
+    assert!(turn.take_recovery_prompt().is_none());
+    assistant_message(&fake, "ses_test", "msg_1");
+    idle(&fake, "ses_test");
+    drain_to_done(&mut stream).await;
+}
+
+#[tokio::test]
 async fn resume_reuses_the_durable_session() {
     let fake = FakeOpencode::start().await;
     let (controls, _steer, _token) = controls();
+    let turn = controls.turn.clone();
+    turn.set_recovery_prompt(Some("unused recovery".into()));
     let mut req = request("continue");
     req.resume = Some("ses_resume".into());
     let mut stream = harness(&fake).run(req, controls).await.expect("run starts");
@@ -1158,7 +1184,9 @@ async fn resume_reuses_the_durable_session() {
         AgentEvent::SessionStarted { session_id, .. } if session_id == "ses_resume"
     ));
     let _ = next_event(&mut stream).await;
-    wait_posts(&fake, "/session/ses_resume/prompt_async", 1).await;
+    let prompts = wait_posts(&fake, "/session/ses_resume/prompt_async", 1).await;
+    assert_eq!(prompts[0]["parts"][0]["text"], "continue");
+    assert_eq!(turn.take_recovery_omitted(), None);
 
     assistant_message(&fake, "ses_resume", "msg_1");
     idle(&fake, "ses_resume");
@@ -1184,6 +1212,76 @@ async fn slash_command_routes_through_the_command_endpoint() {
     assistant_message(&fake, "ses_test", "msg_1");
     idle(&fake, "ses_test");
     drain_to_done(&mut stream).await;
+}
+
+#[test]
+fn typed_commands_are_selected_only_when_advertised() {
+    use zeron_proto::{
+        HarnessId, SlashCommand,
+        invocation::{self, Invocation},
+    };
+    let commands = [SlashCommand {
+        name: "init".into(),
+        description: String::new(),
+        input_hint: None,
+    }];
+    let typed = "\n  /init  the repo\nwith details";
+    let selected = zeron_harness::opencode::select_advertised_command(typed, &commands).unwrap();
+    assert_eq!(
+        invocation::harness_prompt(&selected, HarnessId::Opencode),
+        typed
+    );
+    assert_eq!(
+        invocation::invocation_links(&selected)[0].1,
+        Invocation::Command {
+            name: "init".into()
+        }
+    );
+    for ordinary in ["/unknown ordinary text", "/tmp/app.rs", "    /init quoted"] {
+        assert!(zeron_harness::opencode::select_advertised_command(ordinary, &commands).is_none());
+    }
+    assert!(zeron_harness::opencode::select_advertised_command(&selected, &[]).is_none());
+}
+
+#[tokio::test]
+async fn unknown_slash_text_receives_instructions_while_advertised_commands_defer_them() {
+    for initial in ["/unknown ordinary text", "/init the repo"] {
+        let fake = FakeOpencode::start().await;
+        let (controls, steer, _token) = controls();
+        let mut req = request(initial);
+        req.system_instructions = Some("test project instructions".into());
+        let mut stream = harness(&fake).run(req, controls).await.unwrap();
+        if initial.starts_with("/init") {
+            let commands = wait_posts(&fake, "/session/ses_test/command", 1).await;
+            assert_eq!(commands[0]["command"], "init");
+        } else {
+            let prompts = wait_posts(&fake, "/session/ses_test/prompt_async", 1).await;
+            assert_eq!(
+                prompts[0]["parts"][0]["text"],
+                format!("<zeron_cli>\ntest project instructions\n</zeron_cli>\n\n{initial}")
+            );
+        }
+        assistant_message(&fake, "ses_test", "msg_1");
+        idle(&fake, "ses_test");
+        drain_to_done(&mut stream).await;
+        steer
+            .send(SteerMessage::text("/another-unknown request"))
+            .await
+            .unwrap();
+        let count = if initial.starts_with("/init") { 1 } else { 2 };
+        let prompts = wait_posts(&fake, "/session/ses_test/prompt_async", count).await;
+        let text = prompts.last().unwrap()["parts"][0]["text"]
+            .as_str()
+            .unwrap();
+        assert!(text.ends_with("/another-unknown request"));
+        assert_eq!(
+            text.contains("test project instructions"),
+            initial.starts_with("/init")
+        );
+        assistant_message(&fake, "ses_test", "msg_2");
+        idle(&fake, "ses_test");
+        drain_to_done(&mut stream).await;
+    }
 }
 
 #[tokio::test]

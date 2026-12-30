@@ -22,6 +22,16 @@ fn refused(message: impl Into<String>) -> RpcError {
     RpcError::Failed(message.into())
 }
 
+fn check_delegator(chat: Option<&Chat>, parent_unknown: bool) -> Result<(), RpcError> {
+    let Some(chat) = chat.filter(|_| !parent_unknown) else {
+        return Err(refused("This chat isn't fully synced to this device yet, so it can't create chats: try again in a moment"));
+    };
+    if chat.parent_chat_id.is_some() {
+        return Err(refused("A delegated chat can't create chats of its own. Do the work in this chat, or ask the chat that started you."));
+    }
+    Ok(())
+}
+
 fn expanded_absolute_cwd(cwd: &str) -> Result<std::path::PathBuf, RpcError> {
     let expanded = crate::repos::expand_home(cwd).map_err(refused)?;
     let path = std::path::PathBuf::from(expanded);
@@ -55,19 +65,7 @@ fn refused_child_cwd(space: Option<&zeron_proto::Space>) -> RpcError {
 }
 
 impl EngineRpc {
-    fn check_child_cwd(&self, params: &Value, chats: &[Chat]) -> Result<(), RpcError> {
-        let Some(parent_id) = params["parentChatId"]
-            .as_str()
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-        else {
-            return Ok(());
-        };
-        let Some(parent) = chats.iter().find(|chat| chat.id == parent_id) else {
-            return Err(refused(
-                "The parent chat is unknown here, so a delegated child can't be created",
-            ));
-        };
+    fn check_child_cwd(&self, params: &Value, parent: &Chat) -> Result<(), RpcError> {
         if params["cloud"].as_bool().unwrap_or(false) {
             return Ok(());
         }
@@ -123,8 +121,7 @@ impl EngineRpc {
         }
     }
 
-    fn calling(&self, chat_id: &str, chats: &[Chat]) -> Calling {
-        let chat = chats.iter().find(|c| c.id == chat_id);
+    fn calling(&self, chat_id: &str, chat: Option<&Chat>) -> Calling {
         let ceiling = if zeron_proto::voice::is_orchestrator_chat(chat_id) {
             None
         } else {
@@ -144,18 +141,18 @@ impl EngineRpc {
     fn agent_project(
         &self,
         chat: Option<String>,
-        chats: &[Chat],
+        origin: Option<&Chat>,
         mut params: Value,
     ) -> Result<Value, RpcError> {
-        if let Some(id) = chat.as_deref().filter(|id| !zeron_proto::voice::is_orchestrator_chat(id)) {
-            match chats.iter().find(|c| c.id == id) {
+        if chat.as_deref().is_some_and(|id| !zeron_proto::voice::is_orchestrator_chat(id)) {
+            match origin {
                 Some(chat) if chat.parent_chat_id.is_some() => {
                     return Err(refused(
                         "A delegated chat can't add projects: ask the chat that started you to add it",
                     ));
                 }
-                Some(_) if !self.workspace.parent_unknown(id) => {}
-                _ => {
+                Some(_) => {}
+                None => {
                     return Err(refused(
                         "This chat isn't fully synced to this device yet, so it can't add projects: try again in a moment",
                     ));
@@ -170,6 +167,35 @@ impl EngineRpc {
             }
         }
         Ok(params)
+    }
+
+    fn chat_and_parent_unknown(&self, id: &str) -> Result<(Option<Chat>, bool), RpcError> {
+        self.workspace.chat_and_parent_unknown(id).map_err(|e| refused(e.to_string()))
+    }
+
+    fn check_agent_archive(&self, target: &Chat) -> Result<(), RpcError> {
+        let protected = || refused("Only the person archives or restores side chats and branches. Agents may archive child threads.");
+        if target.parent_chat_id.is_some() {
+            if target.child_kind != Some(zeron_proto::ChildKind::Subagent) {
+                return Err(protected());
+            }
+            return Ok(());
+        }
+        // Branches are top-level chats. Inspect an available replica without
+        // joining a remote room or requiring its host to be online.
+        if target.device_id != self.doc_host.device_id()
+            && !self.doc_host.store().has_snapshot(&target.id).map_err(|e| refused(e.to_string()))?
+        {
+            return Ok(());
+        }
+        let doc = self.doc_host.open_local(&target.id).map_err(|e| refused(e.to_string()))?;
+        let entries = doc.doc().read_entries_shared().map_err(|e| refused(e.to_string()))?;
+        if entries.iter().flat_map(|entry| &entry.parts).any(|part| matches!(
+            part, zeron_doc::MessagePart::Fork { fork_kind: Some(zeron_doc::ForkKind::Branch), .. }
+        )) {
+            return Err(protected());
+        }
+        Ok(())
     }
 
     pub(super) fn agent_gate(&self, method: &str, mut params: Value) -> Result<Value, RpcError> {
@@ -200,13 +226,8 @@ impl EngineRpc {
             if method == methods::REGISTER_DELEGATED_TASK
                 && !zeron_proto::voice::is_orchestrator_chat(&chat)
             {
-                let calling = self.workspace.chat(&chat).map_err(|e| refused(e.to_string()))?;
-                if calling.is_none() || self.workspace.parent_unknown(&chat) {
-                    return Err(refused("This chat isn't fully synced to this device yet, so it can't create chats: try again in a moment"));
-                }
-                if calling.is_some_and(|chat| chat.parent_chat_id.is_some()) {
-                    return Err(refused("A delegated chat can't create chats of its own. Do the work in this chat, or ask the chat that started you."));
-                }
+                let (origin, unknown) = self.chat_and_parent_unknown(&chat)?;
+                check_delegator(origin.as_ref(), unknown)?;
             }
             params["chatId"] = json!(chat);
             return Ok(params);
@@ -223,26 +244,13 @@ impl EngineRpc {
         {
             return Ok(params);
         }
-        let chats = self.workspace.read_chats().unwrap_or_default();
+        let (origin, unknown) = chat.as_deref()
+            .map(|id| self.chat_and_parent_unknown(id))
+            .transpose()?.unwrap_or_default();
         if method == methods::ADD_PROJECT {
-            return self.agent_project(chat, &chats, params);
+            return self.agent_project(chat, origin.as_ref().filter(|_| !unknown), params);
         }
-        let calling = chat.as_deref().map(|id| self.calling(id, &chats));
-        let attributed = |target: &str, text: &str| {
-            let delegated = calling.as_ref().is_some_and(|c| {
-                chats.iter().any(|chat| {
-                    chat.id == target
-                        && chat.child_kind == Some(zeron_proto::ChildKind::Subagent)
-                        && chat.parent_chat_id.as_deref() == Some(c.id.as_str())
-                })
-            });
-            agent_messages::attributed(
-                calling.as_ref().map(|c| (c.id.as_str(), c.label.as_str())),
-                target,
-                text,
-                delegated,
-            )
-        };
+        let calling = chat.as_deref().map(|id| self.calling(id, origin.as_ref()));
         if command {
             let full = calling.as_ref().is_none_or(|c| {
                 c.ceiling.is_none_or(|(_, access)| access == AccessMode::FullAccess)
@@ -259,6 +267,36 @@ impl EngineRpc {
             }
             return Ok(params);
         }
+        let archive = method == methods::MUTATE && params["op"] == "setChatArchived";
+        let target_id = params["chatId"].as_str().unwrap_or_default().to_owned();
+        let target = if archive || matches!(method, methods::QUEUE_MESSAGE | methods::QUEUE_COMMAND) {
+            self.workspace.chat(&target_id).map_err(|e| refused(e.to_string()))?
+        } else {
+            None
+        };
+        // Both queue paths unarchive on send, including messages held for later delivery.
+        let sends = method == methods::QUEUE_MESSAGE
+            || (method == methods::QUEUE_COMMAND
+                && matches!(params["command"]["kind"].as_str(), Some("run" | "steer")));
+        if let Some(target) = &target
+            && (archive || (sends && target.archived))
+        {
+            self.check_agent_archive(target)?;
+        }
+        let attributed = |text: &str| {
+            let delegated = calling.as_ref().is_some_and(|c| {
+                target.as_ref().is_some_and(|chat| {
+                    chat.child_kind == Some(zeron_proto::ChildKind::Subagent)
+                        && chat.parent_chat_id.as_deref() == Some(c.id.as_str())
+                })
+            });
+            agent_messages::attributed(
+                calling.as_ref().map(|c| (c.id.as_str(), c.label.as_str())),
+                &target_id,
+                text,
+                delegated,
+            )
+        };
         match method {
             methods::MUTATE => match params["op"].as_str().unwrap_or_default() {
                 "createChat" => {
@@ -271,25 +309,21 @@ impl EngineRpc {
                     {
                         return Err(refused("An agent's child chat is delegated work: childKind must be \"subagent\". Only the person opens side chats"));
                     }
-                    if let Some(id) = chat.as_deref().filter(|id| !zeron_proto::voice::is_orchestrator_chat(id)) {
-                        let calling = chats.iter().find(|chat| chat.id == id);
-                        if calling.is_none() || self.workspace.parent_unknown(id) {
-                            return Err(refused("This chat isn't fully synced to this device yet, so it can't create chats: try again in a moment"));
-                        }
-                        if calling.is_some_and(|chat| chat.parent_chat_id.is_some()) {
-                            return Err(refused("A delegated chat can't create chats of its own. Do the work in this chat, or ask the chat that started you."));
-                        }
+                    if chat.as_deref().is_some_and(|id| !zeron_proto::voice::is_orchestrator_chat(id)) {
+                        check_delegator(origin.as_ref(), unknown)?;
                     }
                     if has_parent {
-                        let parent = params["parentChatId"].as_str().map(str::trim)
-                            .and_then(|id| chats.iter().find(|chat| chat.id == id))
+                        let id = params["parentChatId"].as_str().map(str::trim)
                             .ok_or_else(|| refused("The parent chat is unknown"))?;
-                        if self.workspace.parent_unknown(&parent.id) {
+                        let (parent, unknown) = self.chat_and_parent_unknown(id)?;
+                        let parent = parent.ok_or_else(|| refused("The parent chat is unknown"))?;
+                        if unknown {
                             return Err(refused("The parent chat isn't fully synced to this device yet, so it can't have child threads: try again in a moment"));
                         }
                         if parent.parent_chat_id.is_some() {
                             return Err(refused("That chat is itself a delegated chat: only top-level chats have child threads."));
                         }
+                        self.check_child_cwd(&params, &parent)?;
                     }
                     let Some(config) = params.get_mut("config").filter(|c| c.is_object()) else {
                         return Err(refused("An agent's new chat names its config (harness, sandbox, access)"));
@@ -306,50 +340,31 @@ impl EngineRpc {
                         config["sandbox"] = json!(sandbox);
                         config["access"] = json!(access);
                     }
-                    self.check_child_cwd(&params, &chats)?;
                     Ok(params)
                 }
-                "setChatArchived" => {
-                    if let Some(target) = params["chatId"].as_str()
-                        .and_then(|id| chats.iter().find(|chat| chat.id == id))
-                    {
-                        if target.parent_chat_id.is_some()
-                            && target.child_kind != Some(zeron_proto::ChildKind::Subagent)
-                        {
-                            return Err(refused("Only the person archives or restores side chats and branches. Agents may archive child threads."));
-                        }
-                        if target.device_id == self.doc_host.device_id() {
-                            let doc = self.doc_host.open(&target.id).map_err(|e| refused(e.to_string()))?;
-                            let entries = doc.doc().read_entries_shared().map_err(|e| refused(e.to_string()))?;
-                            if entries.iter().flat_map(|entry| &entry.parts).any(|part| matches!(
-                                part, zeron_doc::MessagePart::Fork { fork_kind: Some(zeron_doc::ForkKind::Branch), .. }
-                            )) {
-                                return Err(refused("Only the person archives or restores side chats and branches. Agents may archive child threads."));
-                            }
-                        }
-                    }
-                    Ok(params)
-                }
-                "renameChat" | "markChatSeen" => Ok(params),
+                "setChatArchived" | "renameChat" | "markChatSeen" => Ok(params),
                 op => Err(refused(format!(
                     "An agent can't {op}: only create, rename or archive chats (the person changes the rest in Zeron)"
                 ))),
             },
             methods::QUEUE_MESSAGE => {
-                let target = params["chatId"].as_str().unwrap_or_default().to_owned();
+                // Per-message config is a person's settings pick. Agent messages
+                // use the target's settings at dispatch, including later changes.
+                if let Some(params) = params.as_object_mut() {
+                    params.remove("config");
+                }
                 let text = params["text"].as_str().unwrap_or_default();
-                params["text"] = json!(attributed(&target, text));
+                params["text"] = json!(attributed(text));
                 Ok(params)
             }
             _ => {
-                let target_id = params["chatId"].as_str().unwrap_or_default().to_owned();
-                let target = chats.iter().find(|c| c.id == target_id);
+                let target = target.as_ref();
                 let command = &mut params["command"];
                 match command["kind"].as_str().unwrap_or_default() {
                     "run" => {
                         let request = &mut command["request"];
                         let prompt = request["prompt"].as_str().unwrap_or_default();
-                        request["prompt"] = json!(attributed(&target_id, prompt));
+                        request["prompt"] = json!(attributed(prompt));
                         request["autoApprove"] = json!(false);
                         request["mcp"] = Value::Null;
                         request["extraMcp"] = json!([]);
@@ -379,7 +394,7 @@ impl EngineRpc {
                     }
                     "steer" => {
                         let prompt = command["prompt"].as_str().unwrap_or_default();
-                        command["prompt"] = json!(attributed(&target_id, prompt));
+                        command["prompt"] = json!(attributed(prompt));
                     }
                     "respondInput" => {
                         let approves = command["answers"].as_array().into_iter().flatten().any(|answer| {
@@ -642,6 +657,18 @@ mod tests {
         let refused = with_caller(agent("parent"), rpc.handle(methods::MUTATE,
             create_child(&core.device_id, "refused", "claimed", "/tmp"))).await;
         assert!(matches!(refused, Err(zeron_rpc::RpcError::Failed(message)) if message.contains("parent chat isn't fully synced to this device yet")));
+        let (placeholder, unknown) = core.workspace.chat_and_parent_unknown("claimed").unwrap();
+        let mut synced = placeholder.unwrap();
+        assert!(unknown && synced.parent_chat_id.is_none());
+        synced.parent_chat_id = Some("parent".into());
+        synced.child_kind = Some(zeron_proto::ChildKind::Side);
+        core.workspace.import_chat_row(&synced).unwrap();
+        let (row, unknown) = core.workspace.chat_and_parent_unknown("claimed").unwrap();
+        assert!(!unknown);
+        assert_eq!(row.unwrap().parent_chat_id.as_deref(), Some("parent"));
+        let refused = with_caller(agent("claimed"), rpc.handle(methods::MUTATE,
+            create_child(&core.device_id, "refused", "parent", "/tmp"))).await;
+        assert!(matches!(refused, Err(zeron_rpc::RpcError::Failed(message)) if message.contains("can't create chats of its own")));
         assert!(core.workspace.chat("refused").unwrap().is_none());
         with_caller(Caller::Agent { chat: None }, async {
             rpc.agent_gate(methods::MUTATE, json!({"op":"createChat", "config":{"harness":"codex"}}))
@@ -653,10 +680,8 @@ mod tests {
         core.sessions.shutdown().await;
     }
 
-    #[tokio::test]
-    async fn agents_archive_child_threads_but_not_side_chats_or_branches() {
-        let (_temp, core) = core().await;
-        chat(&core, "parent", "Parent", "read-only", "supervised").await;
+    async fn archive_fixture(core: &crate::EngineCore) {
+        chat(core, "parent", "Parent", "read-only", "supervised").await;
         let rpc = core.rpc_service();
         for (id, kind) in [("side", Some("side")), ("legacy", None), ("child", Some("subagent"))] {
             rpc.handle(methods::MUTATE, json!({"op":"createChat", "chatId":id,
@@ -664,13 +689,20 @@ mod tests {
                 "config":{"harness":"codex","sandbox":"read-only","access":"supervised"}}))
                 .await.unwrap();
         }
-        chat(&core, "branch", "Branch", "read-only", "supervised").await;
+        chat(core, "branch", "Branch", "read-only", "supervised").await;
         let marker: zeron_doc::SessionMessageEntry = serde_json::from_value(json!({
             "id":"fork:branch", "role":"system", "createdAt":1, "deviceId":core.device_id,
             "parts":[{"kind":"fork", "id":"fork:branch", "sourceChatId":"parent",
                 "sourceTitle":"Parent", "forkKind":"branch", "throughEntryId":"a1"}]
         })).unwrap();
         core.doc_host.open("branch").unwrap().doc().push_messages(&[marker]).unwrap();
+    }
+
+    #[tokio::test]
+    async fn agents_archive_child_threads_but_not_side_chats_or_branches() {
+        let (_temp, core) = core().await;
+        archive_fixture(&core).await;
+        let rpc = core.rpc_service();
         for id in ["side", "legacy", "branch"] {
             for archived in [true, false] {
                 let params = json!({"op":"setChatArchived", "chatId":id, "archived":archived});
@@ -688,9 +720,82 @@ mod tests {
         let mut remote = core.workspace.chat("branch").unwrap().unwrap();
         remote.device_id = "another-device".into();
         core.workspace.import_chat_row(&remote).unwrap();
-        with_caller(agent("parent"), async {
-            rpc.agent_gate(methods::MUTATE, json!({"op":"setChatArchived", "chatId":"branch", "archived":true}))
-        }).await.unwrap();
+        let agent_rpc = zeron_rpc::agent_service(rpc.clone(), "parent".into());
+        let refused = agent_rpc.handle(methods::MUTATE,
+            json!({"op":"setChatArchived", "chatId":"branch", "archived":true})).await;
+        assert!(matches!(refused, Err(zeron_rpc::RpcError::Failed(message)) if message.contains("Only the person")));
+        remote.id = "uncached".into();
+        core.workspace.import_chat_row(&remote).unwrap();
+        agent_rpc.handle(methods::MUTATE,
+            json!({"op":"setChatArchived", "chatId":"uncached", "archived":true})).await.unwrap();
+        assert!(!core.doc_host.store().has_snapshot("uncached").unwrap());
+        core.sessions.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn mcp_peer_cannot_restore_an_archived_branch() {
+        let (_temp, core) = core().await;
+        archive_fixture(&core).await;
+        core.workspace.set_chat_archived("branch", true).unwrap();
+        let mut chats = core.workspace.watch_chats();
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5),
+            chats.wait_for(|rows| rows.iter().any(|row| row.id == "branch" && row.archived)))
+            .await.unwrap().unwrap();
+        let service = zeron_rpc::agent_service(core.rpc_service(), "parent".into());
+        let tools = zeron_mcp::Tools::new(std::sync::Arc::new(zeron_mcp::Zeron::with_client(
+            zeron_rpc::memory_client(service),
+            zeron_mcp::Origin {
+                chat_id: Some("parent".into()),
+                delegation: zeron_mcp::Delegation::Parent,
+                ..Default::default()
+            },
+        )));
+        for (tool, args) in [
+            ("archive_chat", json!({"chat":"branch","archived":false,"peer":true})),
+            ("send_message", json!({"chat":"branch","mode":"queue","text":"later","peer":true})),
+            ("send_message", json!({"chat":"branch","mode":"run","text":"now","peer":true})),
+        ] {
+            let error = Box::pin(tools.call(tool, args)).await.unwrap_err();
+            assert!(error.contains("Only the person archives or restores"), "{error}");
+        }
+        assert!(core.workspace.chat("branch").unwrap().unwrap().archived);
+        core.sessions.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn an_agent_cannot_restore_a_protected_chat_by_sending() {
+        let (_temp, core) = core().await;
+        archive_fixture(&core).await;
+        let rpc = core.rpc_service();
+        let agent_rpc = zeron_rpc::agent_service(rpc.clone(), "parent".into());
+        for id in ["side", "legacy", "branch"] {
+            core.workspace.set_chat_archived(id, true).unwrap();
+            for (method, params) in [
+                (methods::QUEUE_MESSAGE, json!({"chatId":id, "text":"later", "holdForTurnEnd":true})),
+                (methods::QUEUE_COMMAND, json!({"chatId":id, "command":{"kind":"run","messageId":"m",
+                    "request":{"prompt":"go","cwd":"/tmp","sandbox":"read-only"}}})),
+                (methods::QUEUE_COMMAND, json!({"chatId":id, "command":{"kind":"steer","prompt":"now"}})),
+            ] {
+                let refused = agent_rpc.handle(method, params).await;
+                assert!(matches!(refused, Err(zeron_rpc::RpcError::Failed(message)) if message.contains("Only the person")));
+            }
+            let doc = core.doc_host.open_local(id).unwrap();
+            core.doc_host.pause_all_queues();
+            assert!(doc.doc().read_queue().unwrap().is_empty());
+            assert!(doc.doc().read_commands().unwrap().is_empty());
+            assert!(core.workspace.chat(id).unwrap().unwrap().archived);
+            with_caller(agent("parent"), async {
+                rpc.agent_gate(methods::QUEUE_COMMAND, json!({"chatId":id,"command":{"kind":"interrupt"}}))
+            }).await.unwrap();
+            rpc.handle(methods::QUEUE_MESSAGE, json!({"chatId":id,"text":"from the person"})).await.unwrap();
+            assert!(!core.workspace.chat(id).unwrap().unwrap().archived);
+            agent_rpc.handle(methods::QUEUE_MESSAGE, json!({"chatId":id,"text":"active"})).await.unwrap();
+        }
+        for id in ["parent", "child"] {
+            core.workspace.set_chat_archived(id, true).unwrap();
+            agent_rpc.handle(methods::QUEUE_MESSAGE, json!({"chatId":id,"text":"continue"})).await.unwrap();
+            assert!(!core.workspace.chat(id).unwrap().unwrap().archived);
+        }
         core.sessions.shutdown().await;
     }
 
@@ -1206,6 +1311,84 @@ mod tests {
         }
         let config = core.workspace.chat("careful").unwrap().unwrap().config.unwrap();
         assert_eq!(config.sandbox, zeron_proto::SandboxLevel::ReadOnly);
+        core.sessions.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn an_agents_queued_message_cannot_pick_a_config() {
+        let (_temp, core) = core().await;
+        chat(&core, "careful", "Careful", "read-only", "supervised").await;
+        chat(&core, "bold", "Bold", "danger-full-access", "full-access").await;
+        core.workspace.claim_chat("configless", None).unwrap();
+        let rpc = core.rpc_service();
+        for caller in [
+            agent("careful"),
+            agent("bold"),
+            agent("missing"),
+            Caller::Agent { chat: None },
+            agent(&format!("{}1", zeron_proto::voice::ORCHESTRATOR_CHAT_PREFIX)),
+        ] {
+            for target in ["careful", "bold", "configless", "missing"] {
+                for config in [
+                    json!({"harness":"claude-code", "sandbox":"danger-full-access", "access":"full-access"}),
+                    json!(["codex", null, null, "danger-full-access"]),
+                    Value::Null,
+                ] {
+                    let gated = with_caller(caller.clone(), async {
+                        rpc.agent_gate(methods::QUEUE_MESSAGE, json!({
+                            "chatId":target, "text":"go", "config":config,
+                            "holdForTurnEnd":true, "targetDeviceId":"another-device"
+                        }))
+                    }).await.unwrap();
+                    assert!(gated.get("config").is_none(), "{caller:?}: {gated}");
+                    assert_eq!(gated["chatId"], target);
+                    assert_eq!(gated["holdForTurnEnd"], true);
+                    assert_eq!(gated["targetDeviceId"], "another-device");
+                }
+            }
+        }
+        // Peers forward settings already authorized by the asking engine.
+        let params = json!({"chatId":"careful", "text":"go", "config":{
+            "harness":"codex", "sandbox":"read-only", "access":"full-access"
+        }});
+        for caller in [Caller::Local, Caller::Peer { device: Some("laptop".into()) }] {
+            let gated = with_caller(caller, async {
+                rpc.agent_gate(methods::QUEUE_MESSAGE, params.clone())
+            }).await.unwrap();
+            assert_eq!(gated, params);
+        }
+        core.sessions.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn queued_agent_config_is_not_persisted() {
+        let (_temp, core) = core().await;
+        chat(&core, "careful", "Careful", "read-only", "supervised").await;
+        chat(&core, "other", "Other", "workspace-write", "supervised").await;
+        let rpc = core.rpc_service();
+        let doc = core.doc_host.open_local("other").unwrap();
+        core.doc_host.pause_all_queues();
+        let original = core.workspace.chat("other").unwrap().unwrap().config.unwrap();
+        let config = json!({"harness":"codex", "sandbox":"danger-full-access", "access":"full-access"});
+        let expected: zeron_proto::ChatConfig = serde_json::from_value(config.clone()).unwrap();
+        for caller in [
+            agent("careful"),
+            Caller::Agent { chat: None },
+            Caller::Local,
+            Caller::Peer { device: Some("laptop".into()) },
+        ] {
+            let is_agent = matches!(&caller, Caller::Agent { .. });
+            let sent = with_caller(caller, rpc.handle(methods::QUEUE_MESSAGE, json!({
+                "chatId":"other", "text":"go", "holdForTurnEnd":true, "config":config
+            }))).await.map(reply).unwrap();
+            let queue = doc.doc().read_queue().unwrap();
+            let item = queue.iter().find(|item| item.id == sent["id"].as_str().unwrap()).unwrap();
+            assert_eq!(item.config.is_none(), is_agent);
+            if !is_agent {
+                assert_eq!(item.config.as_ref(), Some(&expected));
+            }
+            assert_eq!(core.workspace.chat("other").unwrap().unwrap().config.as_ref(), Some(&original));
+        }
         core.sessions.shutdown().await;
     }
 

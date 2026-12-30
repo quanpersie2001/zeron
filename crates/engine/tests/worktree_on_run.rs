@@ -528,6 +528,101 @@ async fn a_spec_pointing_at_a_linked_worktree_is_named_after_the_repository() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_cloud_side_allocates_its_own_worktree_from_an_inherited_checkout() {
+    check_cloud_side_worktree(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cloud_side_cannot_reuse_another_chats_allocated_worktree() {
+    check_cloud_side_worktree(true).await;
+}
+
+async fn check_cloud_side_worktree(source_allocated_by_chat: bool) {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let data = root.join("data");
+    std::fs::create_dir(&data).unwrap();
+    std::fs::write(data.join("device-id"), "cloud-worktree-test").unwrap();
+    let repo = root.join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-b", "main"]);
+    git(&repo, &["config", "user.email", "t@example.com"]);
+    git(&repo, &["config", "user.name", "Test"]);
+    std::fs::write(repo.join("README.md"), "hello\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-m", "init"]);
+
+    let cwds = Arc::new(Mutex::new(Vec::new()));
+    let registry = Arc::new(HarnessRegistry::new());
+    registry.register(Arc::new(RecordingHarness { cwds: cwds.clone() }));
+    let core = EngineCore::assemble(&data, registry.clone(), HarnessId::Mock, None).unwrap();
+    let client = zeron_rpc::memory_client(core.rpc_service());
+    let worktrees = root.join("worktrees");
+    client.call(zeron_rpc::methods::SET_WORKTREE_SETTINGS, serde_json::json!({
+        "useCustomDirectory": true, "customDirectory": worktrees,
+    })).await.unwrap();
+    let source = if source_allocated_by_chat {
+        repo.clone()
+    } else {
+        let source = root.join("source-checkout");
+        git(&repo, &["worktree", "add", "-b", "source", &source.to_string_lossy()]);
+        source
+    };
+    core.workspace.create_chat_hosted(
+        CHAT, None, Some(&core.device_id), None, None,
+        Some(source.to_string_lossy().into_owned()), None, None,
+    ).unwrap();
+    if source_allocated_by_chat {
+        core.doc_host.queue_command(CHAT, run_payload("source-run", &repo.to_string_lossy(), None)).unwrap();
+        wait_for(|| complete_assistant_count(&core) == 1, "source allocation").await;
+    }
+    let source = core.workspace.chat(CHAT).unwrap().unwrap().cwd.unwrap();
+    std::fs::write(PathBuf::from(&source).join("source-only"), "keep source checkout").unwrap();
+    // Exercise cloud_chat_host, which inherits the parent's linked cwd even
+    // though a worktree send intentionally supplies no cwd when creating.
+    let created: serde_json::Value = client.call(zeron_rpc::methods::MUTATE, serde_json::json!({
+        "op": "createChat", "chatId": "cloud-side-worktree",
+        "parentChatId": CHAT, "childKind": "side",
+    })).await.unwrap();
+    assert_eq!(created["deviceId"], core.device_id);
+    assert_eq!(created["cwd"], source);
+    let side = core.workspace.chat("cloud-side-worktree").unwrap().unwrap();
+    assert_eq!(side.cwd.as_deref(), Some(source.as_str()));
+    assert!(side.space_id.is_none(), "cloud inheritance has no project path guard");
+
+    let before = cwds.lock().unwrap().len();
+    let command = core.doc_host.queue_command(
+        "cloud-side-worktree", run_payload("side-first", &source, None),
+    ).unwrap();
+    wait_for(|| command_state(&core, "cloud-side-worktree", &command)
+        .is_some_and(|(status, _)| status == SessionCommandStatus::Applied), "side allocation").await;
+    wait_for(|| cwds.lock().unwrap().len() > before, "side run").await;
+    let allocated = cwds.lock().unwrap()[before].clone();
+    assert!(!same_file::is_same_file(&allocated, &source).unwrap(), "the side needs a distinct checkout");
+    assert!(!PathBuf::from(&allocated).join("source-only").exists());
+    assert_eq!(std::fs::read_to_string(PathBuf::from(&source).join("source-only")).unwrap(), "keep source checkout");
+    core.shutdown().await;
+    drop(client);
+    drop(core);
+
+    // Reopen so reuse must be based on durable allocation evidence. A retry
+    // may resolve cwd either to the old source or to the side's stamped cwd.
+    let core = EngineCore::assemble(&data, registry, HarnessId::Mock, None).unwrap();
+    for (at, retry_path) in [&source, &allocated].into_iter().enumerate() {
+        let command = core.doc_host.queue_command(
+            "cloud-side-worktree", run_payload(&format!("side-retry-{at}"), retry_path, None),
+        ).unwrap();
+        wait_for(|| command_state(&core, "cloud-side-worktree", &command)
+            .is_some_and(|(status, _)| status == SessionCommandStatus::Applied), "side retry").await;
+        wait_for(|| cwds.lock().unwrap().len() > before + at + 1, "retried side run").await;
+        assert_eq!(cwds.lock().unwrap()[before + at + 1], allocated);
+    }
+    let expected = if source_allocated_by_chat { 2 } else { 1 };
+    assert_eq!(std::fs::read_dir(worktrees.join("repo")).unwrap().count(), expected);
+    core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_linked_space_path_is_not_reused_as_the_chats_worktree() {
     let tmp = tempfile::tempdir().unwrap();
     let tmp_path = tmp.path().canonicalize().unwrap();

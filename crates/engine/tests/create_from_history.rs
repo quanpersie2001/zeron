@@ -295,6 +295,7 @@ async fn a_side_chat_starts_before_any_answer() {
     let error = rpc(&core, methods::FORK_SIDE_CHAT, json!({"chatId":"old-side", "sourceChatId":"main"})).await.unwrap_err();
     assert!(error.contains("Wait for a completed response"));
     assert!(core.workspace.chat("old-side").unwrap().is_none());
+    assert!(!core.doc_host.sync_statuses().iter().any(|(id, _)| id == "old-side"));
     core.shutdown().await;
 }
 
@@ -323,7 +324,7 @@ async fn a_child_thread_has_no_side_chats() {
     core.workspace.import_chat_row(&child).unwrap();
     assert!(create(&core, "side", "child", "side", None).await.unwrap_err().contains("A child thread has no side chats"));
     assert!(core.workspace.chat("side").unwrap().is_none());
-    assert!(read(&core, "side").is_empty());
+    assert!(!core.doc_host.sync_statuses().iter().any(|(id, _)| id == "side"));
     core.shutdown().await;
 }
 
@@ -363,9 +364,14 @@ async fn only_a_completed_answer_can_be_branched() {
     for through in ["intermediate", "a2", "a3", "u4", "unmarked", "missing"] {
         assert!(create(&core, "rejected", "main", "branch", Some(through)).await.unwrap_err().contains("Only a completed response can be branched from"));
         assert!(core.workspace.chat("rejected").unwrap().is_none());
-        assert!(read(&core, "rejected").is_empty());
+        assert!(!core.doc_host.sync_statuses().iter().any(|(id, _)| id == "rejected"));
     }
     assert!(create(&core, "missing-cut", "main", "branch", None).await.is_err());
+    assert!(create(&core, "missing-source", "gone", "side", None).await.is_err());
+    for target in ["rejected", "missing-cut", "missing-source"] {
+        assert!(!core.doc_host.sync_statuses().iter().any(|(id, _)| id == target));
+        assert!(!core.doc_host.store().has_snapshot(target).unwrap());
+    }
     assert!(create(&core, "", "main", "side", None).await.is_err());
     core.shutdown().await;
 }
@@ -453,6 +459,118 @@ async fn the_same_id_is_the_same_chat() {
     source(&core, "unrelated");
     assert!(create(&core, "unrelated", "main", "side", None).await.unwrap_err().contains("Chat id already exists"));
     core.shutdown().await;
+}
+
+#[tokio::test]
+async fn ordinary_target_mutations_cannot_receive_a_failed_fork_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = engine(dir.path(), None);
+    source(&core, "main");
+    write(&core, "main", &[user("u1"), reply("a1", "u1", TurnOutcome::Completed)]);
+    for operation in ["create", "claim", "delete"] {
+        for attempt in 0..8 {
+            let id = format!("racing-{operation}-{attempt}");
+            let barrier = Arc::new(std::sync::Barrier::new(2));
+            let worker = {
+                let workspace = core.workspace.clone();
+                let device = core.device_id.clone();
+                let id = id.clone();
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    match operation {
+                        "create" => workspace.create_chat(&id, None, Some(&device), None, Some("/tmp".into())),
+                        "claim" => workspace.claim_chat(&id, None),
+                        "delete" => workspace.delete_chat(&id).map(drop),
+                        _ => unreachable!(),
+                    }.unwrap();
+                })
+            };
+            barrier.wait();
+            let result = create(&core, &id, "main", "branch", Some("a1")).await;
+            worker.join().unwrap();
+            if let Err(error) = result {
+                assert!(error.contains("Chat id already exists"), "{error}");
+                assert!(!core.doc_host.store().has_snapshot(&id).unwrap(), "{operation} received a fork snapshot");
+                assert!(!core.doc_host.store().has_pending_chat_updates(&id).unwrap());
+                assert!(read(&core, &id).is_empty(), "{operation} received fork entries");
+            } else {
+                assert_eq!(read(&core, &id).len(), 3);
+            }
+        }
+    }
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_unresolved_claim_cannot_choose_a_side_parent_even_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut core = engine(dir.path(), None);
+    core.workspace.claim_chat("pending", Some("/tmp")).unwrap();
+    write(&core, "pending", &[user("u1"), reply("a1", "u1", TurnOutcome::Completed)]);
+    for reopened in [false, true] {
+        if reopened {
+            core.shutdown().await;
+            drop(core);
+            core = engine(dir.path(), None);
+        }
+        assert!(core.workspace.parent_unknown("pending"));
+        let error = create(&core, "side", "pending", "side", None).await.unwrap_err();
+        assert!(error.contains("still syncing"), "{error}");
+        let error = rpc(&core, methods::FORK_SIDE_CHAT,
+            json!({"chatId":"wrapped", "sourceChatId":"pending"})).await.unwrap_err();
+        assert!(error.contains("still syncing"), "{error}");
+        for id in ["side", "wrapped"] {
+            assert!(core.workspace.chat(id).unwrap().is_none());
+            assert!(!core.doc_host.store().has_snapshot(id).unwrap());
+            assert!(!core.doc_host.store().has_pending_chat_updates(id).unwrap());
+        }
+    }
+    // The real create can reveal that the source is itself a side chat.
+    let mut pending = core.workspace.chat("pending").unwrap().unwrap();
+    pending.parent_chat_id = Some("actual-root".into());
+    pending.child_kind = Some(ChildKind::Side);
+    core.workspace.import_chat_row(&pending).unwrap();
+    assert!(!core.workspace.parent_unknown("pending"));
+    let side = create(&core, "side", "pending", "side", None).await.unwrap();
+    assert_eq!(side.parent_chat_id.as_deref(), Some("actual-root"));
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_retry_cannot_revive_a_deleted_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = engine(dir.path(), None);
+    source(&core, "main");
+    write(&core, "main", &[user("u1"), reply("a1", "u1", TurnOutcome::Completed)]);
+    for id in ["purged", "retained"] {
+        create(&core, id, "main", "branch", Some("a1")).await.unwrap();
+        if id == "purged" {
+            core.sessions.dispatch(id, HarnessId::Mock, request("Continue"), Some("new-u".into())).await.unwrap();
+            completed(&core, id, "new-u").await;
+            let mut cached = core.sessions.session_status(id).unwrap();
+            cached.chat_id = "session-only".into();
+            core.workspace.record_session(&cached);
+            assert!(create(&core, "session-only", "main", "branch", Some("a1")).await.is_err());
+            assert!(core.workspace.chat("session-only").unwrap().is_none());
+            rpc(&core, methods::MUTATE, json!({"op":"deleteChat", "chatId":id})).await.unwrap();
+        } else {
+            core.workspace.delete_chat(id).unwrap();
+        }
+        assert!(core.workspace.chat_deleted(id));
+        assert!(create(&core, id, "main", "branch", Some("a1")).await.is_err());
+        assert!(core.workspace.chat_deleted(id));
+        assert!(core.workspace.chat(id).unwrap().is_none());
+    }
+    assert!(!core.doc_host.sync_statuses().iter().any(|(id, _)| id == "purged"));
+    core.shutdown().await;
+    drop(core);
+    let reopened = engine(dir.path(), None);
+    for id in ["purged", "retained"] {
+        assert!(create(&reopened, id, "main", "branch", Some("a1")).await.is_err());
+        assert!(reopened.workspace.chat_deleted(id));
+    }
+    reopened.shutdown().await;
 }
 
 #[tokio::test]

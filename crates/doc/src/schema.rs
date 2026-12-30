@@ -428,6 +428,10 @@ pub struct ProviderSessionMark {
     pub cwd: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seen: Option<String>,
+    /// A replacement session still needs the full conversation, even if the
+    /// previous session had acknowledged a fork or a provider delta.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub recovery_owed: bool,
 }
 
 pub struct ListCache<T> {
@@ -749,6 +753,15 @@ impl SessionDoc {
         self.provider_sessions().remove(harness)
     }
 
+    pub fn set_provider_recovery_owed(&self, harness: &str, owed: bool) -> Result<(), DocError> {
+        let mut mark = self.provider_session(harness).unwrap_or_default();
+        if mark.recovery_owed == owed {
+            return Ok(());
+        }
+        mark.recovery_owed = owed;
+        self.set_provider_session(harness, &mark)
+    }
+
     pub fn set_provider_session(
         &self,
         harness: &str,
@@ -1046,6 +1059,15 @@ impl SessionDoc {
         max_entries: usize,
         max_parts: usize,
     ) -> Result<Vec<SessionMessageEntry>, DocError> {
+        Ok(join_continuation_entries(self.read_newest_entries_raw(max_entries, max_parts)?))
+    }
+
+    /// A bounded tail retaining each segment's status and turn mark.
+    pub fn read_newest_entries_raw(
+        &self,
+        max_entries: usize,
+        max_parts: usize,
+    ) -> Result<Vec<SessionMessageEntry>, DocError> {
         use loro::{Container, ValueOrContainer};
         let messages = self.doc.get_list("messages");
         let reach = max_entries.saturating_mul(4).max(max_entries + 16);
@@ -1087,7 +1109,7 @@ impl SessionDoc {
         }
         entries.reverse();
         entries.retain(|e| e.continuation_of.as_ref().is_none_or(|root| roots.contains(root)));
-        Ok(join_continuation_entries(entries))
+        Ok(entries)
     }
 
     pub fn read_commands(&self) -> Result<Vec<SessionCommandEntry>, DocError> {

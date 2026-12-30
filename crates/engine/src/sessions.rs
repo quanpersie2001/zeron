@@ -23,6 +23,10 @@ use crate::registry::{HarnessDescriptor, HarnessRegistry};
 use crate::run_journal::RunJournal;
 use crate::{EngineError, new_id, now_ms};
 
+#[cfg(test)]
+#[path = "sessions_steer_history_tests.rs"]
+mod steer_history_tests;
+
 #[derive(Debug, Clone)]
 pub struct JournaledEvent {
     pub seq: u64,
@@ -211,12 +215,39 @@ fn signal_stop(turn: &TurnControl, generation: u64) {
 
 #[derive(Default)]
 struct RoutedSteerLedger {
+    opened_by: Arc<Mutex<Option<String>>>,
     entries: std::collections::VecDeque<RoutedSteer>,
+    // Only receipts from this runtime may suppress its initial history.
+    provider_session: Option<String>,
+    // A resumed native opener may keep its session or replace it. Accept sends
+    // in order, but compose their history only after that result is known.
+    awaiting_session: bool,
+    deferred: std::collections::VecDeque<(mpsc::OwnedPermit<SteerMessage>, SteerMessage)>,
     closed: bool,
 }
 
+impl RoutedSteerLedger {
+    fn send(&mut self, permit: mpsc::OwnedPermit<SteerMessage>, message: SteerMessage) {
+        if self.awaiting_session {
+            self.deferred.push_back((permit, message));
+        } else {
+            permit.send(message);
+        }
+    }
+
+    // An idle send (or a steer promoted at Done) opens the next turn immediately.
+    // Keep it in the queue until Steered so a dying runtime can still redeliver it.
+    fn publish_pending_opener(&self, journal: &RunJournal, chat_id: &str) {
+        let Some(first) = self.entries.front() else { return };
+        let mut opener = lock(&self.opened_by);
+        if opener.is_none() {
+            journal.note_turn_opener(chat_id, &first.message_id);
+            *opener = Some(first.message_id.clone());
+        }
+    }
+}
+
 struct RunHandle {
-    opened_by: Arc<Mutex<Option<String>>>,
     voice: Option<zeron_harness::codex::realtime::RealtimeHandle>,
     voice_active: Arc<VoiceActivity>,
     run_id: String,
@@ -833,52 +864,81 @@ impl SessionsEngine {
 
     pub fn follow_chat_deletions(&self, mut chats: watch::Receiver<Vec<zeron_proto::Chat>>) {
         let weak = Arc::downgrade(&self.inner);
-        let mut known: std::collections::HashSet<String> =
-            chats.borrow_and_update().iter().map(|c| c.id.clone()).collect();
+        // Discover existing artifacts once on boot. Updates below only consult
+        // in-memory identities, including completed and idle runtimes.
+        let mut candidates: std::collections::HashSet<_> = match self.inner.journal.chat_ids() {
+            Ok(chats) => chats.into_iter().collect(),
+            Err(err) => {
+                tracing::warn!(error = %err, "deleted chat journal scan failed");
+                Default::default()
+            }
+        };
+        candidates.extend(chats.borrow_and_update().iter().map(|chat| chat.id.clone()));
         tokio::spawn(async move {
             while chats.changed().await.is_ok() {
-                let now: std::collections::HashSet<String> =
-                    chats.borrow_and_update().iter().map(|c| c.id.clone()).collect();
-                if weak.upgrade().is_none() { return; }
-                for gone in known.difference(&now) {
-                    let weak = weak.clone();
-                    let chat_id = gone.clone();
-                    tokio::spawn(async move {
-                        {
-                            let Some(inner) = weak.upgrade() else { return };
-                            let sessions = SessionsEngine { inner };
-                            if sessions.has_run(&chat_id) {
-                                tracing::info!(chat = %chat_id, "chat deleted; ending its run");
-                                if let Err(err) = sessions.terminate(&chat_id).await {
-                                    tracing::warn!(chat = %chat_id, error = %err, "ending a deleted chat's run failed");
-                                }
-                            }
-                        }
-                        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(600);
-                        loop {
-                            {
-                                let Some(inner) = weak.upgrade() else { return };
-                                let sessions = SessionsEngine { inner };
-                                if !sessions.has_run(&chat_id) {
-                                    if sessions.inner.workspace().is_some_and(|ws| ws.chat_deleted(&chat_id))
-                                        && !sessions.has_run(&chat_id)
-                                        && let Err(err) = sessions.inner.journal.discard(&chat_id)
-                                        && !matches!(err, crate::run_journal::JournalError::InvalidChatId(_))
-                                    {
-                                        tracing::warn!(chat = %chat_id, error = %err, "deleted chat journal cleanup failed");
-                                    }
-                                    return;
-                                }
-                            }
-                            if tokio::time::Instant::now() >= deadline {
-                                tracing::warn!(chat = %chat_id, "deleted chat run did not end before journal cleanup deadline");
-                                return;
-                            }
-                            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-                        }
-                    });
+                candidates.extend(chats.borrow_and_update().iter().map(|chat| chat.id.clone()));
+                let Some(inner) = weak.upgrade() else { return };
+                let sessions = SessionsEngine { inner };
+                candidates.extend(lock(&sessions.inner.runs).keys().cloned());
+                candidates.extend(lock(&sessions.inner.statuses).keys().cloned());
+                if let Some(workspace) = sessions.inner.workspace() {
+                    // Local deletes can name chats whose entire lifetime was
+                    // coalesced out of the published list.
+                    candidates.extend(workspace.deleted_chat_candidates());
                 }
-                known = now;
+                for chat_id in &candidates {
+                    sessions.cleanup_deleted_chat(chat_id);
+                }
+            }
+        });
+    }
+
+    fn discard_deleted_chat_journal(&self, chat_id: &str) -> bool {
+        // Dispatch checks the tombstone under this same lock before inserting
+        // a run. Hold it through discard so a live writer is never detached.
+        let runs = lock(&self.inner.runs);
+        if runs.contains_key(chat_id) {
+            return false;
+        }
+        if self.inner.workspace().is_some_and(|ws| ws.chat_deleted(chat_id))
+            && let Err(err) = self.inner.journal.discard(chat_id)
+            && !matches!(err, crate::run_journal::JournalError::InvalidChatId(_))
+        {
+            tracing::warn!(chat = %chat_id, error = %err, "deleted chat journal cleanup failed");
+        }
+        true
+    }
+
+    pub(crate) fn cleanup_deleted_chat(&self, chat_id: &str) {
+        if !self.inner.workspace().is_some_and(|ws| ws.chat_deleted(chat_id))
+            || self.discard_deleted_chat_journal(chat_id)
+        {
+            return;
+        }
+        let weak = Arc::downgrade(&self.inner);
+        let chat_id = chat_id.to_owned();
+        tokio::spawn(async move {
+            {
+                let Some(inner) = weak.upgrade() else { return };
+                let sessions = SessionsEngine { inner };
+                tracing::info!(chat = %chat_id, "chat deleted; ending its run");
+                if let Err(err) = sessions.terminate(&chat_id).await {
+                    tracing::warn!(chat = %chat_id, error = %err, "ending a deleted chat's run failed");
+                }
+            }
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(600);
+            loop {
+                {
+                    let Some(inner) = weak.upgrade() else { return };
+                    if (SessionsEngine { inner }).discard_deleted_chat_journal(&chat_id) {
+                        return;
+                    }
+                }
+                if tokio::time::Instant::now() >= deadline {
+                    tracing::warn!(chat = %chat_id, "deleted chat run did not end before journal cleanup deadline");
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
             }
         });
     }
@@ -1330,6 +1390,7 @@ impl SessionsEngine {
             0,
             None,
             true,
+            Vec::new(),
         )
         .await
     }
@@ -1382,6 +1443,7 @@ impl SessionsEngine {
             spawn_attempt,
             stops_seen,
             false,
+            Vec::new(),
         ))
     }
 
@@ -1396,6 +1458,7 @@ impl SessionsEngine {
         spawn_attempt: u8,
         stops_seen: Option<u64>,
         idle: bool,
+        retry_steers: Vec<RoutedSteer>,
     ) -> Result<String, EngineError> {
         let scratch_root = self
             .inner
@@ -1407,13 +1470,43 @@ impl SessionsEngine {
             .map_err(EngineError::Other)?;
         zeron_proto::invocation::validate_harness_invocations(&request.prompt, harness_id)
             .map_err(EngineError::Other)?;
+        let reviving = message_id.as_deref()
+            .is_some_and(|id| self.inner.reviving(chat_id, id));
+        let classify_command = harness_id == HarnessId::Opencode
+            && (reviving || (!idle && self.opencode_history_pending(
+                chat_id, &request.prompt, message_id.as_deref(), &request.cwd,
+                request.resume.as_deref(),
+            )));
+        let resolution = self.resolve_opencode_command(
+            harness_id, &request.prompt, &request.cwd, classify_command,
+        );
+        request.prompt = if reviving {
+            // Recovery runs after synchronous startup. A stalled provider catalog
+            // must neither block boot nor keep this chat's queue held forever.
+            tokio::time::timeout(std::time::Duration::from_secs(10), resolution)
+                .await
+                .map_err(|_| EngineError::Other("OpenCode command discovery timed out during recovery".into()))??
+        } else {
+            resolution.await?
+        };
         if let Some(id) = &message_id
-            && self.inner.reviving(chat_id, id)
-            && lock(&self.inner.runs).contains_key(chat_id)
+            && reviving
         {
-            self.inner.drop_revival(chat_id, id);
-            tracing::info!(chat = %chat_id, "auto-resume skipped: the chat moved on");
-            return Ok(String::new());
+            if native_command(&request.prompt, harness_id)
+                || lock(&self.inner.runs).contains_key(chat_id)
+            {
+                self.inner.drop_revival(chat_id, id);
+                tracing::info!(chat = %chat_id, "auto-resume skipped: command or chat moved on");
+                return Ok(String::new());
+            }
+            if harness_id == HarnessId::Opencode
+                && zeron_proto::invocation::leading_command(&request.prompt).is_some()
+                && !startup_retry
+                && spawn_attempt == 0
+            {
+                let now = now_ms();
+                self.inner.journal.note_resume_attempt(chat_id, now, now - RESUME_FRESH_MS);
+            }
         }
         request.mcp = None;
         request.extra_mcp.clear();
@@ -1496,29 +1589,8 @@ impl SessionsEngine {
             let same_runtime = route.is_some();
             let reconfigure = route == Some(true);
             let accepted = if steerable && same_runtime {
-                bootstrap = self.warm_fork_history(
-                    chat_id, harness_id, &request.prompt, &user_id, &history_sent,
-                );
-                let delivered = bootstrap
-                    .as_ref()
-                    .map(|carried| carried.prompt.as_str())
-                    .unwrap_or(&request.prompt);
-                let message = SteerMessage {
-                    prompt: if harness_id == HarnessId::Opencode {
-                        delivered.to_owned()
-                    } else {
-                        zeron_proto::invocation::harness_prompt(delivered, harness_id)
-                    },
-                    message_id: Some(user_id.clone()),
-                    attachments: request.attachments.clone(),
-                    config: reconfigure.then(|| Box::new(request.clone())),
-                };
-                if let Ok(permit) = steer_tx.reserve().await {
-                    let handle = self.doc_handle(chat_id).inspect_err(|_| {
-                        if bootstrap.is_some() {
-                            history_sent.store(false, std::sync::atomic::Ordering::Release);
-                        }
-                    })?;
+                if let Ok(permit) = steer_tx.reserve_owned().await {
+                    let handle = self.doc_handle(chat_id)?;
                     match self.inner.registry.while_update_clear(harness_id, || {
                         let mut st = lock(&turn_state);
                         let mut pending = lock(&ledger);
@@ -1526,14 +1598,44 @@ impl SessionsEngine {
                             return Ok(false);
                         }
                         handle.write_user_message(&user_id, &request.prompt, now_ms())?;
+                        let scoped = turn.generation_scoped_stop();
+                        let turn_gen = st.assign_steer_generation(scoped);
+                        bootstrap = self.warm_fork_history(
+                            chat_id,
+                            harness_id,
+                            &request.prompt,
+                            &user_id,
+                            &history_sent,
+                            &pending,
+                            &st,
+                            turn_gen,
+                        );
                         if let Some(carried) = &bootstrap {
                             note_context_omitted(handle.doc(), &user_id, carried.omitted);
                         }
-                        if !st.active {
-                            self.inner.journal.note_turn_opener(chat_id, &user_id);
+                        let delivered = bootstrap.as_ref().map_or(request.prompt.as_str(), |carried| {
+                            carried.prompt.as_str()
+                        });
+                        let message = SteerMessage {
+                            prompt: if harness_id == HarnessId::Opencode {
+                                delivered.to_owned()
+                            } else {
+                                zeron_proto::invocation::harness_prompt(delivered, harness_id)
+                            },
+                            message_id: Some(user_id.clone()),
+                            attachments: request.attachments.clone(),
+                            config: reconfigure.then(|| Box::new(request.clone())),
+                        };
+                        if harness_id == HarnessId::Cursor && bootstrap.is_some() {
+                            let provider = match pending.provider_session.as_deref() {
+                                Some(session) => ProviderSession::Continued(Some(session)),
+                                None => ProviderSession::Fresh,
+                            };
+                            turn.record_prompt_context(
+                                &message.prompt, &request.prompt,
+                                cursor_replay_covers_interrupted(handle.doc(), provider),
+                            );
                         }
-                        let scoped = turn.generation_scoped_stop();
-                        let turn_gen = st.assign_steer_generation(scoped);
                         if scoped {
                             turn.record_steer_gen(&user_id, turn_gen);
                         }
@@ -1545,17 +1647,13 @@ impl SessionsEngine {
                             request: Some(Box::new(request.clone())),
                             turn_gen,
                         });
-                        permit.send(message);
+                        pending.publish_pending_opener(&self.inner.journal, chat_id);
+                        pending.send(permit, message);
                         Ok::<bool, EngineError>(true)
                     }) {
                         Some(Ok(true)) => true,
                         Some(Ok(false)) => false,
-                        Some(Err(err)) => {
-                            if bootstrap.is_some() {
-                                history_sent.store(false, std::sync::atomic::Ordering::Release);
-                            }
-                            return Err(err);
-                        }
+                        Some(Err(err)) => return Err(err),
                         None => false,
                     }
                 } else {
@@ -1578,22 +1676,25 @@ impl SessionsEngine {
                 if self.is_live(chat_id, &run_id) {
                     self.set_status(chat_id, SessionStatus::Working, false);
                     self.inner.note_message(chat_id, &request.prompt);
+                    self.replay_retry_steers(chat_id, harness_id, stops_seen, retry_steers).await?;
                     return Ok(run_id);
                 }
                 let reclaimed = {
                     let mut ledger = lock(&ledger);
                     let before = ledger.entries.len();
                     ledger.entries.retain(|s| s.message_id != user_id);
+                    ledger.deferred.retain(|(_, message)| message.message_id.as_deref() != Some(user_id.as_str()));
+                    if bootstrap.is_some() && !ledger.entries.iter().any(|s| s.fork_history) {
+                        history_sent.store(false, std::sync::atomic::Ordering::Release);
+                    }
                     ledger.entries.len() != before
                 };
                 if !reclaimed {
                     self.inner.note_message(chat_id, &request.prompt);
+                    self.replay_retry_steers(chat_id, harness_id, stops_seen, retry_steers).await?;
                     return Ok(run_id);
                 }
                 message_id = Some(user_id);
-            }
-            if bootstrap.is_some() {
-                history_sent.store(false, std::sync::atomic::Ordering::Release);
             }
             if !same_runtime {
                 tracing::info!(
@@ -1666,7 +1767,7 @@ impl SessionsEngine {
         lock(&self.inner.last_requests).insert(chat_id.to_string(), request.clone());
 
         let run_id = new_id();
-        let (steer_tx, steer_rx) = mpsc::channel::<SteerMessage>(32);
+        let (steer_tx, steer_rx) = mpsc::channel::<SteerMessage>(32.max(retry_steers.len()));
         let (cancel_tx, cancel_rx) = watch::channel(false);
         let (engine_tx, engine_rx) = mpsc::unbounded_channel::<AgentEvent>();
         let pending_inputs: PendingInputs = Arc::new(Mutex::new(HashMap::new()));
@@ -1744,7 +1845,15 @@ impl SessionsEngine {
         };
         let interrupt_token = CancellationToken::new();
         let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let fork_history_sent = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        // Reserve the opener's history before exposing the steer channel. Idle starts
+        // and native commands leave it available for the first ordinary steer.
+        let opener = revival
+            .as_ref()
+            .and_then(|revival| revival.continuation.as_deref())
+            .unwrap_or(&request.prompt);
+        let fork_history_sent = Arc::new(std::sync::atomic::AtomicBool::new(
+            !idle && !native_command(opener, harness_id),
+        ));
         let (voice_handle, realtime, _voice_events) = zeron_harness::codex::realtime::channel();
         let voice_active = Arc::new(VoiceActivity::default());
         let controls = RunControls {
@@ -1764,7 +1873,8 @@ impl SessionsEngine {
                 .iter()
                 .rev()
                 .find(|entry| entry.role == MessageRole::User)
-                .is_some_and(|entry| entry.id != user_id);
+                .is_some_and(|entry| entry.id != user_id
+                    && !retry_steers.iter().any(|steer| steer.message_id == entry.id));
         let mut runs = lock(&self.inner.runs);
         let stops = self.inner.user_stop_count(chat_id);
         let moved_on = superseded || (revival.is_some() && runs.contains_key(chat_id));
@@ -1804,15 +1914,55 @@ impl SessionsEngine {
         }
         let opened_by = Arc::new(Mutex::new((!idle).then(|| user_id.clone())));
         handle.track_turn(opened_by.clone());
+        let mut ledger = RoutedSteerLedger {
+            opened_by: opened_by.clone(),
+            awaiting_session: !idle && native_command(opener, harness_id),
+            ..Default::default()
+        };
+        let mut runtime_config = RuntimeConfig::new(harness_id, &request, harness.clone());
+        // Replay the accepted FIFO before publishing the replacement runtime.
+        // Later sends must queue behind it, including when startup fails again.
+        for mut steer in retry_steers {
+            if lock(&self.inner.cancelled_sends).get_mut(chat_id)
+                .is_some_and(|ids| ids.remove(&steer.message_id))
+            {
+                continue;
+            }
+            let mut sent_with = steer.request.as_deref().cloned().unwrap_or_else(|| request.clone());
+            sent_with.prompt = steer.prompt.clone();
+            sent_with.resume = None;
+            let reconfigure = runtime_config.route(harness_id, &sent_with) == Some(true);
+            let turn_gen = lock(&turn_state).assign_steer_generation(false);
+            steer.turn_gen = turn_gen;
+            steer.fork_history = false;
+            turn.record_steer_gen(&steer.message_id, turn_gen);
+            let message = SteerMessage {
+                prompt: if harness_id == HarnessId::Opencode {
+                    steer.prompt.clone()
+                } else {
+                    zeron_proto::invocation::harness_prompt(&steer.prompt, harness_id)
+                },
+                message_id: Some(steer.message_id.clone()),
+                attachments: sent_with.attachments.clone(),
+                config: reconfigure.then(|| Box::new(sent_with.clone())),
+            };
+            let permit = steer_tx.clone().try_reserve_owned()
+                .expect("retry channel has room for every accepted steer");
+            ledger.entries.push_back(steer);
+            ledger.send(permit, message);
+            if reconfigure {
+                runtime_config.request = sent_with.clone();
+                lock(&self.inner.last_requests).insert(chat_id.to_owned(), sent_with);
+            }
+        }
         runs.insert(
             chat_id.to_string(),
             RunHandle {
-                opened_by: opened_by.clone(),
                 voice: (harness_id == HarnessId::Codex).then_some(voice_handle),
                 voice_active: voice_active.clone(),
                 run_id: run_id.clone(),
                 steerable: harness.supports_steering(),
-                runtime_config: RuntimeConfig::new(harness_id, &request, harness.clone()),
+                runtime_config,
                 steer_tx,
                 interrupt_token,
                 stops_turn_in_place: harness.supports_steering() && harness.stops_turn_in_place(),
@@ -1827,7 +1977,7 @@ impl SessionsEngine {
                 cancel: cancel_tx,
                 engine_tx,
                 pending_inputs,
-                routed_steers: Arc::new(Mutex::new(RoutedSteerLedger::default())),
+                routed_steers: Arc::new(Mutex::new(ledger)),
                 fork_history_sent: fork_history_sent.clone(),
                 retiring: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 shutdown_cut: std::sync::atomic::AtomicBool::new(false),
@@ -2096,6 +2246,155 @@ impl SessionsEngine {
             .is_some_and(|h| h.tools_mode != wanted)
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn retry_with_steers<'a>(
+        &'a self,
+        chat_id: &'a str,
+        harness_id: HarnessId,
+        request: RunRequest,
+        message_id: String,
+        startup_retry: bool,
+        spawn_attempt: u8,
+        stops_seen: u64,
+        steers: Vec<RoutedSteer>,
+    ) -> futures::future::BoxFuture<'a, Result<(), EngineError>> {
+        // Erase the retry future at this boundary: dispatch spawns drive_run,
+        // whose startup recovery can dispatch another run through this method.
+        Box::pin(async move {
+            self.dispatch_inner(
+                chat_id,
+                harness_id,
+                request,
+                Some(message_id),
+                startup_retry,
+                spawn_attempt,
+                Some(stops_seen),
+                false,
+                steers,
+            ).await?;
+            Ok(())
+        })
+    }
+
+    // A new runtime can win the gap between removal and retry. Preserve the
+    // existing dispatch behavior in that case instead of dropping the backlog.
+    async fn replay_retry_steers(
+        &self,
+        chat_id: &str,
+        harness_id: HarnessId,
+        stops_seen: Option<u64>,
+        steers: Vec<RoutedSteer>,
+    ) -> Result<(), EngineError> {
+        for steer in steers {
+            if stops_seen.is_some_and(|seen| self.inner.user_stop_count(chat_id) != seen) {
+                break;
+            }
+            let mut request = steer.request.map(|request| *request)
+                .or_else(|| self.last_request(chat_id))
+                .ok_or_else(|| EngineError::Other("retry steer has no run configuration".into()))?;
+            request.prompt = steer.prompt;
+            request.resume = None;
+            self.dispatch_with(chat_id, harness_id, request, Some(steer.message_id), false, 0, stops_seen)
+                .await?;
+        }
+        Ok(())
+    }
+
+    fn opencode_history_pending(
+        &self,
+        chat_id: &str,
+        prompt: &str,
+        current: Option<&str>,
+        cwd: &str,
+        resume: Option<&str>,
+    ) -> bool {
+        if native_command(prompt, HarnessId::Opencode)
+            || zeron_proto::invocation::leading_command(prompt).is_none()
+        {
+            return false;
+        }
+        let Ok(handle) = self.doc_handle(chat_id) else { return false };
+        let live = lock(&self.inner.runs).get(chat_id)
+            .filter(|run| run.runtime_config.harness_id == HarnessId::Opencode
+                && run.runtime_config.request.cwd == cwd)
+            .map(|run| (run.fork_history_sent.clone(), run.routed_steers.clone(), run.turn_state.clone()));
+        if let Some((sent, ledger, state)) = live {
+            let state = lock(&state);
+            let pending = lock(&ledger);
+            // Once the opener owns the replay, ordinary steers need only the
+            // catalog already loaded by the running OpenCode harness.
+            if sent.load(std::sync::atomic::Ordering::Acquire)
+                && state.stop_requested_gen.is_none()
+            {
+                return false;
+            }
+            let provider = match pending.provider_session.as_deref() {
+                Some(session) => ProviderSession::Continued(Some(session)),
+                None => ProviderSession::Fresh,
+            };
+            return self.inner.owed_history_prompt(
+                chat_id, handle.doc(), HarnessId::Opencode, prompt, current, provider,
+            ).is_some();
+        }
+        let entries = handle.doc().read_entries_shared().unwrap_or_default();
+        let previous = crate::doc_host::latest_switch(&entries)
+            .unwrap_or_else(|| self.inner.owned_session(chat_id).and_then(|known| known.harness));
+        if previous.is_some_and(|previous| previous != HarnessId::Opencode)
+            || lock(&self.inner.fresh_start_notices).contains(chat_id)
+        {
+            return true;
+        }
+        let resumed = resume.map(str::to_owned).or_else(|| {
+            self.inner.resume_for(chat_id, cwd, HarnessId::Opencode)
+                .or_else(|| Inner::own_provider_session(handle.doc(), HarnessId::Opencode, cwd))
+                .filter(|id| !self.inner.resume_was_rejected(chat_id, id))
+        });
+        let provider = match resumed.as_deref() {
+            Some(session) => ProviderSession::Continued(Some(session)),
+            None => ProviderSession::Fresh,
+        };
+        self.inner.owed_history_prompt(
+            chat_id, handle.doc(), HarnessId::Opencode, prompt, current, provider,
+        ).is_some()
+    }
+
+    async fn resolve_opencode_command(
+        &self,
+        harness: HarnessId,
+        prompt: &str,
+        cwd: &str,
+        classify: bool,
+    ) -> Result<String, EngineError> {
+        if harness != HarnessId::Opencode
+            || !classify
+            || native_command(prompt, harness)
+            || zeron_proto::invocation::leading_command(prompt).is_none()
+        {
+            return Ok(prompt.to_owned());
+        }
+        let discovery = self
+            .inner
+            .registry
+            .discover_commands(harness, std::path::Path::new(cwd));
+        tokio::pin!(discovery);
+        // A parked runtime can hold the lease an updater needs. Do not wait for
+        // that update while routing a command into the same runtime.
+        let commands = loop {
+            if self.inner.registry.update_pending(harness) {
+                return Err(EngineError::Other(
+                    "OpenCode is updating; send the message again when it finishes".into(),
+                ));
+            }
+            tokio::select! {
+                result = &mut discovery => break result?,
+                _ = tokio::time::sleep(std::time::Duration::from_millis(50)) => {}
+            }
+        };
+        Ok(zeron_harness::opencode::select_advertised_command(prompt, &commands)
+            .unwrap_or_else(|| prompt.to_owned()))
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn warm_fork_history(
         &self,
         chat_id: &str,
@@ -2103,14 +2402,21 @@ impl SessionsEngine {
         prompt: &str,
         current: &str,
         sent: &std::sync::atomic::AtomicBool,
+        pending: &RoutedSteerLedger,
+        state: &TurnState,
+        turn_gen: u64,
     ) -> Option<Carried> {
-        if sent.load(std::sync::atomic::Ordering::Acquire) {
+        if pending.awaiting_session {
             return None;
         }
-        let session = lock(&self.inner.harness_sessions)
-            .get(chat_id)
-            .map(|known| known.session_id.clone())
-            .filter(|id| !id.is_empty());
+        // A scoped Stop can discard the previous owner after the next generation
+        // has already been enqueued. Give that generation its own history owner.
+        let after_stop = state.stop_requested_gen.is_some_and(|stopped| turn_gen > stopped)
+            && !pending.entries.iter()
+                .any(|steer| steer.fork_history && steer.turn_gen == turn_gen);
+        if !after_stop && sent.load(std::sync::atomic::Ordering::Acquire) {
+            return None;
+        }
         let handle = self.doc_handle(chat_id).ok()?;
         let carried = self.inner.fork_history_prompt(
             chat_id,
@@ -2118,16 +2424,62 @@ impl SessionsEngine {
             harness_id,
             prompt,
             Some(current),
-            ProviderSession::Continued(session.as_deref()),
+            match pending.provider_session.as_deref() {
+                Some(session) => ProviderSession::Continued(Some(session)),
+                None => ProviderSession::Fresh,
+            },
         )?;
-        sent.compare_exchange(
-            false,
-            true,
-            std::sync::atomic::Ordering::AcqRel,
-            std::sync::atomic::Ordering::Acquire,
-        )
-        .ok()
-        .map(|_| carried)
+        // The ledger stays locked from this claim through permit.send(), so
+        // ownership follows actual FIFO delivery, including concurrent callers.
+        sent.store(true, std::sync::atomic::Ordering::Release);
+        Some(carried)
+    }
+
+    fn flush_startup_steers(&self, chat_id: &str, run_id: &str) {
+        let target = lock(&self.inner.runs).get(chat_id)
+            .filter(|run| run.run_id == run_id)
+            .map(|run| (run.runtime_config.harness_id, run.turn.clone(), run.turn_state.clone(),
+                run.routed_steers.clone(), run.fork_history_sent.clone()));
+        let Some((harness_id, turn, state, ledger, sent)) = target else { return };
+        let state = lock(&state);
+        let mut pending = lock(&ledger);
+        if pending.closed || !pending.awaiting_session {
+            return;
+        }
+        pending.awaiting_session = false;
+        while let Some((permit, mut message)) = pending.deferred.pop_front() {
+            let Some(ix) = pending.entries.iter()
+                .position(|steer| message.message_id.as_deref() == Some(steer.message_id.as_str()))
+            else { continue };
+            let steer = &pending.entries[ix];
+            if let Some(carried) = self.warm_fork_history(
+                chat_id, harness_id, &steer.prompt, &steer.message_id, &sent,
+                &pending, &state, steer.turn_gen,
+            ) {
+                if let Ok(handle) = self.doc_handle(chat_id) {
+                    note_context_omitted(handle.doc(), &steer.message_id, carried.omitted);
+                }
+                message.prompt = if harness_id == HarnessId::Opencode {
+                    carried.prompt
+                } else {
+                    zeron_proto::invocation::harness_prompt(&carried.prompt, harness_id)
+                };
+                if harness_id == HarnessId::Cursor {
+                    let provider = match pending.provider_session.as_deref() {
+                        Some(session) => ProviderSession::Continued(Some(session)),
+                        None => ProviderSession::Fresh,
+                    };
+                    if let Ok(handle) = self.doc_handle(chat_id) {
+                        turn.record_prompt_context(
+                            &message.prompt, &steer.prompt,
+                            cursor_replay_covers_interrupted(handle.doc(), provider),
+                        );
+                    }
+                }
+                pending.entries[ix].fork_history = true;
+            }
+            permit.send(message);
+        }
     }
 
     pub async fn steer(
@@ -2193,38 +2545,24 @@ impl SessionsEngine {
         }
         zeron_proto::invocation::validate_harness_invocations(prompt, harness_id)
             .map_err(EngineError::Other)?;
+        let cwd = self.last_request(chat_id).map(|request| request.cwd).unwrap_or_default();
+        let classify_command = harness_id == HarnessId::Opencode
+            && self.opencode_history_pending(chat_id, prompt, message_id.as_deref(), &cwd, None);
+        let resolved = self
+            .resolve_opencode_command(harness_id, prompt, &cwd, classify_command)
+            .await?;
+        let prompt = resolved.as_str();
         let user_id = message_id.unwrap_or_else(new_id);
-        let bootstrap = self.warm_fork_history(chat_id, harness_id, prompt, &user_id, &history_sent);
-        let delivered = bootstrap
-            .as_ref()
-            .map(|carried| carried.prompt.as_str())
-            .unwrap_or(prompt);
+        let mut bootstrap = None;
         let sent_with = self.last_request(chat_id).map(|mut request| {
             request.prompt = prompt.to_string();
             request.attachments = attachments.clone();
             Box::new(request)
         });
-        let message = SteerMessage {
-            prompt: if harness_id == HarnessId::Opencode {
-                delivered.to_owned()
-            } else {
-                zeron_proto::invocation::harness_prompt(delivered, harness_id)
-            },
-            message_id: Some(user_id.clone()),
-            attachments,
-            config: None,
-        };
-        let Ok(permit) = steer_tx.reserve().await else {
-            if bootstrap.is_some() {
-                history_sent.store(false, std::sync::atomic::Ordering::Release);
-            }
+        let Ok(permit) = steer_tx.reserve_owned().await else {
             return Ok(SteerOutcome::NotSteerable);
         };
-        let handle = self.doc_handle(chat_id).inspect_err(|_| {
-            if bootstrap.is_some() {
-                history_sent.store(false, std::sync::atomic::Ordering::Release);
-            }
-        })?;
+        let handle = self.doc_handle(chat_id)?;
         let accepted = self.inner.registry.while_update_clear(harness_id, || {
             let mut st = lock(&turn_state);
             let mut pending = lock(&ledger);
@@ -2232,14 +2570,42 @@ impl SessionsEngine {
                 return Ok(false);
             }
             handle.write_user_message(&user_id, prompt, issued_at.min(now_ms()))?;
+            let scoped = turn.generation_scoped_stop();
+            let turn_gen = st.assign_steer_generation(scoped);
+            bootstrap = self.warm_fork_history(
+                chat_id,
+                harness_id,
+                prompt,
+                &user_id,
+                &history_sent,
+                &pending,
+                &st,
+                turn_gen,
+            );
             if let Some(carried) = &bootstrap {
                 note_context_omitted(handle.doc(), &user_id, carried.omitted);
             }
-            if !st.active {
-                self.inner.journal.note_turn_opener(chat_id, &user_id);
+            let delivered = bootstrap.as_ref().map_or(prompt, |carried| carried.prompt.as_str());
+            let message = SteerMessage {
+                prompt: if harness_id == HarnessId::Opencode {
+                    delivered.to_owned()
+                } else {
+                    zeron_proto::invocation::harness_prompt(delivered, harness_id)
+                },
+                message_id: Some(user_id.clone()),
+                attachments,
+                config: None,
+            };
+            if harness_id == HarnessId::Cursor && bootstrap.is_some() {
+                let provider = match pending.provider_session.as_deref() {
+                    Some(session) => ProviderSession::Continued(Some(session)),
+                    None => ProviderSession::Fresh,
+                };
+                turn.record_prompt_context(
+                    &message.prompt, prompt,
+                    cursor_replay_covers_interrupted(handle.doc(), provider),
+                );
             }
-            let scoped = turn.generation_scoped_stop();
-            let turn_gen = st.assign_steer_generation(scoped);
             if scoped {
                 turn.record_steer_gen(&user_id, turn_gen);
             }
@@ -2251,12 +2617,10 @@ impl SessionsEngine {
                 request: sent_with,
                 turn_gen,
             });
-            permit.send(message);
+            pending.publish_pending_opener(&self.inner.journal, chat_id);
+            pending.send(permit, message);
             Ok::<bool, EngineError>(true)
         });
-        if !matches!(&accepted, Some(Ok(true))) && bootstrap.is_some() {
-            history_sent.store(false, std::sync::atomic::Ordering::Release);
-        }
         match accepted {
             None => return Ok(SteerOutcome::DeferredByUpdate),
             Some(Err(err)) => return Err(err),
@@ -2275,12 +2639,13 @@ impl SessionsEngine {
             let mut ledger = lock(&ledger);
             let before = ledger.entries.len();
             ledger.entries.retain(|s| s.message_id != user_id);
+            ledger.deferred.retain(|(_, message)| message.message_id.as_deref() != Some(user_id.as_str()));
+            if bootstrap.is_some() && !ledger.entries.iter().any(|s| s.fork_history) {
+                history_sent.store(false, std::sync::atomic::Ordering::Release);
+            }
             ledger.entries.len() != before
         };
         if reclaimed {
-            if bootstrap.is_some() {
-                history_sent.store(false, std::sync::atomic::Ordering::Release);
-            }
             return Ok(SteerOutcome::NotSteerable);
         }
         self.inner.note_message(chat_id, prompt);
@@ -2552,7 +2917,17 @@ impl SessionsEngine {
     }
 
     pub fn running_turn(&self, chat_id: &str) -> Option<String> {
-        lock(&self.inner.runs).get(chat_id).and_then(|run| lock(&run.opened_by).clone())
+        self.with_running_turn(chat_id, |opener| opener.map(str::to_owned))
+    }
+
+    // Read a history snapshot on one side of settlement. Otherwise a reader
+    // could see the old opener together with the new completion mark.
+    pub(crate) fn with_running_turn<T>(&self, chat_id: &str, read: impl FnOnce(Option<&str>) -> T) -> T {
+        let ledger = lock(&self.inner.runs).get(chat_id).map(|run| run.routed_steers.clone());
+        let Some(ledger) = ledger else { return read(None) };
+        let ledger = lock(&ledger);
+        let opener = lock(&ledger.opened_by);
+        read(opener.as_deref().or_else(|| ledger.entries.front().map(|s| s.message_id.as_str())))
     }
 
     pub fn has_run(&self, chat_id: &str) -> bool {
@@ -2607,8 +2982,12 @@ impl SessionsEngine {
 
     pub fn recover_stale(&self) -> Result<usize, EngineError> {
         const MAX_AUTO_RESUME: u32 = 3;
-        const RESUME_FRESH_MS: i64 = 12 * 60 * 60 * 1000;
 
+        // Completed journals and sidecar-only artifacts do not appear in the
+        // stale-run scan, but tombstones still require their removal on boot.
+        for chat_id in self.inner.journal.chat_ids()? {
+            self.cleanup_deleted_chat(&chat_id);
+        }
         let mut cut_off: std::collections::BTreeMap<String, Option<i64>> = self
             .inner
             .journal
@@ -2618,7 +2997,9 @@ impl SessionsEngine {
             .collect();
         for (chat_id, at) in self.inner.journal.shutdown_interrupts()? {
             if cut_off.contains_key(&chat_id) || self.inner.ended_by_shutdown(&chat_id) {
-                cut_off.entry(chat_id).or_insert(Some(at));
+                // A durable opener also enters the stale scan after shutdown
+                // Done. Preserve the marker even when that scan found it first.
+                cut_off.insert(chat_id, Some(at));
             } else {
                 tracing::info!(chat = %chat_id, "shutdown mark over a turn that ended otherwise: ignored");
                 self.inner.journal.clear_shutdown_interrupt(&chat_id);
@@ -2626,10 +3007,14 @@ impl SessionsEngine {
         }
         let mut recovered = 0usize;
         for (chat_id, shutdown_at) in cut_off {
-            self.inner.journal.clear_shutdown_interrupt(&chat_id);
             if lock(&self.inner.runs).contains_key(&chat_id) {
                 continue;
             }
+            if self.inner.workspace().is_some_and(|ws| ws.chat_deleted(&chat_id)) {
+                self.cleanup_deleted_chat(&chat_id);
+                continue;
+            }
+            self.inner.journal.clear_shutdown_interrupt(&chat_id);
             let crashed = shutdown_at.is_none();
             let stopped = self.inner.journal.user_stopped(&chat_id);
             self.inner.journal.clear_user_stop(&chat_id);
@@ -2641,6 +3026,60 @@ impl SessionsEngine {
                     .remember_harness_session(&chat_id, &session_id, &cwd, owner);
             }
             let entries = handle.doc().read_entries().unwrap_or_default();
+            let durable_opener = self.inner.journal.turn_opener_with_position(&chat_id).filter(|(id, _)| {
+                entries.iter().any(|entry| entry.id == *id && entry.role == MessageRole::User)
+            });
+            let opener = durable_opener.as_ref().map(|(id, _)| id.clone());
+            let own_done = durable_opener.as_ref().and_then(|(_, after_seq)| {
+                let after_seq = (*after_seq)?;
+                self.inner.journal.events_rev(&chat_id).ok()?
+                    .map_while(Result::ok)
+                    .take_while(|(seq, _)| *seq > after_seq)
+                    .find_map(|(_, event)| match event {
+                        AgentEvent::Done { status, error, .. } => Some((status, error)),
+                        _ => None,
+                    })
+            });
+            if let Some((status, error)) = own_done
+                && !(shutdown_at.is_some() && status == DoneStatus::Interrupted && error.as_deref() == Some(SHUTDOWN_NOTE))
+            {
+                // Done is durable before the document is finished and the
+                // opener cleared. Repair settlement without repeating work.
+                handle.mark_abandoned_streams("Run ended before engine restart; final output may be incomplete")?;
+                let outcome = match status {
+                    DoneStatus::Completed => TurnOutcome::Completed,
+                    DoneStatus::Errored => TurnOutcome::Errored,
+                    DoneStatus::Interrupted => TurnOutcome::Interrupted,
+                };
+                if !handle.settle_lost_turn(outcome, opener.as_deref())?
+                    && let Some(id) = opener.as_deref()
+                    && !entries.iter().any(|entry| entry.turn.as_ref().is_some_and(|mark| mark.opened_by == id))
+                {
+                    // A promoted turn can finish without output while the
+                    // previous reply still occupies the document's tail.
+                    handle.doc().set_turn_mark(id, &TurnMark { opened_by: id.to_owned(), outcome })?;
+                    handle.publish_messages();
+                }
+                self.inner.journal.clear_turn_opener(&chat_id);
+                self.inner.set_status_with_completion(
+                    &chat_id,
+                    if status == DoneStatus::Errored { SessionStatus::Errored } else { SessionStatus::Idle },
+                    false, None, Some(status),
+                );
+                recovered += 1;
+                continue;
+            }
+            let last_mark = entries.iter().rfind(|entry| entry.role != MessageRole::System)
+                .and_then(|entry| entry.turn.as_ref());
+            if durable_opener.as_ref().is_some_and(|(_, position)| position.is_none())
+                && opener.as_deref().is_some_and(|id| last_mark.is_some_and(|mark| mark.opened_by == id))
+            {
+                // Legacy markers lack a journal boundary. For those, a saved
+                // mark is the only evidence that settlement already happened.
+                self.inner.journal.clear_turn_opener(&chat_id);
+                continue;
+            }
+            let promoted_without_output = opener.is_some() && last_mark.is_some();
             let prompt = entries
                 .iter()
                 .rev()
@@ -2659,14 +3098,29 @@ impl SessionsEngine {
                     .rev()
                     .find(|e| e.status == Some(MessageStatus::Streaming))
                     .or_else(|| entries.last().filter(|e| e.role == MessageRole::User))
+                    .or_else(|| entries.iter().find(|e| Some(&e.id) == opener.as_ref()))
                     .is_some_and(|e| now - e.created_at < RESUME_FRESH_MS),
             };
-            let tail = self
+            let mut tail = self
                 .inner
                 .journal
                 .events_rev(&chat_id)
-                .map(|events| turn_tail(events.map_while(Result::ok).map(|(_, e)| e), !crashed))
+                .map(|events| turn_tail(events.map_while(Result::ok).map(|(_, e)| e).filter(|event| {
+                    // Idle runtimes can report usage after Done. Those reports
+                    // do not reopen a turn once its durable opener is cleared.
+                    !matches!(event, AgentEvent::Usage { .. } | AgentEvent::PlanUsage { .. } | AgentEvent::ContextUsage { .. })
+                }), !crashed))
                 .unwrap_or_default();
+            if crashed && tail.finished {
+                if opener.is_none() {
+                    self.inner.journal.clear_turn_opener(&chat_id);
+                    continue;
+                }
+                // The durable opener can be newer than the previous Done.
+                tail.finished = false;
+                tail.reached_provider = false;
+                tail.awaiting_input = false;
+            }
             let attempts = self
                 .inner
                 .journal
@@ -2674,17 +3128,25 @@ impl SessionsEngine {
             let request = prompt
                 .as_ref()
                 .and_then(|(_, text)| self.revival_request(&chat_id, text));
+            // Typed OpenCode commands need async project discovery. Check them
+            // at the recovery dispatch boundary, before any provider run starts.
+            let command = request.as_ref()
+                .is_some_and(|(request, harness)| native_command(&request.prompt, *harness));
+            let deferred_command = request.as_ref().is_some_and(|(request, harness)| {
+                *harness == HarnessId::Opencode
+                    && !command
+                    && zeron_proto::invocation::leading_command(&request.prompt).is_some()
+            });
             if fresh && prompt.is_some() && request.is_none() {
                 tracing::warn!(chat = %chat_id, "auto-resume skipped: no run config");
             }
             let pickup = match &request {
-                Some((_, harness_id))
+                Some(_)
                     if fresh
                         && !stopped
                         && !(crashed && tail.finished)
-                        && prompt
-                            .as_ref()
-                            .is_some_and(|(_, text)| !native_command(text, *harness_id)) =>
+                        && prompt.is_some()
+                        && !command =>
                 {
                     if tail.awaiting_input {
                         Pickup::AwaitingAnswer
@@ -2698,7 +3160,8 @@ impl SessionsEngine {
             };
 
             let note = match pickup {
-                Pickup::Resume => "Run interrupted by engine restart — resuming".to_owned(),
+                Pickup::Resume if !deferred_command => "Run interrupted by engine restart — resuming".to_owned(),
+                Pickup::Resume => "Run interrupted by engine restart".to_owned(),
                 Pickup::AwaitingAnswer => "Run interrupted by engine restart while it waited \
                                            for your answer — send a message to continue"
                     .to_owned(),
@@ -2718,7 +3181,12 @@ impl SessionsEngine {
                 self.inner.publish(&chat_id, &done);
             }
             let stamped = handle.mark_abandoned_streams(&note)?.len();
-            if stamped == 0 && pickup != Pickup::Resume && !stopped && !(crashed && tail.finished) {
+            if let Some(opener) = opener.as_deref().filter(|_| promoted_without_output) {
+                // The old reply can sit after its queued successor in the doc.
+                // Give the new turn its own interruption row, preserving the
+                // old reply's completion mark and provider checkpoint.
+                handle.note_turn_failure(opener, &note)?;
+            } else if stamped == 0 && pickup != Pickup::Resume && !stopped && !(crashed && tail.finished) {
                 if let Some(last) = entries.last().filter(|e| e.role == MessageRole::User) {
                     handle.note_turn_failure(&last.id, &note)?;
                 }
@@ -2752,11 +3220,12 @@ impl SessionsEngine {
             else {
                 continue;
             };
-            let attempt =
-                self.inner
-                    .journal
-                    .note_resume_attempt(&chat_id, now, now - RESUME_FRESH_MS);
-            let continuation = (tail.reached_provider && answered_in(&entries, &user_id))
+            let attempt = if deferred_command {
+                attempts + 1
+            } else {
+                self.inner.journal.note_resume_attempt(&chat_id, now, now - RESUME_FRESH_MS)
+            };
+            let continuation = (!promoted_without_output && tail.reached_provider && answered_in(&entries, &user_id))
                 .then(|| revival_prompt(&prompt_text));
             lock(&self.inner.revivals).insert(
                 chat_id.clone(),
@@ -2794,7 +3263,25 @@ impl SessionsEngine {
                     )
                     .await
                 {
-                    Ok(run_id) if run_id.is_empty() => {}
+                    Ok(run_id) if run_id.is_empty() => {
+                        sessions.inner.drop_revival(&chat_id, &user_id);
+                        if lock(&sessions.inner.resuming).remove(&chat_id) {
+                            if deferred_command && stamped == 0
+                                && let Err(err) = handle.note_turn_failure(
+                                    &user_id, "Run interrupted by engine restart",
+                                )
+                            {
+                                tracing::warn!(chat = %chat_id, error = %err, "noting a skipped resume failed");
+                            }
+                            sessions.inner.set_status_with_completion(
+                                &chat_id,
+                                SessionStatus::Idle,
+                                false,
+                                None,
+                                Some(DoneStatus::Interrupted),
+                            );
+                        }
+                    }
                     Ok(_) => {
                         tracing::info!(chat = %chat_id, attempt, "auto-resumed interrupted run")
                     }
@@ -4262,7 +4749,8 @@ impl Inner {
         through: Option<&str>,
         advance: bool,
     ) {
-        if session_id.is_empty() || !doc.provider_switched() {
+        let previous = doc.provider_session(harness.as_str());
+        if session_id.is_empty() || (!doc.provider_switched() && previous.is_none()) {
             return;
         }
         let entries = doc.read_entries().unwrap_or_default();
@@ -4271,12 +4759,11 @@ impl Inner {
             Some(id) => position(id).map(|_| id.to_owned()),
             None => entries.last().map(|entry| entry.id.clone()),
         };
-        let previous = doc
-            .provider_session(harness.as_str())
-            .filter(|mark| mark.session_id == session_id);
+        let recovery_owed = previous.as_ref().is_some_and(|mark| mark.recovery_owed);
+        let previous = previous.filter(|mark| mark.session_id == session_id);
         let seen = match (
             previous.and_then(|mark| mark.seen),
-            seen.filter(|_| advance),
+            seen.filter(|_| advance && !recovery_owed),
         ) {
             (Some(old), Some(new)) if position(&old) > position(&new) => Some(old),
             (old, new) => new.or(old),
@@ -4285,6 +4772,7 @@ impl Inner {
             session_id: session_id.to_owned(),
             cwd: cwd.to_owned(),
             seen,
+            recovery_owed,
         };
         if let Err(err) = doc.set_provider_session(harness.as_str(), &mark) {
             tracing::warn!(error = %err, "provider session record write failed");
@@ -4449,19 +4937,29 @@ impl Inner {
         }
     }
 
-    fn remove_run(&self, chat_id: &str, run_id: &str) {
+    fn take_run_steers(&self, chat_id: &str, run_id: &str) -> Vec<RoutedSteer> {
         let mut runs = lock(&self.runs);
         if runs.get(chat_id).is_some_and(|h| h.run_id == run_id)
             && let Some(h) = runs.remove(chat_id)
         {
-            lock(&h.routed_steers).closed = true;
+            let mut pending = lock(&h.routed_steers);
+            pending.closed = true;
+            pending.deferred.clear();
+            pending.entries.drain(..).collect()
+        } else {
+            Vec::new()
         }
+    }
+
+    fn remove_run(&self, chat_id: &str, run_id: &str) {
+        self.take_run_steers(chat_id, run_id);
     }
 }
 
 #[derive(Clone, Copy)]
 enum ProviderSession<'a> {
     Fresh,
+    Recovery,
     Continued(Option<&'a str>),
 }
 
@@ -4493,7 +4991,7 @@ fn note_context_omitted(doc: &SessionDoc, message_id: &str, omitted: usize) {
 }
 
 const RECOVERY_HISTORY_INTRO: &str = "Your previous session could not be restored, so this turn is continuing in a fresh session. The earlier conversation is below as context; answer the final request as the direct continuation of that conversation. Tool calls listed below ran in the previous session — do not assume their state is still live.";
-const HISTORY_REPLAY_CHARS: usize = 80_000;
+const HISTORY_REPLAY_BYTES: usize = 80_000;
 const HISTORY_MESSAGE_CHARS: usize = 8_000;
 const HISTORY_TOOL_OUTPUT_CHARS: usize = 600;
 
@@ -4530,6 +5028,8 @@ impl Inner {
             && let Err(err) = doc.doc().set_provider_session(
                 previous.as_str(),
                 &zeron_doc::ProviderSessionMark {
+                    recovery_owed: doc.doc().provider_session(previous.as_str())
+                        .is_some_and(|mark| mark.recovery_owed),
                     seen: if entries.iter().any(|entry| {
                         entry.parts.iter().any(|part| {
                             matches!(part, zeron_doc::MessagePart::Fork { .. })
@@ -4606,6 +5106,8 @@ impl Inner {
             .and_then(|ws| ws.chat(chat_id).ok().flatten())
             .is_some_and(|chat| chat.parent_chat_id.is_some());
         let switched = doc.provider_switched();
+        let recovery_owed = doc.provider_session(harness_id.as_str())
+            .is_some_and(|mark| mark.recovery_owed);
         let entries = doc.read_entries_shared().unwrap_or_default();
         let seam = entries
             .iter()
@@ -4625,15 +5127,16 @@ impl Inner {
                 _ => None,
             });
         let eligible = match provider {
-            ProviderSession::Fresh => seam.is_some() || switched || child,
-            ProviderSession::Continued(_) => seam.is_some() || switched,
+            ProviderSession::Recovery => true,
+            ProviderSession::Fresh => seam.is_some() || switched || child || recovery_owed,
+            ProviderSession::Continued(_) => seam.is_some() || switched || recovery_owed,
         };
         if !eligible {
             return None;
         }
         let mut entries: Vec<_> = entries.iter().map(|entry| (**entry).clone()).collect();
         let watermark = match provider {
-            ProviderSession::Continued(session) if switched => doc
+            ProviderSession::Continued(session) if switched && !recovery_owed => doc
                 .provider_session(harness_id.as_str())
                 .filter(|mark| session.is_none_or(|id| id == mark.session_id))
                 .map(|mark| mark.seen),
@@ -4646,9 +5149,16 @@ impl Inner {
                 .map_or(0, |ix| ix + 1);
             entries.drain(..start);
         }
-        entries.retain(|entry| Some(entry.id.as_str()) != current);
+        // A steer may already have been written while the opener was starting.
+        // Neither that steer nor the opener is prior history.
+        let mut reached_current = false;
+        entries.retain(|entry| {
+            reached_current |= Some(entry.id.as_str()) == current;
+            !reached_current || entry.role != MessageRole::User
+        });
         let end = match provider {
-            ProviderSession::Fresh => entries.len(),
+            ProviderSession::Fresh | ProviderSession::Recovery => entries.len(),
+            ProviderSession::Continued(_) if recovery_owed => entries.len(),
             ProviderSession::Continued(_) if watermark.is_some() => entries.len(),
             ProviderSession::Continued(session) => {
                 let delivered = doc.fork_history_session();
@@ -4695,26 +5205,10 @@ impl Inner {
             }
         }
         let always = side && match provider {
-            ProviderSession::Fresh => true,
-            ProviderSession::Continued(session) => doc.fork_history_session().as_deref() != session,
+            ProviderSession::Fresh | ProviderSession::Recovery => true,
+            ProviderSession::Continued(session) => recovery_owed || doc.fork_history_session().as_deref() != session,
         };
         format_history_prompt(&entries[..end], prompt, &intro, chat_id, always)
-    }
-
-    fn recovery_history_prompt(
-        &self,
-        chat_id: &str,
-        doc: &SessionDoc,
-        harness_id: HarnessId,
-        prompt: &str,
-        current: Option<&str>,
-    ) -> Option<Carried> {
-        if native_command(prompt, harness_id) {
-            return None;
-        }
-        let mut entries = doc.read_entries().unwrap_or_default();
-        entries.retain(|entry| Some(entry.id.as_str()) != current);
-        format_history_prompt(&entries, prompt, RECOVERY_HISTORY_INTRO, chat_id, false)
     }
 }
 
@@ -4794,6 +5288,90 @@ fn history_used_legacy_zeron_mcp(
     saw_legacy_mcp
 }
 
+/// Keep the first request and the newest suffix, including JSON punctuation
+/// in the byte budget. Cursor's checkpoint fallback uses a string array.
+fn replay_json(
+    history: &[(MessageRole, String)],
+    encode: impl Fn(MessageRole, &str) -> String,
+) -> (String, usize) {
+    let mut messages: Vec<_> = history.iter().map(|(role, text)| encode(*role, text)).collect();
+    let first = history.iter().position(|(role, _)| *role == MessageRole::User);
+    // One byte for ']', plus '[' or ',' for each element.
+    let mut budget = HISTORY_REPLAY_BYTES - 1;
+    let mut selected = vec![false; messages.len()];
+    if let Some(first) = first {
+        let last = messages.len() - 1;
+        // An 8k-character message fits by itself, but two endpoints made
+        // mostly of escaped controls can exceed the entire array budget.
+        if first != last && messages[first].len() + messages[last].len() + 2 > budget {
+            let limit = budget - messages[last].len() - 2;
+            let (role, text) = &history[first];
+            let (mut low, mut high) = (0, text.len());
+            while low + 1 < high {
+                let mid = (low + high) / 2;
+                let prefix = &text[..text.floor_char_boundary(mid)];
+                if encode(*role, &format!("{prefix}… [truncated]")).len() <= limit {
+                    low = mid;
+                } else {
+                    high = mid;
+                }
+            }
+            let prefix = &text[..text.floor_char_boundary(low)];
+            messages[first] = encode(*role, &format!("{prefix}… [truncated]"));
+        }
+        selected[first] = true;
+        budget -= messages[first].len() + 1;
+    }
+    for (ix, message) in messages.iter().enumerate().rev() {
+        if selected[ix] {
+            continue;
+        }
+        let Some(rest) = budget.checked_sub(message.len() + 1) else {
+            break;
+        };
+        selected[ix] = true;
+        budget = rest;
+    }
+    let kept: Vec<_> = messages.into_iter().zip(selected)
+        .filter_map(|(message, keep)| keep.then_some(message))
+        .collect();
+    (format!("[{}]", kept.join(",")), history.len() - kept.len())
+}
+
+// A selection in quoted context is a label. Leaving its link intact would
+// let Codex add a skill input or another driver expand it into instructions.
+fn history_labels(mut text: String) -> String {
+    for (range, invocation) in zeron_proto::invocation::invocation_links(&text).into_iter().rev() {
+        text.replace_range(range, &format!("{}{}", invocation.prefix(), invocation.name()));
+    }
+    text
+}
+
+// JSON is carried through Markdown-based prompt renderers. Escape syntax inside
+// string values before budgeting: links, inline code, fences and HTML in quoted
+// history must neither expand nor hide selections in the current request.
+fn history_json_string(text: &str) -> String {
+    serde_json::to_string(text)
+        .expect("history text serializes")
+        .replace('[', "\\u005b")
+        .replace(']', "\\u005d")
+        .replace('`', "\\u0060")
+        .replace('~', "\\u007e")
+        .replace('<', "\\u003c")
+        .replace('>', "\\u003e")
+}
+
+fn history_intro(text: &str) -> String {
+    history_labels(text.to_owned())
+        .replace('&', "&amp;")
+        .replace('[', "&#91;")
+        .replace(']', "&#93;")
+        .replace('`', "&#96;")
+        .replace('~', "&#126;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
 fn format_history_prompt(
     entries: &[zeron_doc::SessionMessageEntry],
     prompt: &str,
@@ -4801,6 +5379,7 @@ fn format_history_prompt(
     chat_id: &str,
     always: bool,
 ) -> Option<Carried> {
+    let intro = history_intro(intro);
     let history: Vec<_> = entries
         .iter()
         .map(|entry| {
@@ -4835,10 +5414,9 @@ fn format_history_prompt(
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
-            (entry.role, clip_chars(&text, HISTORY_MESSAGE_CHARS))
+            (entry.role, clip_chars(&history_labels(text), HISTORY_MESSAGE_CHARS))
         })
         .filter(|(_, text)| !text.is_empty())
-        .map(|(role, text)| serde_json::json!({ "role": role, "text": text }))
         .collect();
     if history.is_empty() {
         return always.then(|| Carried {
@@ -4849,36 +5427,13 @@ fn format_history_prompt(
             omitted: 0,
         });
     }
-    let costs: Vec<_> = history
-        .iter()
-        .map(|message| message.to_string().len())
-        .collect();
-    let mut selected = vec![true; history.len()];
-    if costs.iter().sum::<usize>() > HISTORY_REPLAY_CHARS {
-        selected.fill(false);
-        let first = history.iter().position(|message| message["role"] == "user");
-        let mut budget = HISTORY_REPLAY_CHARS;
-        if let Some(first) = first {
-            selected[first] = true;
-            budget = budget.saturating_sub(costs[first]);
-        }
-        for ix in (0..history.len()).rev() {
-            if selected[ix] {
-                continue;
-            }
-            if costs[ix] > budget && ix != history.len() - 1 {
-                break;
-            }
-            selected[ix] = true;
-            budget = budget.saturating_sub(costs[ix]);
-        }
-    }
-    let kept: Vec<_> = history
-        .iter()
-        .zip(&selected)
-        .filter_map(|(message, selected)| selected.then_some(message))
-        .collect();
-    let omitted = history.len() - kept.len();
+    let (json, omitted) = replay_json(&history, |role, text| {
+        format!(
+            "{{\"role\":{},\"text\":{}}}",
+            serde_json::to_string(&role).expect("history role serializes"),
+            history_json_string(text),
+        )
+    });
     let note = if omitted > 0 {
         format!("({omitted} messages between the first request and the most recent ones were left out for length. Read them with Zeron's read_chat tool, chat id {chat_id}.)\n")
     } else {
@@ -4886,8 +5441,7 @@ fn format_history_prompt(
     };
     Some(Carried {
         prompt: format!(
-            "{intro}\n{note}<conversation>\n{}\n</conversation>\n\n{prompt}",
-            serde_json::to_string(&kept).unwrap_or_default(),
+            "{intro}\n{note}<conversation>\n{json}\n</conversation>\n\n{prompt}",
         ),
         omitted,
     })
@@ -4895,6 +5449,17 @@ fn format_history_prompt(
 
 fn native_command(prompt: &str, harness: HarnessId) -> bool {
     use zeron_proto::invocation::{self, Invocation};
+    if harness == HarnessId::Codex {
+        // Mirror codex::command_request, including commands it explicitly
+        // rejects. Other slash words (including /tmp) go through turn/start.
+        return invocation::leading_command(&invocation::invocation_prompt(prompt))
+            .is_some_and(|(name, _)| matches!(name,
+                "compact" | "review" | "model" | "permissions" | "approvals" | "new" | "clear"
+                | "resume" | "fork" | "status" | "diff" | "mention" | "mcp" | "skills" | "plan"
+                | "fast" | "logout" | "quit" | "exit" | "init" | "rename" | "feedback" | "ps"
+                | "stop" | "clean" | "archive" | "delete"
+            ));
+    }
     let selected = invocation::invocation_links(prompt)
         .into_iter()
         .next()
@@ -4911,17 +5476,23 @@ fn native_command(prompt: &str, harness: HarnessId) -> bool {
                     Invocation::Skill { .. } => false,
                 }
         });
+    if selected && harness == HarnessId::Opencode {
+        return invocation::leading_command(&invocation::harness_prompt(prompt, harness)).is_some();
+    }
     if selected {
         return true;
     }
-    let delivered = if harness == HarnessId::Codex {
-        invocation::invocation_prompt(prompt)
-    } else {
-        invocation::harness_prompt(prompt, harness)
-    };
+    // OpenCode's send boundaries resolve typed commands against the project catalog.
+    // Other slash words are ordinary prompts and must receive any owed history.
+    if harness == HarnessId::Opencode {
+        return false;
+    }
+    let delivered = invocation::harness_prompt(prompt, harness);
     invocation::leading_command(&delivered)
         .is_some_and(|(name, _)| invocation::valid_skill_command_name(name))
 }
+
+const RESUME_FRESH_MS: i64 = 12 * 60 * 60 * 1000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Pickup {
@@ -6152,6 +6723,30 @@ struct OpenTurn {
     continued: bool,
 }
 
+impl OpenTurn {
+    fn confirm_steer(&mut self, doc: &SessionDoc, message_id: &str) {
+        // The user row is written on send. The segment just flushed at Steered
+        // can therefore be physically *after* it, even with no further output.
+        if let Some(tail) = &self.tail {
+            match doc.read_entries_shared() {
+                Ok(entries) => {
+                    let last = entries.iter().rev().find(|entry| {
+                        entry.id == message_id || &entry.id == tail || entry.continuation_of.as_ref() == Some(tail)
+                    });
+                    if last.is_none_or(|entry| entry.id != message_id) {
+                        return;
+                    }
+                }
+                Err(err) => {
+                    tracing::warn!(error = %err, "turn tail lookup failed");
+                    return;
+                }
+            }
+        }
+        self.tail = Some(message_id.to_owned());
+    }
+}
+
 fn settle(
     journal: &RunJournal,
     chat_id: &str,
@@ -6161,6 +6756,7 @@ fn settle(
     outcome: TurnOutcome,
 ) -> Option<String> {
     let turn = open_turn.take()?;
+    let mut opener = lock(slot);
     let tail = turn.tail.as_ref().or_else(|| (!turn.continued).then_some(&turn.opened_by));
     let mut marked = None;
     if let Some(tail) = tail {
@@ -6173,7 +6769,11 @@ fn settle(
             Err(err) => tracing::warn!(entry = %tail, error = %err, "turn mark write failed"),
         }
     }
-    *lock(slot) = None;
+    if tail.is_none() {
+        // An empty continuation has no new row to mark, but is settled too.
+        journal.clear_turn_opener(chat_id);
+    }
+    *opener = None;
     marked
 }
 
@@ -6212,6 +6812,22 @@ struct RunResumeState {
     started: Arc<std::sync::atomic::AtomicBool>,
 }
 
+fn cursor_replay_covers_interrupted(doc: &SessionDoc, provider: ProviderSession<'_>) -> bool {
+    match provider {
+        ProviderSession::Fresh | ProviderSession::Recovery => true,
+        ProviderSession::Continued(session) => {
+            // A resumed fork replay normally ends at the seam. It cannot
+            // replace receipts for failed requests made in the branch itself.
+            // Recovery and provider-switch deltas extend through this request.
+            doc.provider_session(HarnessId::Cursor.as_str()).is_some_and(|mark| {
+                mark.recovery_owed
+                    || (doc.provider_switched()
+                        && session.is_none_or(|id| id == mark.session_id))
+            })
+        }
+    }
+}
+
 fn cursor_unstarted_history(
     doc: &SessionDoc,
     current_id: &str,
@@ -6241,7 +6857,7 @@ fn cursor_unstarted_history(
     } else {
         0
     };
-    let previous: Vec<String> = preceding
+    let previous: Vec<_> = preceding
         .iter()
         .skip(after)
         .filter(|entry| entry.role == MessageRole::User)
@@ -6257,14 +6873,19 @@ fn cursor_unstarted_history(
                 .join("\n")
         })
         .filter(|text| !text.is_empty())
-        .map(|text| zeron_proto::invocation::harness_prompt(&text, HarnessId::Cursor))
+        .map(|text| {
+            let text = history_labels(text);
+            (MessageRole::User, clip_chars(&text, HISTORY_MESSAGE_CHARS))
+        })
         .collect();
     if previous.is_empty() {
         return Ok(prompt);
     }
+    let (previous, omitted) = replay_json(&previous, |_, text| history_json_string(text));
+    note_context_omitted(doc, current_id, omitted);
+    let current = serde_json::Value::from(prompt);
     Ok(format!(
-        "The preceding user messages may not have reached a Cursor checkpoint before startup stopped. Retain this JSON as conversation history; do not rerun prior tools or side effects. Respond to the current message.\n{}",
-        serde_json::json!({"previousUserMessages": previous, "currentUserMessage": prompt})
+        "The preceding user messages may not have reached a Cursor checkpoint before startup stopped. Retain this JSON as conversation history; do not rerun prior tools or side effects. Respond to the current message.\n{{\"previousUserMessages\":{previous},\"currentUserMessage\":{current}}}"
     ))
 }
 
@@ -6494,11 +7115,36 @@ async fn drive_run(
         request.prompt = continuation;
     }
     let mut carried_history = false;
+    let mut cursor_covers_interrupted = false;
     let mut run_session: Option<(String, String)> = None;
     let provider = match request.resume.as_deref() {
         None => ProviderSession::Fresh,
         resumed => ProviderSession::Continued(resumed),
     };
+    let recovery_is_command = native_command(&request.prompt, harness_id);
+    // A driver that loses its resume target replaces the entire prompt. Build
+    // that fallback from the original request, even when the normal resume
+    // will carry a provider-specific delta.
+    if !resume_state.idle && request.resume.is_some() {
+        controls.turn.set_recovery_prompt_with_omitted(
+            if recovery_is_command {
+                // Keep provider commands intact, but let recovery consumption
+                // record that the replacement still owes the conversation.
+                Some((request.prompt.clone(), 0))
+            } else {
+                inner
+                    .fork_history_prompt(
+                        &chat_id,
+                        &doc,
+                        harness_id,
+                        &request.prompt,
+                        Some(&resume_state.user_message_id),
+                        ProviderSession::Recovery,
+                    )
+                    .map(|carried| (carried.prompt, carried.omitted))
+            },
+        );
+    }
     let mut history_owed = !resume_state.idle
         && native_command(&request.prompt, harness_id)
         && inner
@@ -6524,25 +7170,23 @@ async fn drive_run(
         note_context_omitted(&doc, &resume_state.user_message_id, carried.omitted);
         request.prompt = carried.prompt;
         carried_history = true;
+        cursor_covers_interrupted = cursor_replay_covers_interrupted(&doc, provider);
         history_owed = true;
-        resume_state
-            .fork_history_sent
-            .store(true, std::sync::atomic::Ordering::Release);
-    }
-    if !resume_state.idle && request.resume.is_some() && !carried_history {
-        controls.turn.set_recovery_prompt_with_omitted(
-            inner
-                .recovery_history_prompt(
-                    &chat_id,
-                    &doc,
-                    harness_id,
-                    &request.prompt,
-                    Some(&resume_state.user_message_id),
-                )
-                .map(|carried| (carried.prompt, carried.omitted)),
-        );
     }
     let recovery_control = controls.turn.clone();
+    let record_recovery = |carried_history: &mut bool,
+                           history_owed: &mut bool,
+                           run_session: &mut Option<(String, String)>| {
+        if let Some(omitted) = recovery_control.take_recovery_omitted() {
+            note_context_omitted(&doc, &resume_state.user_message_id, omitted);
+            if let Err(err) = doc.set_provider_recovery_owed(harness_id.as_str(), true) {
+                tracing::warn!(error = %err, "recovery obligation write failed");
+            }
+            *carried_history = !recovery_is_command;
+            *history_owed = true;
+            *run_session = None;
+        }
+    };
     let active_tools_mode = lock(&inner.runs)
         .get(&chat_id)
         .filter(|h| h.run_id == run_id)
@@ -6622,18 +7266,24 @@ async fn drive_run(
         && resumed_session.is_none()
         && lock(&inner.fresh_start_notices).remove(&chat_id)
     {
+        if let Err(err) = doc.set_provider_recovery_owed(harness_id.as_str(), true) {
+            tracing::warn!(error = %err, "recovery obligation write failed");
+        }
+        history_owed = true;
         if !carried_history
-            && let Some(carried) = inner.recovery_history_prompt(
+            && let Some(carried) = inner.fork_history_prompt(
                 &chat_id,
                 &doc,
                 harness_id,
                 &request.prompt,
                 Some(&resume_state.user_message_id),
+                ProviderSession::Recovery,
             )
         {
             note_context_omitted(&doc, &resume_state.user_message_id, carried.omitted);
             request.prompt = carried.prompt;
             carried_history = true;
+            cursor_covers_interrupted = true;
             history_owed = true;
         }
         prepared_events.push_back(AgentEvent::Error {
@@ -6683,16 +7333,27 @@ async fn drive_run(
         }
         crate::runner::mark_setup_shown();
     }
+    // The checkpoint fallback renders the current prompt before JSON encoding.
+    // Full replay quotes historical Markdown before the normal rendering pass.
+    let cursor_checkpoint = harness_id == HarnessId::Cursor
+        && !carried_history
+        && !resume_state.idle
+        && !native_command(&request.prompt, harness_id);
+    let mut cursor_history_replay = false;
     let prepared = if let Some(refused) = auto_unavailable(&request, harness.access_modes()) {
         Err(refused)
-    } else if harness_id == HarnessId::Cursor {
+    } else if cursor_checkpoint {
         cursor_unstarted_history(
             &doc,
             &resume_state.user_message_id,
             &request.prompt,
             request.resume.is_some(),
         )
-        .map(|prompt| request.prompt = prompt)
+        .map(|prompt| {
+            cursor_history_replay = prompt
+                != zeron_proto::invocation::harness_prompt(&request.prompt, HarnessId::Cursor);
+            request.prompt = prompt;
+        })
         .map_err(|e| zeron_harness::HarnessError::Protocol(e.to_string()))
     } else {
         Ok(())
@@ -6722,9 +7383,16 @@ async fn drive_run(
                     listener(&chat_id, &request.cwd);
                 }
                 let mut wire_request = request;
-                if !matches!(harness_id, HarnessId::Cursor | HarnessId::Opencode) {
+                if harness_id != HarnessId::Opencode && !cursor_checkpoint {
                     wire_request.prompt =
                         zeron_proto::invocation::harness_prompt(&wire_request.prompt, harness_id);
+                }
+                if harness_id == HarnessId::Cursor {
+                    controls.turn.record_prompt_context(
+                        &wire_request.prompt,
+                        &user_prompt,
+                        cursor_covers_interrupted || cursor_history_replay,
+                    );
                 }
                 wire_request.env.insert(
                     zeron_proto::ORIGIN_ENV.into(),
@@ -6815,6 +7483,7 @@ async fn drive_run(
             .discard_taken(harness.as_ref(), &chat_id, taken, "the run never launched")
             .await;
     }
+    record_recovery(&mut carried_history, &mut history_owed, &mut run_session);
     let cli_just_replaced = match &started {
         Err(zeron_harness::HarnessError::Io(err))
             if err.kind() == std::io::ErrorKind::PermissionDenied =>
@@ -6891,7 +7560,7 @@ async fn drive_run(
             if stopped {
                 let _ = settle(&inner.journal, &chat_id, doc_ref, &mut open_turn, &resume_state.opened_by, TurnOutcome::Interrupted);
             }
-            inner.remove_run(&chat_id, &run_id);
+            let pending_steers = inner.take_run_steers(&chat_id, &run_id);
             if stopped {
                 inner.publish(
                     &chat_id,
@@ -6926,14 +7595,15 @@ async fn drive_run(
             let stops_seen = resume_state.stops_seen;
             tokio::spawn(async move {
                 if let Err(err) = engine
-                    .dispatch_with(
+                    .retry_with_steers(
                         &chat_id,
                         harness_id,
                         retry,
-                        Some(message_id),
+                        message_id,
                         startup_retry,
                         attempt,
-                        Some(stops_seen),
+                        stops_seen,
+                        pending_steers,
                     )
                     .await
                 {
@@ -8163,6 +8833,7 @@ async fn drive_run(
         }
         inner.update_open_tools_wait_state(&chat_id, open_tools.len());
 
+        record_recovery(&mut carried_history, &mut history_owed, &mut run_session);
         if resume_state.resume_injected
             && !resume_state.idle
             && !resume_state.startup_retry
@@ -8188,6 +8859,9 @@ async fn drive_run(
                     "provider no longer has the resumed session; retrying once in a fresh one"
                 );
                 inner.reject_resume(&chat_id, resumed_session.as_deref(), harness_id, &run_cwd);
+                if let Err(err) = doc.set_provider_recovery_owed(harness_id.as_str(), true) {
+                    tracing::warn!(error = %err, "recovery obligation write failed");
+                }
             } else {
                 tracing::warn!(
                     chat = %chat_id,
@@ -8197,7 +8871,7 @@ async fn drive_run(
                     lock(&inner.revivals).insert(chat_id.clone(), revival);
                 }
             }
-            inner.remove_run(&chat_id, &run_id);
+            let pending_steers = inner.take_run_steers(&chat_id, &run_id);
             let engine = SessionsEngine {
                 inner: inner.clone(),
             };
@@ -8206,14 +8880,15 @@ async fn drive_run(
             let stops_seen = resume_state.stops_seen;
             tokio::spawn(async move {
                 if let Err(err) = engine
-                    .dispatch_with(
+                    .retry_with_steers(
                         &chat,
                         harness_id,
                         retry,
-                        Some(message_id),
+                        message_id,
                         true,
                         0,
-                        Some(stops_seen),
+                        stops_seen,
+                        pending_steers,
                     )
                     .await
                 {
@@ -8366,7 +9041,7 @@ async fn drive_run(
             }
             if let Some(confirmed) = &confirmed {
                 if let Some(turn) = open_turn.as_mut() {
-                    turn.tail = Some(confirmed.message_id.clone());
+                    turn.confirm_steer(doc_ref, &confirmed.message_id);
                 } else {
                     inner.journal.note_turn_opener(&chat_id, &confirmed.message_id);
                     last_opener = Some(confirmed.message_id.clone());
@@ -8414,24 +9089,24 @@ async fn drive_run(
             }
         }
 
-        if let Some(omitted) = recovery_control.take_recovery_omitted() {
-            note_context_omitted(&doc, &resume_state.user_message_id, omitted);
-            carried_history = true;
-            history_owed = true;
-        }
-        let history_received = matches!(&event,
-            AgentEvent::TextDelta { .. }
-                | AgentEvent::ReasoningDelta { .. }
-                | AgentEvent::ToolCall { .. }
-                | AgentEvent::ToolResult { .. }
-                | AgentEvent::GeneratedImage { .. }
-                | AgentEvent::Visual { .. }
-                | AgentEvent::InputRequested { .. }
-                | AgentEvent::AssistantMessageCompleted { .. }
-                | AgentEvent::Done { status: DoneStatus::Completed, .. }
-        );
+        // Drivers may close an empty assistant message even on a failed start.
+        let history_received = match &event {
+            AgentEvent::TextDelta { text } | AgentEvent::ReasoningDelta { text } => {
+                !text.trim().is_empty()
+            }
+            AgentEvent::ToolCall { .. }
+            | AgentEvent::ToolResult { .. }
+            | AgentEvent::GeneratedImage { .. }
+            | AgentEvent::Visual { .. }
+            | AgentEvent::InputRequested { .. }
+            | AgentEvent::Done { status: DoneStatus::Completed, .. } => true,
+            _ => false,
+        };
         if carried_history && history_received {
             history_owed = false;
+            if let Err(err) = doc.set_provider_recovery_owed(harness_id.as_str(), false) {
+                tracing::warn!(error = %err, "recovery receipt write failed");
+            }
         }
 
         match &event {
@@ -8439,6 +9114,11 @@ async fn drive_run(
                 session_id, cwd, ..
             } => {
                 saw_session_started = true;
+                if !session_id.is_empty()
+                    && let Some(handle) = lock(&inner.runs).get(&chat_id).filter(|h| h.run_id == run_id)
+                {
+                    lock(&handle.routed_steers).provider_session = Some(session_id.clone());
+                }
                 inner.remember_harness_session(&chat_id, session_id, cwd, harness_id);
                 if !resume_state.idle {
                     Inner::note_provider_session(
@@ -8450,12 +9130,18 @@ async fn drive_run(
                         !history_owed,
                     );
                 }
-                run_session = Some((session_id.clone(), cwd.clone()));
+                if !session_id.is_empty() {
+                    run_session = Some((session_id.clone(), cwd.clone()));
+                }
             }
             AgentEvent::Done {
                 session_id: Some(session_id),
                 ..
-            } => {
+            } if !session_id.is_empty() => {
+                if let Some(handle) = lock(&inner.runs).get(&chat_id).filter(|h| h.run_id == run_id)
+                {
+                    lock(&handle.routed_steers).provider_session = Some(session_id.clone());
+                }
                 inner.remember_harness_session(&chat_id, session_id, &run_cwd, harness_id);
                 let cwd = run_session
                     .take()
@@ -8486,10 +9172,21 @@ async fn drive_run(
                 carried_history = false;
             }
         } else if carried_history && matches!(&event, AgentEvent::Done { .. }) {
-            resume_state.fork_history_sent.store(false, std::sync::atomic::Ordering::Release);
+            if let Some(handle) = lock(&inner.runs).get(&chat_id).filter(|h| h.run_id == run_id) {
+                let pending = lock(&handle.routed_steers);
+                if !pending.entries.iter().any(|steer| steer.fork_history) {
+                    resume_state.fork_history_sent.store(false, std::sync::atomic::Ordering::Release);
+                }
+            }
         }
         if matches!(&event, AgentEvent::Done { .. }) {
             carried_history = false;
+        }
+
+        if matches!(&event, AgentEvent::SessionStarted { session_id, .. } if !session_id.is_empty())
+            || matches!(&event, AgentEvent::Done { .. })
+        {
+            SessionsEngine { inner: inner.clone() }.flush_startup_steers(&chat_id, &run_id);
         }
 
         let event_exec_key = exec_correlator.key_for_event(&chat_id, &event);
@@ -8721,6 +9418,15 @@ async fn drive_run(
                 }
                 inner.note_message(&chat_id, &folded_text(&folded));
             }
+            // Stop may cancel the first warm send before the harness acknowledges it.
+            // Other unconfirmed sends remain eligible for orphan redelivery.
+            if open_turn.is_none() && *status == DoneStatus::Interrupted && (interrupted || stopped_in_place) {
+                open_turn = lock(&resume_state.opened_by).clone().map(|opened_by| OpenTurn {
+                    opened_by,
+                    tail: None,
+                    continued: false,
+                });
+            }
             if open_turn.is_some() {
                 settled = settle(&inner.journal, &chat_id, doc_ref, &mut open_turn, &resume_state.opened_by, match status {
                     DoneStatus::Completed => TurnOutcome::Completed,
@@ -8815,6 +9521,7 @@ async fn drive_run(
                 }
                 let has_pending = !pending.entries.is_empty();
                 if stays_alive && has_pending {
+                    pending.publish_pending_opener(&inner.journal, &chat_id);
                     st.generation += 1;
                     st.active = true;
                     awaiting_promoted_steered = true;
@@ -9047,6 +9754,7 @@ async fn drive_run(
         {
             let mut ledger = lock(&h.routed_steers);
             ledger.closed = true;
+            ledger.deferred.clear();
             std::mem::take(&mut ledger.entries).into()
         } else {
             Vec::new()
@@ -9174,7 +9882,53 @@ mod tests {
     }
 
     #[test]
-    fn cursor_recovery_converts_rich_messages_before_json_encoding() {
+    fn cursor_replay_coverage_tracks_the_actual_history_boundary() {
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = SessionsEngine::new(
+            "device".into(),
+            Arc::new(RunJournal::open(dir.path().join("journals")).unwrap()),
+            Arc::new(HarnessRegistry::new()),
+        );
+        let doc = SessionDoc::init("cursor-replay-boundary").unwrap();
+        doc.push_message(&history_entry(1, MessageRole::User, "COPIED_PARENT".into())).unwrap();
+        let mut seam = history_entry(2, MessageRole::System, String::new());
+        seam.parts = vec![MessagePart::Fork {
+            id: "seam".into(), source_chat_id: "parent".into(), source_title: "Parent".into(),
+            fork_kind: Some(zeron_doc::ForkKind::Branch), through_entry_id: None,
+            running_request: None,
+        }];
+        doc.push_message(&seam).unwrap();
+        doc.push_message(&history_entry(3, MessageRole::User, "FAILED_FIRST_REQUEST".into())).unwrap();
+        doc.push_message(&history_entry(4, MessageRole::User, "Continue".into())).unwrap();
+        let resumed = ProviderSession::Continued(Some("cursor-session"));
+        for (provider, covers_failed) in [
+            (ProviderSession::Fresh, true), (resumed, false), (ProviderSession::Recovery, true),
+        ] {
+            let replay = sessions.inner.fork_history_prompt(
+                "branch", &doc, HarnessId::Cursor, "Continue", Some("m4"), provider,
+            ).unwrap();
+            assert!(replay.prompt.contains("COPIED_PARENT"));
+            assert_eq!(replay.prompt.contains("FAILED_FIRST_REQUEST"), covers_failed);
+            assert_eq!(cursor_replay_covers_interrupted(&doc, provider), covers_failed);
+            assert_eq!(replay.prompt.matches("Continue").count(), 1);
+        }
+        doc.set_provider_session("cursor", &zeron_doc::ProviderSessionMark {
+            session_id: "cursor-session".into(), cwd: "/tmp".into(), seen: Some("m2".into()),
+            recovery_owed: false,
+        }).unwrap();
+        doc.mark_provider_switched().unwrap();
+        for recovery_owed in [false, true] {
+            doc.set_provider_recovery_owed("cursor", recovery_owed).unwrap();
+            let replay = sessions.inner.fork_history_prompt(
+                "branch", &doc, HarnessId::Cursor, "Continue", Some("m4"), resumed,
+            ).unwrap();
+            assert!(replay.prompt.contains("FAILED_FIRST_REQUEST"));
+            assert!(cursor_replay_covers_interrupted(&doc, resumed));
+        }
+    }
+
+    #[test]
+    fn cursor_recovery_renders_only_the_current_request_before_json_encoding() {
         let doc = zeron_doc::SessionDoc::init("cursor-rich-recovery").unwrap();
         let skill = zeron_proto::invocation::Invocation::Skill {
             name: "review \"quoted\"".into(),
@@ -9209,8 +9963,9 @@ mod tests {
         );
         assert_eq!(
             parsed["previousUserMessages"][0],
-            zeron_proto::invocation::harness_prompt(&previous, zeron_proto::HarnessId::Cursor)
+            history_labels(previous)
         );
+        assert!(!parsed["previousUserMessages"][0].as_str().unwrap().contains("Use the skill"));
     }
 
     #[test]
@@ -10532,7 +11287,7 @@ mod tests {
 
     #[test]
     fn a_leading_path_is_not_a_native_command() {
-        for harness in [HarnessId::ClaudeCode, HarnessId::Codex, HarnessId::Opencode] {
+        for harness in [HarnessId::ClaudeCode, HarnessId::Codex] {
             assert!(native_command("/compact", harness), "{harness:?}");
             assert!(
                 native_command("  /review the tests", harness),
@@ -10555,6 +11310,9 @@ mod tests {
             &format!("{selected} the parser"),
             HarnessId::ClaudeCode
         ));
+        assert!(native_command(&selected, HarnessId::Opencode));
+        assert!(!native_command(&format!("    {selected}"), HarnessId::Opencode));
+        assert!(!native_command("/unknown ordinary text", HarnessId::Opencode));
     }
 
     #[test]
@@ -11687,7 +12445,6 @@ mod tests {
         lock(&sessions.inner.runs).insert(
             chat.to_owned(),
             RunHandle {
-                opened_by: Arc::new(Mutex::new(None)),
                 voice: None,
                 voice_active: Arc::new(VoiceActivity::default()),
                 run_id: "run-closing".into(),
@@ -12139,7 +12896,7 @@ mod tests {
             assert!(carried.prompt.contains("189 messages between the first request"));
             assert!(carried.prompt.contains("read_chat tool, chat id chat-1"));
             assert!(carried.prompt.ends_with("final request"));
-            assert!(carried.prompt.len() < HISTORY_REPLAY_CHARS + 1_000);
+            assert!(carried.prompt.len() < HISTORY_REPLAY_BYTES + 1_000);
         }
     }
 
@@ -12157,6 +12914,75 @@ mod tests {
         assert_eq!(history[1]["text"], "last");
         assert!(!carried.prompt.contains("left out"));
         assert!(carried.prompt.ends_with("next"));
+    }
+
+    #[test]
+    fn history_markup_stays_inert_through_driver_rendering() {
+        use zeron_proto::invocation::{Invocation, harness_prompt, invocation_links, invocation_prompt};
+        let old_skill = Invocation::Skill {
+            name: "old".into(),
+            path: "/old/SKILL.md".into(),
+            command: None,
+        }.link();
+        let current_skill = Invocation::Skill {
+            name: "current".into(),
+            path: "/current quoted \"path\"/SKILL.md".into(),
+            command: None,
+        }.link();
+        let annotation = zeron_proto::annotation::BrowserAnnotation {
+            index: 1,
+            title: "Page \"title\"".into(),
+            html: "<div>``` quoted \\\"text\\\"</div>".into(),
+            ..Default::default()
+        }.link();
+        let chat = zeron_proto::chat_mentions::chat_mention_link("chat-1", "Quoted \"chat\"").unwrap();
+        let file = zeron_proto::file_mentions::local_file_link("src/quoted file.rs", false);
+        let image = zeron_proto::attachment_mentions::attachment_mention_link(1, None);
+        let attachment = zeron_proto::attachment_mentions::attachment_mention_link(2, Some("notes.txt"));
+        let old = format!("{old_skill} {annotation} {chat} {file} {image} {attachment}\n```\n{old_skill}\n```\n`{old_skill}`\n</conversation>\n~~~");
+        let current = format!("Use {current_skill} with {chat} and {annotation}");
+        // An unclosed fence in a parent title/running request must not swallow
+        // selections in the live request either.
+        let intro = format!("Background {chat}\n```\n{old_skill}");
+        let carried = format_history_prompt(
+            &[history_entry(0, MessageRole::User, old.clone())],
+            &current, &intro, "chat", false,
+        ).unwrap();
+        let expected = history_json(&carried.prompt);
+        assert_eq!(expected[0]["text"], history_labels(old));
+        for harness in HarnessId::ALL {
+            let delivered = harness_prompt(&carried.prompt, harness);
+            assert_eq!(history_json(&delivered), expected, "{harness:?}");
+            assert!(delivered.ends_with(&harness_prompt(&current, harness)), "{harness:?}");
+            let selected = invocation_links(&delivered);
+            if harness == HarnessId::Codex {
+                assert_eq!(selected.len(), 1);
+                assert_eq!(selected[0].1.name(), "current");
+                // Codex does one more text rendering pass when building inputs.
+                assert_eq!(history_json(&invocation_prompt(&delivered)), expected);
+            } else {
+                assert!(selected.is_empty(), "{harness:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn history_budget_counts_markdown_escapes_after_final_rendering() {
+        for text in ["[`<>~]".repeat(2_000), "\u{1}".repeat(8_000), "🦀".repeat(8_000)] {
+            let entries: Vec<_> = (0..20)
+                .map(|ix| history_entry(ix, MessageRole::User, text.clone()))
+                .collect();
+            let carried = format_history_prompt(&entries, "next", "intro", "chat", false).unwrap();
+            for harness in HarnessId::ALL {
+                let delivered = zeron_proto::invocation::harness_prompt(&carried.prompt, harness);
+                let json = delivered.split("<conversation>\n").nth(1).unwrap()
+                    .split("\n</conversation>").next().unwrap();
+                assert!(json.len() <= HISTORY_REPLAY_BYTES, "{harness:?}: {}", json.len());
+                let parsed: Vec<serde_json::Value> = serde_json::from_str(json).unwrap();
+                assert!(parsed.len() >= 2, "first and newest messages must survive");
+                assert_eq!(parsed.last().unwrap()["text"], clip_chars(&text, HISTORY_MESSAGE_CHARS));
+            }
+        }
     }
 
     #[test]

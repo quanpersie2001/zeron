@@ -146,7 +146,7 @@ fn rig(parent: Option<ChildKind>) -> Rig {
     let dir = tempfile::tempdir().unwrap();
     let requests = Arc::new(Mutex::new(Vec::new()));
     let registry = HarnessRegistry::new();
-    for id in [HarnessId::Mock, HarnessId::Codex] {
+    for id in [HarnessId::Mock, HarnessId::Codex, HarnessId::Cursor] {
         registry.register(Arc::new(Capture {
             id,
             requests: requests.clone(),
@@ -268,6 +268,35 @@ async fn a_side_chat_hears_what_the_main_chat_is_doing() {
 }
 
 #[tokio::test]
+async fn quoted_skills_stay_inert_while_the_current_selection_survives() {
+    use zeron_proto::invocation::{Invocation, invocation_links};
+    let skill = |name: &str| Invocation::Skill {
+        name: name.into(),
+        path: format!("/repo/{name}/SKILL.md"),
+        command: None,
+    };
+    for harness in [HarnessId::Codex, HarnessId::Mock] {
+        let rig = rig(Some(ChildKind::Side));
+        rig.push("old", MessageRole::User, &skill("previous").link());
+        rig.seam(Some(zeron_doc::ForkKind::Side), Some(&skill("unfinished").link()));
+        let current = format!("Explain {}", skill("current").link());
+        let received = rig.turn(harness, &current, "new").await;
+        assert!(received.prompt.contains("currently working on: $unfinished"));
+        assert_eq!(transcript(&received.prompt)[0]["text"], "$previous");
+        assert!(received.prompt.ends_with(&zeron_proto::invocation::harness_prompt(&current, harness)));
+        let links = invocation_links(&received.prompt);
+        if harness == HarnessId::Codex {
+            assert_eq!(links.len(), 1);
+            assert_eq!(links[0].1, skill("current"));
+        } else {
+            assert!(links.is_empty());
+            assert_eq!(received.prompt.matches("Use the skill").count(), 1);
+        }
+        rig.core.shutdown().await;
+    }
+}
+
+#[tokio::test]
 async fn an_empty_side_chat_carries_its_intro_once() {
     let rig = rig(Some(ChildKind::Side));
     rig.seam(Some(zeron_doc::ForkKind::Side), Some("Still working"));
@@ -343,6 +372,83 @@ async fn left_out_messages_are_counted_on_the_message() {
         1,
     );
     rig.core.shutdown().await;
+}
+
+#[tokio::test]
+async fn replay_counts_json_punctuation_and_preserves_escaped_endpoints() {
+    for escaped in [false, true] {
+        let rig = rig(None);
+        let overhead = serde_json::json!({"role": "user", "text": ""}).to_string().len();
+        // Ten 8,000-byte objects fit only if the brackets and commas are ignored.
+        let body = if escaped { "\u{1}".repeat(7_999) } else { "x".repeat(7_999 - overhead) };
+        for ix in 0..10 {
+            rig.push(&format!("u{ix}"), MessageRole::User, &format!("{ix}{body}"));
+        }
+        rig.seam(Some(zeron_doc::ForkKind::Branch), None);
+        let received = rig.turn(HarnessId::Mock, "Continue", "current").await;
+        let json = received.prompt.split_once("<conversation>\n").unwrap().1
+            .split_once("\n</conversation>").unwrap().0;
+        assert!(json.len() <= 80_000);
+        let kept = transcript(&received.prompt);
+        assert_eq!(kept.len(), if escaped { 2 } else { 9 });
+        assert!(kept[0]["text"].as_str().unwrap().starts_with('0'));
+        assert_eq!(kept.last().unwrap()["text"], format!("9{body}"));
+        let current = rig.entries().into_iter().find(|entry| entry.id == "current").unwrap();
+        assert_eq!(current.context_omitted, Some(10 - kept.len() as u32));
+        rig.core.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn cursor_uses_only_one_replay_and_preserves_native_commands() {
+    for slash_first in [false, true] {
+        let rig = rig(None);
+        rig.history();
+        rig.seam(Some(zeron_doc::ForkKind::Branch), None);
+        if slash_first {
+            let slash = rig.turn(HarnessId::Cursor, "/review", "slash").await;
+            assert_eq!(slash.prompt, "/review");
+        }
+        let received = rig.turn(HarnessId::Cursor, "Continue", "ordinary").await;
+        assert!(!received.prompt.contains("previousUserMessages"));
+        assert_eq!(transcript(&received.prompt).len(), 2);
+        assert_eq!(received.prompt.matches("Remember PINEAPPLE").count(), 1);
+        assert!(received.prompt.ends_with("Continue"));
+        rig.core.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn cursor_bounds_uncheckpointed_prompts_without_clipping_the_current_request() {
+    let rig = rig(None);
+    for ix in 0..20 {
+        rig.push(&format!("u{ix}"), MessageRole::User, &format!("{ix} {}", "x".repeat(12_000)));
+    }
+    let current = "current".repeat(2_000);
+    let received = rig.turn(HarnessId::Cursor, &current, "current").await;
+    let payload: serde_json::Value = serde_json::from_str(received.prompt.split_once('\n').unwrap().1).unwrap();
+    assert_eq!(payload["currentUserMessage"], current);
+    let previous = &payload["previousUserMessages"];
+    assert!(previous.to_string().len() <= 80_000);
+    let previous = previous.as_array().unwrap();
+    assert!(previous[0].as_str().unwrap().starts_with("0 "));
+    assert!(previous.last().unwrap().as_str().unwrap().starts_with("19 "));
+    let entry = rig.entries().into_iter().find(|entry| entry.id == "current").unwrap();
+    assert_eq!(entry.context_omitted, Some(20 - previous.len() as u32));
+    rig.core.shutdown().await;
+}
+
+#[tokio::test]
+async fn codex_treats_unknown_slash_words_as_ordinary_text() {
+    for prompt in ["/tmp has disappeared", "/unknown-command explain"] {
+        let rig = rig(None);
+        rig.history();
+        rig.seam(Some(zeron_doc::ForkKind::Branch), None);
+        let received = rig.turn(HarnessId::Codex, prompt, "current").await;
+        assert!(received.prompt.contains("PINEAPPLE"));
+        assert!(received.prompt.ends_with(prompt));
+        rig.core.shutdown().await;
+    }
 }
 
 #[tokio::test]
@@ -681,6 +787,26 @@ async fn stopping_an_unconfirmed_history_steer_leaves_the_history_for_the_next_m
     }
 }
 
+#[tokio::test]
+async fn immediate_steer_cannot_take_the_openers_history() {
+    let rig = rig(None);
+    let mut request = rig.turn(HarnessId::Mock, "Remember PINEAPPLE", "old").await;
+    let prompts = install_warm(&rig, HarnessId::Codex, false, false);
+    request.harness = Some(HarnessId::Codex);
+    request.prompt = "Opening request".into();
+    request.resume = None;
+    rig.core.sessions.dispatch("target", HarnessId::Codex, request, Some("open".into())).await.unwrap();
+    // On the current-thread runtime drive_run hasn't been polled yet.
+    let outcome = rig.core.sessions.steer("target", "Immediate steer", Some("steer".into())).await.unwrap();
+    assert!(matches!(outcome, zeron_engine::sessions::SteerOutcome::Accepted));
+    wait_warm(&rig, &prompts, 2, true).await;
+    let delivered = prompts.lock().unwrap().clone();
+    assert!(delivered[0].contains("PINEAPPLE"));
+    assert!(!delivered[0].contains("Immediate steer"));
+    assert_eq!(delivered[1], "Immediate steer");
+    rig.core.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn concurrent_warm_messages_carry_the_owed_history_only_once() {
     let rig = rig(None);
@@ -740,13 +866,16 @@ impl Harness for FailingStart {
         let cwd = request.cwd.clone();
         self.capture.requests.lock().unwrap().push(request);
         let session = format!("{}-session", self.id().as_str());
+        let assistant_message_id = uuid::Uuid::new_v4().to_string();
         let mut events = vec![AgentEvent::SessionStarted {
             harness: self.id(), model: "capture".into(), tools: vec![], cwd,
-            session_id: session.clone(), assistant_message_id: uuid::Uuid::new_v4().to_string(),
+            session_id: session.clone(), assistant_message_id: assistant_message_id.clone(),
         }];
         if self.content {
             events.push(AgentEvent::TextDelta { text: "Accepted the prompt".into() });
         }
+        // ACP can emit this boundary without producing any content.
+        events.push(AgentEvent::AssistantMessageCompleted { assistant_message_id });
         events.push(AgentEvent::Done {
             status: self.status, result: None, error: None, session_id: Some(session),
         });
@@ -820,6 +949,36 @@ impl Harness for RecoveryCapture {
 }
 
 #[tokio::test]
+async fn recovery_replaces_a_resume_delta_with_the_full_side_chat() {
+    for switched in [false, true] {
+        let rig = rig(Some(ChildKind::Side));
+        rig.history();
+        rig.seam(Some(zeron_doc::ForkKind::Side), Some("Unfinished main task"));
+        rig.turn(HarnessId::Mock, "Earlier side question", "first").await;
+        if switched {
+            rig.turn(HarnessId::Codex, "Other provider's turn", "second").await;
+        }
+        rig.core.registry.register(Arc::new(RecoveryCapture {
+            capture: Capture { id: HarnessId::Mock, requests: rig.requests.clone() },
+            consume: true,
+        }));
+        let delivered = rig.turn(HarnessId::Mock, "Current question", "current").await;
+        assert_eq!(delivered.resume.as_deref(), Some("mock-session"));
+        assert!(delivered.prompt.contains("side chat"));
+        assert!(delivered.prompt.contains("do not continue or redo the main task"));
+        assert!(delivered.prompt.contains("currently working on: Unfinished main task"));
+        assert!(delivered.prompt.contains("Remember PINEAPPLE"));
+        assert!(delivered.prompt.contains("Earlier side question"));
+        assert_eq!(delivered.prompt.contains("Other provider's turn"), switched);
+        assert!(!delivered.prompt.contains("While you were away"));
+        assert_eq!(delivered.prompt.matches("<conversation>").count(), 1);
+        assert_eq!(delivered.prompt.matches("Current question").count(), 1);
+        assert!(delivered.prompt.ends_with("Current question"));
+        rig.core.shutdown().await;
+    }
+}
+
+#[tokio::test]
 async fn recovery_omissions_are_published_only_when_the_driver_uses_the_prompt() {
     for consume in [false, true] {
         let rig = rig(None);
@@ -842,6 +1001,188 @@ async fn recovery_omissions_are_published_only_when_the_driver_uses_the_prompt()
         }
         rig.core.shutdown().await;
     }
+}
+
+struct ReplacementCapture {
+    capture: Capture,
+    status: DoneStatus,
+    content: bool,
+    warm_prompts: Option<Arc<Mutex<Vec<String>>>>,
+}
+
+#[async_trait]
+impl Harness for ReplacementCapture {
+    fn id(&self) -> HarnessId { self.capture.id }
+    fn display_name(&self) -> &str { "Replacement capture" }
+    fn supports_steering(&self) -> bool { self.warm_prompts.is_some() }
+    fn steering_mode(&self) -> SteeringMode { SteeringMode::TurnBoundary }
+    fn deterministic_turn_end(&self) -> bool { self.warm_prompts.is_some() }
+    fn reasoning_levels(&self) -> &[ReasoningLevel] { &[] }
+    async fn models(&self) -> Result<Vec<Model>, HarnessError> { Ok(vec![]) }
+    async fn run(
+        &self,
+        mut request: RunRequest,
+        controls: RunControls,
+    ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+        request.prompt = controls.turn.take_recovery_prompt().expect("prepared recovery");
+        let session = "replacement-session".to_owned();
+        let mut events = vec![Ok(AgentEvent::SessionStarted {
+            harness: self.id(), model: "replacement".into(), tools: vec![],
+            cwd: request.cwd.clone(), session_id: session.clone(),
+            assistant_message_id: uuid::Uuid::new_v4().to_string(),
+        })];
+        if self.content {
+            events.push(Ok(AgentEvent::TextDelta { text: "Accepted".into() }));
+        }
+        events.push(Ok(AgentEvent::Done {
+            status: self.status, result: None, error: None, session_id: Some(session.clone()),
+        }));
+        if let Some(prompts) = &self.warm_prompts {
+            prompts.lock().unwrap().push(request.prompt.clone());
+        }
+        self.capture.requests.lock().unwrap().push(request);
+        let first = futures::stream::iter(events);
+        let Some(prompts) = self.warm_prompts.clone() else { return Ok(first.boxed()) };
+        let later = futures::stream::unfold(controls, move |mut controls| {
+            let prompts = prompts.clone();
+            let session = session.clone();
+            async move {
+                let message = controls.steering.recv().await?;
+                prompts.lock().unwrap().push(message.prompt);
+                let mut events = vec![Ok(AgentEvent::Steered {
+                    assistant_message_id: None,
+                    next_assistant_message_id: Some(uuid::Uuid::new_v4().to_string()),
+                })];
+                events.extend(warm_answer(&session));
+                Some((futures::stream::iter(events), controls))
+            }
+        }).flatten();
+        Ok(first.chain(later).boxed())
+    }
+}
+
+#[tokio::test]
+async fn replacement_preserves_owed_full_recovery_across_restart() {
+    for kind in [None, Some(zeron_doc::ForkKind::Branch), Some(zeron_doc::ForkKind::Side)] {
+        for switched in [false, true] {
+            for (command, status) in [
+                (false, DoneStatus::Errored),
+                (false, DoneStatus::Interrupted),
+                (true, DoneStatus::Completed),
+            ] {
+                let rig = rig(None);
+                rig.history();
+                if let Some(kind) = kind { rig.seam(Some(kind), None); }
+                rig.turn(HarnessId::Mock, "POST_FORK_QUESTION", "first").await;
+                if switched {
+                    rig.turn(HarnessId::Codex, "MANGO_OTHER_PROVIDER", "second").await;
+                }
+                rig.core.registry.register(Arc::new(ReplacementCapture {
+                    capture: Capture { id: HarnessId::Mock, requests: rig.requests.clone() },
+                    status, content: command, warm_prompts: None,
+                }));
+                let prompt = if command { "/review" } else { "Failed replacement" };
+                let replacement = rig.turn(HarnessId::Mock, prompt, "replacement").await;
+                if command {
+                    assert_eq!(replacement.prompt, "/review");
+                } else {
+                    assert!(replacement.prompt.contains("POST_FORK_QUESTION"));
+                }
+                let doc = rig.core.doc_host.open("target").unwrap();
+                assert!(doc.doc().provider_session("mock").unwrap().recovery_owed);
+                rig.core.shutdown().await;
+                drop(doc);
+                drop(rig.core);
+                let registry = Arc::new(HarnessRegistry::new());
+                registry.register(Arc::new(Capture { id: HarnessId::Mock, requests: rig.requests.clone() }));
+                let core = EngineCore::assemble(rig._dir.path(), registry, HarnessId::Mock, None).unwrap();
+                let retry = captured_turn(&core, &rig.requests, "target", HarnessId::Mock, "Try again", "retry").await;
+                assert_eq!(retry.resume.as_deref(), Some("replacement-session"));
+                assert!(retry.prompt.contains("PINEAPPLE"));
+                assert!(retry.prompt.contains("POST_FORK_QUESTION"));
+                assert_eq!(retry.prompt.contains("MANGO_OTHER_PROVIDER"), switched);
+                assert_eq!(retry.prompt.contains("side chat"), kind == Some(zeron_doc::ForkKind::Side));
+                assert!(!core.doc_host.open("target").unwrap().doc().provider_session("mock").unwrap().recovery_owed);
+                assert_eq!(captured_turn(&core, &rig.requests, "target", HarnessId::Mock, "Next", "next").await.prompt, "Next");
+                core.shutdown().await;
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn accepted_replacement_history_is_received_even_if_the_turn_later_errors() {
+    for switched in [false, true] {
+        let rig = rig(None);
+        rig.history();
+        rig.seam(Some(zeron_doc::ForkKind::Side), None);
+        rig.turn(HarnessId::Mock, "POST_FORK_QUESTION", "first").await;
+        if switched {
+            rig.turn(HarnessId::Codex, "MANGO_OTHER_PROVIDER", "second").await;
+        }
+        rig.core.registry.register(Arc::new(ReplacementCapture {
+            capture: Capture { id: HarnessId::Mock, requests: rig.requests.clone() },
+            status: DoneStatus::Errored, content: true, warm_prompts: None,
+        }));
+        let replacement = rig.turn(HarnessId::Mock, "Recover", "replacement").await;
+        assert!(replacement.prompt.contains("POST_FORK_QUESTION"));
+        let doc = rig.core.doc_host.open("target").unwrap();
+        assert!(!doc.doc().provider_session("mock").unwrap().recovery_owed);
+        assert_eq!(doc.doc().fork_history_session().as_deref(), Some("replacement-session"));
+        rig.core.registry.register(Arc::new(Capture { id: HarnessId::Mock, requests: rig.requests.clone() }));
+        assert_eq!(rig.turn(HarnessId::Mock, "Next", "next").await.prompt, "Next");
+        rig.core.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn replacement_commands_leave_full_history_for_a_warm_message() {
+    for switched in [false, true] {
+        let rig = rig(None);
+        rig.history();
+        rig.seam(Some(zeron_doc::ForkKind::Side), None);
+        rig.turn(HarnessId::Mock, "POST_FORK_QUESTION", "first").await;
+        if switched {
+            rig.turn(HarnessId::Codex, "MANGO_OTHER_PROVIDER", "second").await;
+        }
+        let prompts = Arc::new(Mutex::new(Vec::new()));
+        rig.core.registry.register(Arc::new(ReplacementCapture {
+            capture: Capture { id: HarnessId::Mock, requests: rig.requests.clone() },
+            status: DoneStatus::Completed,
+            content: true, warm_prompts: Some(prompts.clone()),
+        }));
+        let delivered = rig.turn(HarnessId::Mock, "/review", "replacement").await;
+        assert_eq!(delivered.prompt, "/review");
+        assert!(rig.core.doc_host.open("target").unwrap().doc().provider_session("mock").unwrap().recovery_owed);
+        queue_warm_prompt(&rig, false, "Retry in the warm session", "retry");
+        wait_warm(&rig, &prompts, 2, true).await;
+        let retry = prompts.lock().unwrap()[1].clone();
+        assert!(retry.contains("PINEAPPLE"));
+        assert!(retry.contains("POST_FORK_QUESTION"));
+        assert_eq!(retry.contains("MANGO_OTHER_PROVIDER"), switched);
+        queue_warm_prompt(&rig, false, "Next", "next");
+        wait_warm(&rig, &prompts, 3, true).await;
+        assert_eq!(prompts.lock().unwrap()[2], "Next");
+        assert_eq!(rig.requests.lock().unwrap().len(), if switched { 3 } else { 2 });
+        rig.core.shutdown().await;
+    }
+}
+
+#[test]
+fn old_provider_marks_default_to_no_recovery_and_pending_marks_round_trip() {
+    let old: zeron_doc::ProviderSessionMark = serde_json::from_value(serde_json::json!({
+        "sessionId": "old-session", "cwd": "/tmp", "seen": "old-message",
+    })).unwrap();
+    assert!(!old.recovery_owed);
+    let doc = zeron_doc::SessionDoc::init("recovery").unwrap();
+    doc.set_provider_session("mock", &old).unwrap();
+    doc.set_provider_recovery_owed("mock", true).unwrap();
+    let restored = zeron_doc::SessionDoc::init("recovery").unwrap();
+    restored.import(&doc.export_snapshot().unwrap()).unwrap();
+    let mark = restored.provider_session("mock").unwrap();
+    assert!(mark.recovery_owed);
+    assert_eq!(mark.session_id, old.session_id);
+    assert_eq!(mark.seen, old.seen);
 }
 
 struct ReceiptStream {

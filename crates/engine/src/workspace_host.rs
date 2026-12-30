@@ -109,11 +109,32 @@ pub struct WorkspaceHostConfig {
     pub local_only: bool,
 }
 
+#[derive(Default)]
+struct KeyedLocks(Mutex<std::collections::HashMap<String, Weak<Mutex<()>>>>);
+
+impl KeyedLocks {
+    fn get(&self, key: &str) -> Arc<Mutex<()>> {
+        let mut locks = lock(&self.0);
+        if let Some(existing) = locks.get(key).and_then(Weak::upgrade) {
+            return existing;
+        }
+        locks.retain(|_, weak| weak.strong_count() > 0);
+        let mutex = Arc::new(Mutex::new(()));
+        locks.insert(key.to_owned(), Arc::downgrade(&mutex));
+        mutex
+    }
+}
+
 struct WorkspaceHostInner {
     store: Arc<DocsStore>,
+    history_creates: KeyedLocks,
+    checkout_changes: KeyedLocks,
     config: WorkspaceHostConfig,
     reg: Arc<Mutex<RegistryDoc>>,
     chats_tx: watch::Sender<Vec<Chat>>,
+    // Detect chat changes coalesced before the first publication as well.
+    initial_chat_version: u64,
+    deleted_chats: Mutex<std::collections::HashSet<String>>,
     devices_tx: watch::Sender<Vec<Device>>,
     sessions_tx: watch::Sender<Vec<Session>>,
     spaces_tx: watch::Sender<Vec<Space>>,
@@ -122,7 +143,6 @@ struct WorkspaceHostInner {
     registry_synced_tx: watch::Sender<bool>,
     changed_tx: watch::Sender<u64>,
     presence_seen: Mutex<std::collections::HashMap<String, i64>>,
-    claimed: Mutex<std::collections::HashSet<String>>,
     peer_alive: Mutex<Option<PeerAliveHook>>,
     presence_watch: Mutex<PresenceWatch>,
     room_joined_at: std::sync::atomic::AtomicI64,
@@ -277,6 +297,7 @@ impl WorkspaceHost {
         })?;
 
         let state = doc.read_all()?;
+        let initial_chat_version = doc.kind_version(zeron_doc::KIND_CHATS);
         let (chats_tx, _) = watch::channel(state.chats);
         let (devices_tx, _) = watch::channel(state.devices);
         let (sessions_tx, _) = watch::channel(state.sessions);
@@ -300,9 +321,13 @@ impl WorkspaceHost {
         let host = Self {
             inner: Arc::new(WorkspaceHostInner {
                 store,
+                history_creates: KeyedLocks::default(),
+                checkout_changes: KeyedLocks::default(),
                 config,
                 reg: Arc::new(Mutex::new(doc)),
                 chats_tx,
+                initial_chat_version,
+                deleted_chats: Mutex::default(),
                 devices_tx,
                 sessions_tx,
                 spaces_tx,
@@ -311,7 +336,6 @@ impl WorkspaceHost {
                 registry_synced_tx: watch::Sender::new(edge_less),
                 changed_tx,
                 presence_seen: Mutex::new(std::collections::HashMap::new()),
-                claimed: Mutex::default(),
                 peer_alive: Mutex::new(None),
                 presence_watch: Mutex::new(PresenceWatch::default()),
                 room_joined_at: std::sync::atomic::AtomicI64::new(0),
@@ -589,8 +613,16 @@ impl WorkspaceHost {
     }
 
     pub fn parent_unknown(&self, chat_id: &str) -> bool {
-        lock(&self.inner.claimed).contains(chat_id)
-            && !self.read(|doc| doc.chat_parent_recorded(chat_id))
+        self.read(|doc| doc.chat_parent_unknown(chat_id))
+    }
+
+    // A create landing between separate reads could make a claimed placeholder
+    // look like a confirmed top-level chat.
+    pub(crate) fn chat_and_parent_unknown(
+        &self,
+        chat_id: &str,
+    ) -> Result<(Option<Chat>, bool), EngineError> {
+        self.read(|doc| Ok((doc.chat(chat_id)?, doc.chat_parent_unknown(chat_id))))
     }
 
     pub fn space(&self, space_id: &str) -> Result<Option<Space>, EngineError> {
@@ -705,6 +737,24 @@ impl WorkspaceHost {
         self.read(|doc| doc.chat_deleted(chat_id))
     }
 
+    pub(crate) fn deleted_chat_candidates(&self) -> Vec<String> {
+        lock(&self.inner.deleted_chats).iter().cloned().collect()
+    }
+
+    pub(crate) fn chat_id_used(&self, chat_id: &str) -> bool {
+        self.read(|doc| doc.chat_id_used(chat_id))
+    }
+
+    pub(crate) fn history_create_lock(&self, id: &str) -> Arc<Mutex<()>> {
+        // Create, claim, import and delete use this lock, before
+        // checkout and registry locks. History holds it through snapshot + row.
+        self.inner.history_creates.get(id)
+    }
+
+    pub(crate) fn checkout_lock(&self, cwd: &str) -> Arc<Mutex<()>> {
+        self.inner.checkout_changes.get(cwd)
+    }
+
     pub fn is_host(&self, chat_id: &str) -> bool {
         match self.read(|doc| doc.chat(chat_id)) {
             Ok(Some(chat)) => chat.device_id == self.inner.config.device_id,
@@ -717,6 +767,8 @@ impl WorkspaceHost {
     }
 
     pub fn claim_chat(&self, chat_id: &str, cwd: Option<&str>) -> Result<(), EngineError> {
+        let changing = self.history_create_lock(chat_id);
+        let _changing = lock(&changing);
         if self.read(|doc| doc.chat(chat_id))?.is_some() {
             return Ok(());
         }
@@ -731,8 +783,11 @@ impl WorkspaceHost {
             Some(cwd) => (Some(cwd.to_string()), Some(self.space_for_path(cwd)?)),
             None => (None, None),
         };
-        self.mutate(|doc| doc.claim_chat(chat_id, cwd.as_deref(), space_id.as_deref(), now));
-        lock(&self.inner.claimed).insert(chat_id.to_owned());
+        let checkout = self.checkout_lock(cwd.as_deref().unwrap_or_default());
+        let _guard = lock(&checkout);
+        self.mutate(|doc| {
+            doc.claim_chat(chat_id, cwd.as_deref(), space_id.as_deref(), now);
+        });
         Ok(())
     }
 
@@ -884,6 +939,8 @@ impl WorkspaceHost {
         parent_chat_id: Option<String>,
         child_kind: Option<zeron_proto::ChildKind>,
     ) -> Result<(), EngineError> {
+        let changing = self.history_create_lock(chat_id);
+        let _changing = lock(&changing);
         if self.read(|doc| doc.chat(chat_id))?.is_some() {
             return Ok(());
         }
@@ -917,6 +974,8 @@ impl WorkspaceHost {
             None => cwd.unwrap_or_default(),
         };
         let parent = parent_chat_id.filter(|p| !p.trim().is_empty());
+        let checkout = self.checkout_lock(&cwd);
+        let _guard = lock(&checkout);
         self.mutate(|doc| {
             doc.upsert_chat(&Chat {
                 id: chat_id.to_string(),
@@ -1089,7 +1148,11 @@ impl WorkspaceHost {
     }
 
     pub fn delete_space(&self, space_id: &str) -> Result<DeletedSpace, EngineError> {
-        Ok(self.mutate(|doc| doc.delete_space(space_id))?)
+        Ok(self.mutate(|doc| {
+            let deleted = doc.delete_space(space_id)?;
+            lock(&self.inner.deleted_chats).extend(deleted.chat_ids.iter().cloned());
+            Ok::<_, zeron_doc::DocError>(deleted)
+        })?)
     }
 
     pub fn set_chat_sleep(
@@ -1196,6 +1259,20 @@ impl WorkspaceHost {
         Ok(self.mutate(|doc| doc.rename_chat(chat_id, title))?)
     }
 
+    pub(crate) fn chat_needs_title(&self, chat_id: &str) -> bool {
+        self.read(|doc| doc.chat_needs_title(chat_id))
+    }
+
+    pub(crate) fn set_generated_title(&self, chat_id: &str, title: &str) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| {
+            if doc.chat_needs_title(chat_id) {
+                doc.rename_chat(chat_id, title)
+            } else {
+                Ok(false)
+            }
+        })?)
+    }
+
     pub fn set_chat_activity(
         &self,
         chat_id: &str,
@@ -1210,7 +1287,54 @@ impl WorkspaceHost {
     }
 
     pub fn import_chat_row(&self, chat: &Chat) -> Result<(), EngineError> {
+        let changing = self.history_create_lock(&chat.id);
+        let _changing = lock(&changing);
+        let checkout = self.checkout_lock(chat.cwd.as_deref().unwrap_or_default());
+        let _guard = lock(&checkout);
         Ok(self.mutate(|doc| doc.upsert_chat(chat))?)
+    }
+
+    pub(crate) fn with_chat_checkout<R>(
+        &self,
+        source_id: &str,
+        expected: &Chat,
+        apply: impl FnOnce(&mut RegistryDoc, Chat) -> Result<R, EngineError>,
+    ) -> Result<R, EngineError> {
+        let checkout = self.checkout_lock(expected.cwd.as_deref().unwrap_or_default());
+        let _guard = lock(&checkout);
+        self.mutate(|doc| {
+            let source = doc.chat(source_id)?
+                .ok_or_else(|| EngineError::Other("Source chat no longer exists".into()))?;
+            if source.device_id != expected.device_id || source.cwd != expected.cwd {
+                return Err(EngineError::Other("Source chat moved during checkout operation".into()));
+            }
+            apply(doc, source)
+        })
+    }
+
+    pub(crate) fn insert_history_chat(
+        &self,
+        source_id: &str,
+        chat: &mut Chat,
+        publish: impl FnOnce() -> Result<(), EngineError>,
+    ) -> Result<(), EngineError> {
+        // The caller already owns the id lock; do not acquire it again here.
+        let expected = chat.clone();
+        self.with_chat_checkout(source_id, &expected, |doc, source| {
+            if doc.chat_id_used(&chat.id) {
+                return Err(EngineError::Other("Chat id already exists".into()));
+            }
+            // A rename may have completed while we copied the transcript.
+            chat.branch = source.branch;
+            chat.checkout_id = source.checkout_id;
+            // Ownership and id rejection must precede transcript/outbox writes.
+            // Keep the registry locked until both the snapshot and row exist.
+            publish()?;
+            if !doc.insert_history_chat(chat)? {
+                return Err(EngineError::Other("Chat id already exists".into()));
+            }
+            Ok(())
+        })
     }
 
     pub fn import_space_row(&self, space: &Space) -> Result<(), EngineError> {
@@ -1230,7 +1354,13 @@ impl WorkspaceHost {
     }
 
     pub fn delete_chat(&self, chat_id: &str) -> Result<bool, EngineError> {
-        Ok(self.mutate(|doc| doc.delete_chat(chat_id))?)
+        let changing = self.history_create_lock(chat_id);
+        let _changing = lock(&changing);
+        Ok(self.mutate(|doc| {
+            let existed = doc.delete_chat(chat_id)?;
+            lock(&self.inner.deleted_chats).insert(chat_id.to_owned());
+            Ok::<_, zeron_doc::DocError>(existed)
+        })?)
     }
 
     pub fn rename_device(&self, device_id: &str, name: &str) -> Result<bool, EngineError> {
@@ -1254,6 +1384,8 @@ impl WorkspaceHost {
     }
 
     pub fn set_chat_cwd(&self, chat_id: &str, cwd: &str) -> Result<bool, EngineError> {
+        let checkout = self.checkout_lock(cwd);
+        let _guard = lock(&checkout);
         Ok(self.mutate(|doc| doc.set_chat_cwd(chat_id, cwd))?)
     }
 
@@ -1367,7 +1499,15 @@ impl WorkspaceHostInner {
         drop(doc);
         let mut failed = false;
         match chats {
-            Some(Ok(chats)) => publish_if_changed(&self.chats_tx, chats),
+            Some(Ok(chats)) => {
+                // A create followed by a delete can leave the visible list
+                // unchanged. Cleanup still needs the chat-kind invalidation.
+                if last.map_or(self.initial_chat_version, |last| last.chats) != now.chats {
+                    self.chats_tx.send_replace(chats);
+                } else {
+                    publish_if_changed(&self.chats_tx, chats);
+                }
+            }
             Some(Err(err)) => {
                 failed = true;
                 tracing::warn!(error = %err, "registry read failed");
@@ -2114,6 +2254,10 @@ impl zeron_sync::RegistryTransport for WsDerivedRegistryTransport {
 }
 
 #[cfg(test)]
+#[path = "workspace_deletion_tests.rs"]
+mod deletion_tests;
+
+#[cfg(test)]
 mod tests {
 
     #[test]
@@ -2502,10 +2646,73 @@ mod tests {
 
         host.claim_chat("claimed", Some("/tmp")).unwrap();
         assert!(host.parent_unknown("claimed"));
+        // Reopen the saved registry, rather than relying on process-local state.
+        host.flush();
+        let loaded = load_registry(&host.inner.store, "test-device").unwrap().unwrap();
+        assert!(loaded.chat_parent_unknown("claimed"));
+        assert!(!loaded.chat_parent_unknown("created"));
+        let config = host.inner.config.clone();
+        let store = host.inner.store.clone();
+        host.shutdown();
+        drop(host);
+        let host = WorkspaceHost::open(store, config).unwrap();
+        assert!(host.parent_unknown("claimed"));
+        assert!(!host.parent_unknown("created"));
         let mut chat = host.chat("claimed").unwrap().expect("the claimed row");
         chat.parent_chat_id = None;
         host.mutate(|doc| doc.upsert_chat(&chat)).unwrap();
         assert!(!host.parent_unknown("claimed"));
+        host.flush();
+        let loaded = load_registry(&host.inner.store, "test-device").unwrap().unwrap();
+        assert!(!loaded.chat_parent_unknown("claimed"));
+    }
+
+    #[tokio::test]
+    async fn chat_lifecycle_changes_wait_for_history_snapshot_and_row() {
+        use super::*;
+        use std::sync::mpsc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let host = project_host(dir.path());
+        host.create_chat("template", None, Some("test-device"), None, Some("/tmp".into())).unwrap();
+        let template = host.chat("template").unwrap().unwrap();
+        for operation in ["create", "claim", "delete", "import"] {
+            let id = format!("target-{operation}");
+            let creating = host.history_create_lock(&id);
+            let creating_guard = lock(&creating);
+            let (started_tx, started_rx) = mpsc::channel();
+            let (done_tx, done_rx) = mpsc::channel();
+            let worker = {
+                let host = host.clone();
+                let id = id.clone();
+                let mut chat = template.clone();
+                chat.id = id.clone();
+                std::thread::spawn(move || {
+                    started_tx.send(()).unwrap();
+                    let result = match operation {
+                        "create" => host.create_chat(&id, None, Some("test-device"), None, Some("/tmp".into())),
+                        "claim" => host.claim_chat(&id, None),
+                        "delete" => host.delete_chat(&id).map(drop),
+                        "import" => host.import_chat_row(&chat),
+                        _ => unreachable!(),
+                    };
+                    done_tx.send(result).unwrap();
+                })
+            };
+            started_rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+            let while_creating = done_rx.recv_timeout(std::time::Duration::from_millis(50));
+            let blocked = matches!(while_creating, Err(mpsc::RecvTimeoutError::Timeout));
+            // The lock is per chat, including for chats sharing the same cwd.
+            host.create_chat(&format!("unrelated-{operation}"), None, Some("test-device"), None, Some("/tmp".into())).unwrap();
+            drop(creating_guard);
+            let finished = match while_creating {
+                Ok(result) => result,
+                Err(_) => done_rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap(),
+            };
+            worker.join().unwrap();
+            assert!(blocked, "{operation} bypassed history creation");
+            finished.unwrap();
+        }
     }
 
     fn project_host(docs: &std::path::Path) -> super::WorkspaceHost {

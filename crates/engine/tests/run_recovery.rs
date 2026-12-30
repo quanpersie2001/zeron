@@ -7,7 +7,9 @@ use futures::stream::BoxStream;
 
 use zeron_doc::{
     MessagePart, MessageRole, MessageStatus, SessionCommandPayload, SessionDoc, SessionMessageEntry,
+    TurnMark, TurnOutcome,
 };
+use zeron_engine::run_journal::TurnCheckpoint;
 use zeron_engine::{
     Auth, AuthConfig, AuthState, EngineCore, EngineProfile, HarnessRegistry, RunJournal,
     WorkspaceScope,
@@ -165,6 +167,55 @@ impl Harness for AsProvider {
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
         self.script.run(request, controls).await
     }
+}
+
+struct OpenCodeRecoveryHarness {
+    script: ScriptedHarness,
+    discovering: Arc<std::sync::atomic::AtomicBool>,
+    stall: bool,
+}
+
+#[async_trait]
+impl Harness for OpenCodeRecoveryHarness {
+    fn id(&self) -> HarnessId { HarnessId::Opencode }
+    fn display_name(&self) -> &str { "OpenCode recovery fixture" }
+    fn supports_steering(&self) -> bool { false }
+    fn steering_mode(&self) -> SteeringMode { SteeringMode::TurnBoundary }
+    fn reasoning_levels(&self) -> &[ReasoningLevel] { &[] }
+    async fn models(&self) -> Result<Vec<Model>, HarnessError> { Ok(vec![]) }
+    async fn commands_for(&self, _: &std::path::Path) -> Result<Vec<zeron_proto::SlashCommand>, HarnessError> {
+        self.discovering.store(true, std::sync::atomic::Ordering::Release);
+        if self.stall {
+            std::future::pending::<()>().await;
+        }
+        Ok(vec![zeron_proto::SlashCommand {
+            name: "init".into(), description: String::new(), input_hint: None,
+        }])
+    }
+    async fn run(
+        &self,
+        request: RunRequest,
+        controls: RunControls,
+    ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+        self.script.run(request, controls).await
+    }
+}
+
+fn assemble_opencode_recovery(
+    dir: &std::path::Path,
+    requests: &RequestLog,
+    stall: bool,
+) -> (EngineCore, Arc<std::sync::atomic::AtomicBool>) {
+    let discovering = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let registry = HarnessRegistry::new();
+    registry.register(Arc::new(OpenCodeRecoveryHarness {
+        script: ScriptedHarness::completing(requests, "hs-after"),
+        discovering: discovering.clone(),
+        stall,
+    }));
+    let core = EngineCore::assemble(dir, Arc::new(registry), HarnessId::Opencode, None).unwrap();
+    core.sessions.set_ipc_port(27699);
+    (core, discovering)
 }
 
 struct HoldingHarness {
@@ -441,6 +492,70 @@ async fn a_crashed_native_command_is_not_revived() {
             .any(|n| n.contains("engine restart") && !n.contains("resuming")),
         "{notes:?}"
     );
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn opencode_recovery_discovers_commands_after_boot_and_only_replays_text() {
+    let selected = zeron_proto::invocation::Invocation::Command { name: "init".into() }.link();
+    for (prompt, resumes, discovers) in [
+        ("/init", false, true),
+        (selected.as_str(), false, false),
+        ("/unknown explain the failure", true, true),
+        ("/tmp/app/main.rs panics on start", true, true),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = data_dir(&tmp);
+        let mut started = session_started("hs-crash");
+        if let AgentEvent::SessionStarted { harness, .. } = &mut started {
+            *harness = HarnessId::Opencode;
+        }
+        manufacture_crash(&dir, prompt, None, &[started]);
+        let requests: RequestLog = Default::default();
+        let (core, discovering) = assemble_opencode_recovery(&dir, &requests, false);
+        assert!(!discovering.load(std::sync::atomic::Ordering::Acquire),
+            "synchronous assembly must not poll provider discovery");
+        if resumes {
+            wait_for(|| complete_assistant_count(&core) == 1, "OpenCode text recovery").await;
+            assert_eq!(requests.lock().unwrap()[0].prompt, prompt);
+        } else {
+            settle().await;
+            assert!(requests.lock().unwrap().is_empty(), "command replayed: {prompt}");
+            assert_eq!(journal(&dir).resume_attempts(CHAT, 0), 0,
+                "skipped commands must not consume automatic retries");
+            let notes = error_notes(&aborted_entry(&core));
+            assert!(notes.iter().any(|note| note.contains("engine restart") && !note.contains("resuming")),
+                "{notes:?}");
+        }
+        assert_eq!(discovering.load(std::sync::atomic::Ordering::Acquire), discovers);
+        core.shutdown().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn opencode_recovery_times_out_discovery_and_releases_the_queue() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = data_dir(&tmp);
+    let mut started = session_started("hs-crash");
+    if let AgentEvent::SessionStarted { harness, .. } = &mut started {
+        *harness = HarnessId::Opencode;
+    }
+    manufacture_crash(&dir, "/init", None, &[started]);
+    let requests: RequestLog = Default::default();
+    let (core, discovering) = assemble_opencode_recovery(&dir, &requests, true);
+    assert!(!discovering.load(std::sync::atomic::Ordering::Acquire));
+    wait_for(|| discovering.load(std::sync::atomic::Ordering::Acquire), "command discovery").await;
+    tokio::time::advance(Duration::from_secs(11)).await;
+    tokio::time::resume();
+    wait_for(|| entries_now(&core).iter().any(|entry| {
+        error_notes(entry).iter().any(|note| note.contains("command discovery timed out"))
+    }), "bounded discovery failure").await;
+    assert!(requests.lock().unwrap().is_empty());
+    assert_eq!(journal(&dir).resume_attempts(CHAT, 0), 0);
+    pre_title(&core);
+    queue_run(&core, "continue after timeout", "msg-after-timeout");
+    wait_for(|| !requests.lock().unwrap().is_empty(), "queue released after recovery timeout").await;
+    assert_eq!(requests.lock().unwrap()[0].prompt, "continue after timeout");
     core.shutdown().await;
 }
 
@@ -1434,4 +1549,360 @@ fn a_stop_the_engine_dies_before_settling_is_not_revived() {
         );
         core.shutdown().await;
     });
+}
+
+#[tokio::test]
+async fn a_durable_opener_cannot_repeat_its_own_done_before_document_settlement() {
+    for status in [DoneStatus::Completed, DoneStatus::Interrupted, DoneStatus::Errored] {
+        // Crash after Done, after finishing the reply, or after its turn mark.
+        for stage in 0..3 {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = data_dir(&tmp);
+            manufacture_crash(&dir, "already ended", Some("saved output"), &[session_started("hs-ended")]);
+            let run_journal = journal(&dir);
+            run_journal.note_turn_opener(CHAT, "msg-user-1");
+            if status == DoneStatus::Interrupted { run_journal.note_user_stop(CHAT); }
+            run_journal.append(CHAT, &AgentEvent::Done {
+                status, result: None, error: None, session_id: Some("hs-ended".into()),
+            }).unwrap();
+            if stage == 1 { run_journal.note_shutdown_interrupt(CHAT, now_ms()); }
+            // Publishing Done clears Stop before the document is settled.
+            run_journal.clear_user_stop(CHAT);
+            // A trailing usage update must not hide the terminal event.
+            run_journal.append(CHAT, &AgentEvent::Usage { input_tokens: 1, output_tokens: 1 }).unwrap();
+            drop(run_journal);
+            let outcome = match status {
+                DoneStatus::Completed => TurnOutcome::Completed,
+                DoneStatus::Interrupted => TurnOutcome::Interrupted,
+                DoneStatus::Errored => TurnOutcome::Errored,
+            };
+            if stage > 0 {
+                let store = DocsStore::open(dir.join("orgs/dev-org/dev-user")).unwrap();
+                let doc = SessionDoc::init(CHAT).unwrap();
+                doc.import(&store.load_snapshot(CHAT).unwrap().unwrap()).unwrap();
+                doc.set_message_status("msg-assistant-1", match status {
+                    DoneStatus::Interrupted => MessageStatus::Aborted,
+                    _ => MessageStatus::Complete,
+                }).unwrap();
+                if stage == 2 {
+                    doc.set_turn_mark("msg-assistant-1", &TurnMark { opened_by: "msg-user-1".into(), outcome }).unwrap();
+                }
+                store.save_snapshot(CHAT, &doc.export_snapshot().unwrap()).unwrap();
+            }
+
+            let requests: RequestLog = Default::default();
+            let core = assemble(&dir, ScriptedHarness::completing(&requests, "must-not-run"));
+            settle().await;
+            assert!(requests.lock().unwrap().is_empty(), "{status:?}, settlement stage {stage}");
+            let entries = entries_now(&core);
+            assert_eq!(entries.len(), 2);
+            let reply = entries.iter().find(|entry| entry.id == "msg-assistant-1").unwrap();
+            assert_eq!(reply.turn, Some(TurnMark { opened_by: "msg-user-1".into(), outcome }));
+            assert_ne!(reply.status, Some(MessageStatus::Streaming));
+            assert_eq!(journal(&dir).turn_opener(CHAT), None);
+            assert_eq!(journal(&dir).resume_attempts(CHAT, 0), 0);
+            assert_eq!(core.sessions.recover_stale().unwrap(), 0);
+            core.shutdown().await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_opener_with_its_own_shutdown_done_remains_resumable() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = data_dir(&tmp);
+    manufacture_crash(&dir, "unfinished shutdown task", Some("saved output"), &[
+        session_started("hs-shutdown"),
+        AgentEvent::TextDelta { text: "saved output".into() },
+    ]);
+    let run_journal = journal(&dir);
+    run_journal.note_turn_opener(CHAT, "msg-user-1");
+    run_journal.note_shutdown_interrupt(CHAT, now_ms());
+    run_journal.append(CHAT, &AgentEvent::Done {
+        status: DoneStatus::Interrupted, result: None,
+        error: Some("Run interrupted by engine shutdown".into()),
+        session_id: Some("hs-shutdown".into()),
+    }).unwrap();
+    drop(run_journal);
+    let requests: RequestLog = Default::default();
+    let core = assemble(&dir, ScriptedHarness::completing(&requests, "hs-after"));
+    wait_for(|| complete_assistant_count(&core) == 1, "shutdown opener recovery").await;
+    assert_eq!(requests.lock().unwrap().len(), 1);
+    assert_eq!(journal(&dir).turn_opener(CHAT), None);
+    core.shutdown().await;
+}
+
+fn manufacture_promoted_turn(dir: &std::path::Path, opened_by: &str, steered: bool) -> SessionMessageEntry {
+    let store = DocsStore::open(dir.join("orgs/dev-org/dev-user")).unwrap();
+    let doc = SessionDoc::init(CHAT).unwrap();
+    let mut previous = None;
+    for (id, role) in [("u1", MessageRole::User), ("u2", MessageRole::User), ("a1", MessageRole::Assistant)] {
+        let entry = SessionMessageEntry {
+            id: id.into(), role,
+            parts: vec![MessagePart::Text { id: format!("{id}-text"), text: id.into() }],
+            created_at: now_ms() - 60_000, device_id: DEVICE.into(),
+            status: Some(MessageStatus::Complete), continuation_of: None,
+            duration_ms: None, context_omitted: None,
+            turn: (id == "a1").then(|| TurnMark { opened_by: "u1".into(), outcome: TurnOutcome::Completed }),
+        };
+        doc.push_message(&entry).unwrap();
+        if id == "a1" { previous = Some(entry); }
+    }
+    store.save_snapshot(CHAT, &doc.export_snapshot().unwrap()).unwrap();
+    let journal = journal(dir);
+    if opened_by == "u1" { journal.note_turn_opener(CHAT, opened_by); }
+    for event in completed_turn("hs-previous", "a1") {
+        journal.append(CHAT, &event).unwrap();
+    }
+    journal.note_checkpoint(CHAT, &TurnCheckpoint {
+        entry_id: "a1".into(), harness: HarnessId::Mock,
+        session_id: "hs-previous".into(), cwd: "/tmp".into(), checkpoint: "previous-checkpoint".into(),
+    }).unwrap();
+    if opened_by != "u1" { journal.note_turn_opener(CHAT, opened_by); }
+    if steered {
+        journal.append(CHAT, &AgentEvent::Steered {
+            assistant_message_id: None, next_assistant_message_id: Some("a2".into()),
+        }).unwrap();
+    }
+    previous.unwrap()
+}
+
+#[tokio::test]
+async fn a_promoted_opener_before_the_previous_mark_is_recovered() {
+    for steered in [false, true] {
+        for auto_resume in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = data_dir(&tmp);
+            let previous = manufacture_promoted_turn(&dir, "u2", steered);
+            if !auto_resume { journal(&dir).note_user_stop(CHAT); }
+            let requests: RequestLog = Default::default();
+            let core = assemble(&dir, ScriptedHarness::completing(&requests, "hs-after"));
+            let entries = entries_now(&core);
+            assert_eq!(entries.iter().find(|e| e.id == "a1"), Some(&previous));
+            let interrupted = entries.iter().find(|e| e.id == "u2-interrupted").unwrap();
+            assert_eq!(interrupted.status, Some(MessageStatus::Aborted));
+            assert_eq!(interrupted.turn, Some(TurnMark { opened_by: "u2".into(), outcome: TurnOutcome::Interrupted }));
+            assert_eq!(journal(&dir).turn_opener(CHAT), None);
+            assert_eq!(journal(&dir).checkpoint(CHAT, "a1").unwrap().unwrap().checkpoint, "previous-checkpoint");
+            if auto_resume {
+                wait_for(|| complete_assistant_count(&core) == 2, "the promoted turn to resume").await;
+                let log = requests.lock().unwrap();
+                assert_eq!(log.len(), 1);
+                assert_eq!(log[0].prompt, "u2", "the previous reply did not answer this opener");
+            } else {
+                settle().await;
+                assert!(requests.lock().unwrap().is_empty());
+            }
+            assert_eq!(entries_now(&core).iter().find(|e| e.id == "a1"), Some(&previous));
+            assert_eq!(core.sessions.recover_stale().unwrap(), 0);
+            core.shutdown().await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_settled_durable_opener_does_not_reopen_its_marked_reply() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = data_dir(&tmp);
+    let previous = manufacture_promoted_turn(&dir, "u1", false);
+    let requests: RequestLog = Default::default();
+    let core = assemble(&dir, ScriptedHarness::completing(&requests, "hs-after"));
+    settle().await;
+    assert!(requests.lock().unwrap().is_empty());
+    let entries = entries_now(&core);
+    assert_eq!(entries.len(), 3);
+    assert_eq!(entries.last(), Some(&previous));
+    assert_eq!(journal(&dir).turn_opener(CHAT), None);
+    assert_eq!(core.sessions.recover_stale().unwrap(), 0);
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_promoted_opener_that_finishes_without_output_keeps_the_previous_mark() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = data_dir(&tmp);
+    let previous = manufacture_promoted_turn(&dir, "u2", false);
+    journal(&dir).append(CHAT, &AgentEvent::Done {
+        status: DoneStatus::Interrupted, result: None, error: None, session_id: None,
+    }).unwrap();
+    let requests: RequestLog = Default::default();
+    let core = assemble(&dir, ScriptedHarness::completing(&requests, "must-not-run"));
+    settle().await;
+    assert!(requests.lock().unwrap().is_empty());
+    let entries = entries_now(&core);
+    assert_eq!(entries.iter().find(|entry| entry.id == "a1"), Some(&previous));
+    assert_eq!(entries.iter().find(|entry| entry.id == "u2").unwrap().turn,
+        Some(TurnMark { opened_by: "u2".into(), outcome: TurnOutcome::Interrupted }));
+    assert_eq!(journal(&dir).turn_opener(CHAT), None);
+    assert_eq!(core.sessions.recover_stale().unwrap(), 0);
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_continuation_opener_after_done_is_not_settled_by_its_previous_mark() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = data_dir(&tmp);
+    let previous = manufacture_promoted_turn(&dir, "u1", false);
+    let run_journal = journal(&dir);
+    run_journal.note_turn_opener(CHAT, "u1");
+    run_journal.note_user_stop(CHAT);
+    drop(run_journal);
+    let requests: RequestLog = Default::default();
+    let core = assemble(&dir, ScriptedHarness::completing(&requests, "must-not-run"));
+    let entries = entries_now(&core);
+    assert_eq!(entries.iter().find(|entry| entry.id == "a1"), Some(&previous));
+    assert_eq!(entries.iter().find(|entry| entry.id == "u1-interrupted").unwrap().turn,
+        Some(TurnMark { opened_by: "u1".into(), outcome: TurnOutcome::Interrupted }));
+    settle().await;
+    assert!(requests.lock().unwrap().is_empty());
+    assert_eq!(journal(&dir).turn_opener(CHAT), None);
+    assert_eq!(core.sessions.recover_stale().unwrap(), 0);
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn legacy_opener_files_keep_promoted_and_settled_recovery_behavior() {
+    for opened_by in ["u1", "u2"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = data_dir(&tmp);
+        let previous = manufacture_promoted_turn(&dir, opened_by, false);
+        std::fs::write(dir.join("orgs/dev-org/dev-user/journals").join(format!("{CHAT}.turn-opener")), opened_by).unwrap();
+        let requests: RequestLog = Default::default();
+        let core = assemble(&dir, ScriptedHarness::completing(&requests, "hs-after"));
+        if opened_by == "u2" {
+            wait_for(|| complete_assistant_count(&core) == 2, "legacy promoted opener recovery").await;
+            assert_eq!(requests.lock().unwrap()[0].prompt, "u2");
+        } else {
+            settle().await;
+            assert!(requests.lock().unwrap().is_empty());
+        }
+        assert_eq!(entries_now(&core).iter().find(|entry| entry.id == "a1"), Some(&previous));
+        assert_eq!(journal(&dir).turn_opener(CHAT), None);
+        assert_eq!(core.sessions.recover_stale().unwrap(), 0);
+        core.shutdown().await;
+    }
+}
+
+const ARTIFACT_EXTENSIONS: &[&str] = &[
+    "jsonl", "tool-policy", "resume", "shutdown", "stopped", "checkpoints", "turn-opener",
+];
+
+fn artifact_path(dir: &std::path::Path, chat_id: &str, ext: &str) -> std::path::PathBuf {
+    dir.join("orgs/dev-org/dev-user/journals").join(format!("{chat_id}.{ext}"))
+}
+
+fn seed_artifacts(dir: &std::path::Path, chat_id: &str) {
+    let journal = journal(dir);
+    journal.append(chat_id, &AgentEvent::Done {
+        status: DoneStatus::Completed, result: None, error: None, session_id: None,
+    }).unwrap();
+    for ext in &ARTIFACT_EXTENSIONS[1..] {
+        std::fs::write(artifact_path(dir, chat_id, ext), b"artifact").unwrap();
+    }
+}
+
+fn artifacts_gone(dir: &std::path::Path, chat_id: &str) -> bool {
+    ARTIFACT_EXTENSIONS.iter().all(|ext| !artifact_path(dir, chat_id, ext).exists())
+}
+
+#[tokio::test]
+async fn deleting_a_chat_cleans_its_and_its_childs_journals_without_waiting_for_the_watcher() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = data_dir(&tmp);
+    let requests: RequestLog = Default::default();
+    let core = assemble(&dir, ScriptedHarness::completing(&requests, "unused"));
+    pre_title(&core);
+    core.workspace.create_chat_with_parent("child", Some("space-recovery"), None, None, None, Some(CHAT.into())).unwrap();
+    for id in [CHAT, "child"] { seed_artifacts(&dir, id); }
+    zeron_rpc::memory_client(core.rpc_service()).call(
+        zeron_rpc::methods::MUTATE,
+        serde_json::json!({"op": "deleteChat", "chatId": CHAT}),
+    ).await.unwrap();
+    for id in [CHAT, "child"] {
+        assert!(core.workspace.chat_deleted(id));
+        assert!(artifacts_gone(&dir, id));
+    }
+    assert!(requests.lock().unwrap().is_empty());
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn coalesced_chat_creation_and_deletion_still_clean_orphan_journals() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = data_dir(&tmp);
+    let requests: RequestLog = Default::default();
+    let core = assemble(&dir, ScriptedHarness::completing(&requests, "unused"));
+    // No yield between creation and deletion: the watcher only sees the final list.
+    pre_title(&core);
+    seed_artifacts(&dir, CHAT);
+    core.workspace.delete_chat(CHAT).unwrap();
+    wait_for(|| artifacts_gone(&dir, CHAT), "coalesced deletion cleanup").await;
+    assert!(requests.lock().unwrap().is_empty());
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn restart_discards_tombstoned_completed_stale_and_sidecar_only_journals() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = data_dir(&tmp);
+    let requests: RequestLog = Default::default();
+    let core = assemble(&dir, ScriptedHarness::completing(&requests, "unused"));
+    for id in ["completed", "stale", "checkpoint-only", "opener-only"] {
+        core.workspace.create_chat(id, None, Some(&core.device_id), None, None).unwrap();
+        core.workspace.delete_chat(id).unwrap();
+    }
+    core.shutdown().await;
+    drop(core);
+    settle().await;
+    seed_artifacts(&dir, "completed");
+    // A real Done with no opener tests cleanup outside stale_sessions.
+    std::fs::remove_file(artifact_path(&dir, "completed", "turn-opener")).unwrap();
+    journal(&dir).append("stale", &session_started("hs-stale")).unwrap();
+    std::fs::write(artifact_path(&dir, "checkpoint-only", "checkpoints"), b"checkpoint").unwrap();
+    std::fs::write(artifact_path(&dir, "opener-only", "turn-opener"), b"u2").unwrap();
+    // An absent row is not a tombstone and must retain its artifacts.
+    journal(&dir).note_checkpoint("unknown", &TurnCheckpoint {
+        entry_id: "a1".into(), harness: HarnessId::Mock, session_id: "hs-unknown".into(),
+        cwd: "/tmp".into(), checkpoint: "keep".into(),
+    }).unwrap();
+    let core = assemble(&dir, ScriptedHarness::completing(&requests, "unused"));
+    for id in ["completed", "stale", "checkpoint-only", "opener-only"] {
+        assert!(artifacts_gone(&dir, id));
+        assert!(!core.doc_host.sync_statuses().iter().any(|(chat, _)| chat == id));
+    }
+    assert!(artifact_path(&dir, "unknown", "checkpoints").exists());
+    assert!(requests.lock().unwrap().is_empty());
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn stale_recovery_preserves_a_live_runs_opener_and_journal() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = data_dir(&tmp);
+    let core = hold_a_turn_in(assemble(&dir, HoldingHarness { ask: false, on_interrupt: OnInterrupt::End }), false).await;
+    // Recovery flushes the engine's pending events before looking for stale runs.
+    assert_eq!(core.sessions.recover_stale().unwrap(), 0);
+    let before = journal(&dir).replay(CHAT, 0).unwrap();
+    assert_eq!(core.sessions.recover_stale().unwrap(), 0);
+    assert!(core.sessions.has_run(CHAT));
+    assert_eq!(journal(&dir).turn_opener(CHAT).as_deref(), Some("msg-user-1"));
+    assert_eq!(journal(&dir).replay(CHAT, 0).unwrap(), before);
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn deleting_a_live_chat_keeps_its_journal_until_the_writer_exits() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = data_dir(&tmp);
+    let core = hold_a_turn_in(assemble(&dir, HoldingHarness { ask: false, on_interrupt: OnInterrupt::End }), false).await;
+    core.workspace.delete_chat(CHAT).unwrap();
+    // Cleanup has scheduled termination, but no runtime task has yielded yet.
+    assert_eq!(core.sessions.recover_stale().unwrap(), 0);
+    assert!(core.sessions.has_run(CHAT));
+    assert!(artifact_path(&dir, CHAT, "jsonl").exists());
+    assert_eq!(journal(&dir).turn_opener(CHAT).as_deref(), Some("msg-user-1"));
+    wait_for(|| !core.sessions.has_run(CHAT) && artifacts_gone(&dir, CHAT), "deleted live run cleanup").await;
+    settle().await;
+    assert!(artifacts_gone(&dir, CHAT), "the old writer cannot recreate the journal");
+    core.shutdown().await;
 }

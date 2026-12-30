@@ -119,8 +119,14 @@ fn reports_background(version: Option<&semver::Version>) -> bool {
     version.is_some_and(|version| *version >= REPORTS_BACKGROUND_SINCE)
 }
 
-const SESSION_LOST: &str = "The previous Claude session could not be restored, so this chat \
-     continues in a new one without its earlier context.";
+fn restore_notice(recovered: bool) -> String {
+    let context = if recovered {
+        "with prior conversation history"
+    } else {
+        "without its earlier context"
+    };
+    format!("The previous Claude session could not be restored, so this chat continues in a new one {context}.")
+}
 
 #[cfg(test)]
 fn mcp_config_arg(mcp: &zeron_proto::McpServer) -> String {
@@ -1295,7 +1301,7 @@ impl ClaudeHarness {
         title_only: bool,
         warm: Option<Runtime>,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
-        let mut notice = None;
+        let mut start_fresh = false;
         let normalizer = match request.resume.clone() {
             Some(session_id) => {
                 let (normalizer, transcript) =
@@ -1307,7 +1313,7 @@ impl ClaudeHarness {
                         "no conversation to resume; starting a new session"
                     );
                     request.resume = None;
-                    notice = Some(SESSION_LOST.to_owned());
+                    start_fresh = true;
                 }
                 normalizer
             }
@@ -1339,15 +1345,21 @@ impl ClaudeHarness {
 
         let images = load_image_blocks(&request.attachments).await;
         let first_command = uuid::Uuid::new_v4().to_string();
-        let first = wire::prompt_line(
-            &apply_ultrathink(request.reasoning, &request.prompt),
+        let recovered = if start_fresh {
+            controls.turn.take_recovery_prompt_for(HarnessId::ClaudeCode)
+        } else {
+            None
+        };
+        let prompt = recovered.as_deref().unwrap_or(&request.prompt);
+        stdin.initial_prompt(
+            &apply_ultrathink(request.reasoning, prompt),
             &first_command,
-            &images,
+            images,
         );
-        stdin.line(first);
 
         let (event_tx, event_rx) = mpsc::channel::<Result<AgentEvent, HarnessError>>(256);
-        if let Some(message) = notice {
+        if start_fresh {
+            let message = restore_notice(recovered.is_some());
             let _ = event_tx.try_send(Ok(AgentEvent::Error { message }));
         }
         tokio::spawn(run_session(Session {
@@ -1398,7 +1410,15 @@ struct Runtime {
 
 struct Stdin {
     tx: mpsc::UnboundedSender<StdinMsg>,
-    replay: Option<Vec<StdinMsg>>,
+    replay: Option<Vec<Replay>>,
+}
+
+enum Replay {
+    InitialPrompt {
+        id: String,
+        images: Vec<wire::ImageBlock>,
+    },
+    Other(StdinMsg),
 }
 
 impl Stdin {
@@ -1413,9 +1433,20 @@ impl Stdin {
 
     fn send(&mut self, msg: StdinMsg) -> bool {
         if let Some(replay) = &mut self.replay {
-            replay.push(msg.clone());
+            replay.push(Replay::Other(msg.clone()));
         }
         self.tx.send(msg).is_ok()
+    }
+
+    fn initial_prompt(&mut self, text: &str, id: &str, images: Vec<wire::ImageBlock>) {
+        let line = wire::prompt_line(text, id, &images);
+        if let Some(replay) = &mut self.replay {
+            replay.push(Replay::InitialPrompt {
+                id: id.to_owned(),
+                images,
+            });
+        }
+        let _ = self.tx.send(StdinMsg::Line(line));
     }
 
     fn line(&mut self, line: String) -> bool {
@@ -1657,14 +1688,28 @@ async fn run_session(session: Session) {
                     break 'main;
                 }
             }
-            for msg in replay {
+            let mut recovered = false;
+            for item in replay {
+                let msg = match item {
+                    Replay::InitialPrompt { id, images } => {
+                        let prompt = turn.take_recovery_prompt_for(HarnessId::ClaudeCode);
+                        recovered = prompt.is_some();
+                        let text = prompt.as_deref().unwrap_or(&launched.prompt);
+                        StdinMsg::Line(wire::prompt_line(
+                            &apply_ultrathink(launched.reasoning, text),
+                            &id,
+                            &images,
+                        ))
+                    }
+                    Replay::Other(msg) => msg,
+                };
                 if !stdin.send(msg) {
                     break;
                 }
             }
             if event_tx
                 .send(Ok(AgentEvent::Error {
-                    message: SESSION_LOST.to_owned(),
+                    message: restore_notice(recovered),
                 }))
                 .await
                 .is_err()

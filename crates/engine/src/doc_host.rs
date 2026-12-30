@@ -566,17 +566,14 @@ fn inferred_turn_marks<'a, E: std::borrow::Borrow<SessionMessageEntry>>(
     entries: &'a [E],
     running: Option<&str>,
 ) -> impl Iterator<Item = (String, TurnMark)> + 'a {
-    let marked_start = entries.iter().position(|entry| entry.borrow().turn.is_some()).map(|at| {
-        let mark = entries[at].borrow().turn.as_ref().unwrap();
-        entries.iter().position(|entry| entry.borrow().id == mark.opened_by).unwrap_or(at)
-    });
+    let marked_start = zeron_doc::marked_turn_start(entries);
     // A remote viewer cannot distinguish completed segments from replies split by a steer.
     let unsettled_remote = running.is_none() && entries.iter().rev()
         .find(|entry| entry.borrow().role == MessageRole::Assistant)
         .is_some_and(|entry| entry.borrow().status == Some(MessageStatus::Streaming));
     let turns = match marked_start {
         Some(0) => Vec::new(),
-        Some(at) => zeron_doc::turns(&entries[..=at], None),
+        Some(at) => zeron_doc::turns(&entries[..=at], running),
         None if unsettled_remote => Vec::new(),
         None => zeron_doc::turns(entries, running),
     };
@@ -1466,27 +1463,31 @@ impl ChatDocHandle {
         max_parts: usize,
     ) -> Result<Vec<SessionMessageEntry>, DocError> {
         let running = lock(&self.running).as_ref().and_then(|opened_by| lock(opened_by).clone());
-        let mut tail = self.doc.read_newest_entries(max_entries, max_parts)?;
+        // Infer before joining: a complete root can have an aborted continuation.
+        let mut tail = self.doc.read_newest_entries_raw(max_entries, max_parts)?;
         if running.as_ref().is_some_and(|opener| !tail.iter().any(|entry| &entry.id == opener)) {
-            return Ok(tail);
+            return Ok(zeron_doc::join_continuation_entries(tail));
         }
-        if tail.iter().find_map(|entry| entry.turn.as_ref()).is_some_and(|mark| {
+        if tail.iter().filter_map(|entry| entry.turn.as_ref()).any(|mark| {
             !tail.iter().any(|entry| entry.id == mark.opened_by)
         }) {
-            // The first marked turn may have swallowed earlier replies in this tail.
-            return Ok(tail);
+            // A marked turn may have swallowed earlier replies in this tail.
+            return Ok(zeron_doc::join_continuation_entries(tail));
         }
         // A clipped legacy reply has no opener; the full since frame will reconcile it.
         let start = tail.iter().position(|entry| entry.role == MessageRole::User || entry.turn.is_some())
             .unwrap_or(tail.len());
         tail.drain(..start);
+        let roots: std::collections::HashSet<_> = tail.iter().filter(|entry| entry.continuation_of.is_none())
+            .map(|entry| entry.id.clone()).collect();
+        tail.retain(|entry| entry.continuation_of.as_ref().is_none_or(|root| roots.contains(root)));
         let mut marks: HashMap<_, _> = inferred_turn_marks(&tail, running.as_deref()).collect();
         for entry in &mut tail {
             if entry.turn.is_none() {
                 entry.turn = marks.remove(&entry.id);
             }
         }
-        Ok(tail)
+        Ok(zeron_doc::join_continuation_entries(tail))
     }
 
     pub fn watch_messages(&self) -> watch::Receiver<TranscriptSnapshot> {
@@ -5154,10 +5155,7 @@ impl DocHost {
         }
         if self.sessions().is_some_and(|sessions| {
             sessions.defers_to_turn_end(chat_id, None)
-                || candidate
-                    .config
-                    .as_ref()
-                    .is_some_and(|cfg| !sessions.live_run_matches_config(chat_id, cfg))
+                || !self.queued_config_matches_live(&sessions, chat_id, candidate.config.as_ref())
         }) {
             let Some(item) = handle.doc.take_queued(id)? else {
                 return Ok(false);
@@ -5397,6 +5395,23 @@ impl DocHost {
         handle.publish_queue();
     }
 
+    fn queued_config_matches_live(
+        &self,
+        sessions: &SessionsEngine,
+        chat_id: &str,
+        config: Option<&zeron_proto::ChatConfig>,
+    ) -> bool {
+        if !sessions.turn_in_flight(chat_id) {
+            return true;
+        }
+        let config = config.cloned().or_else(|| self.workspace()?.chat_config(chat_id));
+        config.is_none_or(|cfg| {
+            sessions.live_run_matches_config(chat_id, &cfg)
+                && sessions.last_request(chat_id)
+                    .is_some_and(|request| request.effective_access() == cfg.access)
+        })
+    }
+
     async fn dispatch_queued(
         &self,
         handle: &Arc<ChatDocHandle>,
@@ -5422,10 +5437,7 @@ impl DocHost {
         };
         self.resolve_attachment_refs(&mut prompt, &mut attachments);
         if send == QueueSend::Steer
-            && item
-                .config
-                .as_ref()
-                .is_none_or(|cfg| sessions.live_run_matches_config(chat_id, cfg))
+            && self.queued_config_matches_live(&sessions, chat_id, item.config.as_ref())
         {
             match sessions
                 .steer_now(
@@ -5454,7 +5466,6 @@ impl DocHost {
             self.request_from_chat_row(chat_id, &prompt)
                 .map(|mut current| {
                     if let Some(previous) = &previous {
-                        current.auto_approve = previous.auto_approve;
                         current.worktree = previous.worktree.clone();
                     }
                     current
@@ -5471,6 +5482,10 @@ impl DocHost {
             request.model = cfg.model.clone();
             request.reasoning = cfg.reasoning;
             request.model_options = cfg.model_options.clone();
+            // A queued access pick replaces the legacy approval flag. Keep the
+            // request's sandbox: a model/access pick doesn't widen that ceiling.
+            request.auto_approve = false;
+            request.access = cfg.access;
         }
         request.prompt = prompt;
         request.resume = None;
@@ -5486,6 +5501,7 @@ impl DocHost {
             updated.model = cfg.model.clone();
             updated.reasoning = cfg.reasoning;
             updated.model_options = cfg.model_options.clone();
+            updated.access = cfg.access;
             if let Err(err) = ws.set_chat_config(chat_id, &updated) {
                 tracing::warn!(chat = %chat_id, error = %err, "queued row chat config update failed");
             }
@@ -7240,33 +7256,32 @@ impl DocHost {
         let spec_path = std::path::Path::new(&spec.repo_path);
         let repo_path = crate::workspace_host::linked_worktree_root(spec_path)
             .unwrap_or_else(|| spec.repo_path.clone());
-        if let Some(ws) = self.workspace()
-            && let Ok(Some(chat)) = ws.chat(chat_id)
-            && let Some(cwd) = chat.cwd
-        {
-            let inherited_space_path = chat.space_id.as_deref()
-                .and_then(|space_id| ws.space(space_id).ok().flatten())
-                .is_some_and(|space| {
-                    same_file::is_same_file(&cwd, &space.path).unwrap_or(false)
-                });
-            if !inherited_space_path
-                && crate::workspace_host::linked_worktree_root(std::path::Path::new(&cwd))
-                    .is_some_and(|root| {
-                        same_file::is_same_file(&root, &repo_path).unwrap_or(false)
-                    })
-            {
-                tracing::info!(chat = %chat_id, cwd = %cwd, "worktree spec: reusing the chat's existing worktree");
-                return Ok((cwd, None));
-            }
-        }
         let repos = self
             .inner
             .repos
             .get()
             .ok_or_else(|| EngineError::Other("repos engine not wired".into()))?;
+        if let Some(ws) = self.workspace()
+            && let Ok(Some(chat)) = ws.chat(chat_id)
+            && let Some(cwd) = chat.cwd
+            && crate::workspace_host::linked_worktree_root(std::path::Path::new(&cwd))
+                .is_some_and(|root| {
+                    same_file::is_same_file(&root, &repo_path).unwrap_or(false)
+                })
+            && let Ok(head) = repos.git_head_path(std::path::Path::new(&cwd)).await
+            && std::fs::read_to_string(head.with_file_name("zeron-chat"))
+                .is_ok_and(|owner| owner == chat_id)
+        {
+            tracing::info!(chat = %chat_id, cwd = %cwd, "worktree spec: reusing the chat's existing worktree");
+            return Ok((cwd, None));
+        }
         let worktree = repos
             .create_worktree(std::path::Path::new(&repo_path), &spec.base)
             .await?;
+        // A cloud side chat can inherit another chat's linked checkout. The
+        // registry cwd alone is not evidence that this chat allocated it.
+        let head = repos.git_head_path(std::path::Path::new(&worktree.path)).await?;
+        std::fs::write(head.with_file_name("zeron-chat"), chat_id)?;
         tracing::info!(
             chat = %chat_id,
             path = %worktree.path,
@@ -7846,6 +7861,72 @@ mod inferred_turn_tests {
         assert_eq!(published[1].parts.len(), 2);
         assert_eq!(published[1].turn, mark("u1", TurnOutcome::Interrupted));
         assert!(raw.iter().all(|entry| entry.turn.is_none()));
+    }
+
+    #[tokio::test]
+    async fn a_cold_preview_keeps_aborted_and_streaming_continuation_outcomes() {
+        for (status, outcome) in [
+            (MessageStatus::Aborted, mark("u1", TurnOutcome::Interrupted)),
+            (MessageStatus::Streaming, None),
+            (MessageStatus::Complete, mark("u1", TurnOutcome::Completed)),
+        ] {
+            let (_dir, host) = host();
+            let handle = host.open("continuation-preview").unwrap();
+            append_turn(&handle, "u1", "a1");
+            handle.doc().push_message(&entry("steer", MessageRole::User)).unwrap();
+            handle.doc().push_message(&SessionMessageEntry {
+                continuation_of: Some("a1".into()),
+                status: Some(status),
+                ..entry("c1", MessageRole::Assistant)
+            }).unwrap();
+            let preview = handle.newest_entries_with_turns(4, 100).unwrap();
+            assert_eq!(preview[1].turn, outcome);
+            let watch = handle.watch_messages();
+            let published: Vec<_> = watch.borrow().entries.iter().map(|entry| (**entry).clone()).collect();
+            assert_eq!(preview, published);
+            assert!(handle.doc().read_entries().unwrap().iter().all(|entry| entry.turn.is_none()));
+        }
+    }
+
+    #[tokio::test]
+    async fn an_early_queued_mark_cannot_publish_a_phantom_legacy_boundary() {
+        let (_dir, host) = host();
+        let handle = host.open("queued-preview").unwrap();
+        append_turn(&handle, "old", "legacy");
+        append_turn(&handle, "u1", "partial");
+        handle.doc().push_message(&SessionMessageEntry {
+            turn: mark("u2", TurnOutcome::Interrupted),
+            ..entry("u2", MessageRole::User)
+        }).unwrap();
+        handle.doc().push_message(&SessionMessageEntry {
+            turn: mark("u1", TurnOutcome::Completed),
+            ..entry("a1", MessageRole::Assistant)
+        }).unwrap();
+        let clipped = handle.newest_entries_with_turns(3, 100).unwrap();
+        assert_eq!(clipped[0].id, "partial");
+        assert!(clipped[0].turn.is_none());
+        let preview = handle.newest_entries_with_turns(6, 100).unwrap();
+        let watch = handle.watch_messages();
+        let published: Vec<_> = watch.borrow().entries.iter().map(|entry| (**entry).clone()).collect();
+        assert_eq!(preview, published);
+        assert_eq!(preview[1].turn, mark("old", TurnOutcome::Completed));
+        assert!(preview[3].turn.is_none());
+    }
+
+    #[tokio::test]
+    async fn clipping_a_legacy_root_also_clips_its_continuations() {
+        let (_dir, host) = host();
+        let handle = host.open("clipped-continuation").unwrap();
+        append_turn(&handle, "outside", "a1");
+        handle.doc().push_message(&entry("steer", MessageRole::User)).unwrap();
+        handle.doc().push_message(&SessionMessageEntry {
+            continuation_of: Some("a1".into()),
+            status: Some(MessageStatus::Aborted),
+            ..entry("c1", MessageRole::Assistant)
+        }).unwrap();
+        let preview = handle.newest_entries_with_turns(3, 100).unwrap();
+        assert_eq!(preview.iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(), ["steer"]);
+        assert!(preview[0].turn.is_none());
     }
 
     #[test]

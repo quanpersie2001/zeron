@@ -2293,20 +2293,12 @@ impl Tools {
 
     async fn archive_chat(&self, args: ArchiveArgs) -> anyhow::Result<Value> {
         let chat = self.zeron.resolve_chat(&args.chat).await?;
+        self.ensure_within_reach(&chat, args.peer).await?;
         anyhow::ensure!(
             chat.parent_chat_id.is_none() || chat.child_kind == Some(zeron_proto::ChildKind::Subagent),
             "Only the person archives or restores side chats and branches. Agents may archive child threads."
         );
-        if self.zeron.local_device_id().await.ok().as_deref() == Some(chat.device_id.as_str()) {
-            let entries = self.zeron.transcript(&chat.id).await?;
-            anyhow::ensure!(
-                !entries.iter().flat_map(|entry| &entry.parts).any(|part| matches!(
-                    part, zeron_doc::MessagePart::Fork { fork_kind: Some(zeron_doc::ForkKind::Branch), .. }
-                )),
-                "Only the person archives or restores side chats and branches. Agents may archive child threads."
-            );
-        }
-        self.ensure_within_reach(&chat, args.peer).await?;
+        // The engine checks branch markers at mutation time, without streaming history over MCP.
         let archived = args.archived.unwrap_or(true);
         if archived {
             self.acknowledge_turn(&chat, &json!({ "outcome": "interrupted" })).await;
@@ -2772,7 +2764,6 @@ mod tests {
         catalog_error: Option<&'static str>,
         reads: Mutex<Vec<(String, Value)>>,
         stats: Option<Value>,
-        transcript: Option<Value>,
     }
 
     fn stream(item: Value) -> RpcReply {
@@ -2786,6 +2777,7 @@ mod tests {
             if matches!(
                 method,
                 methods::LIST_HARNESSES | methods::LIST_MODELS | methods::LIST_AGENT_ACCOUNTS
+                    | methods::WATCH_DOC_MESSAGES
             ) {
                 self.reads
                     .lock()
@@ -2911,13 +2903,13 @@ mod tests {
                 methods::LIST_MODELS => RpcReply::Value(json!([
                     { "id": "opus", "label": "Opus" }, { "id": "sonnet", "label": "Sonnet" }
                 ])),
-                methods::WATCH_DOC_MESSAGES => stream(self.transcript.clone().unwrap_or_else(|| json!({ "reset": [
+                methods::WATCH_DOC_MESSAGES => stream(json!({ "reset": [
                     { "id": "u1", "role": "user", "createdAt": 1, "deviceId": "dev-local",
                       "parts": [{ "kind": "text", "id": "t", "text": "hi" }] },
                     { "id": "a1", "role": "assistant", "createdAt": 2, "deviceId": "dev-local",
                       "status": "complete",
                       "parts": [{ "kind": "text", "id": "t", "text": "hello back" }] }
-                ]}))),
+                ]})),
                 methods::PUBLISH_VISUAL => {
                     self.writes
                         .lock()
@@ -3937,23 +3929,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn archive_refuses_local_branches_but_leaves_remote_documents_alone() {
-        let world = Arc::new(World {
-            transcript: Some(json!({"reset":[{
-                "id":"fork:branch", "role":"system", "createdAt":1, "deviceId":"dev-local",
-                "parts":[{"kind":"fork", "id":"fork:branch", "sourceChatId":"source",
-                    "sourceTitle":"Source", "forkKind":"branch", "throughEntryId":"a1"}]
-            }]})),
-            ..Default::default()
-        });
+    async fn archive_checks_reach_and_leaves_branch_detection_to_the_engine() {
+        let world = Arc::new(World { beta_remote: true, remote_dark: true, ..Default::default() });
         let parent = parent_tools(&world, "chat-alpha-1");
+        let refused = parent.call("archive_chat", json!({"chat":"Beta"})).await.unwrap_err();
+        assert!(refused.contains("isn't your child chat"), "{refused}");
+        assert!(world.writes.lock().unwrap().is_empty());
         for archived in [true, false] {
-            let refused = parent.call("archive_chat", json!({"chat":"Alpha", "archived":archived})).await.unwrap_err();
-            assert!(refused.contains("Only the person archives or restores"), "{refused}");
+            for chat in ["Alpha", "Beta"] {
+                parent.call("archive_chat", json!({"chat":chat, "archived":archived, "peer":true})).await.unwrap();
+            }
         }
-        assert!(!methods_written(&world).contains(&methods::MUTATE.to_owned()));
-        let remote = Arc::new(World { beta_remote: true, remote_dark: true, ..Default::default() });
-        tools(remote, Origin::default()).call("archive_chat", json!({"chat":"Beta"})).await.unwrap();
+        assert_eq!(methods_written(&world), vec![methods::MUTATE; 4]);
+        assert!(world.reads.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

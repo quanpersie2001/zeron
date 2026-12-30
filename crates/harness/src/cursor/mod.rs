@@ -374,9 +374,17 @@ impl Harness for CursorHarness {
             &request.prompt,
             crate::starts_with_slash_command(&request.prompt),
         );
+        let prompt_context = controls
+            .turn
+            .take_prompt_context(&request.prompt)
+            .map(|(current, covers_interrupted)| json!({
+                "messages": [zeron_proto::invocation::harness_prompt(&current, HarnessId::Cursor)],
+                "historyReplay": covers_interrupted,
+            }));
         let first = json!({
             "op": "run",
             "prompt": initial_prompt,
+            "promptContext": prompt_context,
             "cwd": request.cwd,
             "model": request.model,
             "modelOptions": request.model_options,
@@ -795,6 +803,12 @@ async fn run_session(session: Session) {
                         crate::starts_with_slash_command(&msg.prompt),
                     );
                     let mut line = json!({ "op": "steer", "prompt": delivered });
+                    if let Some((current, covers_interrupted)) = turn.take_prompt_context(&msg.prompt) {
+                        line["promptContext"] = json!({
+                            "messages": [zeron_proto::invocation::harness_prompt(&current, HarnessId::Cursor)],
+                            "historyReplay": covers_interrupted,
+                        });
+                    }
                     if !msg.attachments.is_empty() {
                         line["images"] = load_images(&msg.attachments).await;
                     }

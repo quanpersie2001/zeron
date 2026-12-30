@@ -1784,6 +1784,65 @@ async fn queued_turn_uses_current_config_at_turn_end_and_send_now() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queued_access_downgrade_runs_and_saves_without_legacy_auto_approval() {
+    for (delivery, row_config) in [(0, false), (1, false), (2, false), (0, true), (1, true), (2, true)] {
+        let (core, harness, prompts) = setup(SteeringMode::StepBoundary).await;
+        let full: zeron_proto::ChatConfig = serde_json::from_value(serde_json::json!({
+            "harness": "mock", "model": "unchanged", "sandbox": "read-only",
+        })).unwrap();
+        core.workspace.set_chat_config(CHAT, &full).unwrap();
+        let opening: RunRequest = serde_json::from_value(serde_json::json!({
+            "prompt": "opening", "harness": "mock", "model": "unchanged",
+            "cwd": "", "sandbox": "read-only", "autoApprove": true,
+        })).unwrap();
+        core.doc_host.queue_command(CHAT, SessionCommandPayload::Run {
+            message_id: "opening".into(), request: opening,
+        }).unwrap();
+        wait_for(|| prompts.lock().unwrap().len() == 1, "legacy full-access turn").await;
+        assert!(harness.requests.lock().unwrap()[0].auto_approve);
+
+        let mut supervised = full.clone();
+        supervised.access = zeron_proto::AccessMode::Supervised;
+        let queued_config = if row_config {
+            // A queued picker snapshot must not widen the chat's sandbox.
+            supervised.sandbox = zeron_proto::SandboxLevel::DangerFullAccess;
+            Some(supervised)
+        } else {
+            core.workspace.set_chat_config(CHAT, &supervised).unwrap();
+            None
+        };
+        let id = core.doc_host.queue_message_with_config(
+            CHAT, "supervised follow-up", Vec::new(), true, Vec::new(), queued_config,
+        ).unwrap();
+        match delivery {
+            1 => assert!(core.doc_host.send_queued_now(CHAT, &id).await.unwrap()),
+            2 => {
+                assert!(core.doc_host.steer_queued_now(CHAT, &id).await.unwrap());
+                assert_eq!(queue_texts(&core), vec!["supervised follow-up"]);
+                assert_eq!(harness.requests.lock().unwrap().len(), 1);
+                harness.finish.send(()).unwrap();
+            }
+            _ => { harness.finish.send(()).unwrap(); }
+        }
+        wait_for(|| harness.requests.lock().unwrap().len() == 2, "supervised queued turn").await;
+        {
+            let requests = harness.requests.lock().unwrap();
+            let request = &requests[1];
+            assert_eq!(request.model, full.model);
+            assert!(!request.auto_approve);
+            assert_eq!(request.effective_access(), zeron_proto::AccessMode::Supervised);
+            assert_eq!(request.sandbox, zeron_proto::SandboxLevel::ReadOnly);
+        }
+        wait_for(|| core.workspace.chat_config(CHAT).is_some_and(|c| {
+            c.access == zeron_proto::AccessMode::Supervised
+                && c.sandbox == zeron_proto::SandboxLevel::ReadOnly
+        }), "queued access pick to persist").await;
+        harness.finish.send(()).unwrap();
+        core.shutdown().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn queue_completion_markers_distinguish_normal_turns_from_interrupts() {
     for send_now in [false, true] {
         let (core, harness, prompts) = setup(SteeringMode::TurnBoundary).await;

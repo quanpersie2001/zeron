@@ -111,6 +111,83 @@ async fn run_sends_catalog_defaults_when_options_are_implicit() {
 }
 
 #[tokio::test]
+async fn composed_prompt_context_reaches_the_shim_before_instruction_wrapping() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("context.mjs");
+    std::fs::write(
+        &script,
+        r##"#!/usr/bin/env node
+import readline from 'node:readline';
+const emit = frame => process.stdout.write(JSON.stringify(frame) + '\n');
+if (process.argv[2] === 'models') {
+  emit({ev:'models',items:[]});
+  process.exit(0);
+}
+const lines = readline.createInterface({input:process.stdin});
+lines.on('line', line => {
+  const message = JSON.parse(line);
+  if (message.op === 'run') emit({ev:'ready',agentId:'context-agent',model:'auto'});
+  else if (message.op === 'steer') emit({ev:'steered'});
+  else return;
+  emit({ev:'text',text:JSON.stringify({prompt:message.prompt,context:message.promptContext})});
+  emit({ev:'turn',status:'finished'});
+});
+"##,
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let driver = CursorHarness::new().with_executable(script);
+    let (controls, steer, _token) = controls();
+    let turn = controls.turn.clone();
+    let mut req = request("copied history\n\ncurrent request");
+    req.system_instructions = Some("project instructions".into());
+    turn.record_prompt_context(&req.prompt, "current request", true);
+    let mut stream = driver.run(req, controls).await.unwrap();
+    for (prompt, current, covers_interrupted) in [
+        ("copied history\n\ncurrent request", "current request", true),
+        ("more history\n\nnext request", "next request", false),
+    ] {
+        if current == "next request" {
+            turn.record_prompt_context(prompt, current, covers_interrupted);
+            steer.send(SteerMessage::text(prompt)).await.unwrap();
+        }
+        let mut received = None;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(event) = stream.next().await {
+                match event.unwrap() {
+                    AgentEvent::TextDelta { text } => {
+                        received = Some(serde_json::from_str::<serde_json::Value>(&text).unwrap())
+                    }
+                    AgentEvent::Done {
+                        status: DoneStatus::Completed,
+                        ..
+                    } => break,
+                    AgentEvent::Done { status, error, .. } => panic!("{status:?}: {error:?}"),
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .unwrap();
+        let received = received.unwrap();
+        assert_eq!(
+            received["context"],
+            serde_json::json!({"messages":[current],"historyReplay":covers_interrupted})
+        );
+        assert!(received["prompt"].as_str().unwrap().ends_with(prompt));
+        if current == "current request" {
+            assert!(
+                received["prompt"]
+                    .as_str()
+                    .unwrap()
+                    .contains("project instructions")
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn run_preserves_explicit_options_over_catalog_defaults() {
     let (controls, _steer, _token) = controls();
     let mut req = request("scenario:model-override");

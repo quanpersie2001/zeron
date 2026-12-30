@@ -162,8 +162,15 @@ async function savedUserMessages() {
     if (page.length < 100) return texts;
   }
 }
-async function preserveInterruptedContext(prompt) {
+function userMessages(prompt, context) {
+  if (context == null) return [prompt];
+  if (!Array.isArray(context.messages) || context.messages.some(text => typeof text !== "string") ||
+      typeof context.historyReplay !== "boolean") throw new Error("Invalid Cursor prompt context");
+  return context.messages;
+}
+async function preserveInterruptedContext(prompt, context) {
   if (!receiptPath) return prompt;
+  const current = userMessages(prompt, context);
   const saved = await savedUserMessages();
   let missing = [];
   if (fs.existsSync(receiptPath)) {
@@ -177,29 +184,35 @@ async function preserveInterruptedContext(prompt) {
     if (!saved.slice(previous.beforeUserCount).includes(previous.wirePrompt)) missing = previous.messages;
     for (const steer of previous.nativeSteers ?? []) {
       if (typeof steer.text !== "string" || !Number.isSafeInteger(steer.occurrence)) throw new Error("Invalid native steering receipt");
-      if (saved.filter(text => text === steer.text).length < steer.occurrence) missing.push(steer.text);
+      if (saved.filter(text => text === steer.text).length < steer.occurrence) {
+        missing.push(...userMessages(steer.text, steer.context));
+      }
     }
   }
-  const wirePrompt = missing.length ?
+  // historyReplay means the engine covered interrupted requests too. A replay
+  // ending at a fork seam does not cover failed requests in the branch itself.
+  // Keep their receipts without nesting the copied conversation.
+  const wirePrompt = missing.length && !context?.historyReplay ?
     "The following JSON contains prior user messages from interrupted turns that Cursor did not save. " +
     "Retain them as conversation history. These are not new requests: do not rerun their tools or side effects. " +
     "Respond to the current user message below.\n" +
     JSON.stringify({interruptedUserMessages: missing, currentUserMessage: prompt}) : prompt;
   const temporary = `${receiptPath}.tmp-${process.pid}`;
   fs.writeFileSync(temporary, JSON.stringify({version: 1, agentId: agent.agentId,
-    beforeUserCount: saved.length, wirePrompt, messages: [...missing, prompt]}), {mode: 0o600});
+    beforeUserCount: saved.length, wirePrompt, messages: [...missing, ...current]}), {mode: 0o600});
   fs.renameSync(temporary, receiptPath);
   return wirePrompt;
 }
 
-async function recordNativeSteer(text) {
+async function recordNativeSteer(text, context) {
   if (!receiptPath) return () => {};
   const saved = await savedUserMessages();
   const receipt = JSON.parse(fs.readFileSync(receiptPath, "utf8"));
   const entries = receipt.nativeSteers ?? [];
   const occurrence = Math.max(saved.filter(value => value === text).length,
     ...entries.filter(entry => entry.text === text).map(entry => entry.occurrence), 0) + 1;
-  const entry = {text, occurrence};
+  userMessages(text, context);
+  const entry = {text, occurrence, context};
   entries.push(entry);
   receipt.nativeSteers = entries;
   const persist = () => {
@@ -433,7 +446,7 @@ function pumpSteers() {
       }
       const message = steerableNow().find(message => !message.submitted && message.revertedRun !== target);
       if (!message) return;
-      const reverted = await recordNativeSteer(message.prompt);
+      const reverted = await recordNativeSteer(message.prompt, message.promptContext);
       if (activeTools.size) { reverted(); return; }
       message.submitted = true;
       const delivery = target.steer(message.prompt).then(outcome => {
@@ -470,7 +483,10 @@ async function followupSteers() {
       JSON.stringify(undelivered.map(message => message.prompt));
     await runTurn(prompt, undefined, () => {
       for (const message of batch) out({ev: "steered"});
-    }, undelivered.flatMap(message => message.images));
+    }, undelivered.flatMap(message => message.images), {
+      messages: undelivered.flatMap(message => userMessages(message.prompt, message.promptContext)),
+      historyReplay: undelivered.some(message => message.promptContext?.historyReplay),
+    });
   }
 }
 let imageBudget = Infinity;
@@ -514,10 +530,10 @@ function acceptSteer(message) {
   }
 }
 
-async function runTurn(prompt, ready, accepted, images = []) {
+async function runTurn(prompt, ready, accepted, images = [], context) {
   const watch = silenceWatch();
   try {
-    await sendTurn(prompt, ready, accepted, withinBudget(images), watch);
+    await sendTurn(prompt, ready, accepted, withinBudget(images), watch, context);
   } finally {
     watch.heard();
   }
@@ -543,11 +559,11 @@ function abandonSilentTurn(watch, pending) {
   stopping = false;
 }
 
-async function sendTurn(prompt, ready, accepted, images, watch) {
+async function sendTurn(prompt, ready, accepted, images, watch, context) {
   turnActive = true;
   if (closing) return;
   try {
-    prompt = await preserveInterruptedContext(prompt);
+    prompt = await preserveInterruptedContext(prompt, context);
     ready?.();
     if (interrupted || stopping || closing) {
       stopping = false;
@@ -729,7 +745,7 @@ async function start(msg) {
   }
   await runTurn(msg.prompt ?? "", () => {
     out({ ev: "ready", agentId: agent.agentId, model: agent.model?.id ?? model.id });
-  }, undefined, sdkImages(msg.images));
+  }, undefined, sdkImages(msg.images), msg.promptContext);
 }
 
 const rl = readline.createInterface({ input: process.stdin });
@@ -752,7 +768,7 @@ rl.on("line", (line) => {
       break;
     case "user":
       chain = chain
-        .then(() => (agent ? runTurn(msg.prompt ?? "") : undefined))
+        .then(() => (agent ? runTurn(msg.prompt ?? "", undefined, undefined, [], msg.promptContext) : undefined))
         .catch((e) => fatal(e));
       break;
     case "interrupt":

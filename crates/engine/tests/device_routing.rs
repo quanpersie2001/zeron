@@ -740,6 +740,142 @@ async fn git_status_is_computed_on_the_checkout_host_through_the_relay() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn remote_first_send_config_is_authoritative_before_the_next_agent_call() {
+    let (relay_url, relay) = fake_device_room().await;
+    let dirs = tempfile::tempdir().unwrap();
+    let host = assemble(&dirs.path().join("host"), "device-b");
+    let _host_relay = host.start_host_relay(&relay_url);
+    let viewer = assemble(&dirs.path().join("viewer"), "device-a");
+    let mut links = LinkCacheConfig::new(relay_url, Arc::new(StaticToken("test-user".into())));
+    links.probe_timeout = Duration::from_secs(5);
+    viewer.set_links(LinkCache::new(links));
+    let config = serde_json::json!({ "harness": "mock", "sandbox": "workspace-write" });
+    // No registry connection: the host starts with a stale Full-access row.
+    for core in [&host, &viewer] {
+        let client = zeron_rpc::memory_client(core.rpc_service());
+        client.call(methods::MUTATE, serde_json::json!({
+            "op": "createChat", "chatId": "first-send", "deviceId": "device-b",
+            "config": config,
+        })).await.unwrap();
+    }
+    let client = zeron_rpc::memory_client(viewer.rpc_service());
+    let params = serde_json::json!({
+        "op": "setChatConfig", "chatId": "first-send", "targetDeviceId": "device-b",
+        "config": { "harness": "mock", "sandbox": "workspace-write", "access": "supervised" },
+    });
+    assert!(!zeron_rpc::peer_refused(methods::MUTATE, &params));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        match client.call(methods::MUTATE, params.clone()).await {
+            Ok(_) => break,
+            Err(error) => {
+                assert!(tokio::time::Instant::now() < deadline, "relay unavailable: {error}");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+    }
+    assert_eq!(host.workspace.chat_config("first-send").unwrap().access,
+        zeron_proto::AccessMode::Supervised);
+    assert_eq!(viewer.workspace.chat_config("first-send").unwrap().access,
+        zeron_proto::AccessMode::FullAccess, "the acknowledgement came from the host");
+
+    let agent = zeron_rpc::memory_client(zeron_rpc::agent_service(
+        host.rpc_service(), "first-send".into(),
+    ));
+    let error = agent.call(methods::RUN_COMMAND, serde_json::json!({
+        "chatId": "first-send", "command": "must never execute",
+    })).await.unwrap_err();
+    assert!(matches!(error, RpcError::Failed(message) if message.contains("full access")));
+    let agent = zeron_rpc::memory_client(zeron_rpc::agent_service(
+        viewer.rpc_service(), "first-send".into(),
+    ));
+    let error = agent.call(methods::MUTATE, params).await.unwrap_err();
+    assert!(matches!(error, RpcError::Failed(message) if message.contains("only create, rename or archive")));
+    viewer.shutdown().await;
+    host.shutdown().await;
+    relay.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn targeted_config_refuses_a_missing_host_row_until_the_registry_arrives() {
+    let (relay_url, relay) = fake_device_room().await;
+    let dirs = tempfile::tempdir().unwrap();
+    let host = assemble(&dirs.path().join("host"), "device-b");
+    let _host_relay = host.start_host_relay(&relay_url);
+    let viewer = asker(&dirs.path().join("viewer"), &relay_url);
+    let client = zeron_rpc::memory_client(viewer.rpc_service());
+    client.call(methods::MUTATE, serde_json::json!({
+        "op": "createChat", "chatId": "delayed-config", "deviceId": "device-b",
+        "config": { "harness": "mock", "sandbox": "workspace-write" },
+    })).await.unwrap();
+    wait_for_link(&client, "device-b").await;
+    let params = serde_json::json!({
+        "op": "setChatConfig", "chatId": "delayed-config", "targetDeviceId": "device-b",
+        "config": { "harness": "mock", "sandbox": "workspace-write", "access": "supervised" },
+    });
+    let error = client.call(methods::MUTATE, params.clone()).await.unwrap_err();
+    assert!(error.to_string().contains("hasn't synced"), "{error}");
+    assert!(host.workspace.chat("delayed-config").unwrap().is_none());
+    assert_eq!(viewer.workspace.chat_config("delayed-config").unwrap().access,
+        zeron_proto::AccessMode::FullAccess, "a failed host write does not fall back to a local acknowledgement");
+
+    let registry = zeron_sync::registry::mock_server::MockRegistryServer::start().await;
+    viewer.workspace.connect_registry_url(&registry.url());
+    host.workspace.connect_registry_url(&registry.url());
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while host.workspace.chat("delayed-config").unwrap().is_none() {
+        assert!(tokio::time::Instant::now() < deadline, "the registry row never arrived");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    for _ in 0..2 {
+        client.call(methods::MUTATE, params.clone()).await.unwrap();
+        assert_eq!(host.workspace.chat_config("delayed-config").unwrap().access,
+            zeron_proto::AccessMode::Supervised, "an identical config is still a successful host acknowledgement");
+    }
+    viewer.shutdown().await;
+    host.shutdown().await;
+    relay.abort();
+}
+
+#[tokio::test]
+async fn ordinary_remote_and_provisioning_cloud_first_sends_persist_without_a_relay() {
+    let dirs = tempfile::tempdir().unwrap();
+    let dir = dirs.path().join("viewer");
+    let core = assemble(&dir, "device-a");
+    let client = zeron_rpc::memory_client(core.rpc_service());
+    for (chat, device) in [("offline-remote", "device-b"), ("provisioning-cloud", "cloud-new")] {
+        // Cloud provisioning has returned the chosen host, which has not joined its relay yet.
+        core.workspace.create_chat_hosted(
+            chat, None, Some(device), Some(device), None, Some("/tmp".into()), None, None,
+        ).unwrap();
+        client.call(methods::MUTATE, serde_json::json!({
+            "op": "setChatConfig", "chatId": chat,
+            "config": { "harness": "mock", "sandbox": "workspace-write" },
+        })).await.unwrap();
+        client.call(methods::QUEUE_COMMAND, serde_json::json!({
+            "chatId": chat,
+            "command": { "kind": "run", "messageId": format!("message-{chat}"),
+                "request": { "prompt": "start when ready", "harness": "mock", "cwd": "/tmp",
+                    "sandbox": "workspace-write" } },
+        })).await.unwrap();
+        let commands = core.doc_host.open(chat).unwrap().doc().read_commands().unwrap();
+        assert_eq!(commands.len(), 1);
+        assert_eq!(commands[0].status, SessionCommandStatus::Pending);
+    }
+    assert!(core.sessions.watch_sessions().borrow().is_empty(), "the viewer must not run the commands");
+    core.shutdown().await;
+    drop(client);
+    drop(core);
+    let restored = assemble(&dir, "device-a");
+    for chat in ["offline-remote", "provisioning-cloud"] {
+        let commands = restored.doc_host.open(chat).unwrap().doc().read_commands().unwrap();
+        assert_eq!(commands.len(), 1, "the first send survives restarting the viewer");
+        assert_eq!(commands[0].status, SessionCommandStatus::Pending);
+    }
+    restored.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn target_device_id_routes_over_the_relay() {
     let (relay_url, _relay) = fake_device_room().await;
     let dirs = tempfile::tempdir().expect("tempdir");

@@ -1438,7 +1438,8 @@ impl EngineRpc {
         let failed = |e: crate::EngineError| RpcError::Failed(e.to_string());
         let on_cloud = |device_id: &str| device_id.starts_with(zeron_proto::CLOUD_DEVICE_PREFIX);
         let elsewhere = |parent: &str| {
-            matches!(zeron_rpc::caller(), zeron_rpc::Caller::Agent { .. })
+            (matches!(zeron_rpc::caller(), zeron_rpc::Caller::Agent { .. })
+                || child_kind == Some(zeron_proto::ChildKind::Side))
                 && device_id.is_some_and(|device| !device.is_empty() && device != parent)
         };
         if !cloud
@@ -2395,10 +2396,15 @@ impl EngineRpc {
                     ));
                 }
                 self.voice.retire_chat(&chat_id);
-                self.workspace
+                let applied = self.workspace
                     .set_chat_config(&chat_id, &config)
-                    .map_err(failed)
-                    .map(drop)
+                    .map_err(failed)?;
+                if !applied {
+                    return Err(RpcError::Failed(
+                        "The chat hasn't synced to this computer yet. Try again.".into(),
+                    ));
+                }
+                Ok(())
             }
             MutateParams::DeleteChat { chat_id } => {
                 let on_cloud = self
@@ -2420,12 +2426,14 @@ impl EngineRpc {
                 let children: Vec<String> = children.into_iter().map(|(id, _)| id).collect();
                 self.voice.retire_chat(&chat_id);
                 self.workspace.delete_chat(&chat_id).map_err(failed)?;
+                self.sessions.cleanup_deleted_chat(&chat_id);
                 self.doc_host.purge_chat(&chat_id);
                 for child in &children {
                     self.voice.retire_chat(child);
                     if let Err(err) = self.workspace.delete_chat(child) {
                         tracing::warn!(chat = %child, error = %err, "deleting a deleted chat's child failed");
                     }
+                    self.sessions.cleanup_deleted_chat(child);
                     self.doc_host.purge_chat(child);
                 }
                 if on_cloud {
@@ -3391,10 +3399,10 @@ impl EngineRpc {
         match method {
             methods::REGISTER_DELEGATED_TASK => {
                 let p: RegisterDelegatedParams = parse_params(params)?;
-                let parent = self.workspace.chat(&p.chat_id)
+                let (parent, parent_unknown) = self.workspace.chat_and_parent_unknown(&p.chat_id)
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 if !zeron_proto::voice::is_orchestrator_chat(&p.chat_id)
-                    && (parent.is_none() || self.workspace.parent_unknown(&p.chat_id))
+                    && (parent.is_none() || parent_unknown)
                 {
                     return Err(RpcError::Failed(
                         "This chat isn't fully synced to this device yet, so it can't create chats: try again in a moment".into(),
@@ -3537,6 +3545,21 @@ impl RpcService for EngineRpc {
         }
         if method == methods::CHANGE_PROVIDER {
             return self.change_provider(params).await;
+        }
+        // First-send placement and permissions must reach the host before the
+        // run. A local registry acknowledgement doesn't wait for replication.
+        if method == methods::MUTATE && zeron_rpc::caller().is_local()
+            && matches!(params["op"].as_str(), Some("setChatBranch" | "setChatCwd" | "setChatConfig"))
+            && let Some(target) = params["targetDeviceId"].as_str()
+            && target != self.doc_host.device_id()
+        {
+            let id = params["chatId"].as_str().ok_or_else(|| RpcError::BadParams("missing chatId".into()))?;
+            let chat = self.workspace.chat(id).map_err(|e| RpcError::Failed(e.to_string()))?;
+            if !chat.is_some_and(|c| c.device_id == target) {
+                return Err(RpcError::Failed("Chat is not on that device".into()));
+            }
+            let target = target.to_owned();
+            return self.forward(&target, method, params).await;
         }
         if forwardable(method)
             && let Some(target) = params.get("targetDeviceId").and_then(|v| v.as_str())
@@ -4752,8 +4775,12 @@ impl RpcService for EngineRpc {
                             .set_chat_branch(chat_id, branch)
                             .map_err(failed)?;
                     }
+                    // create_chat_hosted preserves an existing row on retry.
+                    // Report that row's checkout, not the parent's proposed one.
+                    let chat = self.workspace.chat(chat_id).map_err(failed)?
+                        .ok_or_else(|| RpcError::Failed("The new chat no longer exists.".into()))?;
                     return RpcReply::value(&serde_json::json!({
-                        "ok": true, "deviceId": host.device_id, "cwd": cwd,
+                        "ok": true, "deviceId": chat.device_id, "cwd": chat.cwd,
                     }));
                 }
                 let sidebar_pins = matches!(&p, MutateParams::ChangeSidebarPin { .. });
@@ -6582,6 +6609,42 @@ mod tests {
             let row = core.workspace.chat(chat).unwrap().unwrap();
             assert_eq!(row.child_kind, expected, "{chat}");
         }
+        core.sessions.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn explicit_chat_placement_goes_only_to_the_registered_host() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = crate::EngineCore::assemble_with_profile(
+            crate::EngineProfile::local(temp.path()).unwrap(),
+            std::sync::Arc::new(HarnessRegistry::new()),
+            HarnessId::Codex,
+            None,
+        ).unwrap();
+        let rpc = core.rpc_service();
+        rpc.handle(methods::MUTATE, serde_json::json!({
+            "op": "createChat", "chatId": "fork", "deviceId": "remote", "cwd": "/old-tree",
+        })).await.unwrap();
+        for (op, key, value) in [
+            ("setChatBranch", "branch", serde_json::json!("changed")),
+            ("setChatCwd", "cwd", serde_json::json!("changed")),
+            ("setChatConfig", "config", serde_json::json!({
+                "harness": "codex", "sandbox": "workspace-write", "access": "supervised",
+            })),
+        ] {
+            let mut params = serde_json::json!({
+                "op": op, "chatId": "fork", "targetDeviceId": "wrong", (key): value,
+            });
+            assert!(matches!(rpc.handle(methods::MUTATE, params.clone()).await,
+                Err(RpcError::Failed(message)) if message.contains("not on that device")));
+            params["targetDeviceId"] = "remote".into();
+            assert!(matches!(rpc.handle(methods::MUTATE, params).await,
+                Err(RpcError::Failed(message)) if message.contains("remote routing unavailable")));
+        }
+        let row = core.workspace.chat("fork").unwrap().unwrap();
+        assert_eq!(row.cwd.as_deref(), Some("/old-tree"));
+        assert!(row.branch.is_none());
+        assert!(row.config.is_none());
         core.sessions.shutdown().await;
     }
 

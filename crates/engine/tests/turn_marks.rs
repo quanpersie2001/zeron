@@ -1,89 +1,23 @@
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::Arc;
+
+#[path = "support/turn_harness.rs"]
+mod turn_harness;
+use turn_harness::{Stage, done, request, steered, text, wait_for};
 
 use async_trait::async_trait;
-use futures::StreamExt;
 use futures::stream::BoxStream;
-use tokio::sync::mpsc;
 use zeron_doc::{
     MessagePart, MessageRole, MessageStatus, SessionDoc, SessionMessageEntry, TurnMark, TurnOutcome,
 };
 use zeron_engine::{EngineCore, HarnessRegistry, RunJournal};
 use zeron_harness::{Harness, HarnessError, RunControls};
 use zeron_proto::{
-    AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SandboxLevel, SessionStatus,
-    SteeringMode,
+    AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SessionStatus, SteeringMode,
 };
 use zeron_sync::DocsStore;
 
 const CHAT: &str = "turn-marks";
 const DEVICE: &str = "turn-device";
-
-#[derive(Default)]
-struct Stage {
-    events: Mutex<Option<mpsc::UnboundedSender<Result<AgentEvent, HarnessError>>>>,
-    steers: Mutex<Vec<String>>,
-}
-
-impl Stage {
-    fn send(&self, event: AgentEvent) {
-        self.events
-            .lock().unwrap()
-            .as_ref().unwrap()
-            .send(Ok(event)).unwrap();
-    }
-}
-
-struct Agent(Arc<Stage>);
-
-#[async_trait]
-impl Harness for Agent {
-    fn id(&self) -> HarnessId {
-        HarnessId::Mock
-    }
-    fn display_name(&self) -> &str {
-        "Turn marks"
-    }
-    fn supports_steering(&self) -> bool {
-        true
-    }
-    fn steering_mode(&self) -> SteeringMode {
-        SteeringMode::StepBoundary
-    }
-    fn deterministic_turn_end(&self) -> bool {
-        true
-    }
-    fn reasoning_levels(&self) -> &[ReasoningLevel] {
-        &[ReasoningLevel::Medium]
-    }
-    async fn models(&self) -> Result<Vec<Model>, HarnessError> {
-        Ok(vec![])
-    }
-    async fn run(
-        &self,
-        _request: RunRequest,
-        mut controls: RunControls,
-    ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
-        let (tx, rx) = mpsc::unbounded_channel();
-        *self.0.events.lock().unwrap() = Some(tx.clone());
-        let stage = self.0.clone();
-        tokio::spawn(async move {
-            loop {
-                tokio::select! {
-                    _ = controls.interrupt.cancelled() => {
-                        let _ = tx.send(Ok(done(DoneStatus::Interrupted)));
-                        return;
-                    }
-                    steer = controls.steering.recv() => {
-                        let Some(steer) = steer else { return };
-                        stage.steers.lock().unwrap().push(steer.message_id.unwrap());
-                    }
-                }
-            }
-        });
-        Ok(futures::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|event| (event, rx)) }).boxed())
-    }
-}
 
 struct TransientStart(Arc<tokio::sync::Notify>);
 
@@ -127,76 +61,12 @@ fn transient_start() -> (tempfile::TempDir, EngineCore, Arc<tokio::sync::Notify>
     (dir, core, failed)
 }
 
-fn request() -> RunRequest {
-    RunRequest {
-        prompt: "work".into(),
-        harness: None,
-        model: None,
-        reasoning: None,
-        model_options: Default::default(),
-        cwd: "/tmp".into(),
-        sandbox: SandboxLevel::WorkspaceWrite,
-        auto_approve: true,
-        access: Default::default(),
-        plan: false,
-        code_mode: false,
-        zeron_mcp_only: false,
-        attachments: Vec::new(),
-        worktree: None,
-        resume: None,
-        env: Default::default(),
-        mcp: None,
-        extra_mcp: Vec::new(),
-        system_instructions: None,
-        disable_native_subagents: false,
-    }
-}
-
-fn done(status: DoneStatus) -> AgentEvent {
-    AgentEvent::Done {
-        status,
-        result: None,
-        error: None,
-        session_id: Some("provider".into()),
-    }
-}
-
 fn started() -> AgentEvent {
-    AgentEvent::SessionStarted {
-        harness: HarnessId::Mock,
-        model: "mock".into(),
-        tools: Vec::new(),
-        cwd: "/tmp".into(),
-        session_id: "provider".into(),
-        assistant_message_id: "provider-a".into(),
-    }
-}
-
-fn steered() -> AgentEvent {
-    AgentEvent::Steered {
-        assistant_message_id: None,
-        next_assistant_message_id: Some("a2".into()),
-    }
-}
-
-fn text(text: &str) -> AgentEvent {
-    AgentEvent::TextDelta { text: text.into() }
+    turn_harness::started("/tmp")
 }
 
 fn assemble(dir: &std::path::Path, stage: Arc<Stage>) -> EngineCore {
-    let registry = HarnessRegistry::new();
-    registry.register(Arc::new(Agent(stage)));
-    let core = EngineCore::assemble(dir, Arc::new(registry), HarnessId::Mock, None).unwrap();
-    core.sessions.set_ipc_port(27699);
-    core
-}
-
-async fn wait_for(mut predicate: impl FnMut() -> bool) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    while !predicate() {
-        assert!(tokio::time::Instant::now() < deadline, "turn marks did not settle");
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    turn_harness::assemble(dir, stage, true)
 }
 
 fn entries(core: &EngineCore) -> Vec<SessionMessageEntry> {
@@ -223,6 +93,7 @@ async fn begin() -> (tempfile::TempDir, EngineCore, Arc<Stage>) {
     let dir = tempfile::tempdir().unwrap();
     let stage = Arc::new(Stage::default());
     let core = assemble(dir.path(), stage.clone());
+    core.workspace.create_chat(CHAT, None, Some(&core.device_id), None, Some("/tmp".into())).unwrap();
     core.sessions
         .dispatch(CHAT, HarnessId::Mock, request(), Some("u1".into()))
         .await.unwrap();
@@ -260,6 +131,31 @@ async fn a_stop_before_output_marks_the_user_message() {
     core.sessions.interrupt(CHAT).await.unwrap();
     wait_for(|| marks(&core).len() == 1).await;
     assert_eq!(marks(&core), vec![("u1".into(), mark("u1", TurnOutcome::Interrupted))]);
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_stopped_turn_keeps_its_runtime_for_the_next_turn() {
+    let (_dir, core, stage) = begin().await;
+    stage.send(text("partial"));
+    wait_for(|| entries(&core).iter().any(|entry| entry.parts.iter().any(|part| {
+        matches!(part, MessagePart::Text { text, .. } if text == "partial")
+    }))).await;
+    assert!(core.sessions.stop_turn(CHAT).await.unwrap());
+    wait_for(|| marks(&core).len() == 1 && core.sessions.running_turn(CHAT).is_none()).await;
+    assert!(core.sessions.has_run(CHAT));
+    let first = reply_id(&core, "partial");
+    assert_eq!(marks(&core), vec![(first.clone(), mark("u1", TurnOutcome::Interrupted))]);
+
+    queue_steer(&core, &stage).await;
+    stage.send(steered());
+    stage.send(text("next answer"));
+    stage.send(done(DoneStatus::Completed));
+    wait_for(|| marks(&core).len() == 2 && core.sessions.running_turn(CHAT).is_none()).await;
+    assert_eq!(marks(&core), vec![
+        (first, mark("u1", TurnOutcome::Interrupted)),
+        ("a2".into(), mark("u2", TurnOutcome::Completed)),
+    ]);
     core.shutdown().await;
 }
 
@@ -345,11 +241,10 @@ async fn a_steer_confirmed_after_done_opens_a_new_turn() {
     stage.send(text("first"));
     queue_steer(&core, &stage).await;
     stage.send(done(DoneStatus::Completed));
-    wait_for(|| marks(&core).len() == 1 && core.sessions.running_turn(CHAT).is_none()).await;
+    wait_for(|| marks(&core).len() == 1 && core.sessions.running_turn(CHAT).as_deref() == Some("u2")).await;
     let first = reply_id(&core, "first");
     assert_eq!(marks(&core), vec![(first.clone(), mark("u1", TurnOutcome::Completed))]);
     stage.send(steered());
-    wait_for(|| core.sessions.running_turn(CHAT).as_deref() == Some("u2")).await;
     stage.send(text("second"));
     stage.send(done(DoneStatus::Completed));
     wait_for(|| marks(&core).len() == 2).await;
@@ -357,6 +252,200 @@ async fn a_steer_confirmed_after_done_opens_a_new_turn() {
         (first, mark("u1", TurnOutcome::Completed)),
         ("a2".into(), mark("u2", TurnOutcome::Completed)),
     ]);
+    core.shutdown().await;
+}
+
+async fn snapshot(core: &EngineCore, target: &str, through: Option<&str>) -> Vec<SessionMessageEntry> {
+    zeron_rpc::memory_client(core.rpc_service()).call(zeron_rpc::methods::CREATE_FROM_HISTORY, serde_json::json!({
+        "chatId": target, "sourceChatId": CHAT, "mode": if through.is_some() { "branch" } else { "side" },
+        "throughEntryId": through,
+    })).await.unwrap();
+    core.doc_host.open(target).unwrap().doc().read_entries().unwrap()
+}
+
+#[tokio::test]
+async fn a_cancelled_third_opener_stays_out_of_both_older_response_snapshots() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = assemble(dir.path(), Arc::new(Stage::default()));
+    core.workspace.create_chat(CHAT, None, Some(&core.device_id), None, Some("/tmp".into())).unwrap();
+    let source = core.doc_host.open(CHAT).unwrap();
+    // Queued users are durable before the older replies are flushed. Restore
+    // that exact transcript and exercise the public history RPC for each reply.
+    for (id, role, turn) in [
+        ("u1", MessageRole::User, None),
+        ("u2", MessageRole::User, None),
+        ("u3", MessageRole::User, Some(mark("u3", TurnOutcome::Interrupted))),
+        ("a1", MessageRole::Assistant, Some(mark("u1", TurnOutcome::Completed))),
+        ("a2", MessageRole::Assistant, Some(mark("u2", TurnOutcome::Completed))),
+    ] {
+        source.doc().push_message(&SessionMessageEntry {
+            id: id.into(), role, turn, status: Some(MessageStatus::Complete),
+            parts: vec![MessagePart::Text { id: "t0".into(), text: id.into() }],
+            created_at: 0, device_id: core.device_id.clone(), continuation_of: None,
+            duration_ms: None, context_omitted: None,
+        }).unwrap();
+    }
+    for (target, through, expected) in [
+        ("first", Some("a1"), vec!["u1", "a1"]),
+        ("second", Some("a2"), vec!["u1", "u2", "a1", "a2"]),
+        ("side", None, vec!["u1", "u2", "a1", "a2"]),
+    ] {
+        let copied = snapshot(&core, target, through).await;
+        assert_eq!(copied[..copied.len() - 1].iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(), expected);
+    }
+    // A later continuation reuses u1. Its opener must remain in an a2 snapshot,
+    // while u3 must still be excluded despite that recovery's later mark.
+    source.doc().push_message(&SessionMessageEntry {
+        id: "recovery".into(), role: MessageRole::Assistant,
+        turn: Some(mark("u1", TurnOutcome::Completed)), status: Some(MessageStatus::Complete),
+        parts: vec![MessagePart::Text { id: "t0".into(), text: "continued".into() }],
+        created_at: 0, device_id: core.device_id.clone(), continuation_of: None,
+        duration_ms: None, context_omitted: None,
+    }).unwrap();
+    let copied = snapshot(&core, "before-recovery", Some("a2")).await;
+    assert_eq!(copied[..copied.len() - 1].iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(),
+        ["u1", "u2", "a1", "a2"]);
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn queued_users_before_the_reply_stay_out_of_its_branch_even_after_stop() {
+    for confirmed in [false, true] {
+        let (dir, core, stage) = begin().await;
+        let journal = RunJournal::open(dir.path().join("orgs/dev-org/dev-user/journals")).unwrap();
+        core.sessions.steer(CHAT, "next", Some("u2".into())).await.unwrap();
+        core.sessions.steer(CHAT, "later", Some("u3".into())).await.unwrap();
+        stage.send(text("first"));
+        stage.send(done(DoneStatus::Completed));
+        wait_for(|| journal.turn_opener(CHAT).as_deref() == Some("u2")).await;
+        let first = reply_id(&core, "first");
+        let expected = ["u1", first.as_str()];
+        let side = snapshot(&core, "busy", None).await;
+        assert_eq!(side[..side.len() - 1].iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), expected);
+        assert!(matches!(&side.last().unwrap().parts[0], MessagePart::Fork {
+            running_request: Some(prompt), ..
+        } if prompt == "next"));
+        if confirmed {
+            stage.send(steered());
+        }
+        let branch = snapshot(&core, "before-stop", Some(&first)).await;
+        assert_eq!(&branch[..branch.len() - 1], &side[..side.len() - 1]);
+        assert!(core.sessions.stop_turn(CHAT).await.unwrap());
+        assert_eq!(core.sessions.running_turn(CHAT), None);
+        assert_eq!(journal.turn_opener(CHAT), None);
+        assert_eq!(marks(&core), vec![
+            ("u2".into(), mark("u2", TurnOutcome::Interrupted)),
+            (first.clone(), mark("u1", TurnOutcome::Completed)),
+        ]);
+        let stopped = snapshot(&core, "after-stop", Some(&first)).await;
+        assert_eq!(&stopped[..stopped.len() - 1], &side[..side.len() - 1]);
+        core.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn an_early_queued_mark_cannot_expose_a_partial_or_create_an_empty_branch() {
+    for outcome in [TurnOutcome::Interrupted, TurnOutcome::Completed] {
+        let (_dir, core, stage) = begin().await;
+        stage.send(text("partial"));
+        // Split the first response before the next user is queued. The later
+        // segment is physically after that user, although it belongs to u1.
+        stage.send(steered());
+        wait_for(|| entries(&core).iter().any(|entry| entry.role == MessageRole::Assistant
+            && entry.status == Some(MessageStatus::Complete))).await;
+        let partial = reply_id(&core, "partial");
+        queue_steer(&core, &stage).await;
+        stage.send(text("first"));
+        stage.send(done(DoneStatus::Completed));
+        wait_for(|| core.sessions.running_turn(CHAT).as_deref() == Some("u2")
+            && marks(&core).len() == 1).await;
+        let first = reply_id(&core, "first");
+        let before = snapshot(&core, "before-empty", Some(&first)).await;
+        if outcome == TurnOutcome::Interrupted {
+            assert!(core.sessions.stop_turn(CHAT).await.unwrap());
+        } else {
+            stage.send(steered());
+            stage.send(done(DoneStatus::Completed));
+        }
+        wait_for(|| marks(&core).len() == 2 && core.sessions.running_turn(CHAT).is_none()).await;
+        let raw = entries(&core);
+        let turns = zeron_doc::turns(&raw, None);
+        assert_eq!(turns.iter().map(|turn| (turn.opened_by.as_deref(), turn.outcome)).collect::<Vec<_>>(), [
+            (Some("u1"), Some(TurnOutcome::Completed)),
+            (Some("u2"), Some(outcome)),
+        ]);
+        let after = snapshot(&core, "after-empty", Some(&first)).await;
+        let side = snapshot(&core, "side-empty", None).await;
+        assert_eq!(&after[..after.len() - 1], &before[..before.len() - 1]);
+        assert_eq!(&side[..side.len() - 1], &before[..before.len() - 1]);
+        for id in [partial.as_str(), "u2"] {
+            let error = zeron_rpc::memory_client(core.rpc_service()).call(zeron_rpc::methods::CREATE_FROM_HISTORY,
+                serde_json::json!({"chatId": format!("invalid-{id}"), "sourceChatId": CHAT,
+                    "mode": "branch", "throughEntryId": id})).await.unwrap_err();
+            assert!(error.to_string().contains("Only a completed response"));
+        }
+        let watch = core.doc_host.open(CHAT).unwrap().watch_messages();
+        assert!(watch.borrow().entries.iter().find(|entry| entry.id == partial).unwrap().turn.is_none());
+        core.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn an_empty_continuation_clears_its_durable_opener() {
+    let (dir, core, stage) = begin().await;
+    let journal = RunJournal::open(dir.path().join("orgs/dev-org/dev-user/journals")).unwrap();
+    stage.send(text("first"));
+    stage.send(done(DoneStatus::Completed));
+    wait_for(|| marks(&core).len() == 1 && core.sessions.running_turn(CHAT).is_none()).await;
+    stage.send(steered());
+    wait_for(|| journal.turn_opener(CHAT).as_deref() == Some("u1")).await;
+    stage.send(done(DoneStatus::Completed));
+    wait_for(|| core.sessions.running_turn(CHAT).is_none()).await;
+    assert!(journal.turn_opener(CHAT).is_none());
+    assert_eq!(marks(&core).len(), 1);
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_warm_send_is_visible_and_stoppable_before_confirmation() {
+    for dispatch in [true, false] {
+        let (dir, core, stage) = begin().await;
+        let journal = RunJournal::open(dir.path().join("orgs/dev-org/dev-user/journals")).unwrap();
+        stage.send(text("first"));
+        stage.send(done(DoneStatus::Completed));
+        wait_for(|| !core.sessions.turn_in_flight(CHAT) && marks(&core).len() == 1).await;
+        if dispatch {
+            queue_steer(&core, &stage).await;
+        } else {
+            core.sessions.steer(CHAT, "work", Some("u2".into())).await.unwrap();
+        }
+        assert_eq!(core.sessions.running_turn(CHAT).as_deref(), Some("u2"));
+        assert_eq!(journal.turn_opener(CHAT).as_deref(), Some("u2"));
+        let side = snapshot(&core, "warm", None).await;
+        assert!(matches!(&side.last().unwrap().parts[0], MessagePart::Fork {
+            running_request: Some(prompt), ..
+        } if prompt == "work"));
+        if dispatch {
+            assert!(core.sessions.stop_turn(CHAT).await.unwrap());
+        } else {
+            assert!(core.sessions.interrupt(CHAT).await.unwrap());
+        }
+        assert_eq!(core.sessions.running_turn(CHAT), None);
+        assert_eq!(journal.turn_opener(CHAT), None);
+        assert_eq!(marks(&core)[1], ("u2".into(), mark("u2", TurnOutcome::Interrupted)));
+        core.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn legacy_side_chat_requires_an_assistant_response() {
+    let (_dir, core, stage) = begin().await;
+    stage.send(done(DoneStatus::Completed));
+    wait_for(|| marks(&core).len() == 1).await;
+    let error = zeron_rpc::memory_client(core.rpc_service()).call(zeron_rpc::methods::FORK_SIDE_CHAT,
+        serde_json::json!({"chatId": "legacy", "sourceChatId": CHAT})).await.unwrap_err();
+    assert!(error.to_string().contains("Wait for a completed response"));
+    assert!(core.workspace.chat("legacy").unwrap().is_none());
     core.shutdown().await;
 }
 
