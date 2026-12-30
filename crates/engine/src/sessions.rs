@@ -1529,6 +1529,9 @@ impl SessionsEngine {
                         if let Some(carried) = &bootstrap {
                             note_context_omitted(handle.doc(), &user_id, carried.omitted);
                         }
+                        if !st.active {
+                            note_first_turn_opener(&self.inner.journal, chat_id, handle.doc(), &user_id);
+                        }
                         let scoped = turn.generation_scoped_stop();
                         let turn_gen = st.assign_steer_generation(scoped);
                         if scoped {
@@ -1783,11 +1786,13 @@ impl SessionsEngine {
                 tracing::info!(chat = %chat_id, "auto-resume skipped: the chat moved on");
             } else {
                 tracing::info!(chat = %chat_id, stopped, "start retry abandoned");
-                if let Err(err) = handle.doc().set_turn_mark(&user_id, &TurnMark {
+                match handle.doc().set_turn_mark(&user_id, &TurnMark {
                     opened_by: user_id.clone(),
                     outcome: TurnOutcome::Interrupted,
                 }) {
-                    tracing::warn!(chat = %chat_id, error = %err, "abandoned turn mark failed");
+                    Ok(true) => self.inner.journal.clear_turn_opener(chat_id),
+                    Ok(false) => {}
+                    Err(err) => tracing::warn!(chat = %chat_id, error = %err, "abandoned turn mark failed"),
                 }
                 self.inner.abandon_retry(chat_id, shutting_down && !stopped);
             }
@@ -1795,6 +1800,7 @@ impl SessionsEngine {
         }
         if !idle {
             self.inner.journal.clear_user_stop(chat_id);
+            note_first_turn_opener(&self.inner.journal, chat_id, handle.doc(), &user_id);
         }
         let opened_by = Arc::new(Mutex::new((!idle).then(|| user_id.clone())));
         handle.track_turn(opened_by.clone());
@@ -2229,6 +2235,9 @@ impl SessionsEngine {
             if let Some(carried) = &bootstrap {
                 note_context_omitted(handle.doc(), &user_id, carried.omitted);
             }
+            if !st.active {
+                note_first_turn_opener(&self.inner.journal, chat_id, handle.doc(), &user_id);
+            }
             let scoped = turn.generation_scoped_stop();
             let turn_gen = st.assign_steer_generation(scoped);
             if scoped {
@@ -2530,6 +2539,18 @@ impl SessionsEngine {
         Ok(true)
     }
 
+    pub(crate) fn settle_lost_turn(
+        &self,
+        handle: &ChatDocHandle,
+        outcome: TurnOutcome,
+    ) -> Result<(), DocError> {
+        let opener = self.inner.journal.turn_opener(handle.chat_id());
+        if handle.settle_lost_turn(outcome, opener.as_deref())? {
+            self.inner.journal.clear_turn_opener(handle.chat_id());
+        }
+        Ok(())
+    }
+
     pub fn running_turn(&self, chat_id: &str) -> Option<String> {
         lock(&self.inner.runs).get(chat_id).and_then(|run| lock(&run.opened_by).clone())
     }
@@ -2703,7 +2724,7 @@ impl SessionsEngine {
                 }
             }
             if !(crashed && tail.finished) {
-                handle.settle_lost_turn(TurnOutcome::Interrupted)?;
+                self.settle_lost_turn(&handle, TurnOutcome::Interrupted)?;
             }
             if pickup == Pickup::Resume {
                 lock(&self.inner.resuming).insert(chat_id.clone());
@@ -6124,6 +6145,16 @@ fn finish_segment<'a>(
     .1)
 }
 
+fn note_first_turn_opener(journal: &RunJournal, chat_id: &str, doc: &SessionDoc, opened_by: &str) {
+    match doc.read_entries_shared() {
+        Ok(entries) if entries.iter().all(|entry| entry.turn.is_none()) => {
+            journal.note_turn_opener(chat_id, opened_by);
+        }
+        Ok(_) => {}
+        Err(err) => tracing::warn!(chat = %chat_id, error = %err, "turn opener lookup failed"),
+    }
+}
+
 /// The turn a run is on, until it settles.
 struct OpenTurn {
     opened_by: String,
@@ -6132,6 +6163,8 @@ struct OpenTurn {
 }
 
 fn settle(
+    journal: &RunJournal,
+    chat_id: &str,
     doc: &SessionDoc,
     open_turn: &mut Option<OpenTurn>,
     slot: &Mutex<Option<String>>,
@@ -6142,7 +6175,10 @@ fn settle(
     let mut marked = None;
     if let Some(tail) = tail {
         match doc.set_turn_mark(tail, &TurnMark { opened_by: turn.opened_by.clone(), outcome }) {
-            Ok(true) => marked = Some(tail.clone()),
+            Ok(true) => {
+                journal.clear_turn_opener(chat_id);
+                marked = Some(tail.clone());
+            }
             Ok(false) => {}
             Err(err) => tracing::warn!(entry = %tail, error = %err, "turn mark write failed"),
         }
@@ -6863,7 +6899,7 @@ async fn drive_run(
             }
             let cut = stopped && inner.mark_shutdown_cut(&chat_id, &run_id);
             if stopped {
-                let _ = settle(doc_ref, &mut open_turn, &resume_state.opened_by, TurnOutcome::Interrupted);
+                let _ = settle(&inner.journal, &chat_id, doc_ref, &mut open_turn, &resume_state.opened_by, TurnOutcome::Interrupted);
             }
             inner.remove_run(&chat_id, &run_id);
             if stopped {
@@ -6913,7 +6949,7 @@ async fn drive_run(
                 {
                     tracing::error!(chat = %chat_id, error = %err, "start retry dispatch failed");
                     if let Err(err) = engine.doc_handle(&chat_id).and_then(|handle| {
-                        handle.settle_lost_turn(TurnOutcome::Errored).map_err(EngineError::from)
+                        engine.settle_lost_turn(&handle, TurnOutcome::Errored).map_err(EngineError::from)
                     }) {
                         tracing::warn!(chat = %chat_id, error = %err, "failed retry turn mark failed");
                     }
@@ -6952,7 +6988,7 @@ async fn drive_run(
             if let Some(turn) = open_turn.as_mut() {
                 turn.tail = Some(entry_id.clone());
             }
-            let _ = settle(doc_ref, &mut open_turn, &resume_state.opened_by, TurnOutcome::Errored);
+            let _ = settle(&inner.journal, &chat_id, doc_ref, &mut open_turn, &resume_state.opened_by, TurnOutcome::Errored);
             inner.publish(
                 &chat_id,
                 &AgentEvent::Error {
@@ -7524,7 +7560,7 @@ async fn drive_run(
                         }
                         inner.note_message(&chat_id, &folded_text(&folded));
                     }
-                    settled = settle(doc_ref, &mut open_turn, &resume_state.opened_by, TurnOutcome::Completed);
+                    settled = settle(&inner.journal, &chat_id, doc_ref, &mut open_turn, &resume_state.opened_by, TurnOutcome::Completed);
                     if let (Some(entry_id), Some(checkpoint)) = (settled.clone(), pending_checkpoint.take()) {
                         note_turn_checkpoint(&inner.journal, &chat_id, harness_id, &run_session, entry_id, checkpoint);
                         settled = None;
@@ -8191,7 +8227,7 @@ async fn drive_run(
                 {
                     tracing::error!(chat = %chat, error = %err, "startup-crash retry dispatch failed");
                     if let Err(err) = engine.doc_handle(&chat).and_then(|handle| {
-                        handle.settle_lost_turn(TurnOutcome::Errored).map_err(EngineError::from)
+                        engine.settle_lost_turn(&handle, TurnOutcome::Errored).map_err(EngineError::from)
                     }) {
                         tracing::warn!(chat = %chat, error = %err, "failed retry turn mark failed");
                     }
@@ -8340,6 +8376,7 @@ async fn drive_run(
                 if let Some(turn) = open_turn.as_mut() {
                     turn.tail = Some(confirmed.message_id.clone());
                 } else {
+                    note_first_turn_opener(&inner.journal, &chat_id, doc_ref, &confirmed.message_id);
                     last_opener = Some(confirmed.message_id.clone());
                     pending_checkpoint = None;
                     settled = None;
@@ -8686,7 +8723,7 @@ async fn drive_run(
                 inner.note_message(&chat_id, &folded_text(&folded));
             }
             if open_turn.is_some() {
-                settled = settle(doc_ref, &mut open_turn, &resume_state.opened_by, match status {
+                settled = settle(&inner.journal, &chat_id, doc_ref, &mut open_turn, &resume_state.opened_by, match status {
                     DoneStatus::Completed => TurnOutcome::Completed,
                     DoneStatus::Errored => TurnOutcome::Errored,
                     DoneStatus::Interrupted => TurnOutcome::Interrupted,
@@ -8909,7 +8946,7 @@ async fn drive_run(
         }
     };
 
-    let _ = settle(doc_ref, &mut open_turn, &resume_state.opened_by, TurnOutcome::Interrupted);
+    let _ = settle(&inner.journal, &chat_id, doc_ref, &mut open_turn, &resume_state.opened_by, TurnOutcome::Interrupted);
     drop(_mcp_grant);
     drop(_extra_mcp_grants);
 

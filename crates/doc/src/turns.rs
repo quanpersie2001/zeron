@@ -94,11 +94,16 @@ pub fn turns<E: Borrow<SessionMessageEntry>>(entries: &[E], running: Option<&str
 }
 
 /// The unsettled turn left at the end: (opener id, last entry id), for crash recovery.
-pub fn unsettled_turn<E: Borrow<SessionMessageEntry>>(entries: &[E]) -> Option<(String, String)> {
+pub fn unsettled_turn<E: Borrow<SessionMessageEntry>>(
+    entries: &[E],
+    opened_by: Option<&str>,
+) -> Option<(String, String)> {
     let entries: Vec<&SessionMessageEntry> = entries.iter().map(Borrow::borrow).collect();
     let opener = match entries.iter().rposition(|entry| entry.turn.is_some()) {
         Some(last) => (last + 1..entries.len()).find(|&i| entries[i].role == MessageRole::User),
-        None => entries.iter().rposition(|entry| entry.role == MessageRole::User),
+        None => opened_by.and_then(|id| entries.iter().position(|entry| {
+            entry.id == id && entry.role == MessageRole::User
+        })).or_else(|| entries.iter().rposition(|entry| entry.role == MessageRole::User)),
     }?;
     let tail = entries[opener..].iter().rfind(|entry| entry.role != MessageRole::System)?;
     Some((entries[opener].id.clone(), tail.id.clone()))
@@ -242,15 +247,25 @@ mod tests {
     }
 
     #[test]
+    fn a_durable_opener_only_overrides_an_unmarked_tail() {
+        let mut entries = vec![user("u1"), assistant("a1"), user("u2"), assistant("a2")];
+        assert_eq!(unsettled_turn(&entries, Some("u1")), Some(("u1".into(), "a2".into())));
+        assert_eq!(unsettled_turn(&entries, Some("missing")), Some(("u2".into(), "a2".into())));
+        assert_eq!(unsettled_turn(&entries, Some("a1")), Some(("u2".into(), "a2".into())));
+        entries[1].turn = Some(TurnMark { opened_by: "u1".into(), outcome: TurnOutcome::Completed });
+        assert_eq!(unsettled_turn(&entries, Some("u1")), Some(("u2".into(), "a2".into())));
+    }
+
+    #[test]
     fn unsettled_turn_finds_the_opener() {
         let mut entries = vec![user("u1"), assistant("a1"), user("u2"), assistant("a2"), entry("s", MessageRole::System)];
-        assert_eq!(unsettled_turn(&entries), Some(("u2".into(), "a2".into())));
+        assert_eq!(unsettled_turn(&entries, None), Some(("u2".into(), "a2".into())));
         entries[1].turn = Some(TurnMark { opened_by: "u1".into(), outcome: TurnOutcome::Completed });
         entries.insert(4, user("steer"));
-        assert_eq!(unsettled_turn(&entries), Some(("u2".into(), "steer".into())));
+        assert_eq!(unsettled_turn(&entries, None), Some(("u2".into(), "steer".into())));
         entries[4].turn = Some(TurnMark { opened_by: "u2".into(), outcome: TurnOutcome::Interrupted });
-        assert_eq!(unsettled_turn(&entries), None);
-        assert_eq!(unsettled_turn(&[user("alone")]), Some(("alone".into(), "alone".into())));
-        assert_eq!(unsettled_turn(&[assistant("a")]), None);
+        assert_eq!(unsettled_turn(&entries, None), None);
+        assert_eq!(unsettled_turn(&[user("alone")], None), Some(("alone".into(), "alone".into())));
+        assert_eq!(unsettled_turn(&[assistant("a")], None), None);
     }
 }

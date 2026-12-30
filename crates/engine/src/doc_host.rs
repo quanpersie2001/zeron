@@ -1698,17 +1698,22 @@ impl ChatDocHandle {
         Ok(stamped)
     }
 
-    pub fn settle_lost_turn(&self, outcome: zeron_doc::TurnOutcome) -> Result<(), DocError> {
+    pub fn settle_lost_turn(
+        &self,
+        outcome: zeron_doc::TurnOutcome,
+        opened_by: Option<&str>,
+    ) -> Result<bool, DocError> {
         let entries = self.doc.read_entries_shared()?;
-        if let Some((opened_by, tail)) = zeron_doc::unsettled_turn(&entries) {
+        if let Some((opened_by, tail)) = zeron_doc::unsettled_turn(&entries, opened_by) {
             if self.doc.set_turn_mark(&tail, &zeron_doc::TurnMark {
                 opened_by,
                 outcome,
             })? {
                 self.publish_messages();
+                return Ok(true);
             }
         }
-        Ok(())
+        Ok(false)
     }
 
     pub fn note_turn_failure(&self, key: &str, note: &str) -> Result<(), DocError> {
@@ -2014,7 +2019,7 @@ impl DocHost {
             }
         };
         if !stamped.is_empty() {
-            if let Err(err) = handle.settle_lost_turn(zeron_doc::TurnOutcome::Interrupted) {
+            if let Err(err) = sessions.settle_lost_turn(&handle, zeron_doc::TurnOutcome::Interrupted) {
                 tracing::warn!(chat = %handle.chat_id, error = %err, "lost turn mark failed");
             }
             tracing::warn!(chat = %handle.chat_id, "a turn was lost with this machine's disk");
@@ -2036,7 +2041,7 @@ impl DocHost {
             if let Err(err) = handle.note_turn_failure(&last.id, ROLLED_BACK_NOTE) {
                 tracing::warn!(chat = %handle.chat_id, error = %err, "noting a lost turn failed");
             }
-            if let Err(err) = handle.settle_lost_turn(zeron_doc::TurnOutcome::Interrupted) {
+            if let Err(err) = sessions.settle_lost_turn(&handle, zeron_doc::TurnOutcome::Interrupted) {
                 tracing::warn!(chat = %handle.chat_id, error = %err, "lost turn mark failed");
             }
         }

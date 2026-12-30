@@ -311,6 +311,27 @@ impl RunJournal {
         }
     }
 
+    pub fn note_turn_opener(&self, chat_id: &str, opened_by: &str) {
+        let Ok(path) = validated_journal_path(&self.dir, chat_id, "turn-opener") else {
+            tracing::warn!(chat = %chat_id, "refusing turn opener write for invalid chat id");
+            return;
+        };
+        if let Err(err) = std::fs::write(path, opened_by) {
+            tracing::warn!(chat = %chat_id, error = %err, "turn opener write failed");
+        }
+    }
+
+    pub fn turn_opener(&self, chat_id: &str) -> Option<String> {
+        let path = validated_journal_path(&self.dir, chat_id, "turn-opener").ok()?;
+        std::fs::read_to_string(path).ok().filter(|id| !id.is_empty())
+    }
+
+    pub fn clear_turn_opener(&self, chat_id: &str) {
+        if let Ok(path) = validated_journal_path(&self.dir, chat_id, "turn-opener") {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
     pub fn clear_resume_attempts(&self, chat_id: &str) {
         if let Ok(path) = self.attempts_path(chat_id) {
             let _ = std::fs::remove_file(path);
@@ -679,7 +700,7 @@ impl RunJournal {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         self.lock().remove(chat_id);
-        for ext in ["jsonl", "tool-policy", "resume", "shutdown", "stopped", "checkpoints"] {
+        for ext in ["jsonl", "tool-policy", "resume", "shutdown", "stopped", "checkpoints", "turn-opener"] {
             let path = validated_journal_path(&self.dir, chat_id, ext)?;
             match std::fs::remove_file(path) {
                 Ok(()) => {}
@@ -940,11 +961,24 @@ mod tests {
     }
 
     #[test]
+    fn turn_opener_can_be_replaced_and_cleared() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = RunJournal::open(dir.path()).unwrap();
+        assert_eq!(journal.turn_opener("chat"), None);
+        journal.note_turn_opener("chat", "u1");
+        assert_eq!(journal.turn_opener("chat").as_deref(), Some("u1"));
+        journal.note_turn_opener("chat", "u2");
+        assert_eq!(journal.turn_opener("chat").as_deref(), Some("u2"));
+        journal.clear_turn_opener("chat");
+        assert_eq!(journal.turn_opener("chat"), None);
+    }
+
+    #[test]
     fn discard_removes_every_chat_sidecar_only() {
         let dir = tempfile::tempdir().unwrap();
         let journal = RunJournal::open(dir.path()).unwrap();
         journal.append("chat", &text("hello")).unwrap();
-        for ext in ["tool-policy", "resume", "shutdown", "stopped", "checkpoints"] {
+        for ext in ["tool-policy", "resume", "shutdown", "stopped", "checkpoints", "turn-opener"] {
             std::fs::write(dir.path().join(format!("chat.{ext}")), b"record").unwrap();
         }
         std::fs::write(dir.path().join("other.checkpoints"), b"other").unwrap();

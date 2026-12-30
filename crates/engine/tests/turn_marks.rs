@@ -405,3 +405,68 @@ async fn a_crashed_turn_and_its_recovery_have_separate_marks() {
     ]);
     core.shutdown().await;
 }
+
+#[tokio::test]
+async fn the_first_turn_opener_is_durable_only_until_it_is_marked() {
+    let (dir, core, stage) = begin().await;
+    let journal = RunJournal::open(dir.path().join("orgs/dev-org/dev-user/journals")).unwrap();
+    assert_eq!(journal.turn_opener(CHAT).as_deref(), Some("u1"));
+    stage.send(text("first answer"));
+    stage.send(done(DoneStatus::Completed));
+    wait_for(|| marks(&core).len() == 1 && journal.turn_opener(CHAT).is_none()).await;
+    core.sessions.steer(CHAT, "next", Some("u2".into())).await.unwrap();
+    stage.send(steered());
+    wait_for(|| core.sessions.running_turn(CHAT).as_deref() == Some("u2")).await;
+    assert_eq!(journal.turn_opener(CHAT), None, "marked chats need no opener sidecar");
+    stage.send(text("second answer"));
+    stage.send(done(DoneStatus::Completed));
+    wait_for(|| marks(&core).len() == 2).await;
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_crashed_first_turn_keeps_its_steered_segments_inside_the_turn() {
+    for durable in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("device-id"), DEVICE).unwrap();
+        let root = dir.path().join("orgs/dev-org/dev-user");
+        let store = DocsStore::open(&root).unwrap();
+        let doc = SessionDoc::init(CHAT).unwrap();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+        for (id, role, status) in [
+            ("u1", MessageRole::User, MessageStatus::Complete),
+            ("a1", MessageRole::Assistant, MessageStatus::Complete),
+            ("u2", MessageRole::User, MessageStatus::Complete),
+            ("a2", MessageRole::Assistant, MessageStatus::Streaming),
+        ] {
+            doc.push_message(&SessionMessageEntry {
+                id: id.into(), role, status: Some(status),
+                parts: vec![MessagePart::Text { id: "t0".into(), text: id.into() }],
+                created_at: now, device_id: DEVICE.into(), continuation_of: None,
+                duration_ms: None, turn: None, context_omitted: None,
+            }).unwrap();
+        }
+        store.save_snapshot(CHAT, &doc.export_snapshot().unwrap()).unwrap();
+        let journal = RunJournal::open(root.join("journals")).unwrap();
+        journal.append(CHAT, &started()).unwrap();
+        journal.append(CHAT, &text("partial")).unwrap();
+        journal.append(CHAT, &steered()).unwrap();
+        if durable {
+            journal.note_turn_opener(CHAT, "u1");
+        }
+        drop(journal);
+        drop(store);
+        let stage = Arc::new(Stage::default());
+        let core = assemble(dir.path(), stage.clone());
+        let journal = RunJournal::open(root.join("journals")).unwrap();
+        wait_for(|| !marks(&core).is_empty() && journal.turn_opener(CHAT).is_none()).await;
+        assert_eq!(marks(&core), vec![("a2".into(), mark(if durable { "u1" } else { "u2" }, TurnOutcome::Interrupted))]);
+        let turns = zeron_doc::turns(&entries(&core), None);
+        assert_eq!(turns.iter().any(|turn| turn.outcome == Some(TurnOutcome::Completed)), !durable);
+        let watch = core.doc_host.open(CHAT).unwrap().watch_messages();
+        let published = watch.borrow().entries.clone();
+        assert_eq!(published.iter().find(|entry| entry.id == "a1").unwrap().turn.is_some(), !durable);
+        assert_eq!(journal.turn_opener(CHAT), None);
+        core.shutdown().await;
+    }
+}
