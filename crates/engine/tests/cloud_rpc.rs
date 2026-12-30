@@ -553,7 +553,8 @@ async fn chats_run_on_cloud_get_their_own_session_machines() {
     );
     let error = agent_creates("side-there", Some("cloud-s-chat-1".into()))
         .await
-        .unwrap_err();
+        .err()
+        .expect("a mismatched project and device must be rejected");
     assert!(error.to_string().contains("project and device disagree"), "{error}");
     assert!(core.workspace.chat("side-there").unwrap().is_none());
     agent_creates("side-unnamed", None).await.unwrap();
