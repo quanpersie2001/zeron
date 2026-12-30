@@ -276,16 +276,16 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		local now = table.clone(was)
 		local first = next(was) == nil
 		if want then
-			if (first or model:peek() == was.model) and model:peek() ~= want then
+			if model:peek() == was.model and model:peek() ~= want then
 				model:set(want)
 			end
 			now.model = want
 		end
-		if (first or effort:peek() == was.effort) and effort:peek() ~= eff then
+		if effort:peek() == was.effort and effort:peek() ~= eff then
 			effort:set(eff)
 		end
 		now.effort = eff
-		if (first or access:peek() == was.access) and access:peek() ~= acc then
+		if access:peek() == was.access and access:peek() ~= acc then
 			access:set(acc)
 		end
 		now.access = acc

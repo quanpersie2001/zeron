@@ -290,20 +290,32 @@ test("side creation: a handed-off question stays editable when no models arrive"
 	expect(app:error()).to_be(nil)
 end)
 
-test("side creation: an open source supplies the place before its registry row arrives", function()
+test("side creation: a handed-off question waits for its source registry row", function()
 	local app = open(true)
-	local now = table.clone(app:state("sessions") :: any)
+	local source = app:state("sessions")
+	local now = table.clone(source :: any)
 	now.chats = {}
 	app:set_state("sessions", now)
 	app:frames(20)
 	app:fill(MAIN, "/side use the open source")
 	app:key("Enter")
 	app:frames(60)
+	local pending = unsent(app)
+	expect(pending).never.to_be("")
+	expect(calls(app)).never.to_contain("send:")
+	local handoff = app:state("chat_lanes_handoff")[pending]
+	expect(if handoff then handoff.text else app:state(`chat_lane_draft_{pending}`)).to_be("use the open source")
+	app:set_state("sessions", source)
+	app:frames(60)
 	local id = calls(app):match("history:chat%-1:([%w%-]+)") :: string
-	expect(id).never.to_be_nil()
+	expect(id).to_be(pending)
 	expect(calls(app)).to_contain(`send:{id}:use the open source:fresh`)
 	expect(calls(app)).to_contain("history_device:d")
 	expect(calls(app)).to_contain(`pick:{id}:claude-code/opus-5.5:claude-code:high:supervised`)
+	app:frames(60)
+	local count = 0
+	for _ in calls(app):gmatch(`send:{id:gsub("%-", "%%-")}:`) do count += 1 end
+	expect(count).to_be(1)
 	expect(calls(app)).never.to_contain("send:chat-1:")
 	expect(app:error()).to_be(nil)
 end)
@@ -785,8 +797,8 @@ for _, moved in { "device", "project" } do
 	end
 end
 
-for _, chosen in { false, true } do
-	test(`side creation: loading display defaults cannot seed a handoff{if chosen then " with user-selected access" else ""}`, function()
+for _, chosen in { "none", "access", "model" } do
+	test(`side creation: loading display defaults cannot seed a handoff{if chosen ~= "none" then ` with user-selected {chosen}` else ""}`, function()
 		local app = open(true)
 		local source = table.clone(app:state("chat.session"))
 		source.configured, source.harness, source.model, source.effort, source.access = true, "codex", "codex/gpt-6.1", "medium", "supervised"
@@ -803,11 +815,12 @@ for _, chosen in { false, true } do
 		expect(app:state(`chat_lane_model_{id}`)).to_be(nil)
 		expect(calls(app)).never.to_contain("history:")
 		expect(calls(app)).never.to_contain("send:")
-		if chosen then app:set_state(`chat_lane_access_{id}`, "edits") end
+		if chosen == "access" then app:set_state(`chat_lane_access_{id}`, "edits")
+		elseif chosen == "model" then app:set_state(`chat_lane_model_{id}`, "codex/gpt-6.1-mini") end
 		app:set_state("chat.session", source)
 		app:frames(60)
 		expect(calls(app)).to_contain(`history:chat-1:{id}:side`)
-		expect(calls(app)).to_contain(`pick:{id}:codex/gpt-6.1:codex:medium:{if chosen then "edits" else "supervised"}`)
+		expect(calls(app)).to_contain(`pick:{id}:{if chosen == "model" then "codex/gpt-6.1-mini" else "codex/gpt-6.1"}:codex:medium:{if chosen == "access" then "edits" else "supervised"}`)
 		expect(calls(app)).to_contain(`send:{id}:wait for real config:fresh`)
 		expect(app:error()).to_be(nil)
 	end)
@@ -830,6 +843,34 @@ for _, moved in { "device", "project", "same" } do
 	end)
 end
 
+test("side creation: reopening a saved tab preserves user selections and its seed", function()
+	local app = open()
+	app:click('#session-lanes >> role:button "Open side chat Looking at the tests"')
+	app:frames(30)
+	expect(app:state("chat_lane_seeded_side-a").model).to_be("codex/gpt-6.1")
+	expect(app:state("chat_lane_seeded_side-a").effort).to_be("medium")
+	expect(app:state("chat_lane_seeded_side-a").access).to_be("edits")
+	app:set_state("chat_lane_model_side-a", "codex/gpt-6.1-mini")
+	app:set_state("chat_lane_effort_side-a", "high")
+	app:set_state("chat_lane_access_side-a", "supervised")
+	app:frames(30)
+	app:command("close_lane")
+	app:frames(30)
+	app:click('#session-lanes >> role:button "Open side chat Looking at the tests"')
+	app:frames(30)
+	expect(app:state("chat_lane_model_side-a")).to_be("codex/gpt-6.1-mini")
+	expect(app:state("chat_lane_effort_side-a")).to_be("high")
+	expect(app:state("chat_lane_access_side-a")).to_be("supervised")
+	expect(app:state("chat_lane_seeded_side-a").model).to_be("codex/gpt-6.1")
+	expect(app:state("chat_lane_seeded_side-a").effort).to_be("medium")
+	expect(app:state("chat_lane_seeded_side-a").access).to_be("edits")
+	app:fill(BOX, "keep my selections")
+	app:key("Enter")
+	app:frames(30)
+	expect(calls(app)).to_contain("pick:side-a:codex/gpt-6.1-mini:codex:high:supervised")
+	expect(app:error()).to_be(nil)
+end)
+
 test("side creation: an existing tab's display fallback yields to its configured access", function()
 	local app = open()
 	app:click('#session-lanes >> role:button "Open side chat Looking at the tests"')
@@ -839,12 +880,12 @@ test("side creation: an existing tab's display fallback yields to its configured
 	local loading = table.clone(source)
 	loading.configured, loading.access = false, "full"
 	app:set_state(`chat.lane.{slot}.session`, loading)
-	app:frames(30)
-	expect(app:tree('.side-chat-tab >> role:button "Access"')).to_contain("Full access")
+	app:frames(120)
+	expect(app:has('.side-chat-tab >> role:button "Access" >> "Full access"')).to_be(true)
 	source.access = "supervised"
 	app:set_state(`chat.lane.{slot}.session`, source)
-	app:frames(30)
-	expect(app:tree('.side-chat-tab >> role:button "Access"')).to_contain("Supervised")
+	app:frames(120)
+	expect(app:has('.side-chat-tab >> role:button "Access" >> "Supervised"')).to_be(true)
 	app:fill(BOX, "keep the configured access")
 	app:key("Enter")
 	app:frames(30)
