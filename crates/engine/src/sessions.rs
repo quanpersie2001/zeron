@@ -1527,7 +1527,7 @@ impl SessionsEngine {
                         }
                         handle.write_user_message(&user_id, &request.prompt, now_ms())?;
                         if let Some(carried) = &bootstrap {
-                            note_context_omitted(handle.doc(), &user_id, carried);
+                            note_context_omitted(handle.doc(), &user_id, carried.omitted);
                         }
                         let scoped = turn.generation_scoped_stop();
                         let turn_gen = st.assign_steer_generation(scoped);
@@ -2227,7 +2227,7 @@ impl SessionsEngine {
             }
             handle.write_user_message(&user_id, prompt, issued_at.min(now_ms()))?;
             if let Some(carried) = &bootstrap {
-                note_context_omitted(handle.doc(), &user_id, carried);
+                note_context_omitted(handle.doc(), &user_id, carried.omitted);
             }
             let scoped = turn.generation_scoped_stop();
             let turn_gen = st.assign_steer_generation(scoped);
@@ -4463,9 +4463,9 @@ struct Carried {
     omitted: usize,
 }
 
-fn note_context_omitted(doc: &SessionDoc, message_id: &str, carried: &Carried) {
-    if carried.omitted > 0
-        && let Err(err) = doc.set_context_omitted(message_id, carried.omitted as u32)
+fn note_context_omitted(doc: &SessionDoc, message_id: &str, omitted: usize) {
+    if omitted > 0
+        && let Err(err) = doc.set_context_omitted(message_id, omitted as u32)
     {
         tracing::warn!(error = %err, "context omitted count write failed");
     }
@@ -6495,15 +6495,16 @@ async fn drive_run(
             provider,
         )
     {
-        note_context_omitted(&doc, &resume_state.user_message_id, &carried);
+        note_context_omitted(&doc, &resume_state.user_message_id, carried.omitted);
         request.prompt = carried.prompt;
         carried_history = true;
+        history_owed = true;
         resume_state
             .fork_history_sent
             .store(true, std::sync::atomic::Ordering::Release);
     }
     if !resume_state.idle && request.resume.is_some() && !carried_history {
-        controls.turn.set_recovery_prompt(
+        controls.turn.set_recovery_prompt_with_omitted(
             inner
                 .recovery_history_prompt(
                     &chat_id,
@@ -6512,9 +6513,10 @@ async fn drive_run(
                     &request.prompt,
                     Some(&resume_state.user_message_id),
                 )
-                .map(|carried| carried.prompt),
+                .map(|carried| (carried.prompt, carried.omitted)),
         );
     }
+    let recovery_control = controls.turn.clone();
     let active_tools_mode = lock(&inner.runs)
         .get(&chat_id)
         .filter(|h| h.run_id == run_id)
@@ -6603,9 +6605,10 @@ async fn drive_run(
                 Some(&resume_state.user_message_id),
             )
         {
-            note_context_omitted(&doc, &resume_state.user_message_id, &carried);
+            note_context_omitted(&doc, &resume_state.user_message_id, carried.omitted);
             request.prompt = carried.prompt;
             carried_history = true;
+            history_owed = true;
         }
         prepared_events.push_back(AgentEvent::Error {
             message: FRESH_START_NOTICE.into(),
@@ -8353,14 +8356,8 @@ async fn drive_run(
             }
             *lock(&resume_state.opened_by) = open_turn.as_ref().map(|turn| turn.opened_by.clone());
             if confirmed.is_some_and(|steer| steer.fork_history) {
-                history_owed = false;
-                if let Some(session) = lock(&inner.harness_sessions)
-                    .get(&chat_id)
-                    .map(|known| known.session_id.clone())
-                    .filter(|id| !id.is_empty())
-                {
-                    let _ = doc.set_fork_history_session(&session);
-                }
+                carried_history = true;
+                history_owed = true;
             }
             continue;
         }
@@ -8387,13 +8384,32 @@ async fn drive_run(
             }
         }
 
+        if let Some(omitted) = recovery_control.take_recovery_omitted() {
+            note_context_omitted(&doc, &resume_state.user_message_id, omitted);
+            carried_history = true;
+            history_owed = true;
+        }
+        let history_received = matches!(&event,
+            AgentEvent::TextDelta { .. }
+                | AgentEvent::ReasoningDelta { .. }
+                | AgentEvent::ToolCall { .. }
+                | AgentEvent::ToolResult { .. }
+                | AgentEvent::GeneratedImage { .. }
+                | AgentEvent::Visual { .. }
+                | AgentEvent::InputRequested { .. }
+                | AgentEvent::AssistantMessageCompleted { .. }
+                | AgentEvent::Done { status: DoneStatus::Completed, .. }
+        );
+        if carried_history && history_received {
+            history_owed = false;
+        }
+
         match &event {
             AgentEvent::SessionStarted {
                 session_id, cwd, ..
             } => {
                 saw_session_started = true;
                 inner.remember_harness_session(&chat_id, session_id, cwd, harness_id);
-                note_fork_history_session(&doc, carried_history, session_id);
                 if !resume_state.idle {
                     Inner::note_provider_session(
                         &doc,
@@ -8411,7 +8427,6 @@ async fn drive_run(
                 ..
             } => {
                 inner.remember_harness_session(&chat_id, session_id, &run_cwd, harness_id);
-                note_fork_history_session(&doc, carried_history, session_id);
                 let cwd = run_session
                     .take()
                     .filter(|(started, _)| started == session_id)
@@ -8425,6 +8440,20 @@ async fn drive_run(
                 inner.set_status(&chat_id, SessionStatus::Working, false);
             }
             _ => {}
+        }
+
+        if carried_history && !history_owed
+            && (history_received || matches!(&event, AgentEvent::SessionStarted { .. } | AgentEvent::Done { .. }))
+        {
+            if let Some((session_id, cwd)) = &run_session {
+                note_fork_history_session(&doc, true, session_id);
+                Inner::note_provider_session(&doc, harness_id, session_id, cwd, None, true);
+            }
+        } else if carried_history && matches!(&event, AgentEvent::Done { .. }) {
+            resume_state.fork_history_sent.store(false, std::sync::atomic::Ordering::Release);
+        }
+        if matches!(&event, AgentEvent::Done { .. }) {
+            carried_history = false;
         }
 
         let event_exec_key = exec_correlator.key_for_event(&chat_id, &event);

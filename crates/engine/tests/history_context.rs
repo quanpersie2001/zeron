@@ -125,7 +125,7 @@ async fn captured_turn(
             || core
                 .sessions
                 .session_status(chat)
-                .is_some_and(|s| s.status != zeron_proto::SessionStatus::Idle)
+                .is_some_and(|s| !matches!(s.status, zeron_proto::SessionStatus::Idle | zeron_proto::SessionStatus::Errored))
         {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
@@ -716,4 +716,130 @@ async fn concurrent_warm_messages_carry_the_owed_history_only_once() {
     );
     assert_eq!(rig.requests.lock().unwrap().len(), 1);
     rig.core.shutdown().await;
+}
+
+struct FailingStart {
+    capture: Capture,
+    content: bool,
+    status: DoneStatus,
+}
+
+#[async_trait]
+impl Harness for FailingStart {
+    fn id(&self) -> HarnessId { self.capture.id }
+    fn display_name(&self) -> &str { "Failing start" }
+    fn supports_steering(&self) -> bool { false }
+    fn steering_mode(&self) -> SteeringMode { SteeringMode::TurnBoundary }
+    fn reasoning_levels(&self) -> &[ReasoningLevel] { &[] }
+    async fn models(&self) -> Result<Vec<Model>, HarnessError> { Ok(vec![]) }
+    async fn run(
+        &self,
+        request: RunRequest,
+        _: RunControls,
+    ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+        let cwd = request.cwd.clone();
+        self.capture.requests.lock().unwrap().push(request);
+        let session = format!("{}-session", self.id().as_str());
+        let mut events = vec![AgentEvent::SessionStarted {
+            harness: self.id(), model: "capture".into(), tools: vec![], cwd,
+            session_id: session.clone(), assistant_message_id: uuid::Uuid::new_v4().to_string(),
+        }];
+        if self.content {
+            events.push(AgentEvent::TextDelta { text: "Accepted the prompt".into() });
+        }
+        events.push(AgentEvent::Done {
+            status: self.status, result: None, error: None, session_id: Some(session),
+        });
+        Ok(futures::stream::iter(events.into_iter().map(Ok)).boxed())
+    }
+}
+
+#[tokio::test]
+async fn an_open_session_is_not_a_receipt_for_history() {
+    for branch in [true, false] {
+        for (content, status, received) in [
+            (false, DoneStatus::Errored, false),
+            (false, DoneStatus::Interrupted, false),
+            (true, DoneStatus::Errored, true),
+            (false, DoneStatus::Completed, true),
+        ] {
+            let rig = rig(None);
+            let harness = if branch {
+                rig.history();
+                rig.seam(Some(zeron_doc::ForkKind::Branch), None);
+                HarnessId::Mock
+            } else {
+                rig.turn(HarnessId::Mock, "Remember PINEAPPLE", "old").await;
+                HarnessId::Codex
+            };
+            rig.core.registry.register(Arc::new(FailingStart {
+                capture: Capture { id: harness, requests: rig.requests.clone() },
+                content,
+                status,
+            }));
+            let first = rig.turn(harness, "Try this", "failed").await;
+            assert!(first.prompt.contains("PINEAPPLE"));
+            let doc = rig.core.doc_host.open("target").unwrap();
+            assert_eq!(doc.doc().fork_history_session().is_some(), received);
+            if !branch {
+                assert_eq!(doc.doc().provider_session(harness.as_str()).unwrap().seen.is_some(), received);
+            }
+            rig.core.registry.register(Arc::new(Capture { id: harness, requests: rig.requests.clone() }));
+            let retry = rig.turn(harness, "Try again", "retry").await;
+            assert_eq!(retry.resume.as_deref(), Some(format!("{}-session", harness.as_str()).as_str()));
+            assert_eq!(retry.prompt.contains("PINEAPPLE"), !received);
+            assert_eq!(rig.turn(harness, "Next", "next").await.prompt, "Next");
+            rig.core.shutdown().await;
+        }
+    }
+}
+
+struct RecoveryCapture {
+    capture: Capture,
+    consume: bool,
+}
+
+#[async_trait]
+impl Harness for RecoveryCapture {
+    fn id(&self) -> HarnessId { self.capture.id }
+    fn display_name(&self) -> &str { "Recovery capture" }
+    fn supports_steering(&self) -> bool { false }
+    fn steering_mode(&self) -> SteeringMode { SteeringMode::TurnBoundary }
+    fn reasoning_levels(&self) -> &[ReasoningLevel] { &[] }
+    async fn models(&self) -> Result<Vec<Model>, HarnessError> { Ok(vec![]) }
+    async fn run(
+        &self,
+        mut request: RunRequest,
+        controls: RunControls,
+    ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+        if self.consume {
+            request.prompt = controls.turn.take_recovery_prompt().expect("prepared recovery history");
+        }
+        self.capture.run(request, controls).await
+    }
+}
+
+#[tokio::test]
+async fn recovery_omissions_are_published_only_when_the_driver_uses_the_prompt() {
+    for consume in [false, true] {
+        let rig = rig(None);
+        rig.turn(HarnessId::Mock, "Remember PINEAPPLE", "first").await;
+        for at in 0..24 {
+            rig.push(&format!("history-{at}"), MessageRole::Assistant, &"x".repeat(8_000));
+        }
+        rig.core.registry.register(Arc::new(RecoveryCapture {
+            capture: Capture { id: HarnessId::Mock, requests: rig.requests.clone() },
+            consume,
+        }));
+        let delivered = rig.turn(HarnessId::Mock, "Continue", "current").await;
+        let omitted = rig.entries().into_iter().find(|entry| entry.id == "current").unwrap().context_omitted;
+        assert_eq!(omitted.is_some_and(|count| count > 0), consume);
+        if consume {
+            assert!(delivered.prompt.contains("PINEAPPLE"));
+            assert!(delivered.prompt.ends_with("Continue"));
+        } else {
+            assert_eq!(delivered.prompt, "Continue");
+        }
+        rig.core.shutdown().await;
+    }
 }

@@ -62,7 +62,8 @@ pub struct TurnControl {
     processes: std::sync::Arc<background::BackgroundWork>,
     agent_pid: std::sync::Arc<std::sync::atomic::AtomicU32>,
     resume_path: Option<tokio::sync::watch::Receiver<(Option<tokio::time::Instant>, bool)>>,
-    recovery_prompt: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    recovery_prompt: std::sync::Arc<std::sync::Mutex<Option<(String, usize)>>>,
+    recovery_taken: std::sync::Arc<std::sync::Mutex<Option<usize>>>,
 }
 
 impl TurnControl {
@@ -192,6 +193,10 @@ impl TurnControl {
     }
 
     pub fn set_recovery_prompt(&self, prompt: Option<String>) {
+        self.set_recovery_prompt_with_omitted(prompt.map(|prompt| (prompt, 0)));
+    }
+
+    pub fn set_recovery_prompt_with_omitted(&self, prompt: Option<(String, usize)>) {
         *self
             .recovery_prompt
             .lock()
@@ -199,10 +204,16 @@ impl TurnControl {
     }
 
     pub fn take_recovery_prompt(&self) -> Option<String> {
-        self.recovery_prompt
+        let (prompt, omitted) = self.recovery_prompt
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
+            .take()?;
+        *self.recovery_taken.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(omitted);
+        Some(prompt)
+    }
+
+    pub fn take_recovery_omitted(&self) -> Option<usize> {
+        self.recovery_taken.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
     }
 
     pub fn set_background(&self, tasks: usize) {
