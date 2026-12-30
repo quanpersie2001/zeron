@@ -883,5 +883,25 @@ async fn a_side_chat_is_never_a_task() {
         assert!(error.contains("only a subagent child reports to this chat"), "{error}");
         assert!(rig.tasks().await.is_empty());
     }
+    rig.send("parent", HarnessId::Mock, "main task");
+    rig.finished().await;
+    let parent_entries = rig.entries("parent");
+    let parent_prompts = rig.stage.prompts.lock().unwrap().len();
+    let completed = rig.row().last_completed_turn;
+    for id in ["side", "legacy"] {
+        rig.send(id, HarnessId::Codex, "independent answer");
+        rig.until("the side chat finishes", |r| {
+            r.core.sessions.session_status(id).is_some_and(|row| {
+                row.status == SessionStatus::Idle && row.last_completed_turn.is_some()
+            })
+        }).await;
+    }
+    // Allow the same coalescing window that would deliver a delegated completion wake.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(rig.tasks().await.is_empty());
+    assert!(rig.wakes().is_empty());
+    assert_eq!(rig.entries("parent"), parent_entries);
+    assert_eq!(rig.row().last_completed_turn, completed);
+    assert_eq!(rig.stage.prompts.lock().unwrap().len(), parent_prompts + 2);
     rig.core.shutdown().await;
 }
