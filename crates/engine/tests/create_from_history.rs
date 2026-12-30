@@ -168,6 +168,54 @@ async fn a_side_chat_of_a_busy_chat_notes_what_it_works_on() {
 }
 
 #[tokio::test]
+async fn a_later_turns_early_opener_is_not_part_of_the_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = engine(dir.path(), None);
+    source(&core, "main");
+    let entries = vec![user("u1"), user("steer"), user("u2"),
+        reply("a1", "u1", TurnOutcome::Completed), reply("a2", "u2", TurnOutcome::Errored)];
+    write(&core, "main", &entries);
+    for (id, mode, through) in [("branch", "branch", Some("a1")), ("side", "side", None)] {
+        create(&core, id, "main", mode, through).await.unwrap();
+        let copied = read(&core, id);
+        assert_eq!(&copied[..3], &[entries[0].clone(), entries[1].clone(), entries[3].clone()]);
+        assert_eq!(copied.len(), 4);
+    }
+    assert_eq!(read(&core, "main"), entries);
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_running_turns_early_opener_is_not_part_of_the_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let core = engine(dir.path(), Some(gate.clone()));
+    source(&core, "main");
+    write(&core, "main", &[user("u1"), user("steer")]);
+    core.sessions.dispatch("main", HarnessId::Mock, request("next request"), Some("u2".into())).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while core.sessions.running_turn("main").as_deref() != Some("u2") {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
+    write(&core, "main", &[reply("a1", "u1", TurnOutcome::Completed)]);
+    let before = read(&core, "main");
+    for (id, mode, through) in [("branch", "branch", Some("a1")), ("side", "side", None)] {
+        create(&core, id, "main", mode, through).await.unwrap();
+        let copied = read(&core, id);
+        assert_eq!(copied.iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(),
+            vec!["u1", "steer", "a1", if mode == "side" { "fork:side" } else { "fork:branch" }]);
+        if mode == "side" {
+            assert!(matches!(seam(&copied), MessagePart::Fork { running_request: Some(text), .. } if text == "next request"));
+        }
+    }
+    assert_eq!(read(&core, "main"), before);
+    gate.add_permits(1);
+    completed(&core, "main", "u2").await;
+    core.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_side_chat_starts_before_any_answer() {
     let dir = tempfile::tempdir().unwrap();
     let core = engine(dir.path(), None);
@@ -342,6 +390,36 @@ async fn the_same_id_is_the_same_chat() {
 }
 
 #[tokio::test]
+async fn retries_do_not_require_the_source_to_still_be_on_this_device() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = engine(dir.path(), None);
+    source(&core, "main");
+    write(&core, "main", &[user("u1"), reply("a1", "u1", TurnOutcome::Completed)]);
+    let branch = create(&core, "branch", "main", "branch", Some("a1")).await.unwrap();
+    let side = create(&core, "side", "main", "side", None).await.unwrap();
+    let wrapped = rpc(&core, methods::FORK_SIDE_CHAT,
+        json!({"chatId":"wrapped", "sourceChatId":"main", "parentChatId":"chosen-parent"})).await.unwrap();
+    let mut moved = core.workspace.chat("main").unwrap().unwrap();
+    moved.device_id = "another-device".into();
+    core.workspace.import_chat_row(&moved).unwrap();
+    for deleted in [false, true] {
+        if deleted {
+            core.workspace.delete_chat("main").unwrap();
+        }
+        assert_eq!(create(&core, "branch", "main", "branch", Some("a1")).await.unwrap(), branch);
+        assert_eq!(create(&core, "side", "main", "side", None).await.unwrap(), side);
+        assert_eq!(rpc(&core, methods::FORK_SIDE_CHAT,
+            json!({"chatId":"wrapped", "sourceChatId":"main", "parentChatId":"chosen-parent"})).await.unwrap(), wrapped);
+        for (id, mode, through) in [("branch", "branch", Some("different")), ("side", "branch", Some("a1"))] {
+            assert!(create(&core, id, "main", mode, through).await.unwrap_err().contains("Chat id already exists"));
+        }
+        assert!(rpc(&core, methods::FORK_SIDE_CHAT,
+            json!({"chatId":"wrapped", "sourceChatId":"main", "parentChatId":"different"})).await.unwrap_err().contains("Chat id already exists"));
+    }
+    core.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_create_cut_off_before_its_row_finishes_on_retry() {
     let dir = tempfile::tempdir().unwrap();
     let core = engine(dir.path(), None);
@@ -376,9 +454,11 @@ async fn a_branch_outlives_its_source() {
     let core = engine(dir.path(), None);
     source(&core, "main");
     write(&core, "main", &[user("u1"), reply("a1", "u1", TurnOutcome::Completed)]);
-    create(&core, "branch", "main", "branch", Some("a1")).await.unwrap();
+    let branch = create(&core, "branch", "main", "branch", Some("a1")).await.unwrap();
     let before = read(&core, "branch");
     rpc(&core, methods::MUTATE, json!({"op":"deleteChat", "chatId":"main"})).await.unwrap();
+    assert_eq!(create(&core, "branch", "main", "branch", Some("a1")).await.unwrap(), branch);
+    assert!(create(&core, "branch", "main", "branch", Some("other")).await.unwrap_err().contains("Chat id already exists"));
     assert!(core.workspace.chat("main").unwrap().is_none());
     assert_eq!(read(&core, "branch"), before);
     core.sessions.dispatch("branch", HarnessId::Mock, request("Continue here"), Some("new-u".into())).await.unwrap();
@@ -414,8 +494,11 @@ async fn a_branch_is_renamed_by_its_first_message() {
     for id in ["auto", "manual"] {
         create(&core, id, "main", "branch", Some("a1")).await.unwrap();
     }
+    create(&core, "side", "main", "side", None).await.unwrap();
+    create(&core, "archived-side", "main", "side", None).await.unwrap();
+    core.workspace.set_chat_archived("archived-side", true).unwrap();
     core.workspace.rename_chat("manual", "My chosen name").unwrap();
-    for id in ["auto", "manual"] {
+    for id in ["auto", "manual", "side"] {
         let mut run = request("Investigate this new direction");
         run.cwd = worktree.to_string_lossy().into_owned();
         core.sessions.dispatch(id, HarnessId::Mock, run, Some(format!("{id}-u"))).await.unwrap();
@@ -427,9 +510,48 @@ async fn a_branch_is_renamed_by_its_first_message() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }).await.expect("the temporary branch title is replaced");
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while core.workspace.chat("side").unwrap().unwrap().title.as_deref() != Some("Investigate this new direction") {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.expect("the side chat is titled without renaming the shared branch");
     assert_eq!(core.workspace.chat("manual").unwrap().unwrap().title.as_deref(), Some("My chosen name"));
     assert_eq!(git(&worktree, &["branch", "--show-current"]), "zeron/shared-worktree");
     assert_eq!(core.workspace.chat("main").unwrap().unwrap(), original);
     assert_eq!(core.workspace.chat("auto").unwrap().unwrap().branch, original.branch);
+    for id in ["auto", "manual", "side"] {
+        core.workspace.delete_chat(id).unwrap();
+    }
+    core.workspace.rename_chat("main", "").unwrap();
+    let mut run = request("Name the source later");
+    run.cwd = worktree.to_string_lossy().into_owned();
+    core.sessions.dispatch("main", HarnessId::Mock, run, Some("main-u".into())).await.unwrap();
+    completed(&core, "main", "main-u").await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while core.workspace.chat("main").unwrap().unwrap().title.as_deref() != Some("Name the source later") {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.expect("the source is titled while only an archived side chat shares its cwd");
+    assert_eq!(git(&worktree, &["branch", "--show-current"]), "zeron/shared-worktree");
+    let isolated = dir.path().join("child-worktree");
+    git(&repo, &["worktree", "add", "-b", "zeron/child-worktree", isolated.to_str().unwrap()]);
+    source(&core, "isolated-child");
+    let mut child = core.workspace.chat("isolated-child").unwrap().unwrap();
+    child.title = None;
+    child.parent_chat_id = Some("main".into());
+    child.child_kind = Some(ChildKind::Subagent);
+    child.cwd = Some(isolated.to_string_lossy().into_owned());
+    child.branch = Some("zeron/child-worktree".into());
+    core.workspace.import_chat_row(&child).unwrap();
+    let mut run = request("Name isolated child");
+    run.cwd = isolated.to_string_lossy().into_owned();
+    core.sessions.dispatch("isolated-child", HarnessId::Mock, run, Some("child-u".into())).await.unwrap();
+    completed(&core, "isolated-child", "child-u").await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while core.workspace.chat("isolated-child").unwrap().unwrap().title.as_deref() != Some("Name isolated child") {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.expect("a child with its own worktree is titled");
+    assert_eq!(git(&isolated, &["branch", "--show-current"]), "zeron/name-isolated-child");
     core.shutdown().await;
 }

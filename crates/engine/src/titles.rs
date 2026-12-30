@@ -128,11 +128,12 @@ impl TitleGenerator {
             return Ok(());
         }
 
-        // A history branch shares its source's checkout, so only its chat title may change.
-        let temporary_branch_title = latest.title.as_deref().is_some_and(|t| !t.trim().is_empty());
+        // Renaming a shared checkout's branch would change another chat's working tree.
+        let shared_cwd = self.inner.workspace.read_chats()?.iter()
+            .any(|other| other.id != latest.id && other.cwd == latest.cwd);
         if let (Some(chat_cwd), Some(branch)) = (&latest.cwd, &latest.branch)
             && branch.starts_with("zeron/")
-            && !temporary_branch_title
+            && !shared_cwd
         {
             match self
                 .inner

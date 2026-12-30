@@ -144,7 +144,8 @@ and start without a provider session or a running turn:
   thread. The source may still be running. Cloud sources are not supported.
 
 Repeating the same target `chatId` with matching source, mode and (for a branch)
-boundary returns the existing chat, not another copy. Conflicting reuse fails.
+boundary returns the existing chat, not another copy, even after the source is
+deleted or moved to another device. Conflicting reuse fails.
 Both this RPC and `ForkSideChat` are refused for agents. Agents create delegated
 children with `create_chat`, never side chats.
 
@@ -153,7 +154,9 @@ wrapper. It still requires a completed response; `parentChatId` defaults to the
 source. Older hosts lack `CreateFromHistory`: clients can use the wrapper for
 side chats, or start empty when no completed response exists, but cannot branch.
 
-The copy resolves open questions and marks running spawn chips failed, keeping
+The copy excludes user messages that open later turns, even when they were
+persisted before the chosen response; steers belonging to the copied turn stay.
+It resolves open questions and marks running spawn chips failed, keeping
 their `subagentRef`. A system `fork` part records `sourceChatId`, `sourceTitle`,
 `forkKind` and optional `throughEntryId` and `runningRequest` fields.
 `throughEntryId` is absent when the source has no completed turn; a branch
@@ -162,6 +165,21 @@ creation request still requires it. The desktop draws an origin line only for
 sidebar independently of the source. Side chats and
 **Child threads** have a parent and open beside it; only child threads are
 delegated work. Provider-native **Subagents** remain transcript spawn chips.
+
+Delegation is one level deep, including direct RPC calls: neither the calling
+chat nor the selected parent may already have a parent. `RegisterDelegatedTask`
+also refuses a parent chat that is itself a child.
+
+Agents may archive or restore child threads and standalone chats, but not side
+chats (including legacy children without `childKind`) or branches. Branches are
+identified by a `forkKind: "branch"` marker when hosted on this device. For a
+remote chat whose document cannot be read locally, the existing archive behavior
+is preserved; side chats are still refused from their registry row. The person
+can archive or restore all three kinds.
+
+Automatic chat naming never renames the git branch when another registry chat
+(including an archived chat) shares the same working directory. Chat titles
+still change normally; a child with its own worktree may rename its branch.
 
 The desktop opens a side-chat draft with **Side chat** or `/side`.
 `/side <question>` opens the side chat and sends the question immediately,

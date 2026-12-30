@@ -41,35 +41,9 @@ impl EngineRpc {
             return Err(RpcError::BadParams("chatId must not be empty".into()));
         }
         let failed = |e: crate::EngineError| RpcError::Failed(e.to_string());
-        let source = self.workspace.chat(&p.source_chat_id).map_err(failed)?
-            .ok_or_else(|| RpcError::Failed("Source chat no longer exists".into()))?;
-        if source.device_id != self.doc_host.device_id() {
-            return Err(RpcError::Failed("Fork must be created on the source device".into()));
-        }
         let kind = match p.mode {
-            Mode::Side => {
-                if source.child_kind == Some(ChildKind::Subagent) {
-                    return Err(RpcError::Failed("A child thread has no side chats".into()));
-                }
-                ForkKind::Side
-            }
-            Mode::Branch => {
-                if zeron_proto::is_cloud_device(&source.device_id, "") {
-                    return Err(RpcError::Failed("Branching a Cloud chat isn't supported yet".into()));
-                }
-                if p.through_entry_id.is_none() {
-                    return Err(RpcError::BadParams("throughEntryId is required for a branch".into()));
-                }
-                ForkKind::Branch
-            }
-        };
-        let parent_chat_id = match p.mode {
-            Mode::Side => Some(match &wrapper {
-                Some(wrapper) => wrapper.parent_chat_id.clone().filter(|id| !id.trim().is_empty())
-                    .unwrap_or_else(|| source.id.clone()),
-                None => source.parent_chat_id.clone().unwrap_or_else(|| source.id.clone()),
-            }),
-            Mode::Branch => None,
+            Mode::Side => ForkKind::Side,
+            Mode::Branch => ForkKind::Branch,
         };
         let target = self.doc_host.open(&p.chat_id).map_err(failed)?;
         let existing_entries = target.doc().read_entries().map_err(|e| RpcError::Failed(e.to_string()))?;
@@ -85,18 +59,48 @@ impl EngineRpc {
         };
         if let Some(existing) = self.workspace.chat(&p.chat_id).map_err(failed)? {
             if matches_seam(&existing_entries)
-                && (wrapper.is_none() || existing.parent_chat_id == parent_chat_id)
+                && wrapper.as_ref().is_none_or(|wrapper| {
+                    existing.parent_chat_id == Some(wrapper.parent_chat_id.clone()
+                        .filter(|id| !id.trim().is_empty()).unwrap_or_else(|| p.source_chat_id.clone()))
+                })
             {
                 return Ok(existing);
             }
             return Err(RpcError::Failed("Chat id already exists".into()));
         }
+        if !existing_entries.is_empty() && !matches_seam(&existing_entries) {
+            return Err(RpcError::Failed("Chat id already exists".into()));
+        }
+        let source = self.workspace.chat(&p.source_chat_id).map_err(failed)?
+            .ok_or_else(|| RpcError::Failed("Source chat no longer exists".into()))?;
+        if source.device_id != self.doc_host.device_id() {
+            return Err(RpcError::Failed("Fork must be created on the source device".into()));
+        }
+        match p.mode {
+            Mode::Side if source.child_kind == Some(ChildKind::Subagent) => {
+                return Err(RpcError::Failed("A child thread has no side chats".into()));
+            }
+            Mode::Branch => {
+                if zeron_proto::is_cloud_device(&source.device_id, "") {
+                    return Err(RpcError::Failed("Branching a Cloud chat isn't supported yet".into()));
+                }
+                if p.through_entry_id.is_none() {
+                    return Err(RpcError::BadParams("throughEntryId is required for a branch".into()));
+                }
+            }
+            Mode::Side => {}
+        }
+        let parent_chat_id = match p.mode {
+            Mode::Side => Some(match &wrapper {
+                Some(wrapper) => wrapper.parent_chat_id.clone().filter(|id| !id.trim().is_empty())
+                    .unwrap_or_else(|| source.id.clone()),
+                None => source.parent_chat_id.clone().unwrap_or_else(|| source.id.clone()),
+            }),
+            Mode::Branch => None,
+        };
         let mut source_title = source.title.clone().or_else(|| source.last_message_preview.clone())
             .unwrap_or_else(|| "New session".into());
         if !existing_entries.is_empty() {
-            if !matches_seam(&existing_entries) {
-                return Err(RpcError::Failed("Chat id already exists".into()));
-            }
             // A persisted seam is the snapshot's title, even if its source was renamed meanwhile.
             if let Some(title) = existing_entries.iter().rev().flat_map(|entry| entry.parts.iter().rev())
                 .find_map(|part| match part { MessagePart::Fork { source_title, .. } => Some(source_title), _ => None })
@@ -123,15 +127,25 @@ impl EngineRpc {
             }
             let through_entry_id = boundary.map(|turn| turn.last_id.clone());
             let running_request = if kind == ForkKind::Side {
-                turns.iter().find(|turn| turn.outcome.is_none())
-                    .and_then(|turn| turn.opened_by.as_ref())
-                    .and_then(|id| entries.iter().find(|entry| &entry.id == id))
+                running.as_deref().or_else(|| turns.iter().find(|turn| turn.outcome.is_none())
+                    .and_then(|turn| turn.opened_by.as_deref()))
+                    .and_then(|id| entries.iter().find(|entry| entry.id == id))
                     .map(|entry| entry.parts.iter().filter_map(|part| match part {
                         MessagePart::Text { text, .. } => Some(text.as_str()), _ => None,
                     }).collect::<Vec<_>>().join("\n").chars().take(8_000).collect::<String>())
                     .filter(|text| !text.is_empty())
             } else { None };
-            let mut copied = boundary.map(|turn| entries[..=turn.end].to_vec()).unwrap_or_default();
+            let mut copied = boundary.map(|boundary| {
+                // A queued opener can be persisted before the response that precedes its turn.
+                let later_openers: std::collections::HashSet<&str> = turns.iter()
+                    .filter(|turn| turn.end > boundary.end)
+                    .filter_map(|turn| turn.opened_by.as_deref())
+                    .chain(running.as_deref().filter(|id| Some(*id) != boundary.opened_by.as_deref()))
+                    .collect();
+                entries[..=boundary.end].iter()
+                    .filter(|entry| entry.role != MessageRole::User || !later_openers.contains(entry.id.as_str()))
+                    .cloned().collect::<Vec<_>>()
+            }).unwrap_or_default();
             for entry in &mut copied {
                 entry.context_omitted = None;
                 for part in &mut entry.parts {
