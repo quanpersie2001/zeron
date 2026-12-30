@@ -103,7 +103,7 @@ ui.command { id = "lane_role", title = "The saved tab's current role", run = fun
 	native_title:set(lane.title({ kind = "subagent" }))
 end }
 
-store.session:set({ id = "chat-1", state = "ready", title = "Parent", harness = "claude-code", model = "claude-code/opus-5.5", effort = "high", access = "supervised", project = "p1", device = "d", branch = "main", cwd = "/proj" } :: any)
+store.session:set({ id = "chat-1", state = "ready", title = "Parent", configured = true, harness = "claude-code", model = "claude-code/opus-5.5", effort = "high", access = "supervised", project = "p1", device = "d", branch = "main", cwd = "/proj" } :: any)
 ui.command { id = "parent_in_worktree", title = "The parent works in an existing worktree", run = function()
 	parent_place = { branch = "feature", cwd = "/proj/.zeron/worktrees/feature" }
 	local parent = table.clone(store.session:peek() :: any)
@@ -142,8 +142,8 @@ store.messages:set({
 local create_hold = ui.state("test_create_hold", false)
 local create_held: { () -> () } = {}
 local stub_sessions = sessions :: any
-local function created(req: any): any
-	if req.project or req.device or req.no_project then
+local function created(req: any, history: boolean?): any
+	if req.project or (not history and req.device) or req.no_project then
 		note(`place:{req.id}:{req.project or ""}:{req.device or ""}:{req.branch or ""}:{req.cwd or ""}:{if req.no_project then "none" else ""}`)
 	end
 	if create_hold:peek() then
@@ -196,7 +196,7 @@ stub_sessions.create_from_history = function(req: any): any
 	if req.branch or req.cwd then
 		note(`place:{req.id}:p1:d:{req.branch or ""}:{req.cwd or ""}:`)
 	end
-	return created(req)
+	return created(req, true)
 end
 ui.command { id = "side_on_registry", title = "A side chat on Factory Droid", run = function()
 	ui.shared("agent_icons", {} :: { [string]: string }):set({
@@ -262,10 +262,10 @@ stub_lanes.watch = function(slot: string, id: string?, frozen: boolean?, _chat: 
 	if id then
 		lanes.view(slot).messages:set({ { id = `{id}-m`, role = "assistant", text = `This is {id}`, copy = `This is {id}`, branches = true } })
 		if id == "chat-2" then
-			lanes.view(slot).session:set({ id = id, state = "ready", harness = "codex", model = "codex/gpt-6.1", project = "p2", device = "d", branch = "main", cwd = "/zephyr" })
+			lanes.view(slot).session:set({ id = id, state = "ready", configured = true, harness = "codex", model = "codex/gpt-6.1", project = "p2", device = "d", branch = "main", cwd = "/zephyr" })
 		end
 		if id == "side-a" then
-			lanes.view(slot).session:set({ id = id, state = "ready", harness = "codex", model = "codex/gpt-6.1", effort = "medium", access = "edits", project = "p1", device = "d", branch = "feature", cwd = "/proj/.zeron/worktrees/feature", running = false, steers = true, context_tokens = 52000, context_window = 200000 })
+			lanes.view(slot).session:set({ id = id, state = "ready", configured = true, harness = "codex", model = "codex/gpt-6.1", effort = "medium", access = "edits", project = "p1", device = "d", branch = "feature", cwd = "/proj/.zeron/worktrees/feature", running = false, steers = true, context_tokens = 52000, context_window = 200000 })
 		end
 	end
 end
@@ -599,7 +599,7 @@ ui.effect(function()
 end)
 
 ui.command { id = "launch_side", title = "Open a side chat from the main chat", run = function()
-	require("@app/screens/chat/zeron_commands").run("side", "chat-1")
+	require("@app/screens/chat/zeron_commands").run("side", route.chat:peek().session)
 end }
 ui.command { id = "main_busy", title = "The main chat is working", run = function()
 	local now = table.clone(assert(store.session:peek()))
@@ -614,17 +614,24 @@ ui.command { id = "main_draft", title = "Keep a main-chat draft and file", run =
 	shared.text:set("keep this draft")
 	shared.push_cargo("chat-1", { id = "main-file", kind = "file", name = "keep.txt", path = "/tmp/keep.txt", on_host = true })
 end }
+for _, moved in { "device", "project", "same" } do
+	ui.command { id = `send_without_registry_{moved}`, title = "Send before the source registry arrives", run = function()
+		local id = lanes.new_side_chat("chat-1") :: string
+		local now = table.clone(sessions.now:peek())
+		now.chats = {}
+		sessions.now:set(now)
+		lanes.send_first(id, "before registry", nil, { project = if moved == "project" then "p2" else "p1", device = if moved == "device" then "box" else "d" })
+	end }
+end
 route.open_session("chat-1")
 lanes.enabled:set(true)
 lanes.visible:set(true)
 
 local main_composer = ui.state("test_main_composer", false)
 ui.command { id = "main_composer", title = "Show the main composer", run = function() main_composer:set(true) end }
-local session = ui.state("test_lanes_session", { id = "chat-1", cwd = "/proj" } :: any)
 ui.command { id = "promote_side", title = "Use the side chat as the main conversation", run = function()
 	route.open_session("side-a")
-	session:set({ id = "side-a", cwd = "/proj" })
-	store.session:set({ id = "side-a", state = "ready", harness = "codex", model = "codex/gpt-6.1", access = "supervised", project = "p1", device = "d", cwd = "/proj" } :: any)
+	store.session:set({ id = "side-a", state = "ready", configured = true, harness = "codex", model = "codex/gpt-6.1", access = "supervised", project = "p1", device = "d", cwd = "/proj" } :: any)
 end }
 
 return ui.row {
@@ -681,7 +688,7 @@ return ui.row {
 		end,
 	},
 	Panel.Panel {
-		session = session,
+		session = route.session,
 		project = { id = "p1", path = "/proj", name = "proj" },
 		grow = 1,
 		h_full = true,

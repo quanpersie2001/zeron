@@ -118,7 +118,7 @@ function M.focus_composer(tab: any): boolean
 	return true
 end
 
-local function composer(chat: string, view: any, name: string, focus: State<number>, open_model: State<number>, own_draft: State<string>?, own_atoms: State<{ ComposerAtoms.AtomEntry }>?, dock_target: State<number>?): Node
+local function composer(chat: string, view: any, name: string, focus: State<number>, open_model: State<number>, own_draft: State<string>?, own_atoms: State<{ ComposerAtoms.AtomEntry }>?, dock_target: State<number>?, home_session: () -> string?): Node
 	local draft = own_draft or ui.state(`chat_lane_draft_{chat}`, "")
 	local atoms = own_atoms or ui.state(`chat_lane_atoms_{chat}`, {} :: { ComposerAtoms.AtomEntry })
 	local carried = ui.use_state({} :: { any })
@@ -249,11 +249,11 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 	end
 	local function as_made(): (string?, string?, string?, string?)
 		local s = session:get()
-		if s and s.harness then
+		if s and s.configured == true then
 			return s.harness, s.model, s.effort, s.access
 		end
 		local row, open = parent_of()
-		if open and open.harness then
+		if open and open.configured == true then
 			return open.harness, open.model, open.effort, open.access
 		end
 		if row then
@@ -268,6 +268,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 	local seeded = ui.state(`chat_lane_seeded_{chat}`, {} :: { [string]: any })
 	ui.effect(function()
 		local harness, want, eff, acc = as_made()
+		if not unsent() then acc = acc or "full" end
 		if harness and (not want or unsent()) then
 			want = Hidden.seed(store.catalog:get().models, harness, want)
 		end
@@ -289,9 +290,9 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		end
 		now.access = acc
 		local made = session:get()
-		if not made or not made.harness then
+		if not made or made.configured ~= true then
 			local _, open = parent_of()
-			made = open
+			made = if open and open.configured == true then open else nil
 		end
 		for key, st in { fast = fast, options = options, plan = plan } :: { [string]: any } do
 			local v = if made then made[key] else nil
@@ -391,7 +392,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 	end
 	local function picks(): { [string]: any }
 		local m = model:peek()
-		local out: { [string]: any } = { model = m, effort = effort:peek(), access = access:peek() or (if lanes.blank_reason(chat, project:peek(), device:peek()) then "full" else nil), fast = fast:peek(), options = options:peek(), plan = plan:peek() }
+		local out: { [string]: any } = { model = m, effort = effort:peek(), access = access:peek(), fast = fast:peek(), options = options:peek(), plan = plan:peek() }
 		for _, c in store.catalog:peek().models do
 			if c.value == m then
 				out.harness = c.harness
@@ -444,7 +445,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 				end
 				handoff = { text = arg, atoms = kept, quotes = quotes:peek(), cargo = Shared.take_cargo_of(chat), send = true }
 			end
-			lanes.new_side_chat(lanes.side_owner(chat), nil, { source = lanes.side_source(chat), handoff = handoff })
+			lanes.new_side_chat(home_session(), nil, { source = lanes.side_source(chat), handoff = handoff })
 			ui.batch(function()
 				draft:set("")
 				atoms:set({})
@@ -635,7 +636,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 	end)
 	ui.effect(function()
 		local chosen = model:get()
-		local ready_access = access:get() ~= nil or lanes.blank_reason(chat, project:get(), device:get()) ~= nil
+		local ready_access = access:get() ~= nil
 		local text, entries, attached, files = draft:get(), atoms:get(), quotes:get(), Shared.cargo_of(chat)
 		if pending:get() and handed and (text ~= handed.text or not ComposerAtoms.same(entries, handed.atoms or {}) or not same(attached, handed.quotes or {}) or not same(files, handed.cargo or {})) then
 			pending:set(false)
@@ -1027,7 +1028,7 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 						end,
 					}), transcript, find.Bar() },
 				},
-				Dock.Dock { height = dock_h, composer = composer(chat, view, `lane.{slot}`, focus, open_model, lane_draft, lane_atoms, dock_target), id = `lane-composer-{slot}` },
+				Dock.Dock { height = dock_h, composer = composer(chat, view, `lane.{slot}`, focus, open_model, lane_draft, lane_atoms, dock_target, home_session), id = `lane-composer-{slot}` },
 			}
 			for k, v in zone do
 				body[k] = v

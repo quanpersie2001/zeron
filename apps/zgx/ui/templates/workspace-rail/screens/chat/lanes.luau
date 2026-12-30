@@ -325,7 +325,7 @@ function M.side_owner(chat: string): string
 end
 
 function M.blank_reason(id: string, project: string?, device: string?): string?
-	local source = chat_row(M.side_source(id))
+	local source = chat_row(M.side_source(id)) or M.session_of(M.side_source(id))
 	if not source then return nil end
 	if device ~= source.device then return "device" end
 	if (if project == "none" then nil else project) ~= source.project then return "project" end
@@ -410,10 +410,7 @@ end
 function M.Card(): Node
 	local function session(): string?
 		local s = route.session:get()
-		if s then return s.id end
-		-- Promoted children are absent from route.session.
-		local id = route.chat:get().session
-		return if chat_row(id) then id else nil
+		return if s then s.id else nil
 	end
 	return SessionLanes {
 		session = session,

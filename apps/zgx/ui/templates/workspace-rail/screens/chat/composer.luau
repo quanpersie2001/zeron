@@ -792,7 +792,7 @@ local function Composer(): Node
 					shared.atoms:set({})
 				end)
 			end
-			lanes.new_side_chat(lanes.side_owner(id), nil, { source = lanes.side_source(id), handoff = handoff })
+			lanes.new_side_chat(id, nil, { source = lanes.side_source(id), handoff = handoff })
 			return
 		end
 		if zeron then

@@ -7429,6 +7429,7 @@ fn session_value(chats: &Chats, open: &Open, offline: bool) -> Value {
         ("device", s(&chat["deviceId"])),
         ("cwd", s(&chat["cwd"])),
         ("harness", Value::from(harness)),
+        ("configured", Value::Bool(config["harness"].as_str().is_some())),
         ("agent", s(&config["harness"])),
         ("model", model),
         ("model_label", model_label),
@@ -8515,6 +8516,20 @@ mod tests {
         assert_eq!(label(&chats).as_deref(), Some("Kimi K3"));
         let model = session_value(&chats, &open, false).field("model").map(text);
         assert_eq!(model.as_deref(), Some("pi/kimi-k3"));
+    }
+
+    #[test]
+    fn session_configuration_is_distinct_from_display_defaults() {
+        let chats = Chats::default();
+        let open = Open { id: "c".into(), ..Open::default() };
+        let session = session_value(&chats, &open, false);
+        assert_eq!(session.field("configured"), Some(&Value::Bool(false)));
+        assert_eq!(session.field("harness"), Some(&Value::from("claude-code")));
+        assert_eq!(session.field("access"), Some(&Value::from("full")));
+        chats.chats.borrow_mut().insert("c".into(), json!({ "id": "c", "config": {} }));
+        assert_eq!(session_value(&chats, &open, false).field("configured"), Some(&Value::Bool(false)));
+        chats.chats.borrow_mut().insert("c".into(), json!({ "id": "c", "config": { "harness": "codex" } }));
+        assert_eq!(session_value(&chats, &open, false).field("configured"), Some(&Value::Bool(true)));
     }
 
     #[test]

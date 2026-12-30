@@ -191,6 +191,14 @@ local function chat_of(id: string?): sessions.Chat?
 			return c
 		end
 	end
+	-- A side chat or child thread can be the page's own chat too.
+	for _, list in now.children or {} do
+		for _, c in list do
+			if c.id == id then
+				return c :: any
+			end
+		end
+	end
 	return nil
 end
 local function project_of(id: string?): sessions.Project?

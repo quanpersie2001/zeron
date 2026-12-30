@@ -734,3 +734,154 @@ test("side creation: archived parent hides sides and restoring leaves individual
 	expect(app:has('#session-lanes >> role:button "Open side chat New side chat"')).to_be(false)
 	expect(app:error()).to_be(nil)
 end)
+
+for _, origin in { "main", "lane", "command" } do
+	test(`side creation: a promoted side opens {origin} side commands in the visible page panel`, function()
+		local app = open(origin == "main")
+		app:command("promote_side")
+		app:frames(30)
+		expect(app:state("route_session")).to_be("side-a")
+		if origin == "lane" then
+			app:set_state("panel_sessions", {
+				["chat:side-a"] = { tabs = { { id = "promoted-tab", kind = "side_chat", chat = "side-a", title = "Looking at the tests" } }, active = "promoted-tab", visited = { "promoted-tab" } },
+			})
+			app:frames(30)
+		end
+		if origin == "command" then app:command("launch_side")
+		else
+			app:fill(if origin == "main" then MAIN else BOX, "/side visible question")
+			app:key("Enter")
+		end
+		app:frames(60)
+		local panel = app:state("panel_sessions")["chat:side-a"]
+		local tab: any = nil
+		for _, item in panel.tabs do if item.id == panel.active then tab = item end end
+		expect(tab).never.to_be(nil)
+		expect(app:has(`#lane-{tab.id}`)).to_be(true)
+		if origin == "command" then
+			expect(app:state("chat_lanes_unsent")[tab.chat]).to_be("chat-1")
+			expect(app:state("chat_lanes_sources")[tab.chat]).to_be("side-a")
+		else
+			expect(calls(app)).to_contain(`owner:{tab.chat}:chat-1`)
+			expect(calls(app)).to_contain(`history:side-a:{tab.chat}:side`)
+			local count = 0
+			for _ in calls(app):gmatch(`send:{tab.chat:gsub("%-", "%%-")}:visible question:fresh`) do count += 1 end
+			expect(count).to_be(1)
+		end
+		expect(app:error()).to_be(nil)
+	end)
+end
+
+for _, moved in { "device", "project" } do
+	for _, automatic in { false, true } do
+		test(`side creation: unknown access on another {moved} {if automatic then "waits for handoff" else "is omitted on manual send"}`, function()
+			local app = open(true)
+			local source = table.clone(app:state("chat.session"))
+			local loading = table.clone(source)
+			loading.access = nil
+			app:set_state("chat.session", loading)
+			app:frames(20)
+			if automatic then
+				app:fill(MAIN, "/side moved question")
+				app:key("Enter")
+			else app:command("launch_side") end
+			app:frames(30)
+			local id = unsent(app)
+			app:set_state(`chat_lane_{moved}_{id}`, if moved == "device" then "box" else "p2")
+			app:frames(30)
+			expect(calls(app)).never.to_contain("create:")
+			expect(calls(app)).never.to_contain("send:")
+			if automatic then app:set_state("chat.session", source)
+			else
+				app:fill(BOX, "moved question")
+				app:key("Enter")
+			end
+			app:frames(50)
+			expect(calls(app)).to_contain(`create:chat-1:{id}`)
+			expect(calls(app)).to_contain(`pick:{id}:claude-code/opus-5.5:claude-code:high:{if automatic then "supervised" else ""}`)
+			expect(calls(app)).never.to_contain(`pick:{id}:claude-code/opus-5.5:claude-code:high:full`)
+			expect(app:error()).to_be(nil)
+		end)
+	end
+end
+
+for _, chosen in { false, true } do
+	test(`side creation: loading display defaults cannot seed a handoff{if chosen then " with user-selected access" else ""}`, function()
+		local app = open(true)
+		local source = table.clone(app:state("chat.session"))
+		source.configured, source.harness, source.model, source.effort, source.access = true, "codex", "codex/gpt-6.1", "medium", "supervised"
+		app:set_state("chat.session", { id = "chat-1", state = "loading", configured = false, harness = "claude-code", model = "claude-code/opus-5.5", access = "full", project = "p1", device = "d" })
+		app:frames(20)
+		app:fill(MAIN, "/side wait for real config")
+		app:key("Enter")
+		app:frames(30)
+		local id = unsent(app)
+		local panel = app:state("panel_sessions")["chat:chat-1"]
+		app:set_state(`chat.lane.{panel.active}.session`, { id = id, state = "loading", configured = false, harness = "claude-code", access = "full" })
+		app:frames(30)
+		expect(app:state(`chat_lane_access_{id}`)).to_be(nil)
+		expect(app:state(`chat_lane_model_{id}`)).to_be(nil)
+		expect(calls(app)).never.to_contain("history:")
+		expect(calls(app)).never.to_contain("send:")
+		if chosen then app:set_state(`chat_lane_access_{id}`, "edits") end
+		app:set_state("chat.session", source)
+		app:frames(60)
+		expect(calls(app)).to_contain(`history:chat-1:{id}:side`)
+		expect(calls(app)).to_contain(`pick:{id}:codex/gpt-6.1:codex:medium:{if chosen then "edits" else "supervised"}`)
+		expect(calls(app)).to_contain(`send:{id}:wait for real config:fresh`)
+		expect(app:error()).to_be(nil)
+	end)
+end
+
+for _, moved in { "device", "project", "same" } do
+	test(`side creation: a missing registry compares the open source's {moved} place`, function()
+		local app = open()
+		app:command(`send_without_registry_{moved}`)
+		app:frames(40)
+		if moved == "same" then
+			expect(calls(app)).to_contain("history:chat-1:")
+			expect(calls(app)).never.to_contain("create:")
+		else
+			expect(calls(app)).to_contain("create:chat-1:")
+			expect(calls(app)).never.to_contain("history:")
+		end
+		expect(calls(app)).to_contain(":before registry:fresh")
+		expect(app:error()).to_be(nil)
+	end)
+end
+
+test("side creation: an existing tab's display fallback yields to its configured access", function()
+	local app = open()
+	app:click('#session-lanes >> role:button "Open side chat Looking at the tests"')
+	app:frames(30)
+	local slot = app:state("panel_sessions")["chat:chat-1"].active
+	local source = table.clone(app:state(`chat.lane.{slot}.session`))
+	local loading = table.clone(source)
+	loading.configured, loading.access = false, "full"
+	app:set_state(`chat.lane.{slot}.session`, loading)
+	app:frames(30)
+	expect(app:tree('.side-chat-tab >> role:button "Access"')).to_contain("Full access")
+	source.access = "supervised"
+	app:set_state(`chat.lane.{slot}.session`, source)
+	app:frames(30)
+	expect(app:tree('.side-chat-tab >> role:button "Access"')).to_contain("Supervised")
+	app:fill(BOX, "keep the configured access")
+	app:key("Enter")
+	app:frames(30)
+	expect(calls(app)).to_contain("pick:side-a:codex/gpt-6.1:codex:medium:supervised")
+	expect(app:error()).to_be(nil)
+end)
+
+test("side creation: a promoted child thread sends slash side as ordinary text", function()
+	local app = open(true)
+	app:command("promote_side")
+	app:command("child_thread")
+	app:frames(30)
+	app:fill(MAIN, "/side ordinary text")
+	app:key("Enter")
+	app:frames(40)
+	expect(calls(app)).to_contain("send:side-a:/side ordinary text")
+	expect(calls(app)).never.to_contain("history:")
+	expect(unsent(app)).to_be("")
+	expect(app:error()).to_be(nil)
+end)

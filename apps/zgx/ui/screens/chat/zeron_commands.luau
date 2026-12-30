@@ -67,7 +67,7 @@ function M.run(name: string, session: string?, arg: string?)
 		req("@app/screens/shell/route").settings()
 	elseif name == "side" then
 		local lanes = req("@app/screens/chat/lanes")
-		lanes.new_side_chat(if session then lanes.side_owner(session) else nil, nil, {
+		lanes.new_side_chat(session, nil, {
 			source = if session then lanes.side_source(session) else nil,
 			handoff = if arg then { text = arg, send = true } else nil,
 		})
