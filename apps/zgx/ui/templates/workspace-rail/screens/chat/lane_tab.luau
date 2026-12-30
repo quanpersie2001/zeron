@@ -793,8 +793,11 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 	ui.effect(function()
 		local chosen = model:get()
 		if pending:get() and chosen and chosen ~= "" and (not unsent() or seed:get() ~= nil) then
-			pending:set(false)
-			ui.after(0, function() on_send(draft:peek(), true) end)
+			ui.after(0, function()
+				if not pending:peek() then return end
+				pending:set(false)
+				on_send(draft:peek(), true)
+			end)
 		end
 	end)
 	return ui.column { w_full = true, switch_dialog, ds.Composer {
