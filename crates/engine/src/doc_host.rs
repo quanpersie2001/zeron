@@ -570,7 +570,12 @@ fn inferred_turn_marks<'a, E: std::borrow::Borrow<SessionMessageEntry>>(
         let mark = entries[at].borrow().turn.as_ref().unwrap();
         entries.iter().position(|entry| entry.borrow().id == mark.opened_by).unwrap_or(at)
     });
+    // A remote viewer cannot distinguish completed segments from replies split by a steer.
+    let unsettled_remote = running.is_none() && entries.iter().rev()
+        .find(|entry| entry.borrow().role == MessageRole::Assistant)
+        .is_some_and(|entry| entry.borrow().status == Some(MessageStatus::Streaming));
     let turns = match marked_start {
+        _ if unsettled_remote => Vec::new(),
         Some(0) => Vec::new(),
         Some(at) => zeron_doc::turns(&entries[..=at], None),
         None => zeron_doc::turns(entries, running),
@@ -7579,6 +7584,26 @@ mod inferred_turn_tests {
 
     fn mark(opened_by: &str, outcome: TurnOutcome) -> Option<TurnMark> {
         Some(TurnMark { opened_by: opened_by.into(), outcome })
+    }
+
+    #[tokio::test]
+    async fn a_remote_streaming_tail_does_not_publish_a_steered_segment_as_completed() {
+        let (_dir, host) = host();
+        let handle = host.open("remote").unwrap();
+        append_turn(&handle, "u1", "a1");
+        handle.doc().push_message(&entry("steer", MessageRole::User)).unwrap();
+        let mut streaming = entry("a2", MessageRole::Assistant);
+        streaming.status = Some(MessageStatus::Streaming);
+        handle.doc().push_message(&streaming).unwrap();
+        let watch = handle.watch_messages();
+        assert!(watch.borrow().entries.iter().all(|entry| entry.turn.is_none()));
+        let tail = handle.newest_entries_with_turns(4, 100).unwrap();
+        assert_eq!(tail.len(), 4);
+        assert!(tail.iter().all(|entry| entry.turn.is_none()));
+        handle.doc().set_message_status("a2", MessageStatus::Complete).unwrap();
+        handle.publish_messages();
+        assert_eq!(watch.borrow().entries[1].turn, mark("u1", TurnOutcome::Completed));
+        assert_eq!(handle.newest_entries_with_turns(4, 100).unwrap()[1].turn, mark("u1", TurnOutcome::Completed));
     }
 
     #[tokio::test]
