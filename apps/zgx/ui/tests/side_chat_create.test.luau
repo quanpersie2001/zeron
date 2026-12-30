@@ -287,6 +287,7 @@ test("side creation: an open source supplies the place before its registry row a
 	local id = calls(app):match("history:chat%-1:([%w%-]+)") :: string
 	expect(id).never.to_be_nil()
 	expect(calls(app)).to_contain(`send:{id}:use the open source:fresh`)
+	expect(calls(app)).to_contain("history_device:d")
 	expect(calls(app)).to_contain(`pick:{id}:claude-code/opus-5.5:claude-code:high:supervised`)
 	expect(calls(app)).never.to_contain("send:chat-1:")
 	expect(app:error()).to_be(nil)
@@ -494,7 +495,8 @@ for _, role in { "child_thread", "explicit_side" } do
 		select_side_passage(app)
 		app:right_click(PASSAGE)
 		app:frames(10)
-		local rail = app:has('role:menuitem "Ask in side chat"')
+		local rail = app:has('role:menuitem "Add to chat"')
+		expect(app:has('role:menuitem "Ask in side chat"')).to_be(false)
 		expect(rail or app:has('role:menuitem "Mention"')).to_be(true)
 		if rail then expect(app:has('role:menuitem "Add to chat"')).to_be(true) end
 		app:key("Escape")
@@ -532,3 +534,188 @@ for _, role in { "child_thread", "explicit_side" } do
 		expect(app:error()).to_be(nil)
 	end)
 end
+
+for _, empty in { false, true } do
+	test(`side creation: a promoted side keeps its top-level owner on the {if empty then "empty" else "history"} path`, function()
+		local app = open()
+		app:command("promote_side")
+		app:frames(30)
+		app:click('#session-lanes >> role:button "Side chat"')
+		app:frames(30)
+		local id = unsent(app)
+		expect(app:state("chat_lanes_unsent")[id]).to_be("chat-1")
+		expect(app:state("chat_lanes_sources")[id]).to_be("side-a")
+		expect(app:state("panel_sessions")["chat:side-a"].active).never.to_be(nil)
+		if empty then app:set_state(`chat_lane_device_{id}`, "box"); app:frames(20) end
+		app:fill(BOX, "beside the promoted side")
+		app:key("Enter")
+		app:frames(40)
+		expect(calls(app)).to_contain(if empty then `create:chat-1:{id}` else `owner:{id}:chat-1`)
+		if not empty then expect(calls(app)).to_contain(`history:side-a:{id}:side`) end
+		expect(app:error()).to_be(nil)
+	end)
+end
+
+test("side creation: a main child thread hides live launchers and the panel shortcut", function()
+	local app = open()
+	app:command("promote_side")
+	app:frames(30)
+	expect(app:has('#session-lanes >> role:button "Side chat"')).to_be(true)
+	app:command("child_thread")
+	app:frames(30)
+	expect(app:has('#session-lanes >> role:button "Side chat"')).to_be(false)
+	expect(app:has("#panel-open-side-chat")).to_be(false)
+	app:key("s")
+	app:frames(20)
+	expect(unsent(app)).to_be("")
+	expect(calls(app)).never.to_contain("history:")
+	app:command("explicit_side")
+	app:frames(20)
+	expect(app:has('#session-lanes >> role:button "Side chat"')).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
+test("side creation: a saved tab with an unknown role keeps a typed side question", function()
+	local app = open()
+	app:command("children_missing")
+	app:set_state("panel_sessions", {
+		["chat:chat-1"] = {
+			tabs = { { id = "saved-side", kind = "side_chat", chat = "side-a", title = "" } },
+			active = "saved-side", visited = { "saved-side" },
+		},
+	})
+	app:frames(30)
+	app:fill(BOX, "/side keep until the role arrives")
+	app:key("Enter")
+	app:frames(30)
+	expect(app:text(BOX)).to_contain("/side keep until the role arrives")
+	expect(calls(app)).never.to_contain("send:")
+	expect(unsent(app)).to_be("")
+	app:command("explicit_side")
+	app:frames(20)
+	app:click(BOX)
+	if app:has("role:option") then app:key("Escape") end
+	app:key("Enter")
+	app:frames(40)
+	expect(calls(app)).to_contain("history:side-a:")
+	expect(app:error()).to_be(nil)
+end)
+
+test("side creation: failed creation merges a newer Unicode draft and removes its optimistic message", function()
+	local app = open()
+	app:command("create_hold")
+	app:command("launch_side")
+	app:frames(30)
+	local id = unsent(app)
+	local slot = app:state("panel_sessions")["chat:chat-1"].active
+	app:fill(BOX, "failed token")
+	app:set_state(`chat_lane_quotes_{id}`, { old = "old quote" })
+	app:set_state("chat.composer.drafts", { [id] = { cargo = { { id = "old-file", kind = "file", name = "old.txt", path = "/tmp/old.txt", on_host = true } } } })
+	app:set_state(`chat_lane_atoms_{id}`, { { id = "old", from = 7, to = 12, data = { kind = "chat", label = "token", link = "old-chat" } } })
+	app:key("Enter")
+	app:frames(10)
+	app:fill(BOX, "café token")
+	app:set_state(`chat_lane_quotes_{id}`, { new = "new quote" })
+	app:set_state("chat.composer.drafts", { [id] = { cargo = { { id = "new-file", kind = "file", name = "new.txt", path = "/tmp/new.txt", on_host = true } } } })
+	app:set_state(`chat_lane_atoms_{id}`, { { id = "new", from = 5, to = 10, data = { kind = "chat", label = "token", link = "new-chat" } } })
+	app:command("create_fail")
+	app:frames(20)
+	expect(app:text(BOX)).to_contain("failed token\n\ncafé token")
+	local entries = app:state(`chat_lane_atoms_{id}`)
+	expect(entries[1].from).to_be(7)
+	expect(entries[2].from).to_be(19)
+	expect(entries[2].to).to_be(24)
+	expect(app:state(`chat_lane_quotes_{id}`).old).to_be("old quote")
+	expect(app:state(`chat_lane_quotes_{id}`).new).to_be("new quote")
+	expect(app:has('.side-chat-tab >> role:button "Remove old.txt"')).to_be(true)
+	expect(app:has('.side-chat-tab >> role:button "Remove new.txt"')).to_be(true)
+	for _, message in app:state(`chat.lane.{slot}.messages`) do expect(message.waiting).never.to_be("sending") end
+	expect(app:has('"nope"')).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
+for _, change in { "text", "atoms", "quotes", "cargo" } do
+	test(`side creation: changing {change} cancels a waiting handoff before models arrive`, function()
+		local app = open(true)
+		local catalog = table.clone(app:state("chat.catalog"))
+		local session = table.clone(app:state("chat.session"))
+		session.model = nil
+		local waiting = table.clone(catalog)
+		waiting.models = {}
+		app:set_state("chat.session", session)
+		app:set_state("chat.catalog", waiting)
+		app:frames(20)
+		app:fill(MAIN, "/side original question")
+		app:key("Enter")
+		app:frames(30)
+		local id = unsent(app)
+		if change == "text" then app:fill(BOX, "edited question")
+		elseif change == "atoms" then app:set_state(`chat_lane_atoms_{id}`, { { id = "edit", from = 0, to = 8, data = { kind = "chat", label = "original", link = "other-chat" } } })
+		elseif change == "quotes" then app:set_state(`chat_lane_quotes_{id}`, { quote = "new quote" })
+		else
+			local drafts = table.clone(app:state("chat.composer.drafts") or {})
+			drafts[id] = { text = "", cargo = { { id = "new-file", kind = "file", name = "later.txt", path = "/tmp/later.txt", on_host = true } } }
+			app:set_state("chat.composer.drafts", drafts)
+		end
+		app:frames(20)
+		app:set_state("chat.catalog", catalog)
+		app:frames(50)
+		expect(calls(app)).never.to_contain("history:")
+		expect(calls(app)).never.to_contain("send:")
+		expect(app:text(BOX)).to_contain(if change == "text" then "edited question" else "original question")
+		expect(app:error()).to_be(nil)
+	end)
+end
+
+for _, automatic in { false, true } do
+	test(`side creation: registry-only permissions {if automatic then "wait for the source" else "are omitted on manual send"}`, function()
+		local app = open(true)
+		local source = app:state("chat.session")
+		local now = table.clone(app:state("sessions"))
+		now.chats = table.clone(now.chats)
+		now.chats[1] = table.clone(now.chats[1])
+		now.chats[1].harness, now.chats[1].model = "claude-code", "claude-code/opus-5.5"
+		app:set_state("sessions", now)
+		app:set_state("chat.session", nil)
+		app:frames(20)
+		if automatic then
+			app:fill(MAIN, "/side wait for permissions")
+			app:key("Enter")
+		else app:command("launch_side") end
+		app:frames(30)
+		local id = unsent(app)
+		expect(id).never.to_be("")
+		expect(app:state(`chat_lane_access_{id}`)).to_be(nil)
+		expect(calls(app)).never.to_contain("history:")
+		if automatic then
+			app:set_state("chat.session", source)
+		else
+			app:fill(BOX, "send with inherited permissions")
+			app:key("Enter")
+		end
+		app:frames(50)
+		expect(calls(app)).to_contain(`history:chat-1:{id}:side`)
+		expect(calls(app)).to_contain(if automatic then `pick:{id}:claude-code/opus-5.5:claude-code:high:supervised` else `pick:{id}:claude-code/opus-5.5:claude-code::`)
+		expect(app:error()).to_be(nil)
+	end)
+end
+
+test("side creation: archived parent hides sides and restoring leaves individually archived sides hidden", function()
+	local app = open()
+	local original = app:state("sessions")
+	local archived = table.clone(original)
+	archived.chats = {}
+	archived.archived = original.chats
+	archived.children = {}
+	app:set_state("sessions", archived)
+	app:frames(20)
+	expect(app:has('#session-lanes >> role:button "Open side chat Looking at the tests"')).to_be(false)
+	expect(app:has('#session-lanes >> role:button "Open side chat New side chat"')).to_be(false)
+	local restored = table.clone(original)
+	restored.children = { ["chat-1"] = { original.children["chat-1"][1] } }
+	app:set_state("sessions", restored)
+	app:frames(20)
+	expect(app:has('#session-lanes >> role:button "Open side chat Looking at the tests"')).to_be(true)
+	expect(app:has('#session-lanes >> role:button "Open side chat New side chat"')).to_be(false)
+	expect(app:error()).to_be(nil)
+end)

@@ -16,6 +16,7 @@ export type Props = {
 	child_threads: (() -> { Child })?,
 	subagents: () -> { Sub },
 	on_new: () -> (),
+	can_new: (() -> boolean)?,
 	on_open_side: (child: Child) -> (),
 	on_open_child_thread: ((child: Child) -> ())?,
 	on_open_subagent: (sub: Sub) -> (),
@@ -308,14 +309,14 @@ return ui.component(function(props: Props): Node
 		heading(
 			locale.t("ds.session_lanes.side_chats"),
 			ui.show(function(): boolean
-				return #props.side() > 0
+				return #props.side() > 0 and (props.can_new == nil or props.can_new())
 			end, ui.row {
 				gap = "$zeron.space.hair",
 				IconButton { icon = "plus", label = locale.t("ds.session_lanes.new_side"), tooltip = locale.s("ds.session_lanes.new_side"), size = "sm", tone = "quiet", on_click = props.on_new },
 			})
 		),
 		ui.show(function(): boolean
-			return #props.side() == 0
+			return #props.side() == 0 and (props.can_new == nil or props.can_new())
 		end, ui.column {
 			w_full = true,
 			gap = "$zeron.list.gap",

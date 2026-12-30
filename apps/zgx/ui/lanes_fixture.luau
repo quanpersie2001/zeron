@@ -190,6 +190,7 @@ stub_sessions.link = function(id: string): any
 end
 stub_sessions.create_from_history = function(req: any): any
 	note(`history:{req.source}:{req.id}:{req.mode}`)
+	note(`history_device:{req.device or ""}`)
 	if req.mode == "branch" then note(`branch:{req.source}:{req.through}`) end
 	note(`owner:{req.id}:{req.parent}`)
 	if req.branch or req.cwd then
@@ -252,7 +253,7 @@ stub_store.interrupt = function(id: string)
 end
 local stub_lanes = lanes :: any
 ui.command { id = "host_error", title = "Use a rejected first-send promise", run = function()
-	stub_lanes.send_first = function(_: string, _text: string, _picks: any, _place: any): any
+	stub_sessions.create_from_history = function(_req: any): any
 		return ui.call("test.reject_history")
 	end
 end }
@@ -620,6 +621,11 @@ lanes.visible:set(true)
 local main_composer = ui.state("test_main_composer", false)
 ui.command { id = "main_composer", title = "Show the main composer", run = function() main_composer:set(true) end }
 local session = ui.state("test_lanes_session", { id = "chat-1", cwd = "/proj" } :: any)
+ui.command { id = "promote_side", title = "Use the side chat as the main conversation", run = function()
+	route.open_session("side-a")
+	session:set({ id = "side-a", cwd = "/proj" })
+	store.session:set({ id = "side-a", state = "ready", harness = "codex", model = "codex/gpt-6.1", access = "supervised", project = "p1", device = "d", cwd = "/proj" } :: any)
+end }
 
 return ui.row {
 	w_full = true,

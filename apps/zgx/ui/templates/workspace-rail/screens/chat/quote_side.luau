@@ -2,6 +2,8 @@
 local lanes = require("@app/screens/chat/lanes")
 local Shared = require("@app/screens/chat/shared")
 local panel = require("@app/screens/panel/state")
+local sessions = require("@account/sessions")
+local kids = require("@app/screens/shell/kids")
 
 local M = {}
 
@@ -29,10 +31,18 @@ function M.bind_focus(id: string, focus: State<number>)
 	end)
 end
 
-function M.target(state: any, source: string): any
+function M.target(state: any, source: string, owner: string?): any
+	local home = lanes.side_owner(owner or source)
+	local function belongs(id: string): boolean
+		if lanes.unsent:get()[id] == home then return true end
+		for _, row in sessions.children(home) do
+			if row.id == id and row.parent == home and not kids.is_child_thread(row) then return true end
+		end
+		return false
+	end
 	local function side(id: string?): any
 		for _, tab in state.tabs do
-			if tab.id == id and tab.kind == "side_chat" and tab.chat and tab.chat ~= source and lanes.takes_side(tab.chat) then
+			if tab.id == id and tab.kind == "side_chat" and tab.chat and tab.chat ~= source and belongs(tab.chat) then
 				return tab
 			end
 		end
@@ -52,9 +62,9 @@ function M.target(state: any, source: string): any
 end
 
 function M.ask(source: string, owner: string?, quote: any): string?
+	if not lanes.takes_side(source) then return nil end
 	local home = owner or source
-	ui.shared("panel.full_focus", "side"):set("side")
-	local tab = M.target(panel.of(panel.key(home, nil)), source)
+	local tab = M.target(panel.of(panel.key(home, nil)), source, home)
 	local id: string?
 	if tab then
 		id = tab.chat

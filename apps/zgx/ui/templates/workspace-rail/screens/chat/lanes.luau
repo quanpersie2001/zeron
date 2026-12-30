@@ -261,6 +261,7 @@ end
 M.opener = nil :: ((session: string, lane: { kind: string, id: string, title: string, data: any? }) -> ())?
 
 function M.open(session: string, lane: { kind: string, id: string, title: string, data: any? })
+	ui.shared("panel.full_focus", "side"):set("side")
 	local opener = M.opener
 	if opener then
 		opener(session, lane)
@@ -310,7 +311,8 @@ end
 
 function M.takes_side(chat: string?): boolean
 	local row = chat_row(chat)
-	return chat ~= nil and (row == nil or not kids.is_child_thread(row))
+	local open = store.session:get()
+	return chat ~= nil and (if row then not kids.is_child_thread(row) else M.unsent:get()[chat] ~= nil or (open ~= nil and open.id == chat))
 end
 
 function M.side_source(chat: string): string
@@ -341,8 +343,8 @@ function M.new_side_chat(session: string?, at: { project: string?, device: strin
 	if at and (at.project or at.device) then
 		set_in(M.starts, id, { project = at.project, device = at.device })
 	end
-	set_in(M.unsent, id, session)
-	set_in(M.sources, id, source)
+	set_in(M.unsent, id, M.side_owner(session))
+	set_in(M.sources, id, M.side_source(source))
 	if from and from.handoff then set_in(M.handoff, id, from.handoff) end
 	set_in(M.take_keys, id, true)
 	M.open(session, { kind = "side_chat", id = id, title = locale.s("chat.lanes.new_side_chat") })
@@ -382,7 +384,7 @@ function M.send_first(id: string, text: string, picks: { [string]: any }?, place
 	end
 	local source = M.sources:peek()[id] or parent
 	local creating = if place == nil or M.blank_reason(id, place.project, place.device) == nil
-		then sessions.create_from_history { id = id, source = source, mode = "side", parent = parent, branch = if place then place.branch else nil, cwd = if place then place.cwd else nil }
+		then sessions.create_from_history { id = id, source = source, device = (M.session_of(source) or {}).device, mode = "side", parent = parent, branch = if place then place.branch else nil, cwd = if place then place.cwd else nil }
 		else sessions.create(made)
 	creating:after(function()
 		set_in(M.unsent, id, nil)
@@ -399,7 +401,8 @@ function M.send_first(id: string, text: string, picks: { [string]: any }?, place
 			settle(false, err)
 		end)
 	end, function(err: any)
-		settle(false, { message = locale.s("chat.lanes.couldnt_create") })
+		local message = if type(err) == "table" or type(err) == "userdata" then err.message elseif type(err) == "string" then err else nil
+		settle(false, { message = message or locale.s("chat.lanes.couldnt_create") })
 	end)
 	return promise
 end
@@ -420,6 +423,9 @@ function M.Card(): Node
 		subagents = function(): { any }
 			local s = store.session:get()
 			return if s and s.id == session() then M.subagents() else {}
+		end,
+		can_new = function(): boolean
+			return M.takes_side(session())
 		end,
 		on_new = function()
 			M.new_side_chat(session())

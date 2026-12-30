@@ -95,6 +95,13 @@ lanes.opener = function(owner: string, lane: any)
 	panel.open(key, "side_chat", { chat = lane.id, title = lane.title, data = lane.data })
 end
 command("side", function()
+	local now = table.clone(sessions.now:peek())
+	now.chats = { { id = KEY }, { id = "selection-owner" }, { id = "unrelated" } }
+	now.children = { [KEY] = {
+		{ id = "side-a", parent = KEY, child_kind = "side" },
+		{ id = "side-b", parent = KEY },
+	} }
+	sessions.now:set(now)
 	local source = { id = "source", kind = "side_chat", chat = KEY }
 	local a = { id = "a", kind = "side_chat", chat = "side-a" }
 	local b = { id = "b", kind = "side_chat", chat = "side-b" }
@@ -106,7 +113,10 @@ command("side", function()
 	state.visited = { "source", "missing" }
 	assert(Side.target(state, KEY) == b, "fallback is newest eligible tab")
 	assert(Side.target({ tabs = { source, file }, active = "source", visited = { "source" } }, KEY) == nil, "never target source or file")
-	local now = table.clone(sessions.now:peek())
+	local unrelated = { id = "unrelated", kind = "side_chat", chat = "unrelated" }
+	assert(Side.target({ tabs = { unrelated, a }, active = "unrelated", visited = {} }, KEY) == a, "a top-level sender tab is not a side target")
+	assert(Side.target({ tabs = { { id = "missing", kind = "side_chat", chat = "missing" } }, active = "missing", visited = {} }, KEY) == nil, "unknown restored roles are not side targets")
+	now = table.clone(sessions.now:peek())
 	now.children = { owner = { { id = "child", parent = "owner", child_kind = "subagent" } } }
 	sessions.now:set(now)
 	assert(Side.target({ tabs = { { id = "child-tab", kind = "side_chat", chat = "child" } }, active = "child-tab", visited = {} }, KEY) == nil, "child threads are not side targets")

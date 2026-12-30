@@ -14,6 +14,7 @@ local Dock = require("@app/screens/chat/dock")
 local api = require("@app/screens/panel/home_api")
 local Previews = require("@app/screens/panel/previews")
 local lanes_seen = require("@app/screens/panel/lanes_seen")
+local lanes = require("@app/screens/chat/lanes")
 
 local M = {}
 
@@ -1100,7 +1101,7 @@ function M.subagent_menu(open: () -> ()): { any }
 	return { { label = locale.s("common.open"), icon = "side-chat", on_select = open } }
 end
 
-type Choice = { id: string, icon: Icon.Name, label: string, key: string, run: () -> () }
+type Choice = { id: string, icon: Icon.Name, label: string, key: string, run: () -> (), showing: (() -> boolean)? }
 
 M.Page = ui.component(function(props: Props): Node
 	local sid = props.session
@@ -1120,7 +1121,8 @@ M.Page = ui.component(function(props: Props): Node
 	end
 	if sid and props.new_side_chat then
 		local new_side = props.new_side_chat
-		table.insert(choices, { id = "panel-open-side-chat", icon = "side-chat", label = "panel.empty.side_chat", key = "S", run = function()
+		table.insert(choices, { id = "panel-open-side-chat", icon = "side-chat", label = "panel.empty.side_chat", key = "S", showing = function(): boolean return lanes.takes_side(sid) end, run = function()
+			if not lanes.takes_side(sid) then return end
 			new_side(sid)
 		end })
 	end
@@ -1128,7 +1130,8 @@ M.Page = ui.component(function(props: Props): Node
 	local rows: { Node } = {}
 	for _, c in choices do
 		letters[c.key] = c.run
-		table.insert(rows, PanelHome.Choice { id = c.id, icon = c.icon, label = locale.t(c.label), key = c.key, on_click = c.run })
+		local choice = PanelHome.Choice { id = c.id, icon = c.icon, label = locale.t(c.label), key = c.key, on_click = c.run }
+		table.insert(rows, if c.showing then ui.show(c.showing, choice) else choice)
 	end
 	local mine: Live = {
 		letters = letters,

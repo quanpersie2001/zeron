@@ -271,7 +271,6 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		if harness and (not want or unsent()) then
 			want = Hidden.seed(store.catalog:get().models, harness, want)
 		end
-		acc = acc or "full"
 		local was = seeded:peek()
 		local now = table.clone(was)
 		local first = next(was) == nil
@@ -392,7 +391,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 	end
 	local function picks(): { [string]: any }
 		local m = model:peek()
-		local out: { [string]: any } = { model = m, effort = effort:peek(), access = access:peek(), fast = fast:peek(), options = options:peek(), plan = plan:peek() }
+		local out: { [string]: any } = { model = m, effort = effort:peek(), access = access:peek() or (if lanes.blank_reason(chat, project:peek(), device:peek()) then "full" else nil), fast = fast:peek(), options = options:peek(), plan = plan:peek() }
 		for _, c in store.catalog:peek().models do
 			if c.value == m then
 				out.harness = c.harness
@@ -433,6 +432,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 	end
 	local function run_command(command: string, arg: string?)
 		if command == "side" then
+			if not lanes.takes_side(chat) then return end
 			local handoff: any = nil
 			if arg then
 				local raw = draft:peek()
@@ -505,6 +505,10 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			edits.finish("commit")
 			return
 		end
+		if not from_handoff and not lanes.takes_side(chat) and not (row_of(chat) and kids.is_child_thread(row_of(chat))) then
+			local side = ZeronCommands.of_text(draft:peek(), ZeronCommands.rows({}, true, true))
+			if side == "side" then return end
+		end
 		local command: string? = nil
 		local arg: string? = nil
 		if not from_handoff then command, arg = completions.command_of(draft:peek()) end
@@ -546,10 +550,23 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		local req: { [string]: any } = picks()
 		req.attachments = pack.attachments
 		req.appshots = Appshots.of_cargo(chips)
+		local optimistic: string? = nil
 		local function failed(err: any)
 			ui.batch(function()
-				ComposerAtoms.apply(draft, atoms, text, said_atoms)
-				quotes:set(said_quotes)
+				local current = draft:peek()
+				local restored = table.clone(said_atoms)
+				if current ~= "" then
+					local shifted = ComposerAtoms.shift(ComposerAtoms.live(atoms), ComposerAtoms.char_len(text .. "\n\n"))
+					for _, atom in shifted do table.insert(restored, atom) end
+				end
+				ComposerAtoms.apply(draft, atoms, text .. (if current ~= "" then "\n\n" .. current else ""), restored)
+				local merged = table.clone(said_quotes)
+				for line, quote in quotes:peek() do merged[line] = quote end
+				quotes:set(merged)
+				if optimistic and lanes.unsent:peek()[chat] then
+					local index = view.messages:index_of("id", optimistic)
+					if index then view.messages:remove(index) end
+				end
 			end)
 			Shared.restore_cargo_of(chat, chips)
 			local why = if type(err) == "table" or type(err) == "userdata" then err.message elseif type(err) == "string" then err else nil
@@ -568,6 +585,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			return
 		end
 		local mid = store.new_id()
+		optimistic = mid
 		req.message_id = mid
 		local catalog = store.catalog:peek()
 		local from_h = T.session_harness(catalog, session:peek())
@@ -595,9 +613,11 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		sent:after(function() end, failed)
 	end
 	local pending = ui.use_state(false)
+	local handed: any = nil
 	ui.on_mount(function()
 		local handoff = lanes.handoff:peek()[chat]
 		if not handoff then return end
+		handed = handoff
 		local left = table.clone(lanes.handoff:peek())
 		left[chat] = nil
 		lanes.handoff:set(left)
@@ -610,10 +630,17 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 	end)
 	ui.effect(function()
 		local chosen = model:get()
-		if pending:get() and chosen and chosen ~= "" and (not unsent() or seed:get() ~= nil) then
+		local ready_access = access:get() ~= nil or lanes.blank_reason(chat, project:get(), device:get()) ~= nil
+		local text, entries, attached, files = draft:get(), atoms:get(), quotes:get(), Shared.cargo_of(chat)
+		if pending:get() and handed and (text ~= handed.text or not same(entries, handed.atoms or {}) or not same(attached, handed.quotes or {}) or not same(files, handed.cargo or {})) then
+			pending:set(false)
+			return
+		end
+		if pending:get() and ready_access and chosen and chosen ~= "" and (not unsent() or seed:get() ~= nil) then
 			ui.after(0, function()
 				if not pending:peek() then return end
 				pending:set(false)
+				if not handed or draft:peek() ~= handed.text or not same(ComposerAtoms.live(atoms), handed.atoms or {}) or not same(quotes:peek(), handed.quotes or {}) or not same(Shared.peek_cargo(chat), handed.cargo or {}) then return end
 				on_send(draft:peek(), true)
 			end)
 		end

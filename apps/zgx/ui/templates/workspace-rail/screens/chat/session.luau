@@ -272,6 +272,9 @@ local function Session(id: Id?): Node
 						compact = function(): boolean
 							return prefs.compact_transcript:get()
 						end,
+						can_ask_side = function(): boolean
+							return lanes.takes_side(which())
+						end,
 						on_side_chat = function(q: any)
 							local id = which()
 							if id then QuoteSide.ask(id, id, q) end
