@@ -248,6 +248,15 @@ impl Rig {
         let stage = Arc::new(Stage::default());
         let core = assemble(dir, &stage, parent_persistent);
         core.workspace
+            .create_space(
+                "space-delegation",
+                &core.device_id,
+                &std::env::temp_dir().display().to_string(),
+                None,
+                false,
+            )
+            .unwrap();
+        core.workspace
             .create_chat(
                 "parent",
                 None,
@@ -278,7 +287,7 @@ impl Rig {
             .workspace
             .create_chat_hosted(
                 id,
-                None,
+                (device == self.core.device_id).then_some("space-delegation"),
                 Some(device),
                 None,
                 Some(config(harness)),
