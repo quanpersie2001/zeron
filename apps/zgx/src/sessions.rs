@@ -2283,12 +2283,18 @@ mod tests {
         let ids = |value: &zgx_script::Value, list: &str| -> Vec<String> {
             value.field(list).unwrap().list().iter().filter_map(|c| c.field("id").map(crate::auth::text)).collect()
         };
-        assert_eq!(ids(&s.value(), "chats"), ["parent"]);
+        let before = s.value();
+        assert_eq!(ids(&before, "chats"), ["parent"]);
+        assert_eq!(ids(before.field("children").unwrap(), "parent"), ["side"]);
         rows[0]["archived"] = json!(true);
         s.heard(super::Slot::Chats, rows.clone());
         let archived = s.value();
         assert!(ids(&archived, "chats").is_empty());
         assert_eq!(ids(&archived, "archived"), ["parent"]);
+        for list in ["chats", "archived"] {
+            assert!(!ids(&archived, list).iter().any(|id| id == "side" || id == "own-archive"));
+        }
+        assert_eq!(ids(archived.field("children").unwrap(), "parent"), ["side"]);
         rows[0]["archived"] = json!(false);
         s.heard(super::Slot::Chats, rows);
         let restored = s.value();

@@ -715,26 +715,6 @@ for _, automatic in { false, true } do
 	end)
 end
 
-test("side creation: archived parent hides sides and restoring leaves individually archived sides hidden", function()
-	local app = open()
-	local original = app:state("sessions")
-	local archived = table.clone(original)
-	archived.chats = {}
-	archived.archived = original.chats
-	archived.children = {}
-	app:set_state("sessions", archived)
-	app:frames(20)
-	expect(app:has('#session-lanes >> role:button "Open side chat Looking at the tests"')).to_be(false)
-	expect(app:has('#session-lanes >> role:button "Open side chat New side chat"')).to_be(false)
-	local restored = table.clone(original)
-	restored.children = { ["chat-1"] = { original.children["chat-1"][1] } }
-	app:set_state("sessions", restored)
-	app:frames(20)
-	expect(app:has('#session-lanes >> role:button "Open side chat Looking at the tests"')).to_be(true)
-	expect(app:has('#session-lanes >> role:button "Open side chat New side chat"')).to_be(false)
-	expect(app:error()).to_be(nil)
-end)
-
 for _, origin in { "main", "lane", "command" } do
 	test(`side creation: a promoted side opens {origin} side commands in the visible page panel`, function()
 		local app = open(origin == "main")
