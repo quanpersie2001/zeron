@@ -1372,16 +1372,7 @@ impl Sessions {
         let reply = match engine::get().call(method, params).await {
             Ok(reply) => reply,
             Err(error) if method == "ForkSideChat" && error.contains("completed response") => {
-                let mut fields = vec![
-                    ("id", Value::from(id.as_str())),
-                    ("parent", Value::from(field("parent").as_deref().unwrap_or(&source))),
-                ];
-                for key in ["branch", "cwd"] {
-                    if let Some(value) = args.field(key) {
-                        fields.push((key, value.clone()));
-                    }
-                }
-                return self.create(Value::record(fields)).await;
+                return self.create(empty_side_args(&args, &id, &source, field("parent").as_deref())).await;
             }
             Err(error) => return Err(error),
         };
@@ -1549,6 +1540,20 @@ fn where_parent_is(chats: &Json, parent: &str, source: Option<&str>) -> Option<J
         out["config"] = config.clone();
     }
     Some(out)
+}
+
+fn empty_side_args(args: &Value, id: &str, source: &str, parent: Option<&str>) -> Value {
+    let mut fields = vec![
+        ("id", Value::from(id)),
+        ("source", Value::from(source)),
+        ("parent", Value::from(parent.unwrap_or(source))),
+    ];
+    for key in ["branch", "cwd"] {
+        if let Some(value) = args.field(key) {
+            fields.push((key, value.clone()));
+        }
+    }
+    Value::record(fields)
 }
 
 fn has_history(devices: &Json, device_id: &str, here: Option<&str>) -> bool {
@@ -2623,6 +2628,32 @@ mod tests {
         assert_eq!(super::where_parent_is(&chats, "parent", Some("missing")).unwrap(), parent);
         assert_eq!(super::where_parent_is(&chats, "parent", Some("parent")).unwrap(), parent);
         assert!(super::where_parent_is(&chats, "missing", Some("source")).is_none());
+    }
+
+    #[test]
+    fn an_empty_legacy_side_keeps_its_source_config_and_parent() {
+        use zgx_script::Value;
+
+        let chats = json!([
+            { "id": "parent", "deviceId": "mac", "config": { "access": "full" } },
+            { "id": "source", "parentChatId": "parent", "deviceId": "mac", "config": { "access": "supervised" } },
+        ]);
+        let args = Value::record([
+            ("branch", Value::from("feature")),
+            ("cwd", Value::from("/work")),
+        ]);
+        for parent in [Some("parent"), None] {
+            let fallback = super::empty_side_args(&args, "new-side", "source", parent);
+            let field = |key: &str| fallback.field(key).map(crate::auth::text).unwrap();
+            assert_eq!(field("id"), "new-side");
+            assert_eq!(field("source"), "source");
+            assert_eq!(field("parent"), parent.unwrap_or("source"));
+            assert_eq!(field("branch"), "feature");
+            assert_eq!(field("cwd"), "/work");
+            let inherited = super::where_parent_is(&chats, &field("parent"), Some(&field("source"))).unwrap();
+            assert_eq!(inherited["parentChatId"], parent.unwrap_or("source"));
+            assert_eq!(inherited["config"], json!({ "access": "supervised" }));
+        }
     }
 
     #[test]
