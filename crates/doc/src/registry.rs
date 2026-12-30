@@ -15,6 +15,9 @@ pub const KIND_CHATS: &str = "chats";
 pub const KIND_SESSIONS: &str = "sessions";
 pub const KIND_PREFERENCES: &str = "preferences";
 
+const CHAT_PARENT: &str = "parentChatId";
+const CHAT_PARENT_CLAIM: &str = "parentClaim";
+
 pub const SIDEBAR_PINS_STATE_ID: &str = "sidebarPins";
 pub const KIND_SIDEBAR_PINS: &str = "sidebarPins";
 pub const KIND_REPOSITORY_LOOKS: &str = "repositoryLooks";
@@ -101,18 +104,71 @@ impl RegistryRow {
         max
     }
 
+    fn lacks_chat_parent_decision(&self) -> bool {
+        self.kind == KIND_CHATS
+            && !self.deleted
+            && !self.fields.contains_key(CHAT_PARENT)
+            && !self.clocks.contains_key(CHAT_PARENT)
+    }
+
+    fn has_current_parent_claim(&self) -> bool {
+        // The marker describes one identity write, not subsequent creates.
+        self.fields.contains_key(CHAT_PARENT_CLAIM)
+            && self.clocks.get(CHAT_PARENT_CLAIM) >= self.clocks.get("id")
+    }
+
     fn legacy_top_level_parent_clock(&self) -> Option<&str> {
-        // Old field-only seeds lost null clocks. Only a complete create wrote
-        // archived with id; a later archive of a claim is not that evidence.
-        if self.kind != KIND_CHATS || self.deleted
-            || self.fields.contains_key("parentChatId")
-            || self.clocks.contains_key("parentChatId")
-        {
+        if !self.lacks_chat_parent_decision() || self.has_current_parent_claim() {
             return None;
         }
-        self.clocks.get("archived")
-            .filter(|clock| self.clocks.get("id") == Some(*clock))
+        // Field-only seeds dropped the null parent write. A complete create
+        // wrote these fields with id; a partial claim and subsequent updates
+        // did not. In particular, roomGen survives a later archive on normal
+        // creates, and title/config can do the same on legacy imports.
+        let id = self.clocks.get("id")?;
+        [
+            "archived",
+            "roomGen",
+            "title",
+            "config",
+            "branch",
+            "checkoutId",
+            "lastMessageAt",
+            "harnessSessionId",
+            "lastSeenAt",
+        ]
+        .into_iter()
+        .any(|field| self.clocks.get(field) == Some(id))
+        .then_some(id.as_str())
+    }
+
+    fn preserve_chat_parent(&mut self, previous: Option<&Self>) {
+        if !self.lacks_chat_parent_decision()
+            || self.has_current_parent_claim()
+            || self.legacy_top_level_parent_clock().is_some()
+        {
+            return;
+        }
+        let Some(previous) = previous.filter(|row| {
+            !row.deleted
+                && row.del_hlc == self.del_hlc
+                && self.clocks.get("id").is_some_and(|id| row.clocks.get("id") == Some(id))
+                && !row.fields.contains_key(CHAT_PARENT)
+        }) else {
+            return;
+        };
+        let Some(clock) = previous
+            .clocks
+            .get(CHAT_PARENT)
             .map(String::as_str)
+            .or_else(|| previous.legacy_top_level_parent_clock())
+        else {
+            return;
+        };
+        // An older room can send a replacement row after an archive erased
+        // the only create witness. Keep the null for this same creation, at
+        // its original clock, and never override an incoming parent decision.
+        self.clocks.insert(CHAT_PARENT.into(), clock.to_owned());
     }
 }
 
@@ -246,7 +302,11 @@ pub fn row_to_seed_op(row: &RegistryRow) -> RowOp {
     // Null writes live only in clocks after application. Replay them too so
     // reseeding keeps deletions and explicit top-level parent decisions.
     let mut set = row.fields.clone();
-    for key in row.clocks.keys() {
+    let mut clocks = row.clocks.clone();
+    if let Some(clock) = row.legacy_top_level_parent_clock() {
+        clocks.insert(CHAT_PARENT.into(), clock.to_owned());
+    }
+    for key in clocks.keys() {
         set.entry(key.clone()).or_insert(Value::Null);
     }
     RowOp {
@@ -258,7 +318,7 @@ pub fn row_to_seed_op(row: &RegistryRow) -> RowOp {
             .max_clock()
             .map(str::to_string)
             .unwrap_or_else(|| encode_hlc(0, 0, "seed")),
-        clocks: Some(row.clocks.clone()),
+        clocks: Some(clocks),
     }
 }
 
@@ -806,7 +866,7 @@ impl RegistryDoc {
                 .map(row_to_seed_op)
                 .collect();
             for row in rows {
-                self.put_authoritative(row);
+                self.store_authoritative(row);
             }
             self.server_seq = seq;
             self.gc_floor = gc_floor;
@@ -816,7 +876,8 @@ impl RegistryDoc {
             return StateOutcome::Reseeded;
         }
         let mut incoming: HashMap<String, HashMap<String, RegistryRow>> = HashMap::new();
-        for row in rows {
+        for mut row in rows {
+            row.preserve_chat_parent(self.authoritative.get(&row.kind).and_then(|m| m.get(&row.id)));
             incoming
                 .entry(row.kind.clone())
                 .or_default()
@@ -954,7 +1015,12 @@ impl RegistryDoc {
         self.pending.iter().any(|b| b.batch == batch && b.held)
     }
 
-    fn put_authoritative(&mut self, row: RegistryRow) {
+    fn put_authoritative(&mut self, mut row: RegistryRow) {
+        row.preserve_chat_parent(self.authoritative.get(&row.kind).and_then(|m| m.get(&row.id)));
+        self.store_authoritative(row);
+    }
+
+    fn store_authoritative(&mut self, row: RegistryRow) {
         self.touch_row(&row.kind, &row.id);
         self.authoritative
             .entry(row.kind.clone())
@@ -1106,14 +1172,14 @@ impl RegistryDoc {
 
     fn write(&mut self, kind: &str, id: &str, op: OpKind, mut set: BTreeMap<String, Value>) {
         let mut clocks = None;
-        if kind == KIND_CHATS && set.contains_key("archived") && !set.contains_key("parentChatId") {
+        if kind == KIND_CHATS && set.contains_key("archived") && !set.contains_key(CHAT_PARENT) {
             if let Some(clock) = self.overlay_row(kind, id)
                 .and_then(|row| row.legacy_top_level_parent_clock().map(str::to_owned))
             {
                 // Preserve the known null before an update destroys the legacy
                 // evidence. Keep its create clock so real parent writes still win.
-                set.insert("parentChatId".into(), Value::Null);
-                clocks = Some(BTreeMap::from([("parentChatId".into(), clock)]));
+                set.insert(CHAT_PARENT.into(), Value::Null);
+                clocks = Some(BTreeMap::from([(CHAT_PARENT.into(), clock)]));
             }
         }
         let hlc = self.next_hlc();
@@ -1519,10 +1585,16 @@ impl RegistryDoc {
         space_id: Option<&str>,
         created_at: DateTime<Utc>,
     ) {
+        if self.overlay_row_or_tombstone(KIND_CHATS, chat_id).is_some() {
+            return;
+        }
         let mut set = fields([
             ("id", json!(chat_id)),
             ("deviceId", json!(self.device_id())),
             ("createdAt", json!(created_at.timestamp_millis())),
+            // A claim has no authority to write the parent field (even null).
+            // The actual create may carry an older clock and still resolves it.
+            (CHAT_PARENT_CLAIM, json!(true)),
         ]);
         if let Some(cwd) = cwd {
             set.insert("cwd".into(), json!(cwd));
@@ -1596,12 +1668,10 @@ impl RegistryDoc {
     }
 
     pub fn chat_parent_unknown(&self, chat_id: &str) -> bool {
-        // Complete creates (including top-level chats) and legacy imports write
-        // parentChatId, even when null. Claims leave its clock absent. Reading
-        // the durable row also recognizes placeholders claimed before restart.
+        // A real parent write, including null, resolves even a marked claim.
+        // Unmarked legacy rows still fail closed without a create witness.
         self.overlay_row(KIND_CHATS, chat_id).is_some_and(|row| {
-            !row.clocks.contains_key("parentChatId")
-                && row.legacy_top_level_parent_clock().is_none()
+            row.lacks_chat_parent_decision() && row.legacy_top_level_parent_clock().is_none()
         })
     }
 
@@ -2071,7 +2141,8 @@ fn replay_row<'a>(
     let mut row = base.cloned();
     for op in ops {
         let (next, _) = apply_op(row.as_ref(), op);
-        if let Some(next) = next {
+        if let Some(mut next) = next {
+            next.preserve_chat_parent(row.as_ref());
             row = Some(next);
         }
     }
@@ -2199,6 +2270,9 @@ mod reseed_tests {
         let chat = local.chat("complete").unwrap().unwrap();
         local.upsert_chat(&chat).unwrap();
         local.claim_chat("claimed", Some("/tmp"), Some("space"), Utc::now());
+        let claim = local.overlay_row(KIND_CHATS, "claimed").unwrap();
+        assert!(claim.has_current_parent_claim());
+        assert!(!claim.clocks.contains_key(CHAT_PARENT));
         local.rename_chat("claimed", "Named placeholder").unwrap();
         local.set_chat_archived("claimed", false).unwrap();
 
@@ -2274,5 +2348,112 @@ mod reseed_tests {
             ("archived", json!(true)),
         ]));
         assert_eq!(restored.chat("complete").unwrap().unwrap().parent_chat_id.as_deref(), Some("real-parent"));
+    }
+
+    fn legacy_chat_op(id: &str, op: OpKind, ms: i64, set: BTreeMap<String, Value>) -> RowOp {
+        RowOp {
+            kind: KIND_CHATS.into(),
+            id: id.into(),
+            op,
+            set: Some(set),
+            hlc: encode_hlc(ms, 0, "old-peer"),
+            clocks: None,
+        }
+    }
+
+    #[test]
+    fn old_peer_archive_and_restore_preserve_a_previously_seen_sparse_create() {
+        let seed = legacy_chat_op("sparse", OpKind::Upsert, 1, fields([
+            ("id", json!("sparse")),
+            ("deviceId", json!("host")),
+            ("createdAt", json!(1)),
+            ("archived", json!(false)),
+        ]));
+        let original = apply_op(None, &seed).0.unwrap();
+        let archive = legacy_chat_op("sparse", OpKind::Update, 2, fields([("archived", json!(true))]));
+        let archived = apply_op(Some(&original), &archive).0.unwrap();
+        let restore = legacy_chat_op("sparse", OpKind::Update, 3, fields([("archived", json!(false))]));
+        let restored = apply_op(Some(&archived), &restore).0.unwrap();
+        assert!(archived.legacy_top_level_parent_clock().is_none());
+        assert!(!restored.clocks.contains_key(CHAT_PARENT));
+
+        // The same event can arrive as a push, a delta, or a full snapshot.
+        for delivery in 0..3 {
+            let mut doc = RegistryDoc::new("viewer");
+            doc.apply_state(1, true, 0, vec![original.clone()]);
+            assert!(!doc.chat_parent_unknown("sparse"));
+            for (seq, row, is_archived) in [(2, &archived, true), (3, &restored, false)] {
+                match delivery {
+                    0 => assert!(doc.apply_rows(seq, vec![row.clone()])),
+                    1 => {
+                        doc.apply_state(seq, false, 0, vec![row.clone()]);
+                    }
+                    _ => {
+                        doc.apply_state(seq, true, 0, vec![row.clone()]);
+                    }
+                }
+                doc = RegistryDoc::from_bytes(&doc.to_bytes().unwrap(), "viewer").unwrap();
+                assert!(!doc.chat_parent_unknown("sparse"));
+                assert_eq!(doc.chat("sparse").unwrap().unwrap().archived, is_archived);
+                assert_eq!(doc.overlay_row(KIND_CHATS, "sparse").unwrap().clocks.get(CHAT_PARENT), Some(&seed.hlc));
+            }
+            let parent = legacy_chat_op("sparse", OpKind::Update, 4, fields([(CHAT_PARENT, json!("real-parent"))]));
+            let row = apply_op(Some(&restored), &parent).0.unwrap();
+            assert!(doc.apply_rows(4, vec![row]));
+            assert!(!doc.chat_parent_unknown("sparse"));
+            assert_eq!(doc.chat("sparse").unwrap().unwrap().parent_chat_id.as_deref(), Some("real-parent"));
+        }
+
+        let mut fresh = RegistryDoc::new("fresh");
+        fresh.apply_state(2, true, 0, vec![archived]);
+        assert!(fresh.chat_parent_unknown("sparse")); // indistinguishable from an old claim
+    }
+
+    #[test]
+    fn already_archived_legacy_creates_and_claims_remain_distinct() {
+        let snapshot = ["created", "old-claim", "marked-claim"].map(|id| {
+            let mut set = fields([
+                ("id", json!(id)), ("deviceId", json!("host")), ("createdAt", json!(1)),
+            ]);
+            if id == "created" {
+                set.insert("roomGen".into(), json!(2));
+                set.insert("archived".into(), json!(false));
+            } else if id == "marked-claim" {
+                set.insert(CHAT_PARENT_CLAIM.into(), json!(true));
+            }
+            let seed = legacy_chat_op(id, OpKind::Upsert, 2, set);
+            let mut row = apply_op(None, &seed).0.unwrap();
+            for (ms, key, value) in [
+                (3, "roomGen", json!(2)), (4, "title", json!("Named")),
+                (5, "archived", json!(true)),
+            ] {
+                if id != "created" || key != "roomGen" {
+                    let update = legacy_chat_op(id, OpKind::Update, ms, fields([(key, value)]));
+                    row = apply_op(Some(&row), &update).0.unwrap();
+                }
+            }
+            assert!(!row.clocks.contains_key(CHAT_PARENT));
+            row
+        });
+        let mut doc = RegistryDoc::new("viewer");
+        doc.apply_state(1, true, 0, snapshot.clone().into());
+        assert!(!doc.chat_parent_unknown("created"));
+        assert!(doc.chat_parent_unknown("old-claim"));
+        assert!(doc.chat_parent_unknown("marked-claim"));
+        let seed = row_to_seed_op(&snapshot[0]);
+        assert_eq!(seed.set.unwrap().get(CHAT_PARENT), Some(&Value::Null));
+        assert_eq!(seed.clocks.unwrap().get(CHAT_PARENT), snapshot[0].clocks.get("id"));
+
+        // Even a parent decision clocked before the claim can land: the claim
+        // never wrote that field. The marker does not override the decision.
+        let parent = legacy_chat_op("marked-claim", OpKind::Upsert, 1, fields([(CHAT_PARENT, json!("parent"))]));
+        let row = apply_op(Some(&snapshot[2]), &parent).0.unwrap();
+        assert!(doc.apply_rows(2, vec![row]));
+        let mut doc = RegistryDoc::from_bytes(&doc.to_bytes().unwrap(), "viewer").unwrap();
+        doc.claim_chat("marked-claim", None, None, Utc::now());
+        assert_eq!(doc.pending_len(), 0);
+        assert!(doc.chat_parent_unknown("old-claim"));
+        assert!(!doc.chat_parent_unknown("marked-claim"));
+        assert_eq!(doc.chat("marked-claim").unwrap().unwrap().parent_chat_id.as_deref(), Some("parent"));
     }
 }

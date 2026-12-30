@@ -3472,7 +3472,8 @@
       "need_conversation": "Start a conversation before creating a side chat.",
       "new_side_chat": "New side chat",
       "side_chat": "Side chat",
-      "couldnt_create": "Couldn't create the side chat."
+      "couldnt_create": "Couldn't create the side chat.",
+      "destination_locked": "Switch back to retry. This side chat may already have started at the previous destination. Open a new side chat to change its destination."
     },
     "zeron_commands": {
       "model": "Zeron: choose agent, model, and reasoning",

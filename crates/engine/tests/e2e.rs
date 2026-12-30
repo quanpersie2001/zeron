@@ -1110,6 +1110,166 @@ async fn processed_commands_are_skipped_on_redelivery() {
 }
 
 #[tokio::test]
+async fn a_queued_run_reports_preflight_rejection_and_retries_the_same_message() {
+    struct Discovery {
+        failure: tokio::sync::Notify,
+        recovered: std::sync::atomic::AtomicBool,
+    }
+
+    #[async_trait]
+    impl Harness for Discovery {
+        fn id(&self) -> HarnessId { HarnessId::Opencode }
+        fn display_name(&self) -> &str { "OpenCode discovery fixture" }
+        fn supports_steering(&self) -> bool { false }
+        fn steering_mode(&self) -> SteeringMode { SteeringMode::TurnBoundary }
+        fn reasoning_levels(&self) -> &[ReasoningLevel] { &[] }
+        async fn models(&self) -> Result<Vec<Model>, HarnessError> { Ok(vec![]) }
+        async fn commands_for(&self, _: &std::path::Path) -> Result<Vec<zeron_proto::SlashCommand>, HarnessError> {
+            if self.recovered.load(std::sync::atomic::Ordering::SeqCst) {
+                return Ok(vec![]);
+            }
+            self.failure.notified().await;
+            // Provider diagnostics can include user input and arbitrary secrets.
+            Err(HarnessError::Protocol(
+                "Could not load /not-built-in private-prompt: unregistered-secret".into(),
+            ))
+        }
+        async fn run(
+            &self,
+            _: RunRequest,
+            _: RunControls,
+        ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+            let mut script = mock_script();
+            if let AgentEvent::SessionStarted { harness, .. } = &mut script[0] {
+                *harness = HarnessId::Opencode;
+            }
+            Ok(futures::stream::iter(script.into_iter().map(Ok)).boxed())
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let discovery = Arc::new(Discovery { failure: Default::default(), recovered: Default::default() });
+    let core = assemble(dir.path(), discovery.clone());
+    let handle = core.doc_host.open(CHAT).unwrap();
+    handle.write_user_message("earlier", "The conversation before switching agents", 1).unwrap();
+    assert!(handle.write_provider_switch((HarnessId::Mock, "Mock"), (HarnessId::Opencode, "OpenCode"), 2, None).unwrap());
+    let client = zeron_rpc::memory_client(core.rpc_service());
+    let mut watch = client.subscribe(
+        zeron_rpc::methods::WATCH_SEND_COMMANDS,
+        serde_json::json!({ "chatId": CHAT }),
+    ).await.unwrap();
+    assert_eq!(tokio::time::timeout(Duration::from_secs(5), watch.recv()).await.unwrap().unwrap(), serde_json::json!([]));
+
+    let mut request = run_request("/not-built-in private-prompt");
+    request.harness = Some(HarnessId::Opencode);
+    let command = SessionCommandPayload::Run { request, message_id: "m-discovery".into() };
+    let ack = client.call(zeron_rpc::methods::QUEUE_COMMAND, serde_json::json!({
+        "chatId": CHAT, "command": command,
+    })).await.unwrap();
+    assert!(ack["commandId"].is_string());
+    assert!(!entries_now(&core).iter().any(|e| e.id == "m-discovery"));
+    let pending = tokio::time::timeout(Duration::from_secs(5), watch.recv()).await.unwrap().unwrap();
+    assert_eq!(pending, serde_json::json!([{
+        "messageId": "m-discovery", "commandId": ack["commandId"],
+        "status": "pending", "failure": null,
+    }]));
+    discovery.failure.notify_one();
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let rejected = loop {
+        let items = tokio::time::timeout_at(deadline, watch.recv()).await.unwrap().unwrap();
+        if items[0]["status"] == "rejected" {
+            break items;
+        }
+    };
+    assert_eq!(rejected[0]["messageId"], "m-discovery");
+    assert_eq!(rejected[0]["commandId"], ack["commandId"]);
+    assert_eq!(rejected[0]["failure"], "OpenCode could not load project commands. Check OpenCode and the project configuration, then retry.");
+    let frame = rejected.to_string();
+    assert!(!frame.contains("private-prompt"));
+    assert!(!frame.contains("unregistered-secret"));
+    assert!(!entries_now(&core).iter().any(|e| e.id == "m-discovery"), "preflight must not publish the user row");
+
+    discovery.recovered.store(true, std::sync::atomic::Ordering::SeqCst);
+    let retry = serde_json::json!({ "chatId": CHAT, "messageId": "m-discovery" });
+    client.call(zeron_rpc::methods::RETRY_DELIVERY, retry.clone()).await.unwrap();
+    client.call(zeron_rpc::methods::RETRY_DELIVERY, retry).await.unwrap();
+    wait_for(|| {
+        entries_now(&core).iter().any(|e| e.role == MessageRole::Assistant && e.status == Some(MessageStatus::Complete))
+    }, "the retried send should complete").await;
+    let entries = entries_now(&core);
+    assert_eq!(entries.iter().filter(|e| e.role == MessageRole::User).map(|e| e.id.as_str()).collect::<Vec<_>>(), ["earlier", "m-discovery"]);
+    assert_eq!(handle.doc().read_commands().unwrap().len(), 2);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let applied = loop {
+        let items = tokio::time::timeout_at(deadline, watch.recv()).await.unwrap().unwrap();
+        if items[0]["status"] == "applied" {
+            break items;
+        }
+    };
+    assert_eq!(applied[0]["messageId"], "m-discovery");
+    assert_ne!(applied[0]["commandId"], rejected[0]["commandId"]);
+    assert!(applied[0]["failure"].is_null());
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_queued_run_reports_preflight_rejection_and_retries_the_same_message_without_leaking_legacy_resolution() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = assemble(dir.path(), Arc::new(MockHarness { script: mock_script() }));
+    let handle = core.doc_host.open(CHAT).unwrap();
+    for (id, issued_by) in [("local", core.device_id.as_str()), ("foreign", VIEWER)] {
+        handle.doc().queue_command(&SessionCommandEntry {
+            id: id.into(),
+            payload: SessionCommandPayload::Run {
+                message_id: format!("m-{id}"),
+                request: run_request("unpublished prompt"),
+            },
+            issued_by: issued_by.into(),
+            issued_at: chrono::Utc::now().timestamp_millis(),
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Rejected,
+            resolution: None,
+        }).unwrap();
+        handle.doc().set_command_status(id, SessionCommandStatus::Rejected,
+            Some("provider echoed unpublished prompt with an unregistered credential")).unwrap();
+    }
+    let client = zeron_rpc::memory_client(core.rpc_service());
+    let mut replay = handle.doc().read_commands().unwrap().into_iter()
+        .find(|c| c.id == "foreign").unwrap();
+    replay.status = SessionCommandStatus::Pending;
+    replay.resolution = None;
+    let reply = client.call(zeron_rpc::methods::RELAY_COMMAND, serde_json::json!({
+        "chatId": CHAT, "entry": replay,
+    })).await.unwrap();
+    assert_eq!(reply, serde_json::json!({
+        "outcome": "duplicate", "status": "rejected", "resolution": null,
+    }));
+    assert!(entries_now(&core).is_empty(), "terminal relay replay must not execute");
+    let mut watch = client.subscribe(zeron_rpc::methods::WATCH_SEND_COMMANDS,
+        serde_json::json!({ "chatId": CHAT })).await.unwrap();
+    let items = tokio::time::timeout(Duration::from_secs(5), watch.recv()).await.unwrap().unwrap();
+    assert_eq!(items, serde_json::json!([{
+        "messageId": "m-local", "commandId": "local", "status": "rejected",
+        "failure": "The agent rejected this send.",
+    }]));
+
+    client.call(zeron_rpc::methods::RETRY_DELIVERY, serde_json::json!({
+        "chatId": CHAT, "messageId": "m-foreign",
+    })).await.unwrap();
+    assert_eq!(handle.doc().read_commands().unwrap().len(), 2);
+    client.call(zeron_rpc::methods::RETRY_DELIVERY, serde_json::json!({
+        "chatId": CHAT, "messageId": "m-local",
+    })).await.unwrap();
+    let commands = handle.doc().read_commands().unwrap();
+    assert_eq!(commands.len(), 3);
+    assert!(matches!(&commands[2].payload,
+        SessionCommandPayload::Run { message_id, .. } if message_id == "m-local"));
+    core.shutdown().await;
+}
+
+#[tokio::test]
 async fn retry_reissues_a_swallowed_send() {
     let dir = tempfile::tempdir().unwrap();
     {

@@ -383,7 +383,7 @@ function M.first_device(id: string, place: { [string]: any }?): string?
 	return if origin then origin.device else nil
 end
 
-function M.send_first(id: string, text: string, picks: { [string]: any }?, place: { [string]: any }?, slot: string?): any
+function M.send_first(id: string, text: string, picks: { [string]: any }?, place: { [string]: any }?, slot: string?, freeze: (() -> ())?): any
 	local parent = M.unsent:peek()[id]
 	local result = { ok = nil :: boolean?, err = nil :: any, waiting = {} :: { any } }
 	local promise = {
@@ -409,9 +409,6 @@ function M.send_first(id: string, text: string, picks: { [string]: any }?, place
 				w.failed(err)
 			end
 		end
-	end
-	local function conflict()
-		settle(false, { message = locale.s("chat.lanes.couldnt_create"), phase = "create" })
 	end
 	if sending[id] then
 		-- A second submit must not start another create or dispatch.
@@ -453,16 +450,19 @@ function M.send_first(id: string, text: string, picks: { [string]: any }?, place
 		return true
 	end
 	local target = selection()
-	if not target then conflict(); return promise end
-	if not files_ok() then return promise end
+	if not target then
+		settle(false, { phase = "create" })
+		return promise
+	end
 	-- The fork can be durable before its reply or registry row arrives. Only
 	-- retry this id with the same history choice and destination.
 	local prior = attempts:peek()[id]
 	if prior and not same(prior, target) then
-		conflict()
+		settle(false, { message = "side_destination_locked", phase = "create" })
 		return promise
 	end
-	Where.freeze(`lane.{id}`)
+	if not files_ok() then return promise end
+	if not prior and freeze then freeze() end
 	target.created = prior ~= nil and prior.created == true
 	set_in(attempts, id, target)
 	set_in(M.unsent, id, target.parent)
@@ -473,7 +473,7 @@ function M.send_first(id: string, text: string, picks: { [string]: any }?, place
 			or child.parent ~= target.parent or child.child_kind == "subagent"
 			or (target.branch ~= nil and child.branch ~= target.branch)
 			or (target.cwd ~= nil and child.cwd ~= target.cwd)) then
-			conflict()
+			settle(false, { message = "history_conflict", phase = "create" })
 			return
 		end
 		-- Bind the new lane before chat.send selects its Rust pending owner.
@@ -496,6 +496,7 @@ function M.send_first(id: string, text: string, picks: { [string]: any }?, place
 		store.send(req :: any):after(function()
 			set_in(attempts, id, nil)
 			set_in(M.unsent, id, nil)
+			Where.release(`lane.{id}`)
 			set_in(M.sources, id, nil)
 			set_in(owners, id, nil)
 			set_in(M.starts, id, nil)
@@ -521,6 +522,15 @@ function M.send_first(id: string, text: string, picks: { [string]: any }?, place
 		dispatch()
 	end, function(err: any)
 		local message = if type(err) == "table" or type(err) == "userdata" then err.message elseif type(err) == "string" then err else nil
+		-- These exact sessions action errors are preflight failures, before
+		-- a create is issued. Timeout, sync failure and disconnect are not.
+		local not_started = message == "offline" or message == "missing"
+			or message == "The source chat’s computer is not known yet. Try again once it has loaded."
+		-- A failed retry cannot rule out a commit from an earlier attempt.
+		if not_started and not prior and not chat_row(id) and not M.session_of(id) then
+			set_in(attempts, id, nil)
+			Where.release(`lane.{id}`)
+		end
 		settle(false, { message = message, phase = "create" })
 	end)
 	return promise

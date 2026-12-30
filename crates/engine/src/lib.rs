@@ -146,6 +146,8 @@ pub enum EngineError {
     Store(#[from] zeron_sync::StoreError),
     #[error("harness: {0}")]
     Harness(#[from] zeron_harness::HarnessError),
+    #[error("harness: {0}")]
+    CommandDiscovery(#[source] zeron_harness::HarnessError),
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
     #[error("{0}")]

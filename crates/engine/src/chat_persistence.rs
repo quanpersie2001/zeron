@@ -1,9 +1,27 @@
+use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 use tokio::sync::mpsc;
 use zeron_doc::SessionDoc;
 use zeron_sync::DocsStore;
+
+thread_local! {
+    static DEFER_INLINE_FLUSH: Cell<bool> = const { Cell::new(false) };
+}
+
+// A commit hook on a doc opened without a runtime normally saves inline.
+// Settlement must let its caller flush after releasing the opener lock instead.
+pub(crate) fn defer_inline_flush<T>(commit: impl FnOnce() -> T) -> T {
+    struct Reset(bool);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            DEFER_INLINE_FLUSH.set(self.0);
+        }
+    }
+    let _reset = Reset(DEFER_INLINE_FLUSH.replace(true));
+    commit()
+}
 
 const SAVE_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -195,7 +213,9 @@ impl ChatPersistence {
     }
 
     fn flush_unless_saving(&self) {
-        self.flush_with(false, false);
+        if !DEFER_INLINE_FLUSH.get() {
+            self.flush_with(false, false);
+        }
     }
 
     async fn run(weak: Weak<Self>, mut rx: mpsc::Receiver<()>) {
@@ -422,6 +442,28 @@ impl ChatPersistence {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_deferred_inline_save_still_marks_the_doc_dirty() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(DocsStore::open(dir.path()).unwrap());
+        let doc = Arc::new(SessionDoc::init("deferred").unwrap());
+        let persistence = ChatPersistence::new(&doc, store, "deferred".into(), 0);
+        let dirty = persistence.clone();
+        let _sub = doc.doc().subscribe_root(Arc::new(move |_| dirty.dirty(false)));
+        let text = doc.doc().get_text("t");
+        defer_inline_flush(|| {
+            text.insert(0, "mark").unwrap();
+            doc.commit();
+            assert!(!persistence.is_clean());
+            assert_eq!(persistence.saves(), 0);
+        });
+        assert!(persistence.flush_through(&doc.doc().oplog_vv()));
+        assert_eq!(persistence.saves(), 1);
+        text.insert(0, "next ").unwrap();
+        doc.commit();
+        assert_eq!(persistence.saves(), 2, "ordinary commits still save inline");
+    }
 
     #[test]
     fn an_inline_save_from_a_changes_hooks_never_waits_for_a_save_under_way() {

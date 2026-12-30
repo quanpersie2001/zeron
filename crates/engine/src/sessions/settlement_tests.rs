@@ -30,7 +30,7 @@ fn loaded(store: &zeron_sync::DocsStore) -> SessionDoc {
 
 // Current-thread runtime keeps the debounce worker from racing the explicit,
 // gated production settlement save on the other thread.
-async fn gated_settlement(promote: bool, fail_save: bool) {
+async fn gated_settlement(promote: Option<&'static str>, fail_save: bool) {
     let dir = tempfile::tempdir().unwrap();
     let journal = Arc::new(RunJournal::open(dir.path().join("journal")).unwrap());
     let store = Arc::new(zeron_sync::DocsStore::open(dir.path().join("docs")).unwrap());
@@ -82,6 +82,8 @@ async fn gated_settlement(promote: bool, fail_save: bool) {
         wait_release.recv_timeout(Duration::from_secs(10)).unwrap();
     });
     let inner = sessions.inner.clone();
+    let slot = Arc::new(Mutex::new(Some("u1".into())));
+    let settling_slot = slot.clone();
     let settling = std::thread::spawn(move || {
         writer
             .set_message_status("a1", MessageStatus::Complete)
@@ -91,19 +93,17 @@ async fn gated_settlement(promote: bool, fail_save: bool) {
             tail: Some("a1".into()),
             continued: false,
         });
-        let slot = Mutex::new(Some("u1".into()));
         assert_eq!(
             settle(
                 &inner,
                 "chat",
                 &writer,
                 &mut turn,
-                &slot,
+                &settling_slot,
                 TurnOutcome::Completed
             ),
             Some("a1".into())
         );
-        assert!(lock(&slot).is_none());
     });
     wait_export.recv_timeout(Duration::from_secs(10)).unwrap();
 
@@ -118,11 +118,41 @@ async fn gated_settlement(promote: bool, fail_save: bool) {
     let before = loaded(&store).read_entries().unwrap();
     assert_eq!(before[1].status, Some(MessageStatus::Streaming));
     assert!(before[1].turn.is_none());
-    if promote {
-        journal.note_turn_opener("chat", "u2");
-    }
+    let observing = {
+        let journal = journal.clone();
+        let handle = handle.clone();
+        let slot = slot.clone();
+        std::thread::spawn(move || {
+            {
+                let opener = slot.try_lock().expect("settlement save still holds the opener lock");
+                assert!(opener.is_none());
+                let entries = handle.doc().read_entries().unwrap();
+                assert_eq!(entries[1].turn.as_ref().unwrap().opened_by, "u1");
+            }
+            if let Some(id) = promote {
+                let mut ledger = RoutedSteerLedger {
+                    opened_by: slot,
+                    ..Default::default()
+                };
+                ledger.entries.push_back(RoutedSteer {
+                    prompt: "next".into(),
+                    message_id: id.into(),
+                    fork_history: false,
+                    after_stop: false,
+                    request: None,
+                    turn_gen: 1,
+                });
+                ledger.publish_pending_opener(&journal, "chat");
+                assert_eq!(lock(&ledger.opened_by).as_deref(), Some(id));
+                assert_eq!(journal.turn_opener("chat").as_deref(), Some(id));
+            }
+        })
+    };
+    // Keep persistence gated until both the read and promotion have completed.
+    observing.join().unwrap();
     release.send(()).unwrap();
     settling.join().unwrap();
+    assert_eq!(lock(&slot).as_deref(), promote);
     if fail_save {
         assert_eq!(journal.turn_opener("chat").as_deref(), Some("u1"));
         let failed = loaded(&store).read_entries().unwrap();
@@ -170,12 +200,9 @@ async fn gated_settlement(promote: bool, fail_save: bool) {
         );
     }
     if !fail_save {
-        assert_eq!(
-            journal.turn_opener("chat").as_deref(),
-            promote.then_some("u2")
-        );
+        assert_eq!(journal.turn_opener("chat").as_deref(), promote);
     }
-    if !promote && !fail_save {
+    if promote.is_none() && !fail_save {
         assert!(journal.stale_sessions().unwrap().is_empty());
         // Reopening the durable document does not replay or duplicate output.
         assert_eq!(saved.len(), 2);
@@ -188,17 +215,22 @@ async fn gated_settlement(promote: bool, fail_save: bool) {
 
 #[tokio::test]
 async fn settlement_keeps_recovery_evidence_until_snapshot_is_durable() {
-    gated_settlement(false, false).await;
+    gated_settlement(None, false).await;
 }
 
 #[tokio::test]
 async fn settlement_does_not_clear_a_later_promotion() {
-    gated_settlement(true, false).await;
+    gated_settlement(Some("u2"), false).await;
+}
+
+#[tokio::test]
+async fn settlement_does_not_clear_a_later_promotion_of_the_same_user() {
+    gated_settlement(Some("u1"), false).await;
 }
 
 #[tokio::test]
 async fn settlement_keeps_recovery_evidence_when_snapshot_save_fails() {
-    gated_settlement(false, true).await;
+    gated_settlement(None, true).await;
 }
 
 #[test]
@@ -217,7 +249,7 @@ fn settlement_cleanup_matches_the_promotion_position() {
         .unwrap();
     journal.note_turn_opener("chat", "u1");
     let current = journal.turn_opener_with_position("chat").unwrap();
-    assert_ne!(old, current);
+    assert_ne!(old.1.after_seq, current.1.after_seq);
     journal.clear_turn_opener_if("chat", &old);
     assert_eq!(
         journal.turn_opener_with_position("chat"),

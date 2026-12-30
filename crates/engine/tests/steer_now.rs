@@ -25,6 +25,7 @@ struct Ledger {
     stops: AtomicUsize,
     read: Mutex<Vec<String>>,
     turn: Mutex<Option<TurnControl>>,
+    tool_steer_received: tokio::sync::Notify,
     release: tokio::sync::Notify,
 }
 
@@ -154,6 +155,7 @@ impl Harness for StepAgent {
                         steer = controls.steering.recv() => {
                             let Some(steer) = steer else { return };
                             held.push(steer.prompt);
+                            ledger.tool_steer_received.notify_one();
                         }
                     }
                 };
@@ -288,6 +290,88 @@ async fn running_a_command(rig: &Rig) -> TurnControl {
     let turn = rig.ledger.turn.lock().unwrap().clone().unwrap();
     turn.set_background(1);
     turn
+}
+
+#[tokio::test]
+async fn queued_steer_matches_the_harness_resolved_for_a_configless_first_run() {
+    let rig = rig(false);
+    rig.core.sessions.set_no_ipc_port();
+    rig.core
+        .workspace
+        .create_space(CHAT, &rig.core.device_id, "/tmp", None, false)
+        .unwrap();
+    rig.core
+        .workspace
+        .create_chat(CHAT, Some(CHAT), None, None, None)
+        .unwrap();
+    assert!(rig.core.workspace.chat_config(CHAT).is_none());
+    let mut opening = request("tool: run the suite");
+    opening.harness = None;
+    rig.core
+        .doc_host
+        .queue_command(
+            CHAT,
+            SessionCommandPayload::Run {
+                message_id: "opening".into(),
+                request: opening,
+            },
+        )
+        .unwrap();
+    wait_for(|| read(&rig).len() == 1, "opening tool turn").await;
+    assert_eq!(rig.core.sessions.live_harness(CHAT), Some(HarnessId::Mock));
+    assert_eq!(rig.core.sessions.last_request(CHAT).unwrap().harness, None);
+    let cfg = rig
+        .core
+        .workspace
+        .chat_config(CHAT)
+        .expect("backfilled config");
+    assert_eq!(cfg.harness, HarnessId::Mock);
+
+    let id = rig
+        .core
+        .doc_host
+        .queue_message_with_config(
+            CHAT,
+            "follow-up",
+            Vec::new(),
+            true,
+            Vec::new(),
+            Some(cfg.clone()),
+        )
+        .unwrap();
+    let doc = rig.core.doc_host.open(CHAT).unwrap();
+    let mut restricted = cfg.clone();
+    restricted.sandbox = SandboxLevel::ReadOnly;
+    rig.core
+        .workspace
+        .set_chat_config(CHAT, &restricted)
+        .unwrap();
+    assert!(rig.core.doc_host.steer_queued_now(CHAT, &id).await.unwrap());
+    assert_eq!(
+        doc.doc().read_queue().unwrap()[0].id,
+        id,
+        "sandbox mismatch must defer"
+    );
+
+    rig.core.workspace.set_chat_config(CHAT, &cfg).unwrap();
+    assert!(rig.core.doc_host.steer_queued_now(CHAT, &id).await.unwrap());
+    assert!(doc.doc().read_queue().unwrap().is_empty());
+    assert!(rig.core.sessions.turn_in_flight(CHAT));
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        rig.ledger.tool_steer_received.notified(),
+    )
+    .await
+    .expect("the live harness received the steer before the tool finished");
+    rig.ledger.release.notify_one();
+    wait_for(
+        || read(&rig).len() == 2 && status(&rig.core) == Some(SessionStatus::Idle),
+        "the live harness to handle the steer",
+    )
+    .await;
+    assert_eq!(read(&rig), vec!["tool: run the suite", "follow-up"]);
+    assert_eq!(rig.ledger.spawns.load(Ordering::SeqCst), 1);
+    rig.core.sessions.shutdown().await;
 }
 
 #[tokio::test]

@@ -46,9 +46,20 @@ struct JournalLineRef<'a> {
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct TurnOpener {
+struct TurnOpenerRecord {
     opened_by: String,
-    after_seq: u64,
+    #[serde(flatten)]
+    position: TurnOpenerPosition,
+}
+
+pub(crate) type TurnOpener = (String, TurnOpenerPosition);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct TurnOpenerPosition {
+    pub(crate) after_seq: Option<u64>,
+    // A continuation can promote the same user before any new journal event.
+    publication: Option<uuid::Uuid>,
 }
 
 const FLUSH_AFTER: std::time::Duration = std::time::Duration::from_millis(100);
@@ -339,8 +350,17 @@ impl RunJournal {
             } else {
                 scan_tail(&self.path_for(chat_id)?)?.0 - 1
             };
-            let record = TurnOpener { opened_by: opened_by.to_owned(), after_seq };
-            std::fs::write(&path, serde_json::to_vec(&record)?)?;
+            let record = TurnOpenerRecord {
+                opened_by: opened_by.to_owned(),
+                position: TurnOpenerPosition {
+                    after_seq: Some(after_seq),
+                    publication: Some(uuid::Uuid::new_v4()),
+                },
+            };
+            // A failed promotion must not truncate the previous evidence.
+            let mut temporary = tempfile::NamedTempFile::new_in(&self.dir)?;
+            temporary.write_all(&serde_json::to_vec(&record)?)?;
+            temporary.persist(&path).map_err(|err| err.error)?;
             Ok(())
         };
         if let Err(err) = write() {
@@ -352,17 +372,20 @@ impl RunJournal {
         self.turn_opener_with_position(chat_id).map(|(id, _)| id)
     }
 
-    pub(crate) fn turn_opener_with_position(&self, chat_id: &str) -> Option<(String, Option<u64>)> {
+    pub(crate) fn turn_opener_with_position(&self, chat_id: &str) -> Option<TurnOpener> {
         let path = validated_journal_path(&self.dir, chat_id, "turn-opener").ok()?;
         let raw = std::fs::read_to_string(path).ok()?;
-        if let Ok(record) = serde_json::from_str::<TurnOpener>(&raw) {
-            return (!record.opened_by.is_empty()).then_some((record.opened_by, Some(record.after_seq)));
+        if let Ok(record) = serde_json::from_str::<TurnOpenerRecord>(&raw) {
+            return (!record.opened_by.is_empty() && record.position.after_seq.is_some())
+                .then_some((record.opened_by, record.position));
         }
         // Older versions wrote only the message id. A torn new record is not an id.
-        (!raw.is_empty() && !raw.starts_with('{')).then_some((raw, None))
+        (!raw.is_empty() && !raw.starts_with('{')).then_some((raw, TurnOpenerPosition {
+            after_seq: None, publication: None,
+        }))
     }
 
-    pub fn clear_turn_opener(&self, chat_id: &str) {
+    fn clear_turn_opener(&self, chat_id: &str) {
         if let Ok(path) = validated_journal_path(&self.dir, chat_id, "turn-opener") {
             let _ = std::fs::remove_file(path);
         }
@@ -371,7 +394,7 @@ impl RunJournal {
     pub(crate) fn clear_turn_opener_if(
         &self,
         chat_id: &str,
-        expected: &(String, Option<u64>),
+        expected: &TurnOpener,
     ) {
         // Promotion writes under this same lock. An older settlement must not
         // remove a newer promotion while its snapshot is being written.
@@ -1046,22 +1069,42 @@ mod tests {
     }
 
     #[test]
+    fn conditional_clear_spares_a_republished_opener_at_the_same_position() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = RunJournal::open(dir.path()).unwrap();
+        journal.note_turn_opener("chat", "u1");
+        let old = journal.turn_opener_with_position("chat").unwrap();
+        journal.note_turn_opener("chat", "u1");
+        let promoted = journal.turn_opener_with_position("chat").unwrap();
+        assert_eq!(old.0, promoted.0);
+        assert_eq!(old.1.after_seq, promoted.1.after_seq);
+        journal.clear_turn_opener_if("chat", &old);
+        assert_eq!(journal.turn_opener_with_position("chat").as_ref(), Some(&promoted));
+        journal.clear_turn_opener_if("chat", &promoted);
+        assert!(journal.turn_opener("chat").is_none());
+    }
+
+    fn opener_boundary(journal: &RunJournal) -> Option<(String, Option<u64>)> {
+        journal.turn_opener_with_position("chat").map(|(id, position)| (id, position.after_seq))
+    }
+
+    #[test]
     fn turn_opener_position_orders_done_and_survives_restart() {
         let dir = tempfile::tempdir().unwrap();
         let journal = RunJournal::open(dir.path()).unwrap();
         journal.note_turn_opener("chat", "u1");
-        assert_eq!(journal.turn_opener_with_position("chat"), Some(("u1".into(), Some(0))));
+        assert_eq!(opener_boundary(&journal), Some(("u1".into(), Some(0))));
         journal.append("chat", &text("buffered")).unwrap();
         journal.note_turn_opener("chat", "u2");
         assert_eq!(on_disk(dir.path(), "chat"), vec![1], "the marker's prefix must be written");
-        assert_eq!(journal.turn_opener_with_position("chat"), Some(("u2".into(), Some(1))));
+        assert_eq!(opener_boundary(&journal), Some(("u2".into(), Some(1))));
         let done_seq = journal.append("chat", &done()).unwrap();
         drop(journal);
 
         let journal = RunJournal::open(dir.path()).unwrap();
-        assert!(done_seq > journal.turn_opener_with_position("chat").unwrap().1.unwrap());
+        assert!(done_seq > opener_boundary(&journal).unwrap().1.unwrap());
         journal.note_turn_opener("chat", "u3");
-        assert_eq!(journal.turn_opener_with_position("chat"), Some(("u3".into(), Some(done_seq))));
+        assert_eq!(opener_boundary(&journal), Some(("u3".into(), Some(done_seq))));
     }
 
     #[test]
@@ -1070,12 +1113,14 @@ mod tests {
         let journal = RunJournal::open(dir.path()).unwrap();
         let path = dir.path().join("chat.turn-opener");
         std::fs::write(&path, "legacy-user").unwrap();
-        assert_eq!(journal.turn_opener_with_position("chat"), Some(("legacy-user".into(), None)));
+        assert_eq!(opener_boundary(&journal), Some(("legacy-user".into(), None)));
         assert_eq!(journal.turn_opener("chat").as_deref(), Some("legacy-user"));
+        std::fs::write(&path, br#"{"openedBy":"older-json","afterSeq":4}"#).unwrap();
+        assert_eq!(opener_boundary(&journal), Some(("older-json".into(), Some(4))));
         std::fs::write(&path, br#"{"openedBy":"u1","afterSeq":"#).unwrap();
         assert_eq!(journal.turn_opener("chat"), None);
         journal.note_turn_opener("chat", "new-user");
-        assert_eq!(journal.turn_opener_with_position("chat"), Some(("new-user".into(), Some(0))));
+        assert_eq!(opener_boundary(&journal), Some(("new-user".into(), Some(0))));
     }
 
     #[test]

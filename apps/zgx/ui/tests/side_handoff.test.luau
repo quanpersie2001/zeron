@@ -491,12 +491,16 @@ for _, explicit in { false, true } do
 		local refs_key = `chat_where_refs.lane.{id}`
 		app:set_state(refs_key, { key = "p1|d|/proj", state = "loading", list = {} })
 		app:set_state(`chat_lane_branch_{id}`, if explicit then "feature" else nil)
+		app:frames(10)
+		local plan_key = `chat_where_plan.lane.{id}`
+		expect(app:state(plan_key)).to_be(nil)
 		app:command("send_fails")
 		app:fill(BOX, "retry after refs load")
 		app:key("Enter")
 		app:frames(40)
 		local first = app:state("test_side_request")
 		expect(first.session).to_be(id)
+		expect(app:state(plan_key)).never.to_be(nil)
 		app:set_state(refs_key, { key = "p1|d|/proj", state = "ready", list = {
 			{ name = "main", current = true }, { name = "feature", worktree = "/proj/newly-resolved" },
 		} })

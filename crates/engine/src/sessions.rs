@@ -1388,6 +1388,7 @@ impl SessionsEngine {
             HarnessId::Codex,
             request,
             None,
+            None,
             false,
             0,
             None,
@@ -1421,7 +1422,19 @@ impl SessionsEngine {
         request: RunRequest,
         message_id: Option<String>,
     ) -> Result<String, EngineError> {
-        self.dispatch_with(chat_id, harness_id, request, message_id, false, 0, None)
+        self.dispatch_at(chat_id, harness_id, request, message_id, None)
+            .await
+    }
+
+    pub(crate) async fn dispatch_at(
+        &self,
+        chat_id: &str,
+        harness_id: HarnessId,
+        request: RunRequest,
+        message_id: Option<String>,
+        issued_at: Option<i64>,
+    ) -> Result<String, EngineError> {
+        self.dispatch_with(chat_id, harness_id, request, message_id, issued_at, false, 0, None)
             .await
     }
 
@@ -1432,6 +1445,7 @@ impl SessionsEngine {
         harness_id: HarnessId,
         request: RunRequest,
         message_id: Option<String>,
+        issued_at: Option<i64>,
         startup_retry: bool,
         spawn_attempt: u8,
         stops_seen: Option<u64>,
@@ -1441,6 +1455,7 @@ impl SessionsEngine {
             harness_id,
             request,
             message_id,
+            issued_at,
             startup_retry,
             spawn_attempt,
             stops_seen,
@@ -1456,6 +1471,7 @@ impl SessionsEngine {
         harness_id: HarnessId,
         mut request: RunRequest,
         mut message_id: Option<String>,
+        issued_at: Option<i64>,
         startup_retry: bool,
         spawn_attempt: u8,
         stops_seen: Option<u64>,
@@ -1517,6 +1533,10 @@ impl SessionsEngine {
         request.disable_native_subagents = false;
         request.code_mode = false;
         request.zeron_mcp_only = false;
+        let message_created_at = || {
+            let now = now_ms();
+            issued_at.map_or(now, |issued_at| issued_at.min(now))
+        };
         let routed = lock(&self.inner.runs).get(chat_id).map(|h| {
             (
                 h.run_id.clone(),
@@ -1600,7 +1620,7 @@ impl SessionsEngine {
                         if pending.closed {
                             return Ok(false);
                         }
-                        handle.write_user_message(&user_id, &request.prompt, now_ms())?;
+                        handle.write_user_message(&user_id, &request.prompt, message_created_at())?;
                         let scoped = turn.generation_scoped_stop();
                         let turn_gen = st.assign_steer_generation(scoped);
                         bootstrap = self.warm_fork_history(
@@ -1737,7 +1757,7 @@ impl SessionsEngine {
         if !idle {
             self.inner
                 .note_provider_switch(chat_id, harness_id, &handle, Some(&user_id));
-            handle.write_user_message(&user_id, &request.prompt, now_ms())?;
+            handle.write_user_message(&user_id, &request.prompt, message_created_at())?;
         }
         let credential = self.inner.registry.run_credential(harness_id, Some(chat_id)).await;
         let binary = {
@@ -2284,6 +2304,7 @@ impl SessionsEngine {
                 harness_id,
                 request,
                 Some(message_id),
+                None,
                 startup_retry,
                 spawn_attempt,
                 Some(stops_seen),
@@ -2312,7 +2333,7 @@ impl SessionsEngine {
                 .ok_or_else(|| EngineError::Other("retry steer has no run configuration".into()))?;
             request.prompt = steer.prompt;
             request.resume = None;
-            self.dispatch_with(chat_id, harness_id, request, Some(steer.message_id), false, 0, stops_seen)
+            self.dispatch_with(chat_id, harness_id, request, Some(steer.message_id), None, false, 0, stops_seen)
                 .await?;
         }
         Ok(())
@@ -2404,7 +2425,7 @@ impl SessionsEngine {
                 ));
             }
             tokio::select! {
-                result = &mut discovery => break result?,
+                result = &mut discovery => break result.map_err(EngineError::CommandDiscovery)?,
                 _ = tokio::time::sleep(std::time::Duration::from_millis(50)) => {}
             }
         };
@@ -3052,13 +3073,14 @@ impl SessionsEngine {
                 self.inner
                     .remember_harness_session(&chat_id, &session_id, &cwd, owner);
             }
+            let recorded_opener = self.inner.journal.turn_opener_with_position(&chat_id);
             let entries = handle.doc().read_entries().unwrap_or_default();
-            let durable_opener = self.inner.journal.turn_opener_with_position(&chat_id).filter(|(id, _)| {
+            let durable_opener = recorded_opener.as_ref().filter(|(id, _)| {
                 entries.iter().any(|entry| entry.id == *id && entry.role == MessageRole::User)
             });
-            let opener = durable_opener.as_ref().map(|(id, _)| id.clone());
-            let own_done = durable_opener.as_ref().and_then(|(_, after_seq)| {
-                let after_seq = (*after_seq)?;
+            let opener = durable_opener.map(|(id, _)| id.clone());
+            let own_done = durable_opener.and_then(|(_, position)| {
+                let after_seq = position.after_seq?;
                 self.inner.journal.events_rev(&chat_id).ok()?
                     .map_while(Result::ok)
                     .take_while(|(seq, _)| *seq > after_seq)
@@ -3087,7 +3109,7 @@ impl SessionsEngine {
                     handle.doc().set_turn_mark(id, &TurnMark { opened_by: id.to_owned(), outcome })?;
                     handle.publish_messages();
                 }
-                persist_turn_settlement(&self.inner, &chat_id, handle.doc(), durable_opener.as_ref());
+                persist_turn_settlement(&self.inner, &chat_id, handle.doc(), durable_opener);
                 self.inner.set_status_with_completion(
                     &chat_id,
                     if status == DoneStatus::Errored { SessionStatus::Errored } else { SessionStatus::Idle },
@@ -3098,17 +3120,17 @@ impl SessionsEngine {
             }
             let last_mark = entries.iter().rfind(|entry| entry.role != MessageRole::System)
                 .and_then(|entry| entry.turn.as_ref());
-            if durable_opener.as_ref().is_some_and(|(_, position)| position.is_none())
+            if durable_opener.is_some_and(|(_, position)| position.after_seq.is_none())
                 && opener.as_deref().is_some_and(|id| last_mark.is_some_and(|mark| mark.opened_by == id))
             {
                 // Legacy markers lack a journal boundary. For those, a saved
                 // mark is the only evidence that settlement already happened.
-                persist_turn_settlement(&self.inner, &chat_id, handle.doc(), durable_opener.as_ref());
+                persist_turn_settlement(&self.inner, &chat_id, handle.doc(), durable_opener);
                 continue;
             }
             let promoted_without_output = opener.is_some() && last_mark.is_some();
-            let promoted_fifo = durable_opener.as_ref().is_some_and(|(id, position)|
-                position.is_some() && last_mark.is_some_and(|mark| mark.opened_by != *id));
+            let promoted_fifo = durable_opener.is_some_and(|(id, position)|
+                position.after_seq.is_some() && last_mark.is_some_and(|mark| mark.opened_by != *id));
             let prompt = entries
                 .iter()
                 .rev()
@@ -3143,7 +3165,9 @@ impl SessionsEngine {
                 .unwrap_or_default();
             if crashed && tail.finished {
                 if opener.is_none() {
-                    self.inner.journal.clear_turn_opener(&chat_id);
+                    if let Some(recorded) = recorded_opener.as_ref() {
+                        self.inner.journal.clear_turn_opener_if(&chat_id, recorded);
+                    }
                     continue;
                 }
                 // The durable opener can be newer than the previous Done.
@@ -3266,7 +3290,7 @@ impl SessionsEngine {
             } else {
                 Vec::new()
             };
-            let confirmations = durable_opener.as_ref().and_then(|(_, position)| *position)
+            let confirmations = durable_opener.and_then(|(_, position)| position.after_seq)
                 .and_then(|position| self.inner.journal.events_rev(&chat_id).ok().map(|events| {
                     // Confirmation rewrites the promoted opener's boundary to
                     // its own Steered receipt, so include that boundary event.
@@ -6824,7 +6848,7 @@ fn persist_turn_settlement(
     inner: &Inner,
     chat_id: &str,
     doc: &SessionDoc,
-    expected: Option<&(String, Option<u64>)>,
+    expected: Option<&crate::run_journal::TurnOpener>,
 ) {
     // Release the host lock before saving or taking the journal lock.
     let host = lock(&inner.doc_host).clone();
@@ -6850,7 +6874,8 @@ fn settle(
     let tail = turn.tail.as_ref().or_else(|| (!turn.continued).then_some(&turn.opened_by));
     let mut marked = None;
     if let Some(tail) = tail {
-        match doc.set_turn_mark(tail, &TurnMark { opened_by: turn.opened_by.clone(), outcome }) {
+        let mark = TurnMark { opened_by: turn.opened_by.clone(), outcome };
+        match crate::chat_persistence::defer_inline_flush(|| doc.set_turn_mark(tail, &mark)) {
             Ok(true) => {
                 marked = Some(tail.clone());
             }
@@ -6858,12 +6883,16 @@ fn settle(
             Err(err) => tracing::warn!(entry = %tail, error = %err, "turn mark write failed"),
         }
     }
+    // Publish the mark before readers can observe a cleared slot. Persistence
+    // only needs the captured journal record and a version of this same doc
+    // at or after the mark, so it need not hold the slot or block promotion.
+    if opener.as_deref() == Some(turn.opened_by.as_str()) {
+        *opener = None;
+    }
+    drop(opener);
     if marked.is_some() || tail.is_none() {
-        // Done in the journal cannot repair a snapshot that still contains a
-        // streaming row. Keep the opener until this document version is saved.
         persist_turn_settlement(inner, chat_id, doc, durable_opener.as_ref());
     }
-    *opener = None;
     marked
 }
 

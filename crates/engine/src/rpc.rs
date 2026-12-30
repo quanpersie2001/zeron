@@ -2761,6 +2761,7 @@ fn forwardable(method: &str) -> bool {
             | methods::INPUT_URL
             | methods::TAKE_PROJECT_ACTION_SETUP
             | methods::WATCH_DOC_MESSAGES
+            | methods::WATCH_SEND_COMMANDS
             | methods::WATCH_QUEUE
             | methods::QUEUE_MESSAGE
             | methods::UPDATE_QUEUED_MESSAGE
@@ -2888,6 +2889,7 @@ fn is_stream_method(method: &str) -> bool {
     matches!(
         method,
         methods::WATCH_DOC_MESSAGES
+            | methods::WATCH_SEND_COMMANDS
             | methods::WATCH_QUEUE
             | methods::SUBSCRIBE_TERMINAL
             | methods::WATCH_BACKGROUND_COMMANDS
@@ -4037,20 +4039,28 @@ impl RpcService for EngineRpc {
                 }
             }
             methods::RETRY_DELIVERY => {
-                let p: ChatParams = parse_params(params)?;
-                self.doc_host
-                    .retry_delivery(&p.chat_id)
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    chat_id: String,
+                    message_id: Option<String>,
+                }
+                let p: Params = parse_params(params)?;
+                match p.message_id {
+                    Some(message) => self.doc_host.retry_send(&p.chat_id, &message),
+                    None => self.doc_host.retry_delivery(&p.chat_id),
+                }
+                .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&serde_json::json!({}))
             }
             methods::RELAY_COMMAND => {
                 let p: RelayCommandParams = parse_params(params)?;
-                let outcome = self
+                let (outcome, status, resolution) = self
                     .doc_host
-                    .ingest_relayed_command(&p.chat_id, p.entry)
+                    .ingest_relayed_command_with_status(&p.chat_id, p.entry)
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
-                RpcReply::value(&serde_json::json!({ "outcome": outcome }))
+                RpcReply::value(&serde_json::json!({ "outcome": outcome, "status": status, "resolution": resolution }))
             }
             methods::CREATE_FROM_HISTORY => {
                 let p: history::CreateFromHistory = parse_params(params)?;
@@ -4180,6 +4190,29 @@ impl RpcService for EngineRpc {
                         })
                         .boxed(),
                 ))
+            }
+            methods::WATCH_SEND_COMMANDS => {
+                let p: ChatParams = parse_params(params)?;
+                let interest = self.diff_sync.retain_chat(&p.chat_id);
+                let handle = self.doc_host.open(&p.chat_id)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                let (rx, sub) = handle.watch_send_commands();
+                Ok(RpcReply::Stream(futures::stream::unfold(
+                    (handle, rx, sub, interest, None),
+                    |(handle, mut rx, sub, interest, last)| async move {
+                        if last.is_some() {
+                            rx.changed().await.ok()?;
+                        }
+                        loop {
+                            if let Ok(items) = handle.send_commands()
+                                && last.as_ref() != Some(&items)
+                            {
+                                return Some((items.clone(), (handle, rx, sub, interest, Some(items))));
+                            }
+                            rx.changed().await.ok()?;
+                        }
+                    },
+                ).boxed()))
             }
             methods::WATCH_QUEUE => {
                 let p: ChatParams = parse_params(params)?;

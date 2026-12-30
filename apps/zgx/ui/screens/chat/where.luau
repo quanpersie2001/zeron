@@ -53,12 +53,8 @@ end
 
 type Refs = { key: string, state: "idle" | "loading" | "ready" | "error" | "away", list: { store.Ref } }
 
--- Called when a side's first-send destination is accepted, before creation.
-function M.freeze(slot: string)
-	local state = ui.state(`chat_where_plan.{slot}`, nil :: any)
-	local now = table.clone(state:peek() or {})
-	now.locked = true
-	state:set(now)
+function M.release(slot: string)
+	ui.state(`chat_where_plan.{slot}`, nil :: any):set(nil)
 end
 
 function M.bind(c: Choices)
@@ -385,8 +381,7 @@ function M.bind(c: Choices)
 		if id ~= project_was then
 			local moved = project_was ~= nil
 			project_was = id
-			local accepted = chosen_plan:peek()
-			if moved and c.branch:peek() ~= nil and not (c.slot and accepted and accepted.locked) then
+			if moved and c.branch:peek() ~= nil and not chosen_plan:peek() then
 				c.branch:set(nil)
 			end
 		end
@@ -450,8 +445,7 @@ function M.bind(c: Choices)
 	ui.effect(function()
 		local r = refs:get()
 		-- Once creation starts, late refs cannot change the accepted branch.
-		local accepted = chosen_plan:get()
-		if (c.slot and accepted and accepted.locked) or not c.active() or r.state ~= "ready" or #r.list == 0 then
+		if chosen_plan:get() or not c.active() or r.state ~= "ready" or #r.list == 0 then
 			return
 		end
 		local chosen = c.branch:peek()
@@ -536,29 +530,34 @@ function M.bind(c: Choices)
 		if c.checkout:peek() == "worktree" and p.git then
 			return { project = p.id, device = p.device, branch = name, cwd = p.path, worktree = true }
 		end
-		for _, ref in refs:peek().list do
-			if ref.name == name and ref.worktree then
-				return { project = p.id, device = p.device, branch = name, cwd = ref.worktree, worktree = false }
+		local r = refs:get()
+		if r.key == `{p.id}|{p.device}|{p.path}` then
+			for _, ref in r.list do
+				if ref.name == name and ref.worktree then
+					return { project = p.id, device = p.device, branch = name, cwd = ref.worktree, worktree = false }
+				end
 			end
 		end
 		return { project = p.id, device = p.device, branch = name, cwd = p.path, worktree = false }
 	end
 
 	local function plan(): Plan
-		if not c.slot then return resolve_plan() end
-		local selection = { c.project:peek(), c.device:peek(), c.checkout:peek(), c.branch:peek() }
-		local was = chosen_plan:peek()
-		if was and was.locked and was.selection and was.selection[1] == selection[1] and was.selection[2] == selection[2]
-			and was.selection[3] == selection[3] and was.selection[4] == selection[4] then
+		local was = if c.slot then chosen_plan:get() else nil
+		-- Late refs must not alter the accepted checkout; a changed picker
+		-- still resolves normally so first send can detect a genuine move.
+		if was and was.plan and was.project == c.project:get() and was.device == c.device:get()
+			and was.checkout == c.checkout:get() and was.branch == c.branch:get() then
 			return was.plan
 		end
-		-- Freeze the accepted plan through ref updates. A changed picker still
-		-- resolves normally, so send_first can reject a genuine move on retry.
-		local resolved = resolve_plan()
-		if not was or not was.locked then
-			chosen_plan:set { selection = selection, plan = resolved }
-		end
-		return resolved
+		return resolve_plan()
+	end
+
+	local function freeze(accepted: Plan?)
+		if not c.slot then return end
+		chosen_plan:set {
+			project = c.project:peek(), device = c.device:peek(), checkout = c.checkout:peek(), branch = c.branch:peek(),
+			plan = accepted,
+		}
 	end
 
 	return {
@@ -568,6 +567,7 @@ function M.bind(c: Choices)
 		branches_empty = branches_empty,
 		blocked = blocked,
 		plan = plan,
+		freeze = freeze,
 		refs = refs,
 	}
 end

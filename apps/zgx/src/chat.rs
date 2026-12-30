@@ -673,14 +673,29 @@ struct Pending {
     words: String,
     paths: Vec<String>,
     waiting: &'static str,
+    failure: Option<String>,
+    command: Option<SendCommand>,
     retry: Option<Json>,
     at: Option<String>,
     held: bool,
+    held_id: Option<String>,
     row: bool,
     transfers: Vec<Json>,
 }
 
+#[derive(Clone, PartialEq)]
+struct SendCommand {
+    id: String,
+    failed: bool,
+    failure: Option<String>,
+}
+
 impl Pending {
+    fn follow_command(&mut self) {
+        self.failure = self.command.as_ref().and_then(|c| c.failure.clone());
+        self.waiting = if self.command.as_ref().is_some_and(|c| c.failed) { "failed" } else { "sending" };
+    }
+
     fn value(&self) -> Value {
         let (words, chats) = split_chats(&self.words);
         let (words, comments) = split_comments(&words);
@@ -692,6 +707,7 @@ impl Pending {
             ("text", Value::from(words.as_str())),
             ("attachments", carried_value(&self.paths, &quotes, &picks, &comments, &chats)),
             ("waiting", Value::from(self.waiting)),
+            ("send_error", self.failure.as_deref().filter(|_| self.waiting == "failed").map_or(Value::Nil, Value::from)),
             ("held", Value::Bool(self.held)),
             ("here", Value::Bool(true)),
             ("at", self.at.as_deref().map_or(Value::Nil, Value::from)),
@@ -1033,9 +1049,12 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
             words: req.field("text").map(text).unwrap_or_default(),
             paths: local_paths(&req),
             waiting: "sending",
+            failure: None,
+            command: None,
             retry: None,
             at: stamp(now_seconds()),
             held: false,
+            held_id: None,
             row: false,
             transfers: Vec::new(),
         });
@@ -3491,8 +3510,16 @@ impl View {
                 view.publish_messages();
             }
         });
+        let weak = Rc::downgrade(self);
+        let commands = rpc.watch("WatchSendCommands", json!({ "chatId": id }), move |item| {
+            if let Some(view) = weak.upgrade()
+                && view.generation.get() == generation
+            {
+                view.follow_send_commands(&id, &item);
+            }
+        });
         if let Some(open) = self.open.borrow_mut().as_mut() {
-            open.watches = vec![transcript, queue, waiting];
+            open.watches = vec![transcript, queue, waiting, commands];
         }
     }
 
@@ -3933,9 +3960,12 @@ impl View {
             words: words.clone(),
             paths: local_paths(&req),
             waiting: "sending",
+            failure: None,
+            command: None,
             retry: None,
             at: stamp(now_seconds()),
             held: false,
+            held_id: None,
             row: false,
             transfers: Vec::new(),
         });
@@ -4128,6 +4158,14 @@ impl View {
             }
             None => command_with(&id, run.clone(), &transfers).await,
         };
+        // A watch may have observed engine ownership before the RPC reply.
+        // Don't restore a fresh side draft or install a local retry in that case.
+        let accepted = self.pending.borrow().get(&id).is_some_and(|prompts| {
+            prompts.iter().any(|p| p.id == message_id && (p.held || p.command.is_some()))
+        }) || self.open.borrow().as_ref().is_some_and(|o| {
+            o.id == id && o.entries.iter().any(|e| &*e.id == message_id)
+        });
+        let sent = if accepted { Ok(()) } else { sent };
         if sent.is_err() {
             if let Some(pending) = self.pending.borrow_mut().get_mut(&id)
                 && let Some(p) = pending.iter_mut().find(|p| p.id == message_id)
@@ -4152,21 +4190,66 @@ impl View {
         sent
     }
 
+    fn follow_send_commands(&self, id: &str, frame: &Json) {
+        let changed = {
+            let mut pending = self.pending.borrow_mut();
+            let Some(prompts) = pending.get_mut(id) else { return };
+            let mut changed = false;
+            for item in frame.as_array().into_iter().flatten() {
+                let (Some(message), Some(command)) = (item["messageId"].as_str(), item["commandId"].as_str()) else {
+                    continue;
+                };
+                let Some(p) = prompts.iter_mut().find(|p| p.id == message && !p.row) else { continue };
+                let failed = match item["status"].as_str() {
+                    Some("rejected" | "expired" | "superseded") => true,
+                    Some("pending" | "applied") => false,
+                    _ => continue,
+                };
+                let command = SendCommand {
+                    id: command.to_owned(),
+                    failed,
+                    failure: item["failure"].as_str().filter(|s| failed && !s.trim().is_empty()).map(str::to_owned),
+                };
+                if p.command.as_ref() == Some(&command) {
+                    continue;
+                }
+                p.command = Some(command);
+                p.retry = None;
+                p.transfers.clear();
+                if !p.held {
+                    p.follow_command();
+                }
+                changed = true;
+            }
+            changed
+        };
+        if changed {
+            self.publish_messages();
+        }
+    }
+
     fn follow_held(&self, held: &[Json]) {
         let mut changed = false;
         {
             let mut pending = self.pending.borrow_mut();
             let message_of = |send: &Json| send["messageId"].as_str().map(str::to_owned);
-            let still_held =
-                |id: &str| held.iter().any(|send| send["messageId"].as_str() == Some(id));
-            pending.retain(|_, prompts| {
+            let still_held = |chat: &str, id: &str| held.iter().any(|send| {
+                send["chatId"].as_str() == Some(chat) && send["messageId"].as_str() == Some(id)
+            });
+            pending.retain(|chat, prompts| {
                 prompts.retain_mut(|p| {
-                    if !p.held || still_held(&p.id) {
+                    if !p.held || still_held(chat, &p.id) {
                         return true;
                     }
                     changed = true;
                     p.held = false;
-                    p.waiting = "sending";
+                    let released = p.held_id.take();
+                    if p.command.as_ref().is_some_and(|c| Some(&c.id) == released.as_ref()) {
+                        p.follow_command();
+                    } else {
+                        p.failure = None;
+                        p.waiting = "sending";
+                    }
                     !p.row
                 });
                 !prompts.is_empty()
@@ -4175,15 +4258,27 @@ impl View {
                 let (Some(chat), Some(message)) = (send["chatId"].as_str(), message_of(send)) else {
                     continue;
                 };
-                let waiting = if send["failure"].is_string() { "failed" } else { "sending" };
+                if self.open.borrow().as_ref().is_some_and(|o| {
+                    o.id == chat && o.entries.iter().any(|e| &*e.id == message)
+                }) {
+                    continue;
+                }
+                let held_id = send["id"].as_str().map(str::to_owned);
+                let failure = send["failure"].as_str().map(str::to_owned);
+                let waiting = if failure.is_some() { "failed" } else { "sending" };
                 let row = send["queueRow"].as_bool() == Some(true);
                 let prompts = pending.entry(chat.to_owned()).or_default();
                 match prompts.iter_mut().find(|p| p.id == message) {
                     Some(p) => {
-                        changed |= !p.held || p.waiting != waiting;
+                        if p.held && p.held_id == held_id && p.failure == failure {
+                            continue;
+                        }
+                        changed = true;
                         p.held = true;
+                        p.held_id = held_id;
                         p.row = row;
                         p.waiting = waiting;
+                        p.failure = failure;
                         p.retry = None;
                     }
                     None => {
@@ -4194,9 +4289,12 @@ impl View {
                             words,
                             paths,
                             waiting,
+                            failure,
+                            command: None,
                             retry: None,
                             at: stamp(send["createdAt"].as_i64().unwrap_or(0) / 1000),
                             held: true,
+                            held_id,
                             row,
                             transfers: Vec::new(),
                         });
@@ -4262,25 +4360,51 @@ impl View {
     }
 
     async fn retry(self: &Rc<Self>, args: Value) -> Result<(), Outcome> {
+        self.retry_with(args, |params| async move {
+            engine::get().call("RetryDelivery", params).await
+                .map(|_| ())
+                .map_err(|e| engine::outcome(&e))
+        }).await
+    }
+
+    async fn retry_with<F: Future<Output = Result<(), Outcome>>>(
+        &self, args: Value, retry_delivery: impl FnOnce(Json) -> F,
+    ) -> Result<(), Outcome> {
         let id = args.field("id").map(text).unwrap_or_default();
         let message_id = args.field("message").map(text).unwrap_or_default();
         if self.open_id().as_deref() != Some(&id) {
             return Err("missing");
         }
-        let (run, transfers, held) = {
+        let (run, transfers, command, held, held_id, failure) = {
             let mut pending = self.pending.borrow_mut();
             let prompts = pending.get_mut(&id).ok_or("missing")?;
             let p = prompts.iter_mut().find(|p| p.id == message_id).ok_or("missing")?;
+            if p.waiting != "failed" {
+                return Ok(());
+            }
             p.waiting = "sending";
-            (p.retry.clone(), p.transfers.clone(), p.held)
+            (p.retry.clone(), p.transfers.clone(), p.command.clone(), p.held, p.held_id.clone(), p.failure.clone())
         };
         self.publish_messages();
-        if held {
-            return engine::get()
-                .call("RetryDelivery", json!({ "chatId": id }))
-                .await
-                .map(|_| ())
-                .map_err(|e| engine::outcome(&e));
+        if held || command.is_some() {
+            // Held queue rows use the engine's existing outbox-wide retry.
+            // A resolved command gets a retry scoped to its own message.
+            let mut params = json!({ "chatId": id });
+            if !held {
+                params["messageId"] = json!(message_id);
+            }
+            let sent = retry_delivery(params).await;
+            if sent.is_err() {
+                if let Some(prompts) = self.pending.borrow_mut().get_mut(&id)
+                    && let Some(p) = prompts.iter_mut().find(|p| p.id == message_id)
+                    && (p.held, &p.held_id, &p.failure) == (held, &held_id, &failure)
+                    && (held || p.command == command)
+                {
+                    p.waiting = "failed";
+                }
+                self.publish_messages();
+            }
+            return sent;
         }
         let Some(run) = run else {
             self.forget_pending(&id, &message_id);
@@ -4288,7 +4412,11 @@ impl View {
             return Err("failed");
         };
         let sent = command_with(&id, run.clone(), &transfers).await;
-        if sent.is_err() {
+        if sent.is_err()
+            && self.pending.borrow().get(&id).is_some_and(|prompts| {
+                prompts.iter().any(|p| p.id == message_id && !p.held && p.command.is_none())
+            })
+        {
             self.mark_failed(&id, &message_id, Some(run));
         }
         self.publish_messages();
@@ -10839,9 +10967,12 @@ mod tests {
                 words: "go".into(),
                 paths: Vec::new(),
                 waiting: "sending",
+                failure: None,
+                command: None,
                 retry: None,
                 at: None,
                 held: false,
+                held_id: None,
                 row: false,
                 transfers: Vec::new(),
             }],

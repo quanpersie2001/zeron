@@ -279,6 +279,75 @@ fn a_saved_first_prompt_stays_visible_after_the_sending_indicator_expires() {
     assert!(!view.pending.borrow().contains_key("new-chat"));
 }
 
+#[test]
+fn command_rejection_retries_once_through_the_engine_and_keeps_the_message_id() {
+    use std::task::Poll;
+
+    let (_app, view, _sending) = pending_chat();
+    assert_eq!(messages(&view)[0]["waiting"], "sending");
+    let rejected = json!([{
+        "messageId": "first-message", "commandId": "attempt-1", "status": "rejected",
+        "failure": "Install the project command before retrying",
+    }]);
+    view.follow_send_commands("other-chat", &rejected);
+    assert_eq!(messages(&view)[0]["waiting"], "sending");
+    view.follow_send_commands("new-chat", &rejected);
+    assert_eq!(messages(&view)[0]["waiting"], "failed");
+    assert_eq!(messages(&view)[0]["send_error"], "Install the project command before retrying");
+    assert!(view.pending.borrow()["new-chat"][0].retry.is_none(), "the engine owns this retry");
+
+    let args = || json_value(json!({ "id": "new-chat", "message": "first-message" }));
+    let mut cx = Context::from_waker(Waker::noop());
+    let retries = Cell::new(0);
+    let mut retry = Box::pin(view.retry_with(args(), |params| {
+        retries.set(retries.get() + 1);
+        assert_eq!(params, json!({ "chatId": "new-chat", "messageId": "first-message" }));
+        std::future::pending()
+    }));
+    assert!(retry.as_mut().poll(&mut cx).is_pending());
+    view.follow_send_commands("new-chat", &rejected);
+    assert_eq!(messages(&view)[0]["waiting"], "sending", "a replay cannot fail the new attempt");
+    let mut duplicate = Box::pin(view.retry_with(args(), |_| {
+        retries.set(retries.get() + 1);
+        std::future::ready(Ok(()))
+    }));
+    assert_eq!(duplicate.as_mut().poll(&mut cx), Poll::Ready(Ok(())));
+    assert_eq!(retries.get(), 1);
+
+    view.follow_send_commands("new-chat", &json!([{
+        "messageId": "first-message", "commandId": "attempt-2", "status": "applied",
+    }]));
+    assert_eq!(messages(&view)[0]["waiting"], "sending", "acceptance isn't a user row");
+    let saved = json!({ "id": "first-message", "role": "user", "createdAt": now_seconds() * 1000,
+        "parts": [{ "id": "text", "kind": "text", "text": "Find the startup bug" }] });
+    view.heard_frame(json!({ "reset": [saved] }));
+    view.follow_send_commands("new-chat", &rejected);
+    assert!(!view.pending.borrow().contains_key("new-chat"));
+    assert_eq!(messages(&view).as_array().unwrap().len(), 1);
+    assert_eq!(messages(&view)[0]["id"], "first-message");
+    assert!(messages(&view)[0]["send_error"].is_null());
+}
+
+#[test]
+fn an_engine_rejection_without_a_reason_still_allows_retry() {
+    let (_app, view, _sending) = pending_chat();
+    view.follow_send_commands("new-chat", &json!([{
+        "messageId": "first-message", "commandId": "attempt-1", "status": "rejected",
+    }]));
+    assert_eq!(messages(&view)[0]["waiting"], "failed");
+    assert!(messages(&view)[0]["send_error"].is_null());
+
+    let mut retry = Box::pin(view.retry_with(
+        json_value(json!({ "id": "new-chat", "message": "first-message" })),
+        |params| {
+            assert_eq!(params, json!({ "chatId": "new-chat", "messageId": "first-message" }));
+            std::future::ready(Err("offline"))
+        },
+    ));
+    assert_eq!(retry.as_mut().poll(&mut Context::from_waker(Waker::noop())), std::task::Poll::Ready(Err("offline")));
+    assert_eq!(messages(&view)[0]["waiting"], "failed");
+}
+
 fn held_send(id: &str, failure: Option<&str>) -> Json {
     json!({
         "id": format!("send-{id}"),
@@ -311,16 +380,35 @@ fn a_failed_send_in_the_outbox_reads_failed_and_comes_back() {
     let (_app, view, _sending) = pending_chat();
     view.open_chat(Some("other-chat".into()));
     view.heard_frame(json!({ "reset": [] }));
-    view.follow_held(&[held_send("m1", Some("the file is too large"))]);
+    let failed = held_send("m1", Some("the file is too large"));
+    view.follow_held(std::slice::from_ref(&failed));
     assert_eq!(messages(&view)[0]["waiting"], "failed");
+    assert_eq!(messages(&view)[0]["send_error"], "the file is too large");
     {
         let pending = view.pending.borrow();
         let prompt = &pending["other-chat"][0];
         assert!(prompt.held, "the engine retries it, not a command from here");
         assert!(prompt.retry.is_none());
     }
+    let mut retry = Box::pin(view.retry_with(
+        json_value(json!({ "id": "other-chat", "message": "m1" })),
+        |params| {
+            assert_eq!(params, json!({ "chatId": "other-chat" }));
+            view.follow_held(std::slice::from_ref(&failed));
+            assert!(messages(&view)[0]["send_error"].is_null());
+            view.follow_send_commands("other-chat", &json!([{
+                "messageId": "m1", "commandId": "send-m1", "status": "pending",
+            }]));
+            std::future::ready(Err("offline"))
+        },
+    ));
+    assert_eq!(retry.as_mut().poll(&mut Context::from_waker(Waker::noop())), std::task::Poll::Ready(Err("offline")));
+    assert_eq!(messages(&view)[0]["waiting"], "failed");
+    assert_eq!(messages(&view)[0]["send_error"], "the file is too large");
+
     view.follow_held(&[held_send("m1", None)]);
     assert_eq!(messages(&view)[0]["waiting"], "sending");
+    assert!(messages(&view)[0]["send_error"].is_null());
 }
 
 #[test]
@@ -336,6 +424,22 @@ fn a_send_leaving_the_outbox_waits_for_the_transcript() {
         "parts": [{ "id": "text", "kind": "text", "text": "look at this" }] });
     view.heard_frame(json!({ "reset": [saved] }));
     assert!(!view.pending.borrow().contains_key("other-chat"));
+}
+
+#[test]
+fn rejection_before_held_release_surfaces_when_the_outbox_gives_up_ownership() {
+    let (_app, view, _sending) = pending_chat();
+    view.open_chat(Some("other-chat".into()));
+    view.heard_frame(json!({ "reset": [] }));
+    view.follow_held(&[held_send("m1", None)]);
+    view.follow_send_commands("other-chat", &json!([{
+        "messageId": "m1", "commandId": "send-m1", "status": "rejected", "failure": "Upload no longer exists",
+    }]));
+    assert_eq!(messages(&view)[0]["waiting"], "sending", "the outbox still owns the row");
+    view.follow_held(&[]);
+    assert_eq!(messages(&view)[0]["waiting"], "failed");
+    assert_eq!(messages(&view)[0]["send_error"], "Upload no longer exists");
+    assert!(!view.pending.borrow()["other-chat"][0].held);
 }
 
 #[test]

@@ -401,7 +401,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		end
 		return out
 	end
-	local function place(): { [string]: any }?
+	local function place(): Where.Plan?
 		local was = seed:get()
 		local p, d, c, b = project:get(), device:get(), checkout:get(), branch:get()
 		if
@@ -413,7 +413,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		then
 			return nil
 		end
-		return where.plan() :: any
+		return where.plan()
 	end
 	local accounts = Shared.model_accounts(function(): string?
 		if unsent() then
@@ -581,6 +581,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 				tone = "danger",
 				text = if why == "too_large"
 					then locale.s("chat.lane_tab.file_too_large")
+					elseif why == "side_destination_locked" then locale.s("chat.lanes.destination_locked")
 					elseif is_unsent then require("@app/screens/chat/history_error").message(err, "chat.lane_tab.didnt_send")
 					else locale.s("chat.lane_tab.didnt_send"),
 				dismissable = true,
@@ -612,7 +613,8 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			end
 		end, mid, name)
 		if is_unsent then
-			sent = lanes.send_first(chat, prompt, req, place(), slot)
+			local at = place()
+			sent = lanes.send_first(chat, prompt, req, at, slot, function() where.freeze(at) end)
 		else
 			req.session, req.text = chat, prompt
 			sent = store.send(req :: any)

@@ -39,6 +39,7 @@ export type Message = {
 	worked: number?,
 	turn_from: number?,
 	waiting: ("sending" | "working" | "failed")?,
+	send_error: string?,
 	since: number?,
 	compact: { Block }?,
 	from: string?,
@@ -589,26 +590,46 @@ local function waiting_line(row: State<Message>, on_retry: ((id: string) -> ())?
 			}
 		end
 		if kind == "failed" then
-			return ui.button {
-				label = locale.t("ds.transcript.not_delivered"),
-				self = "start",
+			local function reason(): string?
+				local m = row:get()
+				local why = m.send_error
+				return if m.waiting == "failed" and why and string.find(why, "%S") then why else nil
+			end
+			return ui.column {
+				w_full = true,
 				mt = "$space.4",
-				p = 0,
-				bg = "#00000000",
-				active = { bg = "#00000000" },
-				hover = { bg = "#00000000", underline = true },
-				cursor = "pointer",
-				selectable = false,
-				text_size = "$font.size.sm",
-				color = "$danger",
-				on_click = function()
-					if on_retry then
-						on_retry(row:peek().id)
-					end
-				end,
-				on_press = function() end,
-				on_release = function() end,
-				locale.t("ds.transcript.not_delivered"),
+				ui.button {
+					label = locale.t("ds.transcript.not_delivered"),
+					self = "start",
+					p = 0,
+					bg = "#00000000",
+					active = { bg = "#00000000" },
+					hover = { bg = "#00000000", underline = true },
+					cursor = "pointer",
+					selectable = false,
+					text_size = "$font.size.sm",
+					color = "$danger",
+					on_click = function()
+						if on_retry then
+							on_retry(row:peek().id)
+						end
+					end,
+					on_press = function() end,
+					on_release = function() end,
+					locale.t("ds.transcript.not_delivered"),
+				},
+				ui.presence(function(): boolean
+					return reason() ~= nil
+				end, function(): Node
+					return ui.text {
+						function(): string return reason() or "" end,
+						literal = true,
+						w_full = true,
+						wrap = true,
+						text_size = "$font.size.sm",
+						color = "$text.secondary",
+					}
+				end, { w_full = true }),
 			}
 		end
 		return ui.row {

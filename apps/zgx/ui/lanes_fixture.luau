@@ -140,6 +140,7 @@ store.messages:set({
 } :: any)
 
 local create_hold = ui.state("test_create_hold", false)
+local create_failure = ui.state("test_create_failure", "nope")
 local create_held: { () -> () } = {}
 local stub_sessions = sessions :: any
 local function created(req: any, history: boolean?): any
@@ -152,7 +153,7 @@ local function created(req: any, history: boolean?): any
 			after = function(_self: any, _done: (any) -> (), failed: ((any) -> ())?)
 				table.insert(create_held, function()
 					if failed then
-						failed({ message = "nope" })
+						failed({ message = create_failure:peek() })
 					end
 				end)
 			end,

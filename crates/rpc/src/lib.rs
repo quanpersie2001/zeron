@@ -75,6 +75,7 @@ pub mod methods {
     pub const CREATE_FROM_HISTORY: &str = "CreateFromHistory";
     pub const EDIT_MESSAGE: &str = "EditMessage";
     pub const WATCH_DOC_MESSAGES: &str = "WatchDocMessages";
+    pub const WATCH_SEND_COMMANDS: &str = "WatchSendCommands";
     pub const FOCUS_CHAT: &str = "FocusChat";
     pub const SET_VIEWPORT_FOCUS: &str = "SetViewportFocus";
     pub const WATCH_QUEUE: &str = "WatchQueue";

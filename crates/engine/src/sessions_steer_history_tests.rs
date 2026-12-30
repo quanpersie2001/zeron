@@ -245,6 +245,71 @@ async fn wait_for(mut predicate: impl FnMut() -> bool) {
 }
 
 #[tokio::test]
+async fn run_commands_preserve_delayed_timestamps_and_cap_future_timestamps() {
+    use zeron_doc::{SessionCommandEntry, SessionCommandPayload, SessionCommandStatus};
+
+    for offset in [-60_000, 60_000] {
+        let mut rig = Rig::new(false);
+        let handle = rig.core.doc_host.open(CHAT).unwrap();
+        let send = |id: &str| {
+            let before = now_ms();
+            let issued_at = before + offset;
+            handle
+                .doc()
+                .queue_command(&SessionCommandEntry {
+                    id: format!("cmd-{id}"),
+                    payload: SessionCommandPayload::Run {
+                        request: Rig::request("real send"),
+                        message_id: id.into(),
+                    },
+                    issued_by: "viewer".into(),
+                    issued_at,
+                    based_on: None,
+                    expires_at: None,
+                    status: SessionCommandStatus::Pending,
+                    resolution: None,
+                })
+                .unwrap();
+            (before, issued_at)
+        };
+        let assert_timestamp = |id: &str, before: i64, issued_at: i64| {
+            let entries = handle.doc().read_entries().unwrap();
+            let mut users = entries
+                .iter()
+                .filter(|e| e.id == id && e.role == MessageRole::User);
+            let created_at = users.next().expect("Run published its user").created_at;
+            assert!(users.next().is_none(), "Run published the same user twice");
+            if offset < 0 {
+                assert_eq!(created_at, issued_at, "{id}");
+            } else {
+                assert!(
+                    (before..=now_ms()).contains(&created_at) && created_at < issued_at,
+                    "{id}: future timestamp {issued_at} was not capped to host time: {created_at}"
+                );
+            }
+        };
+
+        let (before, issued_at) = send("cold");
+        rig.core.doc_host.drain_commands(&handle).await;
+        assert_timestamp("cold", before, issued_at);
+        let (_, mut controls, feed) = rig.next_launch().await;
+        feed.send(started()).unwrap();
+        feed.send(done(DoneStatus::Completed)).unwrap();
+        wait_for(|| !rig.core.sessions.turn_in_flight(CHAT)).await;
+
+        let (before, issued_at) = send("warm");
+        rig.core.doc_host.drain_commands(&handle).await;
+        assert_timestamp("warm", before, issued_at);
+        let steered = tokio::time::timeout(Duration::from_secs(5), controls.steering.recv())
+            .await
+            .unwrap()
+            .expect("warm Run used the parked harness");
+        assert_eq!(steered.message_id.as_deref(), Some("warm"));
+        rig.core.shutdown().await;
+    }
+}
+
+#[tokio::test]
 async fn canceled_capacity_waiter_leaves_history_for_first_enqueued_dispatch() {
     let mut rig = Rig::new(false);
     let (_, mut controls, feed) = rig.launch("/status").await;

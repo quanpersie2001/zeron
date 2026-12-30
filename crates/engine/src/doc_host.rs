@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering}
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
 use base64::Engine as _;
+use loro::ContainerTrait as _;
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 use tokio::sync::watch;
@@ -87,6 +88,42 @@ const RELAY_BACKOFF_CAP: std::time::Duration = std::time::Duration::from_secs(30
 const RELAY_CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 const RELAY_GIVE_UP: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 const RELAY_MIN_VERSION: (u64, u64, u64) = (0, 2, 12);
+
+const COMMAND_DISCOVERY_FAILURE: &str =
+    "OpenCode could not load project commands. Check OpenCode and the project configuration, then retry.";
+
+// A command's resolution can contain arbitrary provider output (including
+// echoed prompts or credentials), and may have been written by an older peer.
+// Only expose fixed, engine-authored text on the send and relay RPCs.
+fn public_command_resolution(resolution: &str) -> Option<&'static str> {
+    const SAFE: &[&str] = &[
+        COMMAND_DISCOVERY_FAILURE,
+        "attachments never arrived",
+        "interrupted before completion — retry to send again",
+        "its time ran out while it waited — superseded by retry",
+        "interrupted before completion — superseded by retry",
+        "no live run and no prior run config",
+    ];
+    SAFE.iter().copied().find(|text| *text == resolution)
+}
+
+fn send_message_id(command: &SessionCommandEntry) -> Option<&str> {
+    match &command.payload {
+        SessionCommandPayload::Run { message_id, .. } => Some(message_id),
+        SessionCommandPayload::Steer { message_id, .. } => message_id.as_deref(),
+        _ => None,
+    }
+}
+
+fn command_error_resolution(entry: &SessionCommandEntry, error: EngineError) -> Option<String> {
+    if send_message_id(entry).is_none() {
+        return Some(error.to_string());
+    }
+    match error {
+        EngineError::CommandDiscovery(_) => Some(COMMAND_DISCOVERY_FAILURE.into()),
+        _ => None,
+    }
+}
 
 #[derive(Clone)]
 pub struct EdgeConfig {
@@ -308,6 +345,7 @@ struct DocHostInner {
     transfers: watch::Sender<Vec<zeron_proto::TransferProgress>>,
     connectivity_grace: Mutex<DegradeGrace>,
     executing: Mutex<HashSet<String>>,
+    retry_delivery_gate: Mutex<()>,
     links: OnceLock<Arc<zeron_rpc::LinkCache>>,
     http: reqwest::Client,
     held_active: Mutex<HashSet<String>>,
@@ -1510,6 +1548,49 @@ impl ChatDocHandle {
         rx
     }
 
+    pub(crate) fn watch_send_commands(&self) -> (watch::Receiver<()>, loro::Subscription) {
+        let (tx, rx) = watch::channel(());
+        let commands = self.doc.doc().get_list("commands");
+        let sub = self.doc.doc().subscribe(&commands.id(), Arc::new(move |_| {
+            tx.send_replace(());
+        }));
+        (rx, sub)
+    }
+
+    pub(crate) fn send_commands(&self) -> Result<serde_json::Value, EngineError> {
+        let commands = self.doc.read_commands()?;
+        let mut attempts = std::collections::BTreeMap::new();
+        for command in &commands {
+            if command.issued_by != self.device_id {
+                continue;
+            }
+            let Some(message_id) = send_message_id(command) else {
+                continue;
+            };
+            let (live, failure) = match command.status {
+                SessionCommandStatus::Pending | SessionCommandStatus::Applied => (true, None),
+                SessionCommandStatus::Rejected => (false, Some("The agent rejected this send.")),
+                SessionCommandStatus::Expired => (false, Some("The send expired before it reached the agent.")),
+                SessionCommandStatus::Superseded => (false, Some("This send was superseded by another command.")),
+                SessionCommandStatus::Cancelled => continue,
+            };
+            // A live attempt takes precedence over any dead one for this message.
+            // Date (then doc order) breaks ties, not the arrival order of its status.
+            let rank = (live, command.issued_at);
+            if attempts.get(message_id).is_some_and(|(at, _)| *at > rank) {
+                continue;
+            }
+            let failure = failure.map(|fallback| {
+                command.resolution.as_deref().and_then(public_command_resolution).unwrap_or(fallback)
+            });
+            attempts.insert(message_id, (rank, serde_json::json!({
+                "messageId": message_id, "commandId": command.id,
+                "status": command.status, "failure": failure,
+            })));
+        }
+        Ok(serde_json::Value::Array(attempts.into_values().map(|(_, attempt)| attempt).collect()))
+    }
+
     pub fn watch_queue(&self) -> watch::Receiver<Vec<QueuedMessage>> {
         self.touch();
         let rx = self.queue_tx.subscribe();
@@ -1854,6 +1935,7 @@ impl DocHost {
                 store_looks: Mutex::new(HashMap::new()),
                 connectivity_grace: Mutex::new(DegradeGrace::default()),
                 executing: Mutex::new(HashSet::new()),
+                retry_delivery_gate: Mutex::new(()),
                 links: OnceLock::new(),
                 http: reqwest::Client::builder()
                     .pool_max_idle_per_host(2)
@@ -5438,8 +5520,19 @@ impl DocHost {
         config.is_none_or(|cfg| {
             sessions.live_run_matches_config(chat_id, &cfg)
                 && sessions.last_request(chat_id).is_some_and(|request| {
-                    request.effective_access() == cfg.access
-                        && request.harness == Some(cfg.harness)
+                    // First-run requests can omit the provider that dispatch resolved.
+                    // For a parked run with no recorded provider, use normal dispatch.
+                    let harness = request.harness.or_else(|| sessions.live_harness(chat_id));
+                    // A queued picker snapshot doesn't replace the chat's sandbox.
+                    let sandbox = if item.config.is_some() {
+                        self.request_from_chat_row(chat_id, "")
+                            .map_or(request.sandbox, |current| current.sandbox)
+                    } else {
+                        cfg.sandbox
+                    };
+                    harness == Some(cfg.harness)
+                        && request.effective_access() == cfg.access
+                        && request.sandbox == sandbox
                         && request.model == cfg.model
                         && request.reasoning == cfg.reasoning
                         && request.model_options == cfg.model_options
@@ -5724,18 +5817,38 @@ impl DocHost {
                 links.invalidate(target);
                 Err(format!("relay call failed: {err}"))
             }
-            Ok(Ok(reply)) => Ok(match reply.get("outcome").and_then(|v| v.as_str()) {
-                Some("executed") => "executed",
-                Some("duplicate") => "duplicate",
-                Some("expired") => "expired",
-                Some("superseded") => "superseded",
-                _ => "accepted",
-            }),
+            Ok(Ok(reply)) => {
+                let outcome = match reply["outcome"].as_str() {
+                    Some("executed") => "executed",
+                    Some("rejected") => "rejected",
+                    Some("duplicate") => "duplicate",
+                    Some("expired") => "expired",
+                    Some("superseded") => "superseded",
+                    _ => "accepted",
+                };
+                // The relay can execute before this command's CRDT row reaches the
+                // host. Resolve the origin's existing row from the host's result.
+                let status = serde_json::from_value::<SessionCommandStatus>(reply["status"].clone()).ok();
+                if let Some(status) = status.filter(|s| *s != SessionCommandStatus::Pending)
+                    && let Ok(handle) = self.open(chat_id)
+                    && handle.doc.read_commands().is_ok_and(|commands| commands.iter().any(|c| {
+                        c.id == entry.id && c.status == SessionCommandStatus::Pending
+                    }))
+                {
+                    let resolution = reply["resolution"].as_str().and_then(public_command_resolution);
+                    self.resolve_command(&handle, &entry.id, status, resolution);
+                }
+                Ok(outcome)
+            }
         }
     }
 
     pub fn retry_delivery(&self, chat_id: &str) -> Result<(), EngineError> {
-        self.retry_delivery_within(chat_id, 0)
+        self.retry_delivery_within(chat_id, 0, None)
+    }
+
+    pub(crate) fn retry_send(&self, chat_id: &str, message_id: &str) -> Result<(), EngineError> {
+        self.retry_delivery_within(chat_id, 0, Some(message_id))
     }
 
     pub fn restart_waiting_clocks(&self, chat_id: &str) -> Result<(), EngineError> {
@@ -5746,10 +5859,16 @@ impl DocHost {
         if !known {
             return Ok(());
         }
-        self.retry_delivery_within(chat_id, WAKE_BOOT_MARGIN_MS)
+        self.retry_delivery_within(chat_id, WAKE_BOOT_MARGIN_MS, None)
     }
 
-    fn retry_delivery_within(&self, chat_id: &str, ending_within: i64) -> Result<(), EngineError> {
+    fn retry_delivery_within(
+        &self,
+        chat_id: &str,
+        ending_within: i64,
+        message_id: Option<&str>,
+    ) -> Result<(), EngineError> {
+        let _gate = lock(&self.inner.retry_delivery_gate);
         let handle = self.open(chat_id)?;
         if let Some(chat2) = lock(&handle.chat2).as_ref() {
             chat2.redial();
@@ -5758,7 +5877,11 @@ impl DocHost {
         if held_messages.is_empty() {
             self.nudge_remote_host(chat_id);
         }
-        self.retry_held_sends(chat_id)?;
+        // Held sends use the original chat-wide retry. A command-row retry
+        // must never revive unrelated failed uploads from that outbox.
+        if message_id.is_none() {
+            self.retry_held_sends(chat_id)?;
+        }
         let peer_transfers = self.peer_transfers_needed(chat_id);
         let commands = handle.doc.read_commands()?;
         let ends_by = now_ms() + ending_within;
@@ -5771,6 +5894,9 @@ impl DocHost {
                 c.status == SessionCommandStatus::Pending
                     && !ending(c)
                     && !self.inner.store.is_processed(&c.id).unwrap_or(false)
+                    && message_id.is_none_or(|id| {
+                        c.issued_by == self.inner.config.device_id && send_message_id(c) == Some(id)
+                    })
             })
             .cloned()
             .collect();
@@ -5786,21 +5912,24 @@ impl DocHost {
         let message_landed = |mid: &str| messages.iter().any(|m| m.id == mid);
         let mut latest_dead: HashMap<String, &SessionCommandEntry> = HashMap::new();
         for c in &commands {
-            let Some(mid) = (match &c.payload {
-                SessionCommandPayload::Run { message_id, .. } => Some(message_id.as_str()),
-                SessionCommandPayload::Steer { message_id, .. } => message_id.as_deref(),
-                _ => None,
-            }) else {
+            let Some(mid) = send_message_id(c) else {
                 continue;
             };
-            if message_landed(mid) || held_messages.iter().any(|held| held == mid) {
+            if message_id.is_some_and(|id| id != mid || c.issued_by != self.inner.config.device_id)
+                || message_landed(mid)
+                || held_messages.iter().any(|held| held == mid)
+            {
                 continue;
             }
             let dead = match c.status {
                 SessionCommandStatus::Rejected | SessionCommandStatus::Expired => true,
+                SessionCommandStatus::Superseded if message_id.is_some() => true,
                 SessionCommandStatus::Pending if ending(c) => {
                     !lock(&self.inner.executing).contains(&c.id)
                 }
+                // Before its deadline a row retry must not supersede an
+                // attempt just because processing beat outcome publication.
+                SessionCommandStatus::Pending if message_id.is_some() => false,
                 SessionCommandStatus::Pending => {
                     self.inner.store.is_processed(&c.id).unwrap_or(false)
                         && !lock(&self.inner.executing).contains(&c.id)
@@ -5812,27 +5941,19 @@ impl DocHost {
             }
             let live_attempt = commands.iter().any(|o| {
                 o.id != c.id
-                    && o.status == SessionCommandStatus::Pending
-                    && !ending(o)
-                    && !self.inner.store.is_processed(&o.id).unwrap_or(false)
-                    && match (&o.payload, &c.payload) {
-                        (
-                            SessionCommandPayload::Run { message_id: a, .. },
-                            SessionCommandPayload::Run { message_id: b, .. },
-                        ) => a == b,
-                        (
-                            SessionCommandPayload::Steer { message_id: a, .. },
-                            SessionCommandPayload::Steer { message_id: b, .. },
-                        ) => a == b,
-                        _ => false,
-                    }
+                    && (o.status == SessionCommandStatus::Applied
+                        || (o.status == SessionCommandStatus::Pending
+                            && ((!ending(o) && (message_id.is_some()
+                                || !self.inner.store.is_processed(&o.id).unwrap_or(false)))
+                                || lock(&self.inner.executing).contains(&o.id))))
+                    && send_message_id(o) == Some(mid)
             });
             if live_attempt {
                 continue;
             }
             match latest_dead.entry(mid.to_string()) {
                 std::collections::hash_map::Entry::Occupied(mut slot) => {
-                    if c.issued_at > slot.get().issued_at {
+                    if c.issued_at >= slot.get().issued_at {
                         slot.insert(c);
                     }
                 }
@@ -5886,6 +6007,16 @@ impl DocHost {
         chat_id: &str,
         entry: SessionCommandEntry,
     ) -> Result<&'static str, EngineError> {
+        self.ingest_relayed_command_with_status(chat_id, entry)
+            .await
+            .map(|(outcome, _, _)| outcome)
+    }
+
+    pub(crate) async fn ingest_relayed_command_with_status(
+        &self,
+        chat_id: &str,
+        entry: SessionCommandEntry,
+    ) -> Result<(&'static str, Option<SessionCommandStatus>, Option<String>), EngineError> {
         let handle = self.open(chat_id)?;
         let missing = self.missing_attachments(&entry);
         if !missing.is_empty() {
@@ -5918,31 +6049,46 @@ impl DocHost {
                 turn_is_past: &turn_is_past,
             },
         );
-        if matches!(disposition, CommandDisposition::Skip) {
-            return Ok("duplicate");
+        let resolved = commands.iter().find(|c| c.id == entry.id && c.status != SessionCommandStatus::Pending);
+        let duplicate = || {
+            let resolution = resolved.and_then(|c| c.resolution.as_deref())
+                .and_then(public_command_resolution).map(str::to_owned);
+            ("duplicate", resolved.map(|c| c.status), resolution)
+        };
+        if resolved.is_some() || matches!(disposition, CommandDisposition::Skip) {
+            return Ok(duplicate());
         }
         if !lock(&self.inner.executing).insert(entry.id.clone()) {
-            return Ok("duplicate");
+            return Ok(duplicate());
         }
         let marked = self.inner.store.mark_processed(&entry.id);
-        let result = match marked {
+        let result: Result<_, EngineError> = match marked {
             Err(err) => Err(err.into()),
-            Ok(false) => Ok("duplicate"),
+            Ok(false) => Ok(duplicate()),
             Ok(true) => match disposition {
-                CommandDisposition::Skip => Ok("duplicate"),
-                CommandDisposition::Expired => Ok("expired"),
-                CommandDisposition::Superseded => Ok("superseded"),
-                CommandDisposition::Execute => match {
+                CommandDisposition::Skip => Ok(duplicate()),
+                CommandDisposition::Expired => Ok(("expired", Some(SessionCommandStatus::Expired), None)),
+                CommandDisposition::Superseded => Ok(("superseded", Some(SessionCommandStatus::Superseded), None)),
+                CommandDisposition::Execute => {
                     if _prompt_guard.is_some() {
                         self.await_earlier_controls(&handle, &entry.id).await;
                     }
-                    self.execute(&sessions, &handle, &entry).await
-                } {
-                    Ok(_) => Ok("executed"),
-                    Err(err) => Err(err),
-                },
+                    let (status, resolution) = match self.execute(&sessions, &handle, &entry).await {
+                        Ok(outcome) => outcome,
+                        Err(err) => (SessionCommandStatus::Rejected, command_error_resolution(&entry, err)),
+                    };
+                    let outcome = if status == SessionCommandStatus::Rejected { "rejected" } else { "executed" };
+                    Ok((outcome, Some(status), resolution.as_deref().and_then(public_command_resolution).map(str::to_owned)))
+                }
             },
         };
+        if let Ok((_, Some(status), resolution)) = &result
+            && handle.doc.read_commands().is_ok_and(|commands| commands.iter().any(|c| {
+                c.id == entry.id && c.status == SessionCommandStatus::Pending
+            }))
+        {
+            self.resolve_command(&handle, &entry.id, *status, resolution.as_deref());
+        }
         lock(&self.inner.executing).remove(&entry.id);
         result
     }
@@ -6669,7 +6815,7 @@ impl DocHost {
                     }
                     let (status, resolution) = match self.execute(&sessions, handle, &entry).await {
                         Ok(outcome) => outcome,
-                        Err(err) => (SessionCommandStatus::Rejected, Some(err.to_string())),
+                        Err(err) => (SessionCommandStatus::Rejected, command_error_resolution(&entry, err)),
                     };
                     self.resolve_command(handle, &entry.id, status, resolution.as_deref());
                 }
@@ -6990,12 +7136,13 @@ impl DocHost {
                 sessions.note_provider_switch(chat_id, harness, handle, Some(message_id));
                 // Dispatch publishes the user together with its ledger registration.
                 // Discovery can await or fail before that atomic publication.
-                self.dispatch_with_source_context(
+                self.dispatch_with_source_context_at(
                     sessions,
                     chat_id,
                     harness,
                     request,
                     Some(message_id.clone()),
+                    Some(entry.issued_at),
                 )
                 .await?;
                 handle.queue_paused.store(false, Ordering::Release);
@@ -7261,6 +7408,19 @@ impl DocHost {
         request: zeron_proto::RunRequest,
         message_id: Option<String>,
     ) -> Result<String, EngineError> {
+        self.dispatch_with_source_context_at(sessions, chat_id, harness, request, message_id, None)
+            .await
+    }
+
+    async fn dispatch_with_source_context_at(
+        &self,
+        sessions: &SessionsEngine,
+        chat_id: &str,
+        harness: HarnessId,
+        request: zeron_proto::RunRequest,
+        message_id: Option<String>,
+        issued_at: Option<i64>,
+    ) -> Result<String, EngineError> {
         self.validate_delegated_run(chat_id, &request)?;
         if self.workspace().is_some() {
             let host = self.clone();
@@ -7277,7 +7437,7 @@ impl DocHost {
             });
         }
         sessions
-            .dispatch(chat_id, harness, request, message_id)
+            .dispatch_at(chat_id, harness, request, message_id, issued_at)
             .await
     }
 

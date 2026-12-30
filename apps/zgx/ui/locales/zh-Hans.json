@@ -3472,7 +3472,8 @@
       "need_conversation": "开始对话后才能创建侧边对话。",
       "new_side_chat": "新建侧边对话",
       "side_chat": "侧边对话",
-      "couldnt_create": "无法创建侧边对话。"
+      "couldnt_create": "无法创建侧边对话。",
+      "destination_locked": "请切回原位置重试。此侧边对话可能已在先前的位置创建。如需更改位置，请新建侧边对话。"
     },
     "zeron_commands": {
       "model": "Zeron：选择智能体、模型和推理强度",
