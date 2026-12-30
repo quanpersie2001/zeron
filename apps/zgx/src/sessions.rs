@@ -1113,7 +1113,7 @@ impl Sessions {
                     ("cloud", Value::Bool(is_cloud(d))),
                     ("here", Value::Bool(here.as_deref() == Some(id))),
                     ("online", Value::Bool(online)),
-                    ("history", Value::Bool(has_history(&self.devices.borrow(), id))),
+                    ("history", Value::Bool(has_history(&self.devices.borrow(), id, here.as_deref()))),
                 ];
                 if let Some(at) = seen.filter(|_| !online) {
                     fields.push(("seen", Value::Num(at as f64)));
@@ -1367,6 +1367,7 @@ impl Sessions {
         let (method, params) = history_params(
             &self.chats.borrow(), &self.devices.borrow(), &id, &source, &mode,
             field("through").as_deref(), field("parent").as_deref(),
+            self.here.borrow().as_deref(), field("device").as_deref(),
         )?;
         let reply = match engine::get().call(method, params).await {
             Ok(reply) => reply,
@@ -1543,22 +1544,24 @@ fn where_parent_is(chats: &Json, parent: &str) -> Option<Json> {
     Some(out)
 }
 
-fn has_history(devices: &Json, device_id: &str) -> bool {
-    devices.as_array().into_iter().flatten().any(|d| {
-        d["id"].as_str() == Some(device_id)
+fn has_history(devices: &Json, device_id: &str, here: Option<&str>) -> bool {
+    let supports = |id: &str| devices.as_array().into_iter().flatten().any(|d| {
+        d["id"].as_str() == Some(id)
             && d["capabilities"].as_array().is_some_and(|c| c.iter().any(|c| c.as_str() == Some("chat-history-v1")))
-    })
+    });
+    supports(device_id) && here.is_some_and(supports)
 }
 
 fn history_params(
     chats: &Json, devices: &Json, id: &str, source: &str, mode: &str,
-    through: Option<&str>, parent: Option<&str>,
+    through: Option<&str>, parent: Option<&str>, here: Option<&str>, source_device: Option<&str>,
 ) -> Result<(&'static str, Json), String> {
     if !matches!(mode, "side" | "branch") {
         return Err("invalid mode".into());
     }
-    let device = chats.as_array().into_iter().flatten().find(|c| c["id"].as_str() == Some(source)).and_then(|c| c["deviceId"].as_str()).ok_or("missing source device")?;
-    let supported = has_history(devices, device);
+    let device = chats.as_array().into_iter().flatten().find(|c| c["id"].as_str() == Some(source)).and_then(|c| c["deviceId"].as_str()).filter(|d| !d.is_empty())
+        .or(source_device.filter(|d| !d.is_empty())).ok_or("The source chat’s computer is not known yet. Try again once it has loaded.")?;
+    let supported = has_history(devices, device, here);
     if mode == "branch" && !supported {
         return Err("old_host".into());
     }
@@ -2585,13 +2588,48 @@ mod tests {
         );
         assert!(super::where_parent_is(&chats, "nope").is_none());
         let devices = json!([{ "id": "mac", "capabilities": ["chat-history-v1"] }]);
-        assert_eq!(super::history_params(&chats, &devices, "new", "p", "side", None, None).unwrap(),
+        assert_eq!(super::history_params(&chats, &devices, "new", "p", "side", None, None, Some("mac"), None).unwrap(),
             ("CreateFromHistory", json!({ "chatId": "new", "sourceChatId": "p", "mode": "side", "targetDeviceId": "mac" })));
-        assert_eq!(super::history_params(&chats, &devices, "new", "p", "branch", Some("entry"), None).unwrap().1["throughEntryId"], "entry");
-        assert_eq!(super::history_params(&chats, &json!([]), "new", "p", "side", None, Some("top")).unwrap(),
+        assert_eq!(super::history_params(&chats, &devices, "new", "p", "branch", Some("entry"), None, Some("mac"), None).unwrap().1["throughEntryId"], "entry");
+        assert_eq!(super::history_params(&chats, &json!([]), "new", "p", "side", None, Some("top"), Some("mac"), None).unwrap(),
             ("ForkSideChat", json!({ "chatId": "new", "sourceChatId": "p", "parentChatId": "top", "targetDeviceId": "mac" })));
-        assert_eq!(super::history_params(&chats, &json!([]), "new", "p", "branch", Some("entry"), None).unwrap_err(), "old_host");
-        assert!(!super::has_history(&json!([{ "id": "other", "capabilities": ["chat-history-v1"] }]), "mac"));
+        assert_eq!(super::history_params(&chats, &json!([]), "new", "p", "branch", Some("entry"), None, Some("mac"), None).unwrap_err(), "old_host");
+        assert!(!super::has_history(&json!([{ "id": "other", "capabilities": ["chat-history-v1"] }]), "mac", Some("mac")));
+    }
+
+    #[test]
+    fn history_requires_both_the_local_router_and_the_source_device() {
+        let chats = json!([{ "id": "source", "deviceId": "remote" }]);
+        for (local, remote) in [(false, true), (true, false), (false, false), (true, true)] {
+            let devices = json!([
+                { "id": "local", "capabilities": if local { vec!["chat-history-v1"] } else { vec![] } },
+                { "id": "remote", "capabilities": if remote { vec!["chat-history-v1"] } else { vec![] } },
+            ]);
+            assert_eq!(super::has_history(&devices, "remote", Some("local")), local && remote);
+            assert!(!super::has_history(&devices, "remote", None));
+            let side = super::history_params(&chats, &devices, "new", "source", "side", None, Some("parent"), Some("local"), None).unwrap();
+            assert_eq!(side.0, if local && remote { "CreateFromHistory" } else { "ForkSideChat" });
+            let branch = super::history_params(&chats, &devices, "new", "source", "branch", Some("answer"), None, Some("local"), None);
+            if local && remote { assert!(branch.is_ok()); } else { assert_eq!(branch.unwrap_err(), "old_host"); }
+            let sessions = super::Sessions::default();
+            *sessions.here.borrow_mut() = Some("local".into());
+            *sessions.devices.borrow_mut() = devices;
+            let shown = sessions.devices_value(0);
+            let remote = shown.list().into_iter().find(|d| d.field("id").map(crate::auth::text).as_deref() == Some("remote")).unwrap();
+            assert_eq!(remote.field("history").unwrap().truthy(), side.0 == "CreateFromHistory");
+        }
+    }
+
+    #[test]
+    fn an_open_source_device_routes_history_before_its_registry_row_arrives() {
+        let devices = json!([{ "id": "mac", "capabilities": ["chat-history-v1"] }]);
+        let ask = |chats: &serde_json::Value, fallback| super::history_params(chats, &devices, "new", "source", "side", None, None, Some("mac"), fallback);
+        let result = ask(&json!([]), Some("mac")).unwrap();
+        assert_eq!(result.0, "CreateFromHistory");
+        assert_eq!(result.1["targetDeviceId"], "mac");
+        assert!(ask(&json!([]), None).unwrap_err().contains("not known yet"));
+        assert!(ask(&json!([]), Some("")).is_err());
+        assert_eq!(ask(&json!([{ "id": "source", "deviceId": "registry" }]), Some("mac")).unwrap().1["targetDeviceId"], "registry");
     }
 
     #[test]

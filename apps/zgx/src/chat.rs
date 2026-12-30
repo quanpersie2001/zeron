@@ -8374,6 +8374,15 @@ mod tests {
     }
 
     #[test]
+    fn an_omitted_access_pick_keeps_the_inherited_permission() {
+        let source = json!({ "harness": "codex", "access": "supervised" });
+        let request = Value::from_json(r#"{"model":"codex/gpt-6.1"}"#).unwrap();
+        assert_eq!(merged_config(&source, &request)["access"], "supervised");
+        let explicit = Value::from_json(r#"{"access":"full"}"#).unwrap();
+        assert!(merged_config(&source, &explicit).get("access").is_none());
+    }
+
+    #[test]
     fn a_warm_start_is_asked_only_for_a_new_chat_here_as_its_send_would_run() {
         let chats = Chats::default();
         let req = |fields: Json| Value::from_json(&fields.to_string()).unwrap();
