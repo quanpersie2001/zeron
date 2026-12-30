@@ -42,7 +42,7 @@ end
 local NOW = os.time()
 local parent_place = { branch = "main", cwd = "/proj" }
 local with_chat_2 = false
-local children = {
+local children: { sessions.Child } = {
 	{ id = "side-a", parent = "chat-1", title = "Looking at the tests", project = "p1", harness = "codex", model = "codex/gpt-6.1", device = "d", status = "working", updated = NOW - 60, created = NOW - 120, agent = "openai" },
 	{ id = "side-b", parent = "chat-1", title = "New side chat", device = "d", updated = NOW - 600, created = NOW - 700 },
 }
@@ -205,6 +205,20 @@ ui.command { id = "side_on_registry", title = "A side chat on Factory Droid", ru
 	publish()
 end }
 local stub_store = store :: any
+stub_store.load_catalog = function() end
+stub_store.catalog_on = function(device: string?)
+	note(`catalog_on:{device or "here"}`)
+end
+stub_store.configure = function(id: string, _patch: any)
+	note(`configure:{id}`)
+end
+stub_store.warm = function(id: string, _req: any, _typed: boolean): any
+	note(`warm:{id}`)
+	return settled(true, nil)
+end
+stub_store.unwarm = function(id: string) note(`unwarm:{id}`) end
+stub_store.warm_cleared = function(id: string) note(`warm_cleared:{id}`) end
+stub_store.warm_taken = function(id: string) note(`warm_taken:{id}`) end
 local send_fails = ui.state("test_send_fails", false)
 stub_store.send = function(req: any): any
 	note(`send:{req.session}:{req.text}{if req.fresh then ":fresh" else ""}`)
@@ -587,7 +601,7 @@ ui.command { id = "launch_side", title = "Open a side chat from the main chat", 
 	require("@app/screens/chat/zeron_commands").run("side", "chat-1")
 end }
 ui.command { id = "main_busy", title = "The main chat is working", run = function()
-	local now = table.clone(store.session:peek())
+	local now = table.clone(assert(store.session:peek()))
 	now.running = true
 	now.queue = { { id = "main-q", text = "keep queued" } }
 	store.session:set(now)

@@ -472,7 +472,8 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		if not unsent() or seed:peek() ~= nil then
 			return
 		end
-		local row = parent_of()
+		local row, open = parent_of()
+		row = row or open
 		if not row then
 			return
 		end

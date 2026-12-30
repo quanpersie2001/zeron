@@ -765,7 +765,10 @@ local function Composer(): Node
 		if zeron == "side" then
 			local id = session_id:peek()
 			if not id then
+				local atoms = ComposerAtoms.live(shared.atoms)
 				lanes.new_side_chat(nil)
+				-- The composer clears its value after on_send returns.
+				ui.after(0, function() ComposerAtoms.apply(shared.text, shared.atoms, text, atoms) end)
 				return
 			end
 			local handoff: any = nil
@@ -780,7 +783,10 @@ local function Composer(): Node
 				end
 				handoff = { text = arg, atoms = kept, quotes = quotes, cargo = cargo, send = true }
 			else
-				ui.batch(function() shared.text:set("") shared.atoms:set({}) end)
+				ui.batch(function()
+					shared.text:set("")
+					shared.atoms:set({})
+				end)
 			end
 			lanes.new_side_chat(lanes.side_owner(id), nil, { source = lanes.side_source(id), handoff = handoff })
 			return

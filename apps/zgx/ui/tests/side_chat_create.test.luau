@@ -6,6 +6,7 @@ local function open(main: boolean?): any
 	app:resize(1600, 1100)
 	app:frames(30)
 	if main then app:command("main_composer"); app:frames(30) end
+	expect(app:error()).to_be(nil)
 	return app
 end
 
@@ -65,6 +66,26 @@ test("side creation: no conversation keeps a typed side command and explains why
 	expect(calls(app)).to_contain("toast:")
 	expect(calls(app)).never.to_contain("send:")
 	expect(calls(app)).never.to_contain("history:")
+end)
+
+test("side creation: no conversation preserves Unicode atoms in a refused side question", function()
+	local app = open(true)
+	app:command("no_session")
+	app:frames(30)
+	app:click(MAIN)
+	app:set_state("chat.composer.text", "/side café token")
+	app:set_state("chat.composer.atoms", {
+		{ id = "mention", from = 11, to = 16, data = { kind = "chat", label = "token", link = "linked-mention" } },
+	})
+	app:key("Enter")
+	app:frames(30)
+	expect(app:text(MAIN)).to_contain("/side café token")
+	local atoms = app:state("chat.composer.atoms")
+	expect(atoms[1].from).to_be(11)
+	expect(atoms[1].to).to_be(16)
+	expect(calls(app)).never.to_contain("send:")
+	expect(calls(app)).never.to_contain("history:")
+	expect(app:error()).to_be(nil)
 end)
 
 test("side creation: side text keeps internal newlines and transfers files to its first send", function()
@@ -174,7 +195,7 @@ end)
 
 test("side creation: side remains available with no selected agent", function()
 	local app = open(true)
-	local catalog = table.clone(app:state("chat.catalog"))
+	local catalog = table.clone(app:state("chat.catalog") :: any)
 	catalog.models = {}
 	app:set_state("chat.catalog", catalog)
 	app:frames(20)
@@ -185,6 +206,53 @@ test("side creation: side remains available with no selected agent", function()
 	expect(id).never.to_be_nil()
 	expect(calls(app)).to_contain(`send:{id}:without an agent catalog:fresh`)
 	expect(calls(app)).never.to_contain("send:chat-1:")
+end)
+
+test("side creation: a handed-off question waits for late models and sends only once", function()
+	local app = open(true)
+	local catalog = table.clone(app:state("chat.catalog") :: any)
+	local session = table.clone(app:state("chat.session") :: any)
+	session.model = nil
+	app:set_state("chat.session", session)
+	local waiting = table.clone(catalog)
+	waiting.models = {}
+	app:set_state("chat.catalog", waiting)
+	app:frames(20)
+	app:fill(MAIN, "/side wait for models")
+	app:key("Enter")
+	app:frames(30)
+	local id = unsent(app)
+	expect(id).never.to_be("")
+	expect(app:text(BOX)).to_contain("wait for models")
+	expect(calls(app)).never.to_contain("history:")
+	app:set_state("chat.catalog", catalog)
+	app:frames(60)
+	expect(calls(app)).to_contain(`history:chat-1:{id}:side`)
+	expect(calls(app)).to_contain(`send:{id}:wait for models:fresh`)
+	app:set_state("chat.catalog", waiting)
+	app:set_state("chat.catalog", catalog)
+	app:frames(30)
+	local count = 0
+	for _ in calls(app):gmatch(`send:{id:gsub("%-", "%%-")}:`) do count += 1 end
+	expect(count).to_be(1)
+	expect(app:error()).to_be(nil)
+end)
+
+test("side creation: an open source supplies the place before its registry row arrives", function()
+	local app = open(true)
+	local now = table.clone(app:state("sessions") :: any)
+	now.chats = {}
+	app:set_state("sessions", now)
+	app:frames(20)
+	app:fill(MAIN, "/side use the open source")
+	app:key("Enter")
+	app:frames(60)
+	local id = calls(app):match("history:chat%-1:([%w%-]+)") :: string
+	expect(id).never.to_be_nil()
+	expect(calls(app)).to_contain(`send:{id}:use the open source:fresh`)
+	expect(calls(app)).to_contain(`pick:{id}:claude-code/opus-5.5:claude-code:high:supervised`)
+	expect(calls(app)).never.to_contain("send:chat-1:")
+	expect(app:error()).to_be(nil)
 end)
 
 for _, question in { "/settings", "/side x" } do
@@ -273,6 +341,8 @@ test("side creation: child threads treat typed side as text and offer no side co
 	app:frames(30)
 	expect(calls(app)).to_contain("send:side-a:/side x")
 	expect(unsent(app)).to_be("")
+	app:scroll('.side-chat-tab >> #transcript', -10000)
+	app:frames(12)
 	app:hover('.side-chat-tab >> "This is side-a"')
 	app:frames(20)
 	expect(app:has('.side-chat-tab >> role:button "Add to chat"')).to_be(false)
@@ -339,6 +409,8 @@ test("side creation: Add to chat keeps the main draft and files and never sends"
 	app:command("main_draft")
 	app:click('#session-lanes >> role:button "Open side chat Looking at the tests"')
 	app:frames(30)
+	app:scroll('.side-chat-tab >> #transcript', -10000)
+	app:frames(12)
 	app:hover('.side-chat-tab >> "This is side-a"')
 	app:frames(20)
 	app:click('.side-chat-tab >> role:button "Add to chat"')
@@ -396,8 +468,10 @@ for _, role in { "child_thread", "explicit_side" } do
 			app:frames(20)
 			expect(app:text(MAIN)).to_contain("keep this draft")
 			expect(app:tree("#main-compose")).to_contain("This is side-a")
-			app:set_state("panel.full_focus", "side")
-			app:frames(10)
+			if rail then
+				app:set_state("panel.full_focus", "side")
+				app:frames(10)
+			end
 		end
 		select_side_passage(app)
 		app:drag(PASSAGE, TRANSCRIPT)
