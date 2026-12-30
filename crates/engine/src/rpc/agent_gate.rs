@@ -352,6 +352,7 @@ impl EngineRpc {
                 // use the target's settings at dispatch, including later changes.
                 if let Some(params) = params.as_object_mut() {
                     params.remove("config");
+                    params.remove("configAccessExplicit");
                 }
                 let text = params["text"].as_str().unwrap_or_default();
                 params["text"] = json!(attributed(text));
@@ -1337,10 +1338,12 @@ mod tests {
                     let gated = with_caller(caller.clone(), async {
                         rpc.agent_gate(methods::QUEUE_MESSAGE, json!({
                             "chatId":target, "text":"go", "config":config,
+                            "configAccessExplicit":"not a person's settings pick",
                             "holdForTurnEnd":true, "targetDeviceId":"another-device"
                         }))
                     }).await.unwrap();
                     assert!(gated.get("config").is_none(), "{caller:?}: {gated}");
+                    assert!(gated.get("configAccessExplicit").is_none(), "{caller:?}: {gated}");
                     assert_eq!(gated["chatId"], target);
                     assert_eq!(gated["holdForTurnEnd"], true);
                     assert_eq!(gated["targetDeviceId"], "another-device");
@@ -1348,7 +1351,7 @@ mod tests {
             }
         }
         // Peers forward settings already authorized by the asking engine.
-        let params = json!({"chatId":"careful", "text":"go", "config":{
+        let params = json!({"chatId":"careful", "text":"go", "configAccessExplicit":true, "config":{
             "harness":"codex", "sandbox":"read-only", "access":"full-access"
         }});
         for caller in [Caller::Local, Caller::Peer { device: Some("laptop".into()) }] {
@@ -1379,11 +1382,13 @@ mod tests {
         ] {
             let is_agent = matches!(&caller, Caller::Agent { .. });
             let sent = with_caller(caller, rpc.handle(methods::QUEUE_MESSAGE, json!({
-                "chatId":"other", "text":"go", "holdForTurnEnd":true, "config":config
+                "chatId":"other", "text":"go", "holdForTurnEnd":true, "config":config,
+                "configAccessExplicit":true
             }))).await.map(reply).unwrap();
             let queue = doc.doc().read_queue().unwrap();
             let item = queue.iter().find(|item| item.id == sent["id"].as_str().unwrap()).unwrap();
             assert_eq!(item.config.is_none(), is_agent);
+            assert_eq!(item.config_access_explicit, (!is_agent).then_some(true));
             if !is_agent {
                 assert_eq!(item.config.as_ref(), Some(&expected));
             }

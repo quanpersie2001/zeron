@@ -524,7 +524,8 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			if access:peek() == seeded:peek().access then
 				out._inherit_access = true
 				local _, _, _, inherited = as_made()
-				if inherited ~= nil then out.access = inherited end
+				-- Unknown access must leave the child's inherited config intact.
+				out.access = inherited
 			end
 			for _, key in { "fast", "plan" } do
 				if seeded:peek()[key] == nil and out[key] == false then out[key] = nil end

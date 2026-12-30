@@ -392,6 +392,8 @@ async fn retry_preserves_steers(transient_launch_failure: bool, revived: bool) {
         lock(&rig.core.sessions.inner.revivals).insert(CHAT.into(), Revival {
             message_id: "opener".into(),
             continuation: None,
+            accepted_users: Vec::new(),
+            pending_steers: Vec::new(),
         });
     }
     let (_, _failed_controls, feed) = rig.launch("original request").await;
@@ -562,6 +564,8 @@ async fn revived_start_retry_still_yields_to_an_unrelated_new_message() {
     lock(&rig.core.sessions.inner.revivals).insert(CHAT.into(), Revival {
         message_id: "opener".into(),
         continuation: None,
+        accepted_users: Vec::new(),
+        pending_steers: Vec::new(),
     });
     // This entry was never accepted by the dying run and must supersede revival.
     rig.core.sessions.retry_with_steers(

@@ -405,3 +405,112 @@ for _, explicit in { false, true } do
 		expect(app:error()).to_be(nil)
 	end)
 end
+
+local function move_created(app: any, id: string, key: string, value: any)
+	local now = table.clone(app:state("sessions"))
+	now.children = table.clone(now.children)
+	for owner, list in now.children do
+		local updated = table.clone(list)
+		for i, row in updated do
+			if row.id == id then
+				local child = table.clone(row)
+				child[key] = value
+				updated[i] = child
+			end
+		end
+		now.children[owner] = updated
+	end
+	app:set_state("sessions", now)
+end
+
+for _, cargo in { false, true } do
+	for _, moved in { "device", "project", "parent", "child_kind", "branch", "cwd" } do
+		test(`side first send rejects a created child's changed {moved} on retry (ordinary file={cargo})`, function()
+			local app = open(true, true)
+			app:command("launch_side")
+			app:frames(30)
+			local id = active(app)
+			-- Branch and cwd are checked only when explicitly chosen.
+			if moved == "branch" or moved == "cwd" then
+				app:set_state(`chat_lane_branch_{id}`, "feature")
+				app:frames(20)
+			end
+			if cargo then
+				app:set_state("chat.composer.drafts", { [id] = { cargo = {
+					{ id = "ordinary", kind = "file", name = "local.txt", path = "/tmp/local.txt" },
+				} } })
+			end
+			app:command("send_fails")
+			app:fill(BOX, "keep the accepted destination")
+			app:key("Enter")
+			app:frames(40)
+			expect(app:state("test_side_request").session).to_be(id)
+			move_created(app, id, moved, if moved == "child_kind" then "subagent" else "elsewhere")
+			app:set_state("test_send_fails", false)
+			app:frames(20)
+			app:click(BOX)
+			app:key("Enter")
+			app:frames(40)
+			local _, count = string.gsub(app:state("calls"), "send:", "")
+			expect(count).to_be(1)
+			expect(app:state("chat_lanes_unsent")[id]).never.to_be(nil)
+			expect(app:text(BOX)).to_contain("keep the accepted destination")
+			if cargo then expect(app:has('.side-chat-tab >> role:button "Remove local.txt"')).to_be(true) end
+			expect(app:error()).to_be(nil)
+		end)
+	end
+end
+
+test("side first send rejects a reassigned created child before text dispatch", function()
+	local app = open(true, true)
+	app:command("reassign_created_child")
+	app:fill(MAIN, "/side keep text on the accepted host")
+	app:key("Enter")
+	app:frames(40)
+	local id = active(app)
+	expect(app:state("calls")).to_contain(`history:chat-1:{id}:side`)
+	expect(app:state("calls")).never.to_contain("send:")
+	expect(app:text(BOX)).to_contain("keep text on the accepted host")
+	expect(app:state("chat_lanes_unsent")[id]).never.to_be(nil)
+	expect(app:error()).to_be(nil)
+end)
+
+for _, explicit in { false, true } do
+	test(`side first send keeps its accepted plan when refs arrive before retry (explicit={explicit})`, function()
+		local app = open(true, true)
+		local now = table.clone(app:state("sessions"))
+		now.chats = { table.clone(now.chats[1]) }
+		now.chats[1].branch = nil
+		app:set_state("sessions", now)
+		local source = table.clone(app:state("chat.session"))
+		source.branch = nil
+		app:set_state("chat.session", source)
+		app:command("launch_side")
+		app:frames(30)
+		local id = active(app)
+		local refs_key = `chat_where_refs.lane.{id}`
+		app:set_state(refs_key, { key = "p1|d|/proj", state = "loading", list = {} })
+		app:set_state(`chat_lane_branch_{id}`, if explicit then "feature" else nil)
+		app:command("send_fails")
+		app:fill(BOX, "retry after refs load")
+		app:key("Enter")
+		app:frames(40)
+		local first = app:state("test_side_request")
+		expect(first.session).to_be(id)
+		app:set_state(refs_key, { key = "p1|d|/proj", state = "ready", list = {
+			{ name = "main", current = true }, { name = "feature", worktree = "/proj/newly-resolved" },
+		} })
+		app:set_state("test_send_fails", false)
+		app:frames(20)
+		app:click(BOX)
+		app:key("Enter")
+		app:frames(40)
+		local _, count = string.gsub(app:state("calls"), "send:", "")
+		expect(count).to_be(2)
+		local retry = app:state("test_side_request")
+		expect(retry.branch).to_be(first.branch)
+		expect(retry.cwd).to_be(first.cwd)
+		expect(app:state("chat_lanes_unsent")[id]).to_be(nil)
+		expect(app:error()).to_be(nil)
+	end)
+end

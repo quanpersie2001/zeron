@@ -7,6 +7,7 @@ local sessions = require("@account/sessions")
 local kids = require("@app/screens/shell/kids")
 local route = require("@app/screens/shell/route")
 local store = require("@app/screens/chat/store")
+local Where = require("@app/screens/chat/where")
 
 local M = {}
 
@@ -369,13 +370,13 @@ function M.new_side_chat(session: string?, at: { project: string?, device: strin
 	return id
 end
 
--- A resolved child wins over the picker: creation/retry may have assigned
--- another host. An untouched picker follows the source's current host.
+-- Show host-file warnings against the current child host. Dispatch also
+-- checks that it still matches the accepted first-send destination.
 function M.first_device(id: string, place: { [string]: any }?): string?
 	local child = chat_row(id) or M.session_of(id)
 	if child and child.device then return child.device end
 	local attempt = attempts:get()[id]
-	if attempt and attempt.created then return attempt.device end
+	if attempt then return attempt.device end
 	if place then return place.device end
 	local source = M.side_source(id)
 	local origin = chat_row(source) or M.session_of(source)
@@ -430,7 +431,8 @@ function M.send_first(id: string, text: string, picks: { [string]: any }?, place
 			source = source, parent = owner,
 			history = place == nil or blank_reason(origin, place.project, place.device) == nil,
 			project = if target.project == "none" then nil else target.project,
-			device = target.device, branch = target.branch, cwd = target.cwd, worktree = target.worktree == true,
+			device = target.device, branch = if place then place.branch else nil, cwd = if place then place.cwd else nil,
+			worktree = target.worktree == true,
 		}
 	end
 	local function same(a: any, b: any): boolean
@@ -460,27 +462,37 @@ function M.send_first(id: string, text: string, picks: { [string]: any }?, place
 		conflict()
 		return promise
 	end
+	Where.freeze(`lane.{id}`)
 	target.created = prior ~= nil and prior.created == true
 	set_in(attempts, id, target)
 	set_in(M.unsent, id, target.parent)
 	local function dispatch()
 		if not files_ok() then return end
+		local child = chat_row(id)
+		if child and (child.device ~= target.device or child.project ~= target.project
+			or child.parent ~= target.parent or child.child_kind == "subagent"
+			or (target.branch ~= nil and child.branch ~= target.branch)
+			or (target.cwd ~= nil and child.cwd ~= target.cwd)) then
+			conflict()
+			return
+		end
 		-- Bind the new lane before chat.send selects its Rust pending owner.
 		if slot then M.watch(slot, id) end
 		-- The create call validates the synced destination before resolving.
 		-- Keep its chosen setup through dispatch and revalidate it on retries.
 		local req: { [string]: any } = if picks then table.clone(picks) else {}
 		if req._inherit_access then
-			-- A source downgrade can arrive while creation is awaiting the host.
+			-- If the source is no longer open, keep the child's authoritative
+			-- inherited config instead of sending a cached display permission.
 			local origin = M.session_of(target.source)
-			if origin and origin.configured == true and origin.access ~= nil then req.access = origin.access end
+			req.access = if origin and origin.configured == true then origin.access else nil
 		end
 		req._inherit_access = nil
 		req.session, req.text, req.fresh = id, text, true
-		if place then
-			req.project, req.branch, req.cwd = place.project, place.branch, place.cwd
-			req.worktree = place.worktree or nil
-		end
+		req._side_destination = { device = target.device, project = target.project, parent = target.parent,
+			branch = target.branch, cwd = target.cwd }
+		req.project, req.branch, req.cwd = target.project, target.branch, target.cwd
+		req.worktree = target.worktree or nil
 		store.send(req :: any):after(function()
 			set_in(attempts, id, nil)
 			set_in(M.unsent, id, nil)

@@ -147,6 +147,124 @@ fn a_send_that_fails_while_away_keeps_its_prompt_and_retry() {
 }
 
 #[test]
+fn a_rejected_fresh_side_send_has_only_the_restored_draft_to_retry() {
+    // Both a rejected configuration (no run) and a rejected QueueCommand (a
+    // prepared run) must release the real View's optimistic message.
+    for retry in [None, Some(json!({ "kind": "run", "messageId": "first-message" }))] {
+        let (_app, view, sending) = pending_chat();
+        drop(sending);
+        view.reject_send("new-chat", "first-message", retry, true);
+        assert!(!view.pending.borrow().contains_key("new-chat"));
+        assert_eq!(messages(&view), json!([]));
+
+        // Draft retries get a new id. Exercise send's pending insertion and the
+        // transcript acknowledgement, then republish to catch a resurrected row.
+        let mut retry = Box::pin(view.send(Value::record([
+            ("session", Value::from("new-chat")),
+            ("message_id", Value::from("retry-message")),
+            ("text", Value::from("Find the startup bug")),
+            ("fresh", Value::Bool(true)),
+            ("harness", Value::from("codex")),
+        ])));
+        assert!(retry.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
+        assert_eq!(messages(&view).as_array().unwrap().len(), 1);
+        assert_eq!(messages(&view)[0]["id"], "retry-message");
+        view.heard_frame(json!({ "reset": [{
+            "id": "retry-message", "role": "user", "createdAt": now_seconds() * 1000,
+            "parts": [{ "id": "text", "kind": "text", "text": "Find the startup bug" }]
+        }] }));
+        view.publish_messages();
+        assert!(!view.pending.borrow().contains_key("new-chat"));
+        assert_eq!(messages(&view).as_array().unwrap().len(), 1);
+        assert_eq!(messages(&view)[0]["id"], "retry-message");
+        drop(retry);
+    }
+}
+
+#[test]
+fn a_fresh_side_config_rejection_removes_the_pending_message_before_returning() {
+    let (_app, view, sending) = pending_chat();
+    drop(sending);
+    view.forget_pending("new-chat", "first-message");
+    CHATS.with(|chats| {
+        chats.chats.borrow_mut().get_mut("new-chat").unwrap()["parentChatId"] = json!("main");
+        *chats.rpc.borrow_mut() = None;
+    });
+    let mut sending = Box::pin(view.send(Value::record([
+        ("session", Value::from("new-chat")),
+        ("message_id", Value::from("side-message")),
+        ("text", Value::from("Try the side")),
+        ("fresh", Value::Bool(true)),
+        ("harness", Value::from("codex")),
+    ])));
+    assert_eq!(
+        sending.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+        std::task::Poll::Ready(Err("offline")),
+    );
+    view.publish_messages();
+    assert_eq!(messages(&view), json!([]));
+    assert!(!view.pending.borrow().contains_key("new-chat"));
+}
+
+#[test]
+fn a_fresh_side_send_checks_its_accepted_destination_before_publishing_or_uploading() {
+    let (_app, view, sending) = pending_chat();
+    drop(sending);
+    view.forget_pending("new-chat", "first-message");
+    for changed in [None, Some("deviceId"), Some("spaceId"), Some("parentChatId"), Some("branch"), Some("cwd"), Some("childKind")] {
+        CHATS.with(|chats| {
+            let mut row = json!({
+                "id": "new-chat", "deviceId": "host", "spaceId": "project", "parentChatId": "main",
+                "branch": "topic", "cwd": "/tmp/project", "config": { "harness": "codex" },
+            });
+            if let Some(key) = changed {
+                row[key] = json!(if key == "childKind" { "subagent" } else { "changed" });
+            }
+            chats.chats.borrow_mut().insert("new-chat".into(), row);
+            chats.starting.borrow_mut().remove("new-chat");
+            *chats.rpc.borrow_mut() = None;
+        });
+        let mut sending = Box::pin(view.send(Value::record([
+            ("session", Value::from("new-chat")), ("message_id", Value::from("side-message")),
+            ("text", Value::from("Try the side")), ("fresh", Value::Bool(true)),
+            ("harness", Value::from("codex")),
+            ("_side_destination", Value::record([
+                ("device", Value::from("host")), ("project", Value::from("project")),
+                ("parent", Value::from("main")), ("branch", Value::from("topic")),
+                ("cwd", Value::from("/tmp/project")),
+            ])),
+        ])));
+        assert_eq!(
+            sending.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+            std::task::Poll::Ready(Err(if changed.is_some() { "history_conflict" } else { "offline" })),
+            "changed destination: {changed:?}",
+        );
+        assert!(!view.pending.borrow().contains_key("new-chat"));
+        if changed.is_some() {
+            CHATS.with(|chats| assert!(!chats.starting.borrow().contains_key("new-chat")));
+        }
+    }
+}
+
+#[test]
+fn a_rejected_send_keeps_ordinary_and_engine_held_retries() {
+    for held in [false, true] {
+        let (_app, view, sending) = pending_chat();
+        drop(sending);
+        view.pending.borrow_mut().get_mut("new-chat").unwrap()[0].held = held;
+        let run = json!({ "kind": "run", "messageId": "first-message" });
+        view.reject_send("new-chat", "first-message", Some(run.clone()), held);
+        view.publish_messages();
+        let pending = view.pending.borrow();
+        let prompt = &pending["new-chat"][0];
+        assert_eq!(prompt.waiting, "failed");
+        assert_eq!(prompt.held, held);
+        assert_eq!(prompt.retry, Some(run));
+        assert_eq!(messages(&view)[0]["waiting"], "failed");
+    }
+}
+
+#[test]
 fn a_saved_first_prompt_stays_visible_after_the_sending_indicator_expires() {
     let (_app, view, _sending) = pending_chat();
     view.open_chat(Some("other-chat".into()));

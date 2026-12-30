@@ -1099,6 +1099,48 @@ test("side creation: a promoted child thread sends slash side as ordinary text",
 	expect(app:error()).to_be(nil)
 end)
 
+for _, choice in { "inherited", "source", "child" } do
+	test(`side creation: an unmounted source leaves authoritative child access with {choice} picker intent`, function()
+		local app = open()
+		app:click('#session-lanes >> role:button "Open side chat Looking at the tests"')
+		app:frames(30)
+		local slot = app:state("panel_sessions")["chat:chat-1"].active
+		local source = table.clone(app:state(`chat.lane.{slot}.session`))
+		source.access = if choice == "source" then "supervised" else "full"
+		app:set_state(`chat.lane.{slot}.session`, source)
+		app:frames(20)
+		-- A live source picker choice must survive its handoff as an override.
+		if choice == "source" then app:set_state("chat_lane_access_side-a", "full") end
+		app:fill(BOX, "/side")
+		app:key("Enter")
+		app:frames(30)
+		local id = unsent(app)
+		expect(app:state(`chat_lane_access_{id}`)).to_be("full")
+		if choice == "child" then
+			source.access = "supervised"
+			app:set_state(`chat.lane.{slot}.session`, source)
+			app:frames(20)
+			app:set_state(`chat_lane_access_{id}`, "full")
+		end
+		app:hover('#panel-strip >> role:tab "Looking at the tests"')
+		app:click('#panel-strip >> role:button "Close Tab"')
+		-- The fixture watch stub does not publish the production unwatch's nil.
+		app:set_state(`chat.lane.{slot}.session`, nil)
+		app:frames(30)
+		expect(app:has('#panel-strip >> role:tab "Looking at the tests"')).to_be(false)
+		expect(app:state(`chat_lane_access_{id}`)).to_be("full")
+		-- The source can now be downgraded elsewhere; only the newly inherited
+		-- child config knows its access. A cached Full must not override it.
+		app:fill(BOX, "use the authoritative child permission")
+		app:key("Enter")
+		app:frames(30)
+		expect(calls(app)).to_contain(`history:side-a:{id}:side`)
+		expect(calls(app)).to_contain(`send:{id}:use the authoritative child permission:fresh`)
+		expect(calls(app)).to_contain(`pick:{id}:codex/gpt-6.1:codex:medium:{if choice == "inherited" then "" else "full"},`)
+		expect(app:error()).to_be(nil)
+	end)
+end
+
 for _, manual in { false, true } do
 	test(`side creation: losing a configured source preserves {if manual then "chosen" else "inherited"} permissions and effort`, function()
 		local app = open()
@@ -1139,7 +1181,8 @@ for _, manual in { false, true } do
 		app:frames(30)
 		expect(calls(app)).to_contain(`create:chat-1:{id}`)
 		expect(calls(app)).to_contain(`create_source:{id}:side-a`)
-		expect(calls(app)).to_contain(`pick:{id}:codex/gpt-6.1:codex:{effort}:{access}`)
+		local sent_access = if manual then access else ""
+		expect(calls(app)).to_contain(`pick:{id}:codex/gpt-6.1:codex:{effort}:{sent_access},`)
 		expect(app:error()).to_be(nil)
 	end)
 end

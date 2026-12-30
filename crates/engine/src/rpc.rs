@@ -157,6 +157,8 @@ struct QueueMessageParams {
     transfers: Vec<crate::uploads::AttachmentTransfer>,
     #[serde(default)]
     config: Option<ChatConfig>,
+    #[serde(default)]
+    config_access_explicit: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -4215,13 +4217,14 @@ impl RpcService for EngineRpc {
                 }
                 let id = self
                     .doc_host
-                    .queue_message_with_config(
+                    .queue_message_with_config_intent(
                         &p.chat_id,
                         &p.text,
                         p.attachments,
                         p.hold_for_turn_end,
                         p.transfers,
                         p.config,
+                        p.config_access_explicit,
                     )
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&serde_json::json!({ "id": id }))

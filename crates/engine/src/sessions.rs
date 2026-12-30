@@ -387,6 +387,8 @@ struct RoutedSteer {
 struct Revival {
     message_id: String,
     continuation: Option<String>,
+    accepted_users: Vec<String>,
+    pending_steers: Vec<RoutedSteer>,
 }
 
 struct Inner {
@@ -1494,6 +1496,7 @@ impl SessionsEngine {
         {
             if native_command(&request.prompt, harness_id)
                 || lock(&self.inner.runs).contains_key(chat_id)
+                || self.inner.workspace().is_some_and(|ws| !ws.is_host(chat_id))
             {
                 self.inner.drop_revival(chat_id, id);
                 tracing::info!(chat = %chat_id, "auto-resume skipped: command or chat moved on");
@@ -1717,13 +1720,17 @@ impl SessionsEngine {
         let harness = self.inner.registry.resolve(harness_id)?;
         let handle = self.doc_handle(chat_id)?;
         let user_id = message_id.unwrap_or_else(new_id);
-        let revival = {
+        let mut revival = {
             let mut revivals = lock(&self.inner.revivals);
             match revivals.get(chat_id) {
                 Some(revival) if revival.message_id == user_id => revivals.remove(chat_id),
                 _ => None,
             }
         };
+        let mut retry_steers = retry_steers;
+        if let Some(revival) = revival.as_mut() {
+            retry_steers.splice(0..0, std::mem::take(&mut revival.pending_steers));
+        }
         if !idle && revival.is_none() && !startup_retry && spawn_attempt == 0 {
             self.inner.journal.clear_resume_attempts(chat_id);
         }
@@ -1740,6 +1747,10 @@ impl SessionsEngine {
                 .ok()
                 .flatten()
         };
+        if revival.is_some() && self.inner.workspace().is_some_and(|ws| !ws.is_host(chat_id)) {
+            tracing::info!(chat = %chat_id, "auto-resume skipped: the chat changed host during preparation");
+            return Ok(String::new());
+        }
         let side_chats_only = self.inner.side_chats_only(chat_id, harness_id);
         let code_mode = self.inner.registry.code_mode(harness_id);
         let launch_key = zeron_harness::agent_launch::fingerprint(harness_id);
@@ -1874,10 +1885,13 @@ impl SessionsEngine {
                 .rev()
                 .find(|entry| entry.role == MessageRole::User)
                 .is_some_and(|entry| entry.id != user_id
+                    && !revival.as_ref().is_some_and(|revival| revival.accepted_users.contains(&entry.id))
                     && !retry_steers.iter().any(|steer| steer.message_id == entry.id));
         let mut runs = lock(&self.inner.runs);
         let stops = self.inner.user_stop_count(chat_id);
-        let moved_on = superseded || (revival.is_some() && runs.contains_key(chat_id));
+        let moved_on = superseded || (revival.is_some()
+            && (runs.contains_key(chat_id)
+                || self.inner.workspace().is_some_and(|ws| !ws.is_host(chat_id))));
         let stopped = stops_seen.is_some_and(|seen| seen != stops);
         let shutting_down = stops_seen.is_some()
             && self
@@ -1896,11 +1910,15 @@ impl SessionsEngine {
                 tracing::info!(chat = %chat_id, "auto-resume skipped: the chat moved on");
             } else {
                 tracing::info!(chat = %chat_id, stopped, "start retry abandoned");
+                let durable_opener = self.inner.journal.turn_opener_with_position(chat_id)
+                    .filter(|(id, _)| id == &user_id);
                 match handle.doc().set_turn_mark(&user_id, &TurnMark {
                     opened_by: user_id.clone(),
                     outcome: TurnOutcome::Interrupted,
                 }) {
-                    Ok(true) => self.inner.journal.clear_turn_opener(chat_id),
+                    Ok(true) => persist_turn_settlement(
+                        &self.inner, chat_id, handle.doc(), durable_opener.as_ref(),
+                    ),
                     Ok(false) => {}
                     Err(err) => tracing::warn!(chat = %chat_id, error = %err, "abandoned turn mark failed"),
                 }
@@ -2909,9 +2927,9 @@ impl SessionsEngine {
         handle: &ChatDocHandle,
         outcome: TurnOutcome,
     ) -> Result<(), DocError> {
-        let opener = self.inner.journal.turn_opener(handle.chat_id());
-        if handle.settle_lost_turn(outcome, opener.as_deref())? {
-            self.inner.journal.clear_turn_opener(handle.chat_id());
+        let opener = self.inner.journal.turn_opener_with_position(handle.chat_id());
+        if handle.settle_lost_turn(outcome, opener.as_ref().map(|(id, _)| id.as_str()))? {
+            persist_turn_settlement(&self.inner, handle.chat_id(), handle.doc(), opener.as_ref());
         }
         Ok(())
     }
@@ -2996,6 +3014,9 @@ impl SessionsEngine {
             .map(|chat_id| (chat_id, None))
             .collect();
         for (chat_id, at) in self.inner.journal.shutdown_interrupts()? {
+            if self.inner.workspace().is_some_and(|ws| !ws.is_host(&chat_id)) {
+                continue;
+            }
             if cut_off.contains_key(&chat_id) || self.inner.ended_by_shutdown(&chat_id) {
                 // A durable opener also enters the stale scan after shutdown
                 // Done. Preserve the marker even when that scan found it first.
@@ -3012,6 +3033,12 @@ impl SessionsEngine {
             }
             if self.inner.workspace().is_some_and(|ws| ws.chat_deleted(&chat_id)) {
                 self.cleanup_deleted_chat(&chat_id);
+                continue;
+            }
+            // A local journal can outlive a host reassignment. Leave both its
+            // recovery artifacts and the new host's shared document untouched.
+            // Missing legacy rows retain the workspace's permissive behavior.
+            if self.inner.workspace().is_some_and(|ws| !ws.is_host(&chat_id)) {
                 continue;
             }
             self.inner.journal.clear_shutdown_interrupt(&chat_id);
@@ -3060,7 +3087,7 @@ impl SessionsEngine {
                     handle.doc().set_turn_mark(id, &TurnMark { opened_by: id.to_owned(), outcome })?;
                     handle.publish_messages();
                 }
-                self.inner.journal.clear_turn_opener(&chat_id);
+                persist_turn_settlement(&self.inner, &chat_id, handle.doc(), durable_opener.as_ref());
                 self.inner.set_status_with_completion(
                     &chat_id,
                     if status == DoneStatus::Errored { SessionStatus::Errored } else { SessionStatus::Idle },
@@ -3076,14 +3103,17 @@ impl SessionsEngine {
             {
                 // Legacy markers lack a journal boundary. For those, a saved
                 // mark is the only evidence that settlement already happened.
-                self.inner.journal.clear_turn_opener(&chat_id);
+                persist_turn_settlement(&self.inner, &chat_id, handle.doc(), durable_opener.as_ref());
                 continue;
             }
             let promoted_without_output = opener.is_some() && last_mark.is_some();
+            let promoted_fifo = durable_opener.as_ref().is_some_and(|(id, position)|
+                position.is_some() && last_mark.is_some_and(|mark| mark.opened_by != *id));
             let prompt = entries
                 .iter()
                 .rev()
-                .find(|e| e.role == MessageRole::User)
+                .find(|e| e.role == MessageRole::User
+                    && (!promoted_fifo || opener.as_ref().is_none_or(|id| &e.id == id)))
                 .and_then(|e| {
                     e.parts.iter().find_map(|p| match p {
                         MessagePart::Text { text, .. } => Some((e.id.clone(), text.clone())),
@@ -3227,11 +3257,40 @@ impl SessionsEngine {
             };
             let continuation = (!promoted_without_output && tail.reached_provider && answered_in(&entries, &user_id))
                 .then(|| revival_prompt(&prompt_text));
+            // Users queued before the previous reply was settled belong to the
+            // promoted FIFO, even though that reply follows them in the doc.
+            let accepted_users: Vec<_> = if promoted_fifo {
+                entries.iter().skip_while(|entry| entry.id != user_id).skip(1)
+                    .filter(|entry| entry.role == MessageRole::User)
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let confirmations = durable_opener.as_ref().and_then(|(_, position)| *position)
+                .and_then(|position| self.inner.journal.events_rev(&chat_id).ok().map(|events| {
+                    // Confirmation rewrites the promoted opener's boundary to
+                    // its own Steered receipt, so include that boundary event.
+                    events.map_while(Result::ok).take_while(|(seq, _)| *seq >= position)
+                        .filter(|(_, event)| matches!(event, AgentEvent::Steered { .. })).count()
+                }));
+            // The first receipt confirms the promoted opener itself. Legacy
+            // markers have no boundary from which to prove a pending suffix.
+            let pending_steers = confirmations.map(|confirmed| accepted_users.iter()
+                .skip(confirmed.saturating_sub(1))
+                .filter_map(|entry| entry.parts.iter().find_map(|part| match part {
+                    MessagePart::Text { text, .. } => Some(RoutedSteer {
+                        prompt: text.clone(), message_id: entry.id.clone(), fork_history: false,
+                        after_stop: false, request: None, turn_gen: 0,
+                    }),
+                    _ => None,
+                })).collect()).unwrap_or_default();
             lock(&self.inner.revivals).insert(
                 chat_id.clone(),
                 Revival {
                     message_id: user_id.clone(),
                     continuation,
+                    accepted_users: accepted_users.iter().map(|entry| entry.id.clone()).collect(),
+                    pending_steers,
                 },
             );
             lock(&self.inner.revivals_starting).insert(chat_id.clone());
@@ -3246,14 +3305,17 @@ impl SessionsEngine {
                 sessions
                     .ipc_port_ready(std::time::Duration::from_secs(10))
                     .await;
-                if sessions.has_run(&chat_id) {
+                if sessions.has_run(&chat_id)
+                    || sessions.inner.workspace().is_some_and(|ws| !ws.is_host(&chat_id))
+                {
                     sessions.inner.drop_revival(&chat_id, &user_id);
+                    lock(&sessions.inner.resuming).remove(&chat_id);
                     tracing::info!(chat = %chat_id, "auto-resume skipped: the chat moved on");
                     lock(&sessions.inner.revivals_starting).remove(&chat_id);
                     host.kick_drains();
                     return;
                 }
-                match host
+                let dispatched = host
                     .dispatch_with_source_context(
                         &sessions,
                         &chat_id,
@@ -3261,8 +3323,15 @@ impl SessionsEngine {
                         request,
                         Some(user_id.clone()),
                     )
-                    .await
-                {
+                    .await;
+                if sessions.inner.workspace().is_some_and(|ws| !ws.is_host(&chat_id)) {
+                    sessions.inner.drop_revival(&chat_id, &user_id);
+                    lock(&sessions.inner.resuming).remove(&chat_id);
+                    lock(&sessions.inner.revivals_starting).remove(&chat_id);
+                    host.kick_drains();
+                    return;
+                }
+                match dispatched {
                     Ok(run_id) if run_id.is_empty() => {
                         sessions.inner.drop_revival(&chat_id, &user_id);
                         if lock(&sessions.inner.resuming).remove(&chat_id) {
@@ -6747,8 +6816,27 @@ impl OpenTurn {
     }
 }
 
+#[cfg(test)]
+#[path = "sessions/settlement_tests.rs"]
+mod settlement_tests;
+
+fn persist_turn_settlement(
+    inner: &Inner,
+    chat_id: &str,
+    doc: &SessionDoc,
+    expected: Option<&(String, Option<u64>)>,
+) {
+    // Release the host lock before saving or taking the journal lock.
+    let host = lock(&inner.doc_host).clone();
+    if host.is_some_and(|host| host.persist_turn_mark(chat_id, doc))
+        && let Some(expected) = expected
+    {
+        inner.journal.clear_turn_opener_if(chat_id, expected);
+    }
+}
+
 fn settle(
-    journal: &RunJournal,
+    inner: &Inner,
     chat_id: &str,
     doc: &SessionDoc,
     open_turn: &mut Option<OpenTurn>,
@@ -6757,21 +6845,23 @@ fn settle(
 ) -> Option<String> {
     let turn = open_turn.take()?;
     let mut opener = lock(slot);
+    let durable_opener = inner.journal.turn_opener_with_position(chat_id)
+        .filter(|(id, _)| id == &turn.opened_by);
     let tail = turn.tail.as_ref().or_else(|| (!turn.continued).then_some(&turn.opened_by));
     let mut marked = None;
     if let Some(tail) = tail {
         match doc.set_turn_mark(tail, &TurnMark { opened_by: turn.opened_by.clone(), outcome }) {
             Ok(true) => {
-                journal.clear_turn_opener(chat_id);
                 marked = Some(tail.clone());
             }
             Ok(false) => {}
             Err(err) => tracing::warn!(entry = %tail, error = %err, "turn mark write failed"),
         }
     }
-    if tail.is_none() {
-        // An empty continuation has no new row to mark, but is settled too.
-        journal.clear_turn_opener(chat_id);
+    if marked.is_some() || tail.is_none() {
+        // Done in the journal cannot repair a snapshot that still contains a
+        // streaming row. Keep the opener until this document version is saved.
+        persist_turn_settlement(inner, chat_id, doc, durable_opener.as_ref());
     }
     *opener = None;
     marked
@@ -7558,7 +7648,7 @@ async fn drive_run(
             }
             let cut = stopped && inner.mark_shutdown_cut(&chat_id, &run_id);
             if stopped {
-                let _ = settle(&inner.journal, &chat_id, doc_ref, &mut open_turn, &resume_state.opened_by, TurnOutcome::Interrupted);
+                let _ = settle(&inner, &chat_id, doc_ref, &mut open_turn, &resume_state.opened_by, TurnOutcome::Interrupted);
             }
             let pending_steers = inner.take_run_steers(&chat_id, &run_id);
             if stopped {
@@ -7648,7 +7738,7 @@ async fn drive_run(
             if let Some(turn) = open_turn.as_mut() {
                 turn.tail = Some(entry_id.clone());
             }
-            let _ = settle(&inner.journal, &chat_id, doc_ref, &mut open_turn, &resume_state.opened_by, TurnOutcome::Errored);
+            let _ = settle(&inner, &chat_id, doc_ref, &mut open_turn, &resume_state.opened_by, TurnOutcome::Errored);
             inner.publish(
                 &chat_id,
                 &AgentEvent::Error {
@@ -8221,7 +8311,7 @@ async fn drive_run(
                         }
                         inner.note_message(&chat_id, &folded_text(&folded));
                     }
-                    settled = settle(&inner.journal, &chat_id, doc_ref, &mut open_turn, &resume_state.opened_by, TurnOutcome::Completed);
+                    settled = settle(&inner, &chat_id, doc_ref, &mut open_turn, &resume_state.opened_by, TurnOutcome::Completed);
                     if let (Some(entry_id), Some(checkpoint)) = (settled.clone(), pending_checkpoint.take()) {
                         note_turn_checkpoint(&inner.journal, &chat_id, harness_id, &run_session, entry_id, checkpoint);
                         settled = None;
@@ -9428,7 +9518,7 @@ async fn drive_run(
                 });
             }
             if open_turn.is_some() {
-                settled = settle(&inner.journal, &chat_id, doc_ref, &mut open_turn, &resume_state.opened_by, match status {
+                settled = settle(&inner, &chat_id, doc_ref, &mut open_turn, &resume_state.opened_by, match status {
                     DoneStatus::Completed => TurnOutcome::Completed,
                     DoneStatus::Errored => TurnOutcome::Errored,
                     DoneStatus::Interrupted => TurnOutcome::Interrupted,
@@ -9652,7 +9742,7 @@ async fn drive_run(
         }
     };
 
-    let _ = settle(&inner.journal, &chat_id, doc_ref, &mut open_turn, &resume_state.opened_by, TurnOutcome::Interrupted);
+    let _ = settle(&inner, &chat_id, doc_ref, &mut open_turn, &resume_state.opened_by, TurnOutcome::Interrupted);
     drop(_mcp_grant);
     drop(_extra_mcp_grants);
 

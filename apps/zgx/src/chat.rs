@@ -3893,6 +3893,26 @@ impl View {
         if chat.is_null() && (!fresh || !chats.made_hosts.borrow().contains_key(&id)) {
             return Err("missing");
         }
+        // A side's first send can be retried after creation or an upload failed.
+        // Check the accepted placement before publishing config or uploading files.
+        if fresh && let Some(expected) = req.field("_side_destination") {
+            for (key, wire) in [("device", "deviceId"), ("project", "spaceId"), ("parent", "parentChatId")] {
+                let wanted = expected.field(key).map(text).filter(|s| !s.is_empty());
+                if wanted.as_deref() != chat[wire].as_str().filter(|s| !s.is_empty()) {
+                    return Err("history_conflict");
+                }
+            }
+            if chat["childKind"] == "subagent" {
+                return Err("history_conflict");
+            }
+            for key in ["branch", "cwd"] {
+                if let Some(wanted) = expected.field(key).filter(|v| !matches!(v, Value::Nil))
+                    && chat[key].as_str() != Some(text(wanted).as_str())
+                {
+                    return Err("history_conflict");
+                }
+            }
+        }
         if fresh {
             chats.starts_with(&id, merged_config(&chat["config"], &req));
             chats.publish_views();
@@ -4055,11 +4075,7 @@ impl View {
                 .as_ref()
                 .filter(|o| o.id == id)
                 .is_some_and(|o| o.queue.iter().any(|q| !q["config"].is_null()));
-            if !config["harness"].is_null()
-                && (runs_otherwise(&chat["config"], &config) || queue_has_config)
-            {
-                params["config"] = config;
-            }
+            configure_queued_message(&mut params, &chat["config"], config, queue_has_config);
             return engine::get()
                 .call("QueueMessage", params)
                 .await
@@ -4105,7 +4121,7 @@ impl View {
                         eprintln!("zeron-zgx: chat: {id}: a new chat's agent wasn't set: {e}");
                         chats.starting.borrow_mut().remove(&id);
                         chats.publish_views();
-                        self.mark_failed(&id, &message_id, None);
+                        self.reject_send(&id, &message_id, None, fresh && side);
                         return Err(engine::outcome(&e));
                     }
                 }
@@ -4118,7 +4134,7 @@ impl View {
             {
                 p.transfers = transfers;
             }
-            self.mark_failed(&id, &message_id, Some(run));
+            self.reject_send(&id, &message_id, Some(run), fresh && side);
         } else if !fresh && runs_otherwise(&chat["config"], &config) {
             if let Some(c) = chats.chats.borrow_mut().get_mut(&id) {
                 c["config"] = config.clone();
@@ -4191,6 +4207,20 @@ impl View {
         }
         if changed {
             self.publish_messages();
+        }
+    }
+
+    fn reject_send(&self, id: &str, message_id: &str, retry: Option<Json>, restore_draft: bool) {
+        // Fresh side sends restore their draft in Luau. Keeping another retry here
+        // would leave a stale row when that draft is sent with a new message id.
+        // An accepted held delivery still belongs to the engine's outbox.
+        let held = self.pending.borrow().get(id)
+            .is_some_and(|prompts| prompts.iter().any(|p| p.id == message_id && p.held));
+        if restore_draft && !held {
+            self.forget_pending(id, message_id);
+            self.publish_messages();
+        } else {
+            self.mark_failed(id, message_id, retry);
         }
     }
 
@@ -4778,13 +4808,14 @@ fn changes_agent(current: &Json, next: &Json) -> bool {
     current["harness"].as_str().is_some_and(|harness| next["harness"].as_str() != Some(harness))
 }
 
+fn config_access(config: &Json) -> zeron_proto::AccessMode {
+    serde_json::from_value(config["access"].clone()).unwrap_or_default()
+}
+
 fn access_downgrade(current: &Json, next: &Json) -> bool {
-    let access = |config: &Json| {
-        serde_json::from_value::<zeron_proto::AccessMode>(config["access"].clone()).unwrap_or_default()
-    };
     let sandbox = zeron_proto::SandboxLevel::WorkspaceWrite;
     let (_, _, restricted) = zeron_proto::cap_access(
-        (sandbox, access(current)), (sandbox, access(next)),
+        (sandbox, config_access(current)), (sandbox, config_access(next)),
     );
     restricted
 }
@@ -5070,6 +5101,15 @@ async fn upload_as(
         .await
         .map_err(|e| engine::outcome(&e))?;
     committed["path"].as_str().map(Into::into).ok_or("failed")
+}
+
+fn configure_queued_message(params: &mut Json, current: &Json, config: Json, queue_has_config: bool) {
+    if !config["harness"].is_null() && (runs_otherwise(current, &config) || queue_has_config) {
+        // Both composers send their displayed access even for model-only picks.
+        // Only a changed effective permission is explicit queue access intent.
+        params["configAccessExplicit"] = json!(config_access(current) != config_access(&config));
+        params["config"] = config;
+    }
 }
 
 fn runs_otherwise(chat: &Json, run: &Json) -> bool {
@@ -9788,6 +9828,40 @@ mod tests {
         let reset = merged_config(&limited, &Value::record([("access", Value::from("full"))]));
         assert!(runs_otherwise(&limited, &reset));
         assert!(!runs_otherwise(&full, &reset));
+    }
+
+    #[test]
+    fn queued_composer_access_is_explicit_only_when_effective_permission_changes() {
+        for parent in [Json::Null, json!("main")] {
+            let chat = json!({ "parentChatId": parent, "config": { "harness": "codex", "model": "gpt" } });
+            for (model, access, queued, expected) in [
+                ("codex/other", "full", false, Some(false)),
+                ("codex/gpt", "full", false, None),
+                ("codex/gpt", "full", true, Some(false)),
+                ("codex/other", "supervised", false, Some(true)),
+                ("codex/gpt", "supervised", false, Some(true)),
+            ] {
+                // Main and lane composers include access even on model-only sends.
+                let request = Value::record([
+                    ("model", Value::from(model)), ("access", Value::from(access)),
+                ]);
+                let mut params = json!({ "chatId": "chat", "text": "next", "holdForTurnEnd": true });
+                let config = merged_config(&chat["config"], &request);
+                configure_queued_message(&mut params, &chat["config"], config.clone(), queued);
+                assert_eq!(params["configAccessExplicit"].as_bool(), expected, "{parent}: {model} {access} queued={queued}");
+                if expected.is_some() {
+                    assert_eq!(params["config"], config);
+                } else {
+                    assert!(params.get("config").is_none());
+                }
+            }
+        }
+        // Omitted and serialized Full have the same effective permission.
+        let current = json!({ "harness": "codex", "model": "gpt", "access": "full-access" });
+        let request = Value::record([("model", Value::from("codex/other")), ("access", Value::from("full"))]);
+        let mut params = json!({});
+        configure_queued_message(&mut params, &current, merged_config(&current, &request), false);
+        assert_eq!(params["configAccessExplicit"], false);
     }
 
     #[test]

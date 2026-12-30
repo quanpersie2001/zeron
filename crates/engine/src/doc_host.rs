@@ -4660,6 +4660,21 @@ impl DocHost {
         transfers: Vec<crate::uploads::AttachmentTransfer>,
         config: Option<zeron_proto::ChatConfig>,
     ) -> Result<String, EngineError> {
+        self.queue_message_with_config_intent(
+            chat_id, text, attachments, hold_for_turn_end, transfers, config, None,
+        )
+    }
+
+    pub fn queue_message_with_config_intent(
+        &self,
+        chat_id: &str,
+        text: &str,
+        attachments: Vec<String>,
+        hold_for_turn_end: bool,
+        transfers: Vec<crate::uploads::AttachmentTransfer>,
+        config: Option<zeron_proto::ChatConfig>,
+        config_access_explicit: Option<bool>,
+    ) -> Result<String, EngineError> {
         let handle = self.open(chat_id)?;
         let id = new_id();
         let item = QueuedMessage {
@@ -4672,6 +4687,7 @@ impl DocHost {
             edited_at: None,
             delivery_gate: None,
             config,
+            config_access_explicit,
         };
         if self.hold_row_if_needed(chat_id, &item, &transfers)? {
             self.unarchive_on_send(chat_id);
@@ -5155,7 +5171,8 @@ impl DocHost {
         }
         if self.sessions().is_some_and(|sessions| {
             sessions.defers_to_turn_end(chat_id, None)
-                || !self.queued_config_matches_live(&sessions, chat_id, candidate.config.as_ref())
+                || (sessions.turn_in_flight(chat_id)
+                    && !self.queued_config_matches_live(&sessions, chat_id, &candidate))
         }) {
             let Some(item) = handle.doc.take_queued(id)? else {
                 return Ok(false);
@@ -5232,10 +5249,7 @@ impl DocHost {
                 return;
             }
             if sessions.holds_background_work(&handle.chat_id) {
-                let effective_cfg = head.config.clone().or_else(|| {
-                    self.workspace()
-                        .and_then(|ws| ws.chat_config(&handle.chat_id))
-                });
+                let effective_cfg = self.queued_config(&handle.chat_id, &head);
                 if let Some(cfg) = effective_cfg
                     && sessions.config_requires_transport_restart(&handle.chat_id, cfg.harness, cfg.access)
                 {
@@ -5395,20 +5409,41 @@ impl DocHost {
         handle.publish_queue();
     }
 
+    fn queued_config(&self, chat_id: &str, item: &QueuedMessage) -> Option<zeron_proto::ChatConfig> {
+        let current = self.workspace().and_then(|ws| ws.chat_config(chat_id));
+        let Some(mut cfg) = item.config.clone() else {
+            return current;
+        };
+        if let Some(current) = current {
+            cfg.access = match item.config_access_explicit {
+                Some(true) => cfg.access,
+                Some(false) => current.access,
+                // Older clients sent whole snapshots without recording intent. They
+                // may restrict access, but must never undo a later restriction.
+                None => zeron_proto::cap_access(
+                    (current.sandbox, cfg.access), (current.sandbox, current.access),
+                ).1,
+            };
+        }
+        Some(cfg)
+    }
+
     fn queued_config_matches_live(
         &self,
         sessions: &SessionsEngine,
         chat_id: &str,
-        config: Option<&zeron_proto::ChatConfig>,
+        item: &QueuedMessage,
     ) -> bool {
-        if !sessions.turn_in_flight(chat_id) {
-            return true;
-        }
-        let config = config.cloned().or_else(|| self.workspace()?.chat_config(chat_id));
+        let config = self.queued_config(chat_id, item);
         config.is_none_or(|cfg| {
             sessions.live_run_matches_config(chat_id, &cfg)
-                && sessions.last_request(chat_id)
-                    .is_some_and(|request| request.effective_access() == cfg.access)
+                && sessions.last_request(chat_id).is_some_and(|request| {
+                    request.effective_access() == cfg.access
+                        && request.harness == Some(cfg.harness)
+                        && request.model == cfg.model
+                        && request.reasoning == cfg.reasoning
+                        && request.model_options == cfg.model_options
+                })
         })
     }
 
@@ -5437,7 +5472,7 @@ impl DocHost {
         };
         self.resolve_attachment_refs(&mut prompt, &mut attachments);
         if send == QueueSend::Steer
-            && self.queued_config_matches_live(&sessions, chat_id, item.config.as_ref())
+            && self.queued_config_matches_live(&sessions, chat_id, item)
         {
             match sessions
                 .steer_now(
@@ -5461,6 +5496,7 @@ impl DocHost {
         if send == QueueSend::Interrupt && sessions.turn_in_flight(chat_id) {
             sessions.stop_turn(chat_id).await?;
         }
+        let config = self.queued_config(chat_id, item);
         let previous = sessions.last_request(chat_id);
         let request = held.or_else(|| {
             self.request_from_chat_row(chat_id, &prompt)
@@ -5477,13 +5513,18 @@ impl DocHost {
                 "no live run and no prior run config".into(),
             ));
         };
-        if let Some(cfg) = &item.config {
+        if item.config.is_some()
+            && let Some(cfg) = &config
+        {
             request.harness = Some(cfg.harness);
             request.model = cfg.model.clone();
             request.reasoning = cfg.reasoning;
             request.model_options = cfg.model_options.clone();
             // A queued access pick replaces the legacy approval flag. Keep the
             // request's sandbox: a model/access pick doesn't widen that ceiling.
+            request.auto_approve = false;
+            request.access = cfg.access;
+        } else if let Some(cfg) = &config {
             request.auto_approve = false;
             request.access = cfg.access;
         }
@@ -5493,9 +5534,12 @@ impl DocHost {
         let harness = self.harness_for_request(chat_id, &request);
         self.dispatch_with_source_context(&sessions, chat_id, harness, request, Some(message_id))
             .await?;
-        if let Some(cfg) = &item.config
+        if item.config.is_some()
             && let Some(ws) = self.workspace()
+            && let Some(cfg) = self.queued_config(chat_id, item)
         {
+            // Dispatch can await provider discovery. Resolve inherited access again
+            // so saving the model pick cannot undo a downgrade made meanwhile.
             let mut updated = ws.chat_config(chat_id).unwrap_or_else(|| cfg.clone());
             updated.harness = cfg.harness;
             updated.model = cfg.model.clone();
@@ -6821,6 +6865,7 @@ impl DocHost {
                 edited_at: None,
                 delivery_gate: None,
                 config: None,
+                config_access_explicit: None,
             };
             let queued = handle.doc.read_queue().is_ok_and(|q| q.iter().any(|r| r.id == row.id));
             if !queued && let Err(err) = handle.doc.insert_queued(0, &row) {
@@ -6943,13 +6988,8 @@ impl DocHost {
                     ));
                 }
                 sessions.note_provider_switch(chat_id, harness, handle, Some(message_id));
-                if let Err(err) = handle.write_user_message(
-                    message_id,
-                    &request.prompt,
-                    entry.issued_at.min(now_ms()),
-                ) {
-                    tracing::warn!(chat = %chat_id, error = %err, "canonical user-message write failed");
-                }
+                // Dispatch publishes the user together with its ledger registration.
+                // Discovery can await or fail before that atomic publication.
                 self.dispatch_with_source_context(
                     sessions,
                     chat_id,
@@ -7106,6 +7146,7 @@ impl DocHost {
             edited_at: None,
             delivery_gate: None,
             config: None,
+            config_access_explicit: None,
         };
         if handle.doc.read_queue()?.iter().any(|row| row.id == item.id) {
             return Ok(());
@@ -7147,13 +7188,8 @@ impl DocHost {
                 Some("held until the turn ends".into()),
             ));
         }
-        if !sessions.live_run_update_pending(chat_id)
-            && let Some(message_id) = message_id.as_deref()
-            && let Err(err) =
-                handle.write_user_message(message_id, &prompt, issued_at.min(now_ms()))
-        {
-            tracing::warn!(chat = %chat_id, error = %err, "canonical user-message write failed");
-        }
+        // steer_now writes under the ledger lock after discovery succeeds, so a
+        // history snapshot cannot mistake an unregistered send for past context.
         match sessions
             .steer_now(chat_id, &prompt, Vec::new(), message_id.clone(), issued_at)
             .await?
@@ -7163,9 +7199,6 @@ impl DocHost {
                 Ok((SessionCommandStatus::Applied, None))
             }
             SteerOutcome::NotSteerable => {
-                if let Some(message_id) = message_id.as_deref() {
-                    handle.write_user_message(message_id, &prompt, issued_at.min(now_ms()))?;
-                }
                 let request = sessions
                     .last_request(chat_id)
                     .or_else(|| self.request_from_chat_row(chat_id, &prompt));
@@ -7458,6 +7491,17 @@ impl DocHost {
         self.inner.store.save_snapshot(&handle.chat_id, &bytes)?;
         handle.snapshot_bytes.store(bytes.len(), Ordering::Relaxed);
         Ok(())
+    }
+
+    pub(crate) fn persist_turn_mark(&self, chat_id: &str, doc: &SessionDoc) -> bool {
+        let handle = lock(&self.inner.handles).get(chat_id).cloned();
+        let Some(handle) = handle.filter(|handle| std::ptr::eq(handle.doc(), doc)) else {
+            return false;
+        };
+        if let Some(persistence) = &handle.persistence {
+            return persistence.flush_through(&doc.doc().oplog_vv());
+        }
+        self.persist_fork(&handle).is_ok()
     }
 
     pub fn checkpoint_store(&self) -> bool {

@@ -173,6 +173,7 @@ struct OpenCodeRecoveryHarness {
     script: ScriptedHarness,
     discovering: Arc<std::sync::atomic::AtomicBool>,
     stall: bool,
+    release: Option<Arc<tokio::sync::Notify>>,
 }
 
 #[async_trait]
@@ -185,6 +186,9 @@ impl Harness for OpenCodeRecoveryHarness {
     async fn models(&self) -> Result<Vec<Model>, HarnessError> { Ok(vec![]) }
     async fn commands_for(&self, _: &std::path::Path) -> Result<Vec<zeron_proto::SlashCommand>, HarnessError> {
         self.discovering.store(true, std::sync::atomic::Ordering::Release);
+        if let Some(release) = &self.release {
+            release.notified().await;
+        }
         if self.stall {
             std::future::pending::<()>().await;
         }
@@ -212,6 +216,7 @@ fn assemble_opencode_recovery(
         script: ScriptedHarness::completing(requests, "hs-after"),
         discovering: discovering.clone(),
         stall,
+        release: None,
     }));
     let core = EngineCore::assemble(dir, Arc::new(registry), HarnessId::Opencode, None).unwrap();
     core.sessions.set_ipc_port(27699);
@@ -1779,6 +1784,155 @@ async fn legacy_opener_files_keep_promoted_and_settled_recovery_behavior() {
         assert_eq!(entries_now(&core).iter().find(|entry| entry.id == "a1"), Some(&previous));
         assert_eq!(journal(&dir).turn_opener(CHAT), None);
         assert_eq!(core.sessions.recover_stale().unwrap(), 0);
+        core.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn a_former_host_leaves_promoted_recovery_and_harness_session_untouched() {
+    for stopped in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = data_dir(&tmp);
+        let requests: RequestLog = Default::default();
+        let core = assemble(&dir, ScriptedHarness::completing(&requests, "unused"));
+        pre_title(&core);
+        core.workspace.set_chat_host(CHAT, "device-b").unwrap();
+        core.workspace.set_chat_harness_session(CHAT, "hs-on-b", "/remote", Some(HarnessId::Mock));
+        core.shutdown().await;
+        drop(core);
+        manufacture_promoted_turn(&dir, "u2", false);
+        if stopped { journal(&dir).note_user_stop(CHAT); }
+        journal(&dir).note_shutdown_interrupt(CHAT, now_ms());
+        let before: Vec<_> = ["jsonl", "turn-opener", "stopped", "shutdown", "checkpoints"]
+            .into_iter().filter(|ext| stopped || *ext != "stopped")
+            .map(|ext| (ext, std::fs::read(artifact_path(&dir, CHAT, ext)).unwrap())).collect();
+        let core = assemble(&dir, ScriptedHarness::completing(&requests, "must-not-run"));
+        // Read disk directly: entries_now opens a handle itself and would make
+        // the no-recovery-handle assertion below fail because of the fixture.
+        let stored_entries = || {
+            let doc = SessionDoc::init(CHAT).unwrap();
+            doc.import(&core.doc_host.store().load_snapshot(CHAT).unwrap().unwrap()).unwrap();
+            doc.read_entries().unwrap()
+        };
+        let entries = stored_entries();
+        settle().await;
+        assert!(requests.lock().unwrap().is_empty());
+        assert_eq!(core.sessions.recover_stale().unwrap(), 0);
+        assert_eq!(stored_entries(), entries);
+        assert_eq!(entries.len(), 3);
+        assert_eq!(core.workspace.chat_harness_session(CHAT).unwrap().session_id, "hs-on-b");
+        assert!(!core.doc_host.sync_statuses().iter().any(|(chat, _)| chat == CHAT));
+        for (ext, bytes) in before {
+            assert_eq!(std::fs::read(artifact_path(&dir, CHAT, ext)).unwrap(), bytes, "{ext}");
+        }
+        core.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn recovery_rechecks_the_host_after_async_command_preparation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = data_dir(&tmp);
+    let requests: RequestLog = Default::default();
+    let mut started = session_started("hs-before");
+    if let AgentEvent::SessionStarted { harness, .. } = &mut started {
+        *harness = HarnessId::Opencode;
+    }
+    manufacture_crash(&dir, "/custom unfinished", Some("partial"), &[started]);
+    let discovering = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let release = Arc::new(tokio::sync::Notify::new());
+    let registry = HarnessRegistry::new();
+    registry.register(Arc::new(OpenCodeRecoveryHarness {
+        script: ScriptedHarness::completing(&requests, "must-not-run"),
+        discovering: discovering.clone(), stall: false, release: Some(release.clone()),
+    }));
+    let core = EngineCore::assemble(&dir, Arc::new(registry), HarnessId::Opencode, None).unwrap();
+    core.sessions.set_ipc_port(27699);
+    pre_title(&core);
+    wait_for(|| discovering.load(std::sync::atomic::Ordering::Acquire), "command preparation").await;
+    core.workspace.set_chat_host(CHAT, "device-b").unwrap();
+    let entries = entries_now(&core);
+    let events = journal(&dir).replay(CHAT, 0).unwrap();
+    release.notify_one();
+    settle().await;
+    assert!(requests.lock().unwrap().is_empty());
+    assert!(!core.sessions.has_run(CHAT));
+    assert_eq!(entries_now(&core), entries);
+    assert_eq!(journal(&dir).replay(CHAT, 0).unwrap(), events);
+    core.shutdown().await;
+}
+
+struct RecoveryFifoHarness {
+    received: Arc<Mutex<Vec<(Option<String>, String)>>>,
+}
+
+#[async_trait]
+impl Harness for RecoveryFifoHarness {
+    fn id(&self) -> HarnessId { HarnessId::Mock }
+    fn display_name(&self) -> &str { "Recovery FIFO" }
+    fn supports_steering(&self) -> bool { true }
+    fn steering_mode(&self) -> SteeringMode { SteeringMode::TurnBoundary }
+    fn reasoning_levels(&self) -> &[ReasoningLevel] { &[] }
+    async fn models(&self) -> Result<Vec<Model>, HarnessError> { Ok(vec![]) }
+    async fn run(
+        &self, request: RunRequest, mut controls: RunControls,
+    ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+        self.received.lock().unwrap().push((None, request.prompt.clone()));
+        let mut events = completed_turn("hs-fifo", &request.prompt);
+        while let Ok(steer) = controls.steering.try_recv() {
+            self.received.lock().unwrap().push((steer.message_id, steer.prompt.clone()));
+            events.push(AgentEvent::Steered {
+                assistant_message_id: None, next_assistant_message_id: None,
+            });
+            events.push(AgentEvent::TextDelta { text: steer.prompt });
+            events.push(AgentEvent::Done {
+                status: DoneStatus::Completed, result: None, error: None, session_id: None,
+            });
+        }
+        Ok(futures::stream::iter(events.into_iter().map(Ok)).boxed())
+    }
+}
+
+#[tokio::test]
+async fn a_promoted_opener_restores_only_its_unconfirmed_fifo_suffix_once() {
+    for confirmations in 0usize..=3 {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = data_dir(&tmp);
+        let previous = manufacture_promoted_turn(&dir, "u2", false);
+        let store = DocsStore::open(dir.join("orgs/dev-org/dev-user")).unwrap();
+        let doc = SessionDoc::init(CHAT).unwrap();
+        doc.import(&store.load_snapshot(CHAT).unwrap().unwrap()).unwrap();
+        for id in ["u3", "u4"] {
+            let mut entry = previous.clone();
+            entry.id = id.into();
+            entry.role = MessageRole::User;
+            entry.turn = None;
+            entry.parts = vec![MessagePart::Text { id: format!("{id}-text"), text: id.into() }];
+            doc.insert_message_before_last(1, &entry).unwrap();
+        }
+        store.save_snapshot(CHAT, &doc.export_snapshot().unwrap()).unwrap();
+        for receipt in 0..confirmations {
+            journal(&dir).append(CHAT, &AgentEvent::Steered {
+                assistant_message_id: None, next_assistant_message_id: None,
+            }).unwrap();
+            if receipt == 0 {
+                // Production confirms the promoted opener by rewriting its
+                // boundary after the first receipt has been published.
+                journal(&dir).note_turn_opener(CHAT, "u2");
+            }
+        }
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let core = assemble(&dir, RecoveryFifoHarness { received: received.clone() });
+        let mut expected = vec![(None, "u2".into())];
+        expected.extend(["u3", "u4"].into_iter().skip(confirmations.saturating_sub(1))
+            .map(|id| (Some(id.into()), id.into())));
+        wait_for(|| received.lock().unwrap().len() == expected.len(), "FIFO recovery").await;
+        settle().await;
+        assert_eq!(*received.lock().unwrap(), expected, "{confirmations} confirmed steers");
+        assert_eq!(entries_now(&core).iter().find(|entry| entry.id == "a1"), Some(&previous));
+        assert_eq!(core.sessions.recover_stale().unwrap(), 0);
+        settle().await;
+        assert_eq!(*received.lock().unwrap(), expected);
         core.shutdown().await;
     }
 }

@@ -368,6 +368,19 @@ impl RunJournal {
         }
     }
 
+    pub(crate) fn clear_turn_opener_if(
+        &self,
+        chat_id: &str,
+        expected: &(String, Option<u64>),
+    ) {
+        // Promotion writes under this same lock. An older settlement must not
+        // remove a newer promotion while its snapshot is being written.
+        let _files = self.lock();
+        if self.turn_opener_with_position(chat_id).as_ref() == Some(expected) {
+            self.clear_turn_opener(chat_id);
+        }
+    }
+
     pub fn clear_resume_attempts(&self, chat_id: &str) {
         if let Ok(path) = self.attempts_path(chat_id) {
             let _ = std::fs::remove_file(path);

@@ -100,6 +100,20 @@ impl RegistryRow {
         }
         max
     }
+
+    fn legacy_top_level_parent_clock(&self) -> Option<&str> {
+        // Old field-only seeds lost null clocks. Only a complete create wrote
+        // archived with id; a later archive of a claim is not that evidence.
+        if self.kind != KIND_CHATS || self.deleted
+            || self.fields.contains_key("parentChatId")
+            || self.clocks.contains_key("parentChatId")
+        {
+            return None;
+        }
+        self.clocks.get("archived")
+            .filter(|clock| self.clocks.get("id") == Some(*clock))
+            .map(String::as_str)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1090,7 +1104,18 @@ impl RegistryDoc {
         folded
     }
 
-    fn write(&mut self, kind: &str, id: &str, op: OpKind, set: BTreeMap<String, Value>) {
+    fn write(&mut self, kind: &str, id: &str, op: OpKind, mut set: BTreeMap<String, Value>) {
+        let mut clocks = None;
+        if kind == KIND_CHATS && set.contains_key("archived") && !set.contains_key("parentChatId") {
+            if let Some(clock) = self.overlay_row(kind, id)
+                .and_then(|row| row.legacy_top_level_parent_clock().map(str::to_owned))
+            {
+                // Preserve the known null before an update destroys the legacy
+                // evidence. Keep its create clock so real parent writes still win.
+                set.insert("parentChatId".into(), Value::Null);
+                clocks = Some(BTreeMap::from([("parentChatId".into(), clock)]));
+            }
+        }
         let hlc = self.next_hlc();
         self.enqueue_ops(vec![RowOp {
             kind: kind.to_string(),
@@ -1098,7 +1123,7 @@ impl RegistryDoc {
             op,
             set: Some(set),
             hlc,
-            clocks: None,
+            clocks,
         }]);
     }
 
@@ -1575,12 +1600,8 @@ impl RegistryDoc {
         // parentChatId, even when null. Claims leave its clock absent. Reading
         // the durable row also recognizes placeholders claimed before restart.
         self.overlay_row(KIND_CHATS, chat_id).is_some_and(|row| {
-            // Old field-only seeds lost null clocks. A full create also wrote
-            // archived with id; a later archive/rename of a claim is not proof
-            // that its parent decision has arrived.
-            let complete_create = row.clocks.get("archived")
-                .is_some_and(|clock| row.clocks.get("id") == Some(clock));
-            !row.clocks.contains_key("parentChatId") && !complete_create
+            !row.clocks.contains_key("parentChatId")
+                && row.legacy_top_level_parent_clock().is_none()
         })
     }
 
@@ -2191,9 +2212,67 @@ mod reseed_tests {
         });
         assert!(rows.iter().all(|row| !row.clocks.contains_key("parentChatId")));
         let mut remote = RegistryDoc::new("remote");
-        remote.apply_state(1, true, 0, rows.into());
-        let restored = RegistryDoc::from_bytes(&remote.to_bytes().unwrap(), "remote").unwrap();
-        assert!(!restored.chat_parent_unknown("complete"));
-        assert!(restored.chat_parent_unknown("claimed"));
+        remote.apply_state(1, true, 0, rows.clone().into());
+        let saved = remote.to_bytes().unwrap();
+        for local_only in [false, true] {
+            let mut restored = RegistryDoc::from_bytes(&saved, "remote").unwrap();
+            restored.set_local_only(local_only);
+            assert!(!restored.chat_parent_unknown("complete"));
+            assert!(restored.chat_parent_unknown("claimed"));
+            for archived in [true, false] {
+                for id in ["complete", "claimed"] {
+                    restored.set_chat_archived(id, archived).unwrap();
+                }
+                assert!(!restored.chat_parent_unknown("complete"));
+                assert!(restored.chat_parent_unknown("claimed"));
+            }
+            let complete = restored.overlay_row(KIND_CHATS, "complete").unwrap();
+            assert_eq!(complete.clocks.get("parentChatId"), rows[0].clocks.get("id"));
+            assert_ne!(complete.clocks.get("archived"), complete.clocks.get("id"));
+            restored = RegistryDoc::from_bytes(&restored.to_bytes().unwrap(), "remote").unwrap();
+            assert!(!restored.chat_parent_unknown("complete"));
+            assert!(restored.chat_parent_unknown("claimed"));
+            restored.set_local_only(false);
+
+            // Replay the actual outgoing updates (or local-only reseeds) on
+            // the old server rows, then load their authoritative sync result.
+            let mut synced = rows.clone();
+            for batch in restored.take_pushable() {
+                for op in batch.ops {
+                    let row = synced.iter_mut().find(|row| row.id == op.id).unwrap();
+                    *row = apply_op(Some(row), &op).0.unwrap();
+                }
+                restored.ack_batch(&batch.batch, 2);
+            }
+            restored.apply_state(2, true, 0, synced.into());
+            restored = RegistryDoc::from_bytes(&restored.to_bytes().unwrap(), "remote").unwrap();
+            assert!(!restored.chat_parent_unknown("complete"));
+            assert!(restored.chat_parent_unknown("claimed"));
+            assert!(!restored.chat("complete").unwrap().unwrap().archived);
+        }
+
+        // A repaired null retains the old create clock: even if a real parent
+        // arrives before the archive update, the repair cannot erase it.
+        let mut restored = RegistryDoc::from_bytes(&saved, "remote").unwrap();
+        restored.set_chat_archived("complete", true).unwrap();
+        let archive = restored.take_pushable().pop().unwrap().ops.pop().unwrap();
+        let parent = RowOp {
+            set: Some(fields([("parentChatId", json!("real-parent"))])),
+            clocks: None,
+            ..archive.clone()
+        };
+        for ops in [[&archive, &parent], [&parent, &archive]] {
+            let row = apply_op(Some(&rows[0]), ops[0]).0.unwrap();
+            let row = apply_op(Some(&row), ops[1]).0.unwrap();
+            assert_eq!(row.fields.get("parentChatId"), Some(&json!("real-parent")));
+        }
+
+        // An explicit parent in the outgoing write must also stay untouched.
+        let mut restored = RegistryDoc::from_bytes(&saved, "remote").unwrap();
+        restored.write(KIND_CHATS, "complete", OpKind::Update, fields([
+            ("parentChatId", json!("real-parent")),
+            ("archived", json!(true)),
+        ]));
+        assert_eq!(restored.chat("complete").unwrap().unwrap().parent_chat_id.as_deref(), Some("real-parent"));
     }
 }

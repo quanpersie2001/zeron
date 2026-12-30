@@ -7,6 +7,7 @@ local text = ui.state("discovery_text", "")
 local harness = ui.state("discovery_harness", "codex" :: string?)
 local target = ui.state("discovery_target", { chat = "chat-1", device = "d" } :: any)
 local takes_side = ui.state("discovery_side", true)
+local in_chat = ui.state("discovery_in_chat", true)
 local reads = ui.state("discovery_reads", 0)
 local result = ui.state("discovery_result", {} :: any)
 Invocations.read = function(): any
@@ -19,7 +20,7 @@ local completions = Completions.bind {
 	agent = function() return harness:get() end,
 	target = function() return target:get() end,
 	files = function() return nil end,
-	in_chat = function() return true end,
+	in_chat = function() return in_chat:get() end,
 	takes_side = function() return takes_side:get() end,
 	run = function() end,
 }

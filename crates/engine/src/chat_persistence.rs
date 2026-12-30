@@ -162,6 +162,11 @@ impl ChatPersistence {
         self.writes.load(Ordering::Relaxed) + self.delta_writes.load(Ordering::Relaxed)
     }
 
+    #[cfg(test)]
+    pub(crate) fn after_next_export(&self, hook: impl FnOnce() + Send + 'static) {
+        *self.after_export.lock().unwrap() = Some(Box::new(hook));
+    }
+
     pub(crate) fn snapshot_bytes(&self) -> usize {
         self.snapshot_bytes.load(Ordering::Relaxed)
     }
@@ -261,6 +266,17 @@ impl ChatPersistence {
 
     pub(crate) fn flush_sync(&self) {
         self.flush(false);
+    }
+
+    pub(crate) fn flush_through(&self, version: &loro::VersionVector) -> bool {
+        self.flush_sync();
+        // A clean generation alone is insufficient if an earlier export raced
+        // the mark. Only retire recovery evidence for a version held on disk.
+        self.delta
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|state| state.saved_vv.includes_vv(version))
     }
 
     pub(crate) fn compact_sync(&self) {

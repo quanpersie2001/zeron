@@ -282,7 +282,9 @@ function M.bind(b: Bind): { [string]: any }
 		-- A pending result must stop submission before the caller takes the draft.
 		-- Retry on the next send once discovery has settled; keep edits and cargo live.
 		command_of = function(draft: string): (string?, string?, boolean?)
-			local side_rows = ZeronCommands.rows({}, true, if b.takes_side then b.takes_side() else nil)
+			local before_chat = not b.in_chat() and (not b.chat or b.chat() == nil)
+			-- The pre-chat fallback also needs provider ownership resolved for its project.
+			local side_rows = ZeronCommands.rows({}, true, if before_chat then true elseif b.takes_side then b.takes_side() else nil)
 			local side, text = ZeronCommands.of_text(draft, side_rows)
 			if side == "side" then
 				-- The explicit namespace does not depend on provider discovery.
@@ -305,7 +307,7 @@ function M.bind(b: Bind): { [string]: any }
 				local side, text = ZeronCommands.of_text(draft, ZeronCommands.rows({}, true, if b.takes_side then b.takes_side() else nil))
 				if side == "side" then return side, text end
 			end
-			if b.in_chat() or (b.chat and b.chat() ~= nil) then return nil, nil end
+			if not before_chat then return nil, nil end
 			-- A typed /side before a conversation exists keeps the draft and explains why.
 			local taken = {}
 			for _, row in rows or {} do if not row.zeron then taken[row.value] = true end end

@@ -20,6 +20,7 @@ const CHAT: &str = "chat-steer-now";
 #[derive(Default)]
 struct Ledger {
     spawns: AtomicUsize,
+    requests: Mutex<Vec<RunRequest>>,
     kills: AtomicUsize,
     stops: AtomicUsize,
     read: Mutex<Vec<String>>,
@@ -77,6 +78,7 @@ impl Harness for StepAgent {
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
         let ledger = self.ledger.clone();
         ledger.spawns.fetch_add(1, Ordering::SeqCst);
+        ledger.requests.lock().unwrap().push(request.clone());
         *ledger.turn.lock().unwrap() = Some(controls.turn.clone());
         let (tx, rx) = mpsc::channel::<Result<AgentEvent, HarnessError>>(64);
         tokio::spawn(async move {
@@ -286,6 +288,83 @@ async fn running_a_command(rig: &Rig) -> TurnControl {
     let turn = rig.ledger.turn.lock().unwrap().clone().unwrap();
     turn.set_background(1);
     turn
+}
+
+#[tokio::test]
+async fn idle_queued_steer_after_stop_applies_the_latest_access_before_resuming() {
+    let rig = rig(true);
+    rig.core.sessions.set_no_ipc_port();
+    rig.core
+        .workspace
+        .create_space(CHAT, &rig.core.device_id, "/tmp", None, false)
+        .unwrap();
+    rig.core
+        .workspace
+        .create_chat(CHAT, Some(CHAT), None, None, None)
+        .unwrap();
+    let mut cfg: zeron_proto::ChatConfig = serde_json::from_value(serde_json::json!({
+        "harness": "mock", "model": "step-1", "reasoning": "medium",
+        "sandbox": "workspace-write",
+    }))
+    .unwrap();
+    rig.core.workspace.set_chat_config(CHAT, &cfg).unwrap();
+    let _turn = running_a_command(&rig).await;
+    wait_for(
+        || rig.core.sessions.steer_stops_tool(CHAT),
+        "the command to open",
+    )
+    .await;
+    let id = rig
+        .core
+        .doc_host
+        .queue_message_with_behavior(CHAT, "follow-up", Vec::new(), true)
+        .unwrap();
+    let doc = rig.core.doc_host.open(CHAT).unwrap();
+    doc.doc()
+        .set_queued_delivery_gate(
+            &id,
+            Some(&zeron_doc::QueueDeliveryGate::ReviewRequired {
+                previous_lease_id: "review".into(),
+                owner_device_id: rig.core.device_id.clone(),
+                since_ms: 0,
+                base_text_hash: String::new(),
+            }),
+        )
+        .unwrap();
+    // Hold the row for review while Stop parks this deterministic runtime.
+    assert!(rig.core.sessions.stop_turn(CHAT).await.unwrap());
+    wait_for(
+        || !rig.core.sessions.turn_in_flight(CHAT),
+        "Stop to park the runtime",
+    )
+    .await;
+    assert!(rig.core.sessions.live_run_steerable(CHAT));
+    cfg.access = zeron_proto::AccessMode::Supervised;
+    rig.core.workspace.set_chat_config(CHAT, &cfg).unwrap();
+    doc.doc().set_queued_delivery_gate(&id, None).unwrap();
+    assert!(rig.core.doc_host.steer_queued_now(CHAT, &id).await.unwrap());
+    wait_for(
+        || read(&rig).iter().any(|p| p == "follow-up"),
+        "idle queued steer",
+    )
+    .await;
+    assert_eq!(
+        rig.ledger.spawns.load(Ordering::SeqCst),
+        2,
+        "access change needs a new runtime"
+    );
+    let request = rig.ledger.requests.lock().unwrap().last().unwrap().clone();
+    assert_eq!(
+        request.effective_access(),
+        zeron_proto::AccessMode::Supervised
+    );
+    assert!(!request.auto_approve);
+    assert_eq!(request.sandbox, SandboxLevel::WorkspaceWrite);
+    assert_eq!(
+        rig.core.workspace.chat_config(CHAT).unwrap().access,
+        zeron_proto::AccessMode::Supervised
+    );
+    rig.core.sessions.shutdown().await;
 }
 
 #[tokio::test]

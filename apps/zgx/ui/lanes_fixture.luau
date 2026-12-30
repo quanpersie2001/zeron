@@ -158,7 +158,17 @@ local function created(req: any, history: boolean?): any
 			end,
 		}
 	end
-	table.insert(children, 1, { id = req.id, parent = req.parent, title = "New side chat", device = "d", updated = os.time(), created = os.time() })
+	local origin: any = nil
+	for _, list in { sessions.now:peek().chats, sessions.now:peek().archived or {}, children } do
+		for _, row in list do if row.id == req.source then origin = row end end
+	end
+	local open = store.session:peek()
+	if not origin and open and open.id == req.source then origin = open end
+	table.insert(children, 1, { id = req.id, parent = req.parent, title = "New side chat",
+		device = req.device or (if origin then origin.device else "d"), child_kind = "side",
+		project = if req.no_project then nil else req.project or (if history and origin then origin.project else nil),
+		branch = req.branch or (if history and origin then origin.branch else nil),
+		cwd = req.cwd or (if history and origin then origin.cwd else nil), updated = os.time(), created = os.time() })
 	publish()
 	return settled(true, req.id)
 end

@@ -680,16 +680,24 @@ async fn interrupt_bypasses_a_saturated_prompt_command_drain() {
             )
             .unwrap();
     }
+    let handle = core.doc_host.open(CHAT).unwrap();
+    // Admission reserves capacity before publishing. Exactly 32 steers fit;
+    // the next command must remain pending outside the transcript.
     wait_for(
-        || user_messages(&core).len() >= 34,
-        "blocked command after full mailbox",
+        || {
+            let commands = handle.doc().read_commands().unwrap();
+            user_messages(&core).len() == 33
+                && commands.iter().filter(|c| c.status == zeron_doc::SessionCommandStatus::Applied).count() == 32
+                && commands.iter().filter(|c| c.status == zeron_doc::SessionCommandStatus::Pending).count() == 8
+        },
+        "full mailbox with a blocked command and pending suffix",
     )
     .await;
+    assert_eq!(*prompts.lock().unwrap(), vec!["opening"]);
     let interrupt = core
         .doc_host
         .queue_command(CHAT, SessionCommandPayload::Interrupt {})
         .unwrap();
-    let handle = core.doc_host.open(CHAT).unwrap();
     wait_for(
         || {
             handle
@@ -1839,6 +1847,93 @@ async fn queued_access_downgrade_runs_and_saves_without_legacy_auto_approval() {
         }), "queued access pick to persist").await;
         harness.finish.send(()).unwrap();
         core.shutdown().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queued_model_snapshot_honors_later_access_changes_unless_explicit() {
+    for delivery in 0..3 {
+        for intent in [None, Some(false), Some(true)] {
+            let (core, harness, prompts) = setup(SteeringMode::StepBoundary).await;
+            let full: zeron_proto::ChatConfig = serde_json::from_value(serde_json::json!({
+                "harness": "mock", "model": "opening", "sandbox": "read-only",
+            }))
+            .unwrap();
+            core.workspace.set_chat_config(CHAT, &full).unwrap();
+            core.doc_host
+                .queue_message(CHAT, "opening", Vec::new())
+                .unwrap();
+            wait_for(|| prompts.lock().unwrap().len() == 1, "opening full turn").await;
+            let mut snapshot = full.clone();
+            snapshot.model = Some("queued-model".into());
+            snapshot.sandbox = zeron_proto::SandboxLevel::DangerFullAccess;
+            let client = zeron_rpc::memory_client(core.rpc_service());
+            let reply = client
+                .call(
+                    zeron_rpc::methods::QUEUE_MESSAGE,
+                    serde_json::json!({
+                        "chatId": CHAT, "text": "model pick", "holdForTurnEnd": true,
+                        "config": snapshot, "configAccessExplicit": intent,
+                    }),
+                )
+                .await
+                .unwrap();
+            let id = reply["id"].as_str().unwrap().to_owned();
+            assert_eq!(
+                core.doc_host
+                    .open(CHAT)
+                    .unwrap()
+                    .doc()
+                    .read_queue()
+                    .unwrap()[0]
+                    .config_access_explicit,
+                intent
+            );
+            let mut latest = full;
+            latest.access = zeron_proto::AccessMode::Supervised;
+            core.workspace.set_chat_config(CHAT, &latest).unwrap();
+            match delivery {
+                1 => assert!(core.doc_host.send_queued_now(CHAT, &id).await.unwrap()),
+                2 => {
+                    assert!(core.doc_host.steer_queued_now(CHAT, &id).await.unwrap());
+                    assert_eq!(queue_texts(&core), vec!["model pick"]);
+                    harness.finish.send(()).unwrap();
+                }
+                _ => {
+                    harness.finish.send(()).unwrap();
+                }
+            }
+            wait_for(
+                || harness.requests.lock().unwrap().len() == 2,
+                "queued model pick",
+            )
+            .await;
+            let expected = if intent == Some(true) {
+                zeron_proto::AccessMode::FullAccess
+            } else {
+                zeron_proto::AccessMode::Supervised
+            };
+            {
+                let requests = harness.requests.lock().unwrap();
+                assert_eq!(requests[1].model.as_deref(), Some("queued-model"));
+                assert_eq!(requests[1].effective_access(), expected);
+                assert!(!requests[1].auto_approve);
+                assert_eq!(requests[1].sandbox, zeron_proto::SandboxLevel::ReadOnly);
+            }
+            wait_for(
+                || {
+                    core.workspace.chat_config(CHAT).is_some_and(|c| {
+                        c.model.as_deref() == Some("queued-model")
+                            && c.access == expected
+                            && c.sandbox == zeron_proto::SandboxLevel::ReadOnly
+                    })
+                },
+                "resolved access saved with model pick",
+            )
+            .await;
+            harness.finish.send(()).unwrap();
+            core.shutdown().await;
+        }
     }
 }
 
