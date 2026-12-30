@@ -843,3 +843,93 @@ async fn recovery_omissions_are_published_only_when_the_driver_uses_the_prompt()
         rig.core.shutdown().await;
     }
 }
+
+struct ReceiptStream {
+    capture: Capture,
+    events: Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<Result<AgentEvent, HarnessError>>>>,
+}
+
+#[async_trait]
+impl Harness for ReceiptStream {
+    fn id(&self) -> HarnessId { self.capture.id }
+    fn display_name(&self) -> &str { "Receipt stream" }
+    fn supports_steering(&self) -> bool { false }
+    fn steering_mode(&self) -> SteeringMode { SteeringMode::TurnBoundary }
+    fn reasoning_levels(&self) -> &[ReasoningLevel] { &[] }
+    async fn models(&self) -> Result<Vec<Model>, HarnessError> { Ok(vec![]) }
+    async fn run(
+        &self,
+        request: RunRequest,
+        _: RunControls,
+    ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+        self.capture.requests.lock().unwrap().push(request);
+        let events = self.events.lock().unwrap().take().unwrap();
+        Ok(futures::stream::unfold(events, |mut events| async move {
+            events.recv().await.map(|event| (event, events))
+        }).boxed())
+    }
+}
+
+#[tokio::test]
+async fn accepted_history_is_not_recorded_again_for_every_delta() {
+    for late_session in [false, true] {
+        let rig = rig(None);
+        let mut request = rig.turn(HarnessId::Mock, "Remember PINEAPPLE", "old").await;
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        rig.core.registry.register(Arc::new(ReceiptStream {
+            capture: Capture { id: HarnessId::Codex, requests: rig.requests.clone() },
+            events: Mutex::new(Some(rx)),
+        }));
+        request.prompt = "Continue".into();
+        request.harness = Some(HarnessId::Codex);
+        request.resume = None;
+        rig.core.sessions.dispatch("target", HarnessId::Codex, request, Some("new".into())).await.unwrap();
+        let (_, mut events) = rig.core.sessions.subscribe("target", 0).unwrap();
+        let started = AgentEvent::SessionStarted {
+            harness: HarnessId::Codex, model: "capture".into(), tools: vec![], cwd: "/tmp".into(),
+            session_id: "receipt-session".into(), assistant_message_id: "receipt-answer".into(),
+        };
+        if !late_session {
+            tx.send(Ok(started.clone())).unwrap();
+        }
+        tx.send(Ok(AgentEvent::TextDelta { text: "Accepted".into() })).unwrap();
+        if late_session {
+            tx.send(Ok(started)).unwrap();
+        }
+        let handle = rig.core.doc_host.open("target").unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while !handle.doc().provider_session("codex").is_some_and(|mark| mark.seen.is_some()) {
+                events.recv().await.unwrap();
+            }
+        }).await.unwrap();
+        handle.doc().set_keep_read_cache(false);
+        let before = handle.doc().entries_read();
+        for _ in 0..1000 {
+            tx.send(Ok(AgentEvent::TextDelta { text: " delta".into() })).unwrap();
+        }
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            let mut deltas = 0;
+            while deltas < 1000 {
+                if matches!(events.recv().await.unwrap().event, AgentEvent::TextDelta { text } if text == " delta") {
+                    deltas += 1;
+                }
+            }
+        }).await.unwrap();
+        // With a cold cache each redundant receipt reads the entire transcript.
+        assert!(handle.doc().entries_read() - before < 1000);
+        tx.send(Ok(AgentEvent::Done {
+            status: DoneStatus::Completed, result: None, error: None,
+            session_id: Some("receipt-session".into()),
+        })).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while rig.core.sessions.running_turn("target").is_some()
+                || !handle.doc().provider_session("codex").is_some_and(|mark| {
+                    mark.seen.as_deref().is_some_and(|seen| seen != "new")
+                })
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        }).await.unwrap();
+        rig.core.shutdown().await;
+    }
+}

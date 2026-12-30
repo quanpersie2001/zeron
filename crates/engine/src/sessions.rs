@@ -8477,7 +8477,13 @@ async fn drive_run(
         {
             if let Some((session_id, cwd)) = &run_session {
                 note_fork_history_session(&doc, true, session_id);
-                Inner::note_provider_session(&doc, harness_id, session_id, cwd, None, true);
+                // SessionStarted and Done already record the provider watermark.
+                if !matches!(&event, AgentEvent::Done { .. })
+                    && (!matches!(&event, AgentEvent::SessionStarted { .. }) || resume_state.idle)
+                {
+                    Inner::note_provider_session(&doc, harness_id, session_id, cwd, None, true);
+                }
+                carried_history = false;
             }
         } else if carried_history && matches!(&event, AgentEvent::Done { .. }) {
             resume_state.fork_history_sent.store(false, std::sync::atomic::Ordering::Release);
