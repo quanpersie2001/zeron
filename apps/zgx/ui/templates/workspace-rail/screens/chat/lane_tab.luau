@@ -1240,28 +1240,7 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		end, { w_full = true, grow = 1, min_h = 0 })
 		else make_transcript()
 	if tab.kind == "subagent" then
-		return ui.column { id = `lane-{slot}`, class = "lane-tab subagent-tab", provide = { session = chat }, grow = 1, w_full = true, min_h = 0, relative = true, ui.show(function(): boolean return lanes.unsent:get()[chat] ~= nil end, ui.text {
-						class = "lane-context",
-						text_size = "$font.size.sm",
-						color = "$text.secondary",
-						p = "$space.3",
-						function(): string
-							local project = context_project:get()
-							local device = context_device:get()
-							local reason = lanes.blank_reason(chat, project, device)
-							if reason then return locale.s(`chat.lane_tab.blank_{reason}`) end
-							local source = lanes.side_source(chat)
-							local now = sessions.now:get()
-							local title = source
-							for _, list in { now.chats, now.archived or {} } do
-								for _, c in list do if c.id == source then title = c.title end end
-							end
-							for _, list in now.children or {} do
-								for _, c in list do if c.id == source then title = c.title end end
-							end
-							return locale.s("chat.lane_tab.knows", { title = title })
-						end,
-					}), transcript, find.Bar() }
+		return ui.column { id = `lane-{slot}`, class = "lane-tab subagent-tab", provide = { session = chat }, grow = 1, w_full = true, min_h = 0, relative = true, transcript, find.Bar() }
 	end
 	return ui.column {
 		id = `lane-{slot}`,
@@ -1288,6 +1267,28 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 						grow = 1,
 						min_h = 0,
 						relative = true,
+						ui.show(function(): boolean return lanes.unsent:get()[chat] ~= nil end, ui.text {
+							class = "lane-context",
+							text_size = "$font.size.sm",
+							color = "$text.secondary",
+							p = "$space.3",
+							function(): string
+								local project = context_project:get()
+								local device = context_device:get()
+								local reason = lanes.blank_reason(chat, project, device)
+								if reason then return locale.s(`chat.lane_tab.blank_{reason}`) end
+								local source = lanes.side_source(chat)
+								local now = sessions.now:get()
+								local title = source
+								for _, list in { now.chats, now.archived or {} } do
+									for _, c in list do if c.id == source then title = c.title end end
+								end
+								for _, list in now.children or {} do
+									for _, c in list do if c.id == source then title = c.title end end
+								end
+								return locale.s("chat.lane_tab.knows", { title = title })
+							end,
+						}),
 						transcript,
 						MessageRail.MessageRail {
 							messages = messages,

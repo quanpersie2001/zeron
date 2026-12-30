@@ -74,6 +74,7 @@ fn workspace_rail_overlay_tests() {
 fn every_official_template_passes_the_shared_feature_tests() {
     const SHARED: [&str; 6] = ["sidebar_kids_shell.test.luau", "hidden_models.test.luau", "child_threads.test.luau", "side_chat_create.test.luau", "zeron_commands.test.luau", "branching.test.luau"];
     let tests = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui/tests");
+    let mut failures = Vec::new();
     for official in crate::plugins::official::OFFICIAL {
         let root = tempfile::tempdir().unwrap();
         let ui = laid(root.path(), official.id);
@@ -81,15 +82,20 @@ fn every_official_template_passes_the_shared_feature_tests() {
         for name in SHARED {
             std::fs::copy(tests.join(name), ui.join("tests").join(name)).unwrap();
         }
-        let report = zgx_script::test_runner::run(&ui, None, |outcome| {
+        match zgx_script::test_runner::run(&ui, None, |outcome| {
             if let Some(failure) = &outcome.failure {
-                eprintln!("{}: {}: {failure}", official.id, outcome.name);
+                failures.push(format!("{}: {}: {failure}", official.id, outcome.name));
             }
-        })
-        .unwrap();
-        assert!(!report.outcomes.is_empty(), "{}: no tests ran", official.id);
-        assert_eq!(report.failed(), 0, "{}: {report:?}", official.id);
+        }) {
+            Ok(report) => {
+                if report.outcomes.is_empty() {
+                    failures.push(format!("{}: test runner: no tests ran", official.id));
+                }
+            }
+            Err(error) => failures.push(format!("{}: test runner: {error}", official.id)),
+        }
     }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]
