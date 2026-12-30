@@ -281,18 +281,20 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			end
 			now.model = want
 		end
-		if effort:peek() == was.effort and effort:peek() ~= eff then
-			effort:set(eff)
-		end
-		now.effort = eff
-		if access:peek() == was.access and access:peek() ~= acc then
-			access:set(acc)
-		end
-		now.access = acc
 		local made = session:get()
 		if not made or made.configured ~= true then
 			local _, open = parent_of()
 			made = if open and open.configured == true then open else nil
+		end
+		if not unsent() or made then
+			if effort:peek() == was.effort and effort:peek() ~= eff then
+				effort:set(eff)
+			end
+			now.effort = eff
+			if access:peek() == was.access and access:peek() ~= acc then
+				access:set(acc)
+			end
+			now.access = acc
 		end
 		for key, st in { fast = fast, options = options, plan = plan } :: { [string]: any } do
 			local v = if made then made[key] else nil

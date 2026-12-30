@@ -1287,7 +1287,7 @@ impl Sessions {
             .and_then(|c| serde_json::from_str::<Json>(&c.to_json()).ok());
         let mut params = json!({ "op": "createChat", "chatId": id });
         if let Some(parent) = field("parent") {
-            let Some(at) = where_parent_is(&self.chats.borrow(), &parent) else { return Err("missing".into()) };
+            let Some(at) = where_parent_is(&self.chats.borrow(), &parent, field("source").as_deref()) else { return Err("missing".into()) };
             for (k, v) in at.as_object().into_iter().flatten() {
                 params[k] = v.clone();
             }
@@ -1533,13 +1533,20 @@ fn plain_id(id: &str) -> bool {
     (8..=64).contains(&id.len()) && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
-fn where_parent_is(chats: &Json, parent: &str) -> Option<Json> {
+fn where_parent_is(chats: &Json, parent: &str, source: Option<&str>) -> Option<Json> {
     let found = chats.as_array()?.iter().find(|c| c["id"].as_str() == Some(parent))?;
     let mut out = json!({ "parentChatId": parent, "childKind": "side" });
     for wire in ["deviceId", "spaceId", "config", "branch", "cwd"] {
         if !found[wire].is_null() {
             out[wire] = found[wire].clone();
         }
+    }
+    if let Some(config) = source
+        .and_then(|id| chats.as_array()?.iter().find(|c| c["id"].as_str() == Some(id)))
+        .map(|c| &c["config"])
+        .filter(|config| !config.is_null())
+    {
+        out["config"] = config.clone();
     }
     Some(out)
 }
@@ -2589,10 +2596,10 @@ mod tests {
             { "id": "p", "deviceId": "mac", "spaceId": "proj", "branch": "main", "cwd": "/w", "config": { "harness": "codex" } },
         ]);
         assert_eq!(
-            super::where_parent_is(&chats, "p").unwrap(),
+            super::where_parent_is(&chats, "p", None).unwrap(),
             serde_json::json!({ "parentChatId": "p", "childKind": "side", "deviceId": "mac", "spaceId": "proj", "branch": "main", "cwd": "/w", "config": { "harness": "codex" } })
         );
-        assert!(super::where_parent_is(&chats, "nope").is_none());
+        assert!(super::where_parent_is(&chats, "nope", None).is_none());
         let devices = json!([{ "id": "mac", "capabilities": ["chat-history-v1"] }]);
         assert_eq!(super::history_params(&chats, &devices, "new", "p", "side", None, None, Some("mac"), None).unwrap(),
             ("CreateFromHistory", json!({ "chatId": "new", "sourceChatId": "p", "mode": "side", "targetDeviceId": "mac" })));
@@ -2601,6 +2608,21 @@ mod tests {
             ("ForkSideChat", json!({ "chatId": "new", "sourceChatId": "p", "parentChatId": "top", "targetDeviceId": "mac" })));
         assert_eq!(super::history_params(&chats, &json!([]), "new", "p", "branch", Some("entry"), None, Some("mac"), None).unwrap_err(), "old_host");
         assert!(!super::has_history(&json!([{ "id": "other", "capabilities": ["chat-history-v1"] }]), "mac", Some("mac")));
+    }
+
+    #[test]
+    fn side_chat_creation_inherits_source_config_without_moving_its_parent() {
+        let chats = json!([
+            { "id": "parent", "deviceId": "mac", "spaceId": "proj", "branch": "main", "cwd": "/w", "config": { "access": "full" } },
+            { "id": "source", "parentChatId": "parent", "deviceId": "box", "spaceId": "other", "branch": "feature", "cwd": "/other", "config": { "access": "supervised", "effort": "high" } },
+        ]);
+        let parent = super::where_parent_is(&chats, "parent", None).unwrap();
+        let mut expected = parent.clone();
+        expected["config"] = chats[1]["config"].clone();
+        assert_eq!(super::where_parent_is(&chats, "parent", Some("source")).unwrap(), expected);
+        assert_eq!(super::where_parent_is(&chats, "parent", Some("missing")).unwrap(), parent);
+        assert_eq!(super::where_parent_is(&chats, "parent", Some("parent")).unwrap(), parent);
+        assert!(super::where_parent_is(&chats, "missing", Some("source")).is_none());
     }
 
     #[test]

@@ -31,8 +31,8 @@ function M.bind_focus(id: string, focus: State<number>)
 	end)
 end
 
-function M.target(state: any, source: string, owner: string?): any
-	local home = lanes.side_owner(owner or source)
+function M.target(state: any, source: string): any
+	local home = lanes.side_owner(source)
 	local function belongs(id: string): boolean
 		if lanes.unsent:get()[id] == home then return true end
 		for _, row in sessions.children(home) do
@@ -64,7 +64,7 @@ end
 function M.ask(source: string, owner: string?, quote: any): string?
 	if not lanes.takes_side(source) then return nil end
 	local home = owner or source
-	local tab = M.target(panel.of(panel.key(home, nil)), source, home)
+	local tab = M.target(panel.of(panel.key(home, nil)), source)
 	local id: string?
 	if tab then
 		id = tab.chat

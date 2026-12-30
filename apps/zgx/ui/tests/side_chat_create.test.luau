@@ -906,3 +906,93 @@ test("side creation: a promoted child thread sends slash side as ordinary text",
 	expect(unsent(app)).to_be("")
 	expect(app:error()).to_be(nil)
 end)
+
+for _, manual in { false, true } do
+	test(`side creation: losing a configured source preserves {if manual then "chosen" else "inherited"} permissions and effort`, function()
+		local app = open()
+		app:click('#session-lanes >> role:button "Open side chat Looking at the tests"')
+		app:frames(30)
+		local slot = app:state("panel_sessions")["chat:chat-1"].active
+		local source = table.clone(app:state(`chat.lane.{slot}.session`))
+		source.access = "edits"
+		app:set_state(`chat.lane.{slot}.session`, source)
+		app:frames(20)
+		app:fill(BOX, "/side")
+		app:key("Enter")
+		app:frames(30)
+		local id = unsent(app)
+		expect(app:state(`chat_lane_access_{id}`)).to_be("edits")
+		expect(app:state(`chat_lane_effort_{id}`)).to_be("medium")
+		if manual then
+			app:set_state(`chat_lane_access_{id}`, "full")
+			app:set_state(`chat_lane_effort_{id}`, "high")
+		end
+		source = table.clone(source)
+		source.access, source.effort = "supervised", "low"
+		app:set_state(`chat.lane.{slot}.session`, source)
+		app:frames(20)
+		local access, effort = if manual then "full" else "supervised", if manual then "high" else "low"
+		expect(app:state(`chat_lane_access_{id}`)).to_be(access)
+		expect(app:state(`chat_lane_effort_{id}`)).to_be(effort)
+		app:set_state(`chat.lane.{slot}.session`, nil)
+		app:frames(30)
+		expect(app:state(`chat_lane_access_{id}`)).to_be(access)
+		expect(app:state(`chat_lane_effort_{id}`)).to_be(effort)
+		expect(app:state(`chat_lane_seeded_{id}`).access).to_be("supervised")
+		expect(app:state(`chat_lane_seeded_{id}`).effort).to_be("low")
+		app:set_state(`chat_lane_device_{id}`, "box")
+		app:frames(20)
+		app:fill(BOX, "keep the known configuration")
+		app:key("Enter")
+		app:frames(30)
+		expect(calls(app)).to_contain(`create:chat-1:{id}`)
+		expect(calls(app)).to_contain(`create_source:{id}:side-a`)
+		expect(calls(app)).to_contain(`pick:{id}:codex/gpt-6.1:codex:{effort}:{access}`)
+		expect(app:error()).to_be(nil)
+	end)
+end
+
+for _, empty in { false, true } do
+	test(`side creation: an independent sender tab owns its side on the {if empty then "empty" else "history"} path in the current panel`, function()
+		local app = open()
+		app:command("sender_tab")
+		app:frames(30)
+		app:fill(BOX, "/side")
+		app:key("Enter")
+		app:frames(30)
+		local id = unsent(app)
+		expect(id).never.to_be("")
+		expect(app:state("chat_lanes_unsent")[id]).to_be("chat-2")
+		expect(app:state("chat_lanes_sources")[id]).to_be("chat-2")
+		local panel = app:state("panel_sessions")["chat:chat-1"]
+		local found = false
+		for _, tab in panel.tabs do
+			if tab.chat == id then
+				found = true
+				expect(panel.active).to_be(tab.id)
+			end
+		end
+		expect(found).to_be(true)
+		if empty then app:set_state(`chat_lane_device_{id}`, "box"); app:frames(20) end
+		app:fill(BOX, "beside the independent sender")
+		app:key("Enter")
+		app:frames(40)
+		if empty then
+			expect(calls(app)).to_contain(`create:chat-2:{id}`)
+			expect(calls(app)).to_contain(`create_source:{id}:chat-2`)
+		else
+			expect(calls(app)).to_contain(`history:chat-2:{id}:side`)
+			expect(calls(app)).to_contain(`owner:{id}:chat-2`)
+		end
+		app:scroll('.side-chat-tab >> #transcript', -10000)
+		app:frames(12)
+		app:hover(`.side-chat-tab >> "This is {id}"`)
+		app:frames(20)
+		app:click('.side-chat-tab >> role:button "Add to chat"')
+		app:frames(20)
+		local drafts = app:state("chat.composer.drafts")
+		expect(drafts["chat-2"].cargo[1].quote).to_be(`This is {id}`)
+		expect(drafts["chat-1"] == nil or #drafts["chat-1"].cargo == 0).to_be(true)
+		expect(app:error()).to_be(nil)
+	end)
+end

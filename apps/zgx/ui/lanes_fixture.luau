@@ -164,6 +164,7 @@ local function created(req: any, history: boolean?): any
 end
 stub_sessions.create = function(req: any): any
 	note(`create:{req.parent}:{req.id}`)
+	note(`create_source:{req.id}:{req.source}`)
 	return created(req)
 end
 ui.command { id = "create_hold", title = "A new side chat's create waits", run = function()
@@ -554,6 +555,11 @@ ui.command { id = "split_pane", title = "A split pane for chat-2", run = functio
 	lanes.view("split-slot").session:set({ id = "chat-2", state = "ready", project = "p2", device = "d", branch = "main", cwd = "/zephyr" })
 	lanes.view("split-slot").messages:set({ { id = "split-reply", role = "assistant", text = "This is chat-2", copy = "This is chat-2" } })
 	split_on:set(true)
+end }
+ui.command { id = "sender_tab", title = "Open an independent sender chat as a tab", run = function()
+	with_chat_2 = true
+	publish()
+	lanes.open("chat-1", { kind = "side_chat", id = "chat-2", title = "Other" })
 end }
 ui.command { id = "go_chat_1", title = "Back to the parent", run = function()
 	route.open_session("chat-1")

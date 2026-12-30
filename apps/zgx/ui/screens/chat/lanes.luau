@@ -342,7 +342,7 @@ function M.new_side_chat(session: string?, at: { project: string?, device: strin
 	if at and (at.project or at.device) then
 		set_in(M.starts, id, { project = at.project, device = at.device })
 	end
-	set_in(M.unsent, id, M.side_owner(session))
+	set_in(M.unsent, id, M.side_owner(source))
 	set_in(M.sources, id, M.side_source(source))
 	if from and from.handoff then set_in(M.handoff, id, from.handoff) end
 	set_in(M.take_keys, id, true)
@@ -382,6 +382,7 @@ function M.send_first(id: string, text: string, picks: { [string]: any }?, place
 		made.no_project = place.project == nil or nil
 	end
 	local source = M.sources:peek()[id] or parent
+	made.source = source
 	local creating = if place == nil or M.blank_reason(id, place.project, place.device) == nil
 		then sessions.create_from_history { id = id, source = source, device = (M.session_of(source) or {}).device, mode = "side", parent = parent, branch = if place then place.branch else nil, cwd = if place then place.cwd else nil }
 		else sessions.create(made)
