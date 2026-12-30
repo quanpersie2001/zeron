@@ -272,7 +272,10 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean, ad
 					rounded = "$radius.md", bg = "#00000000", color = "$text.secondary",
 					hover = { bg = "$zeron.secondary.bg" }, active = { bg = "$zeron.secondary.hover" },
 					focus = control.ring, cursor = "pointer",
-					on_click = function() add(row:peek()) end,
+					on_click = function()
+						local on_add = add
+						if on_add then on_add(row:peek()) end
+					end,
 					Icon { name = "chat-add", size = 14 },
 				}) else nil,
 				if branch then ui.show(function(): boolean
@@ -306,7 +309,8 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean, ad
 								on_click = function()
 									if (offered and not offered()) or (locked and locked()) then return end
 									open:set(false)
-									branch(row:peek())
+									local on_branch = branch
+									if on_branch then on_branch(row:peek()) end
 								end,
 							}
 						end),

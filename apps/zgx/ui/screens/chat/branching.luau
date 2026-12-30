@@ -8,7 +8,7 @@ local toast = require("@ds/toast")
 local M = {}
 local creating: { [string]: boolean } = {}
 
-local function device(session: () -> any?): sessions.Device?
+local function device(session: () -> (any?)): sessions.Device?
 	local s = session()
 	if s then
 		for _, d in sessions.devices:get() do
@@ -18,13 +18,13 @@ local function device(session: () -> any?): sessions.Device?
 	return nil
 end
 
-function M.offered(session: () -> any?): boolean
+function M.offered(session: () -> (any?)): boolean
 	local s = session()
 	local d = device(session)
 	return not ((d and d.cloud == true) or (s and type(s.device) == "string" and string.sub(s.device, 1, 6) == "cloud-"))
 end
 
-function M.locked(session: () -> any?): string?
+function M.locked(session: () -> (any?)): string?
 	local d = device(session)
 	if d and d.history == false then return ui.t("chat.branch.old_host"):get() end
 	if d and d.online == false then return ui.t("chat.branch.offline"):get() end

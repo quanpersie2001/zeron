@@ -82,15 +82,17 @@ ui.command { id = "branch_twice", title = "Repeat the same request", run = funct
 end }
 ui.command { id = "resolve", title = "Finish held creation", run = function() if done then done() end end }
 ui.command { id = "reject", title = "Reject held creation", run = function() if failed then failed({ message = "Engine refused" }) end end }
-return ui.column {
-	w_full = true, h_full = true,
-	ui.button { id = "elsewhere", label = "Elsewhere", "Elsewhere" },
-	T.Transcript {
-		messages = messages,
-		on_branch = function(m: any)
-			if branching.offered(current) then branching.branch(current().id, m.id) end
-		end,
-		branch_offered = function(): boolean return branching.offered(current) end,
-		branch_locked = function(): string? return branching.locked(current) end,
-	},
-}
+return ui.component(function(): Node
+	return ui.column {
+		w_full = true, h_full = true,
+		ui.button { id = "elsewhere", label = "Elsewhere", "Elsewhere" },
+		T.Transcript {
+			messages = messages,
+			on_branch = function(m: any)
+				if branching.offered(current) then branching.branch(current().id, m.id) end
+			end,
+			branch_offered = function(): boolean return branching.offered(current) end,
+			branch_locked = function(): string? return branching.locked(current) end,
+		},
+	}
+end)({})

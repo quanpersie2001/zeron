@@ -5,6 +5,7 @@ local function open(): any
 	local app = mount("branching_fixture.luau")
 	app:resize(1000, 800)
 	app:frames(30)
+	expect(app:error()).to_be(nil)
 	return app
 end
 
@@ -150,6 +151,8 @@ for _, thread in { false, true } do
 		app:frames(12)
 		app:click(if thread then '#session-lanes >> role:button "Open child thread Audit the parser"' else '#session-lanes >> role:button "Open side chat Looking at the tests"')
 		app:frames(30)
+		app:scroll('.side-chat-tab >> #transcript', -10000)
+		app:frames(12)
 		app:hover('.side-chat-tab >> "This is side-a"')
 		app:frames(20)
 		app:click('.side-chat-tab >> role:button "More actions"')
@@ -173,6 +176,8 @@ test("branching: a Cloud panel chat has no more-actions trigger", function()
 	app:frames(12)
 	app:click('#session-lanes >> role:button "Open side chat Looking at the tests"')
 	app:frames(30)
+	app:scroll('.side-chat-tab >> #transcript', -10000)
+	app:frames(12)
 	app:hover('.side-chat-tab >> "This is side-a"')
 	app:frames(20)
 	expect(app:has('.side-chat-tab >> role:button "More actions"')).to_be(false)
