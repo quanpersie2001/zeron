@@ -34,6 +34,7 @@ local panel = require("@app/screens/panel/state")
 local sessions = require("@account/sessions")
 local TEXT = "repeat café repeat"
 local KEY = "selection-source"
+sessions.now:set_key("chats", { { id = KEY }, { id = "selection-owner" } })
 local report = ui.state("workspace_selection_report", {} :: any)
 local side_result = ui.state("workspace_selection_side", false)
 local messages = ui.state("workspace_selection_messages", {

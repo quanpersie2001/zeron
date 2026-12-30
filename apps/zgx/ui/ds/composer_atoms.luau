@@ -709,10 +709,10 @@ function M.same(a: { AtomEntry }, b: { AtomEntry }): boolean
 		if x.id ~= y.id or x.from ~= y.from or x.to ~= y.to then return false end
 		if x.data ~= y.data then
 			if not x.data or not y.data then return false end
-			for key, value in x.data do
+			for key, value in x.data :: { [string]: any } do
 				if value ~= (y.data :: any)[key] then return false end
 			end
-			for key, value in y.data do
+			for key, value in y.data :: { [string]: any } do
 				if value ~= (x.data :: any)[key] then return false end
 			end
 		end

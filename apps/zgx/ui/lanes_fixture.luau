@@ -623,9 +623,7 @@ end }
 for _, moved in { "device", "project", "same" } do
 	ui.command { id = `send_without_registry_{moved}`, title = "Send before the source registry arrives", run = function()
 		local id = lanes.new_side_chat("chat-1") :: string
-		local now = table.clone(sessions.now:peek())
-		now.chats = {}
-		sessions.now:set(now)
+		sessions.now:set_key("chats", {})
 		lanes.send_first(id, "before registry", nil, { project = if moved == "project" then "p2" else "p1", device = if moved == "device" then "box" else "d" })
 	end }
 end
