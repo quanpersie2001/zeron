@@ -4055,11 +4055,13 @@ impl RpcService for EngineRpc {
             }
             methods::RELAY_COMMAND => {
                 let p: RelayCommandParams = parse_params(params)?;
-                let (outcome, status, resolution) = self
-                    .doc_host
-                    .ingest_relayed_command_with_status(&p.chat_id, p.entry)
-                    .await
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                // Keep command execution state out of the shared RPC future so
+                // unrelated methods don't inherit its debug stack usage.
+                let (outcome, status, resolution) = Box::pin(
+                    self.doc_host.ingest_relayed_command_with_status(&p.chat_id, p.entry),
+                )
+                .await
+                .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&serde_json::json!({ "outcome": outcome, "status": status, "resolution": resolution }))
             }
             methods::CREATE_FROM_HISTORY => {

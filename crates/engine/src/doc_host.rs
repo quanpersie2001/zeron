@@ -4,7 +4,6 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering}
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
 use base64::Engine as _;
-use loro::ContainerTrait as _;
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 use tokio::sync::watch;
@@ -92,12 +91,43 @@ const RELAY_MIN_VERSION: (u64, u64, u64) = (0, 2, 12);
 const COMMAND_DISCOVERY_FAILURE: &str =
     "OpenCode could not load project commands. Check OpenCode and the project configuration, then retry.";
 
+// Keep refusal text independent of project paths, IDs, and provider diagnostics:
+// these exact strings can also safely cross the watch/relay trust boundary.
+const DELEGATED_PROJECTLESS_WORKTREE: &str = concat!(
+    "A projectless delegated child can't run in a worktree; ",
+    "read other directories by absolute path; use `project` for another repository; use isolation \"worktree\" for a separate checkout"
+);
+const DELEGATED_PROJECTLESS_CWD: &str = concat!(
+    "A projectless delegated child's cwd must be its scratch folder; ",
+    "read other directories by absolute path; use `project` for another repository; use isolation \"worktree\" for a separate checkout"
+);
+const DELEGATED_WORKTREE: &str = concat!(
+    "A delegated child's worktree must belong to its project's repository; ",
+    "read other directories by absolute path; use `project` for another repository; use isolation \"worktree\" for a separate checkout"
+);
+const DELEGATED_GIT_CWD: &str = concat!(
+    "A delegated child's cwd must be its project's checkout or a worktree of the same repository; ",
+    "read other directories by absolute path; use `project` for another repository; use isolation \"worktree\" for a separate checkout"
+);
+const DELEGATED_FOLDER_CWD: &str = concat!(
+    "A delegated child's cwd must be exactly its project's folder because that folder is not a git repository; ",
+    "read other directories by absolute path; use `project` for another repository; use isolation \"worktree\" for a separate checkout"
+);
+const DELEGATED_PROJECT_UNAVAILABLE: &str =
+    "A delegated child's project is unavailable on this device";
+
 // A command's resolution can contain arbitrary provider output (including
 // echoed prompts or credentials), and may have been written by an older peer.
 // Only expose fixed, engine-authored text on the send and relay RPCs.
 fn public_command_resolution(resolution: &str) -> Option<&'static str> {
     const SAFE: &[&str] = &[
         COMMAND_DISCOVERY_FAILURE,
+        DELEGATED_PROJECTLESS_WORKTREE,
+        DELEGATED_PROJECTLESS_CWD,
+        DELEGATED_WORKTREE,
+        DELEGATED_GIT_CWD,
+        DELEGATED_FOLDER_CWD,
+        DELEGATED_PROJECT_UNAVAILABLE,
         "attachments never arrived",
         "interrupted before completion — retry to send again",
         "its time ran out while it waited — superseded by retry",
@@ -116,12 +146,97 @@ fn send_message_id(command: &SessionCommandEntry) -> Option<&str> {
 }
 
 fn command_error_resolution(entry: &SessionCommandEntry, error: EngineError) -> Option<String> {
-    if send_message_id(entry).is_none() {
+    if !matches!(
+        entry.payload,
+        SessionCommandPayload::Run { .. } | SessionCommandPayload::Steer { .. }
+    ) {
         return Some(error.to_string());
     }
     match error {
         EngineError::CommandDiscovery(_) => Some(COMMAND_DISCOVERY_FAILURE.into()),
+        EngineError::RunRefused(reason) => public_command_resolution(&reason).map(str::to_owned),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod command_resolution_tests {
+    use super::*;
+
+    #[test]
+    fn send_errors_preserve_fixed_refusals_and_redact_diagnostics() {
+        let request = serde_json::from_value(serde_json::json!({
+            "prompt": "private user text", "cwd": "/private/path", "sandbox": "workspace-write",
+        }))
+        .unwrap();
+        for payload in [
+            SessionCommandPayload::Run {
+                request,
+                message_id: "message".into(),
+            },
+            SessionCommandPayload::Steer {
+                prompt: "private user text".into(),
+                message_id: Some("message".into()),
+            },
+            SessionCommandPayload::Steer {
+                prompt: "private user text".into(),
+                message_id: None,
+            },
+        ] {
+            let entry = SessionCommandEntry {
+                id: "command".into(),
+                payload,
+                issued_by: "device".into(),
+                issued_at: 0,
+                based_on: None,
+                expires_at: None,
+                status: SessionCommandStatus::Pending,
+                resolution: None,
+            };
+            for reason in [
+                DELEGATED_PROJECTLESS_WORKTREE,
+                DELEGATED_PROJECTLESS_CWD,
+                DELEGATED_WORKTREE,
+                DELEGATED_GIT_CWD,
+                DELEGATED_FOLDER_CWD,
+                DELEGATED_PROJECT_UNAVAILABLE,
+            ] {
+                assert_eq!(
+                    command_error_resolution(&entry, EngineError::RunRefused(reason.into()))
+                        .as_deref(),
+                    Some(reason)
+                );
+                assert_eq!(public_command_resolution(reason), Some(reason));
+                let tainted = format!("{reason} private user text credential=secret");
+                assert_eq!(public_command_resolution(&tainted), None);
+                assert_eq!(
+                    command_error_resolution(&entry, EngineError::RunRefused(tainted)),
+                    None
+                );
+            }
+            for error in [
+                EngineError::Other("private user text credential=secret".into()),
+                EngineError::Harness(zeron_harness::HarnessError::Protocol(
+                    "credential=secret".into(),
+                )),
+                EngineError::RunRefused(
+                    "A delegated child's project credential=secret is unavailable on this device"
+                        .into(),
+                ),
+            ] {
+                assert_eq!(command_error_resolution(&entry, error), None);
+            }
+            assert_eq!(
+                command_error_resolution(
+                    &entry,
+                    EngineError::CommandDiscovery(zeron_harness::HarnessError::Protocol(
+                        "private user text credential=secret".into()
+                    ))
+                )
+                .as_deref(),
+                Some(COMMAND_DISCOVERY_FAILURE)
+            );
+        }
     }
 }
 
@@ -1550,9 +1665,16 @@ impl ChatDocHandle {
 
     pub(crate) fn watch_send_commands(&self) -> (watch::Receiver<()>, loro::Subscription) {
         let (tx, rx) = watch::channel(());
-        let commands = self.doc.doc().get_list("commands");
-        let sub = self.doc.doc().subscribe(&commands.id(), Arc::new(move |_| {
-            tx.send_replace(());
+        let sub = self.doc.doc().subscribe_root(Arc::new(move |event| {
+            if event.events.iter().any(|change| {
+                matches!(change.path.first(), Some((_, loro::Index::Key(key)))
+                    if key.as_str() == "commands"
+                        || (key.as_str() == "messages" && change.path.len() <= 2))
+            }) {
+                // A user row can land after its command was applied. Nested
+                // part updates cannot acknowledge a send and need no refresh.
+                tx.send_replace(());
+            }
         }));
         (rx, sub)
     }
@@ -1587,6 +1709,21 @@ impl ChatDocHandle {
                 "messageId": message_id, "commandId": command.id,
                 "status": command.status, "failure": failure,
             })));
+        }
+        // The transcript acknowledges delivery, including any earlier failed
+        // attempts for the same message. Scan only row IDs once: decoding or
+        // copying the transcript here would also read every historical body.
+        let messages = self.doc.doc().get_list("messages");
+        for index in 0..messages.len() {
+            if attempts.is_empty() {
+                break;
+            }
+            let Some(loro::ValueOrContainer::Container(loro::Container::Map(row))) = messages.get(index) else {
+                continue;
+            };
+            if let Some(loro::ValueOrContainer::Value(loro::LoroValue::String(id))) = row.get("id") {
+                attempts.remove(id.as_str());
+            }
         }
         Ok(serde_json::Value::Array(attempts.into_values().map(|(_, attempt)| attempt).collect()))
     }
@@ -6588,31 +6725,19 @@ impl DocHost {
         space: Option<&zeron_proto::Space>,
         worktree: bool,
     ) -> EngineError {
-        let alternatives = crate::workspace_host::DELEGATED_CWD_ALTERNATIVES;
         let message = match (space, worktree) {
-            (None, true) => format!(
-                "A projectless delegated child can't run in a worktree; {alternatives}"
-            ),
-            (None, false) => format!(
-                "A projectless delegated child's cwd must be its scratch folder; {alternatives}"
-            ),
-            (Some(space), true) => format!(
-                "A delegated child's worktree must belong to its project's repository ({}); {alternatives}",
-                space.path
-            ),
+            (None, true) => DELEGATED_PROJECTLESS_WORKTREE,
+            (None, false) => DELEGATED_PROJECTLESS_CWD,
+            (Some(_), true) => DELEGATED_WORKTREE,
             (Some(space), false)
                 if crate::workspace_host::git_common_dir(std::path::Path::new(&space.path))
                     .is_some() =>
             {
-                format!(
-                    "A delegated child's cwd must be its project's checkout or a worktree of the same repository; {alternatives}"
-                )
+                DELEGATED_GIT_CWD
             }
-            (Some(_), false) => format!(
-                "A delegated child's cwd must be exactly its project's folder because that folder is not a git repository; {alternatives}"
-            ),
+            (Some(_), false) => DELEGATED_FOLDER_CWD,
         };
-        EngineError::RunRefused(message)
+        EngineError::RunRefused(message.into())
     }
 
     fn validate_delegated_run(
@@ -6633,9 +6758,7 @@ impl DocHost {
         }
         let space = match chat.space_id.as_deref() {
             Some(space_id) => Some(workspace.space(space_id)?.ok_or_else(|| {
-                EngineError::RunRefused(format!(
-                    "A delegated child's project {space_id} is unavailable on this device"
-                ))
+                EngineError::RunRefused(DELEGATED_PROJECT_UNAVAILABLE.into())
             })?),
             None => None,
         };
@@ -7359,8 +7482,15 @@ impl DocHost {
                 request.resume = None;
                 request.attachments = Vec::new();
                 let harness = self.harness_for_request(chat_id, &request);
-                self.dispatch_with_source_context(sessions, chat_id, harness, request, message_id)
-                    .await?;
+                self.dispatch_with_source_context_at(
+                    sessions,
+                    chat_id,
+                    harness,
+                    request,
+                    message_id,
+                    Some(issued_at),
+                )
+                .await?;
                 handle.queue_paused.store(false, Ordering::Release);
                 Ok((
                     SessionCommandStatus::Applied,

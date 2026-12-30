@@ -778,6 +778,7 @@ async fn delegated_children_are_checked_again_on_the_host() {
         ("child-foreign-cwd", foreign_path.as_str()),
         ("child-foreign-worktree", repo_path.as_str()),
         ("child-foreign-queued", foreign_path.as_str()),
+        ("child-foreign-steer", foreign_path.as_str()),
         ("child-allowed", repo_path.as_str()),
     ] {
         client
@@ -804,6 +805,16 @@ async fn delegated_children_are_checked_again_on_the_host() {
             plain_run_payload("msg-foreign-cwd", &foreign_path),
         )
         .expect("queue foreign cwd run");
+    let foreign_steer_command = core
+        .doc_host
+        .queue_command(
+            "child-foreign-steer",
+            SessionCommandPayload::Steer {
+                prompt: "private steer text credential=secret".into(),
+                message_id: Some("msg-foreign-steer".into()),
+            },
+        )
+        .expect("queue foreign cwd steer");
     let mut foreign_spec_payload = run_payload("msg-foreign-spec", &foreign_path, None);
     if let SessionCommandPayload::Run { request, .. } = &mut foreign_spec_payload {
         request.cwd = repo_path.clone();
@@ -891,6 +902,104 @@ async fn delegated_children_are_checked_again_on_the_host() {
         "{spec_resolution:?}"
     );
     assert_eq!(cwds.lock().unwrap()[0], repo_path);
+
+    wait_for(
+        || {
+            command_state(&core, "child-foreign-steer", &foreign_steer_command)
+                .is_some_and(|(status, _)| status == SessionCommandStatus::Rejected)
+        },
+        "foreign steer rejection",
+    )
+    .await;
+    assert_eq!(
+        command_state(&core, "child-foreign-steer", &foreign_steer_command)
+            .unwrap()
+            .1,
+        cwd_resolution,
+    );
+    for (chat_id, command_id, expected) in [
+        ("child-foreign-cwd", &foreign_cwd_command, &cwd_resolution),
+        (
+            "child-foreign-worktree",
+            &foreign_spec_command,
+            &spec_resolution,
+        ),
+        (
+            "child-foreign-steer",
+            &foreign_steer_command,
+            &cwd_resolution,
+        ),
+    ] {
+        let mut watch = client
+            .subscribe(
+                zeron_rpc::methods::WATCH_SEND_COMMANDS,
+                serde_json::json!({ "chatId": chat_id }),
+            )
+            .await
+            .unwrap();
+        let items = tokio::time::timeout(Duration::from_secs(5), watch.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(items.as_array().unwrap().len(), 1);
+        assert_eq!(items[0]["failure"].as_str(), expected.as_deref());
+        let handle = core.doc_host.open(chat_id).unwrap();
+        let entry = handle
+            .doc()
+            .read_commands()
+            .unwrap()
+            .into_iter()
+            .find(|command| command.id == *command_id)
+            .unwrap();
+        let mut relay = entry.clone();
+        relay.id = format!("relay-{command_id}");
+        relay.status = SessionCommandStatus::Pending;
+        relay.resolution = None;
+        let reply = client
+            .call(
+                zeron_rpc::methods::RELAY_COMMAND,
+                serde_json::json!({ "chatId": chat_id, "entry": relay }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(reply["outcome"], "rejected");
+        assert_eq!(reply["status"], "rejected");
+        assert_eq!(reply["resolution"].as_str(), expected.as_deref());
+        let reply = client
+            .call(
+                zeron_rpc::methods::RELAY_COMMAND,
+                serde_json::json!({ "chatId": chat_id, "entry": entry.clone() }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(reply["outcome"], "duplicate");
+        assert_eq!(reply["resolution"].as_str(), expected.as_deref());
+
+        // A legacy/peer row with a refusal-looking diagnostic is still untrusted.
+        let tainted = format!(
+            "{} credential=secret private user text",
+            expected.as_deref().unwrap()
+        );
+        handle
+            .doc()
+            .set_command_status(command_id, SessionCommandStatus::Rejected, Some(&tainted))
+            .unwrap();
+        let reply = client
+            .call(
+                zeron_rpc::methods::RELAY_COMMAND,
+                serde_json::json!({ "chatId": chat_id, "entry": entry }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(reply["outcome"], "duplicate");
+        assert!(reply["resolution"].is_null(), "{reply}");
+        let items = tokio::time::timeout(Duration::from_secs(5), watch.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(items[0]["failure"], "The agent rejected this send.");
+    }
+    assert_eq!(cwds.lock().unwrap().as_slice(), &[repo_path]);
 
     core.shutdown().await;
 }

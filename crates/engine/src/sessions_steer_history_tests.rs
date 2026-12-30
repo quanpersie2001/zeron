@@ -310,6 +310,78 @@ async fn run_commands_preserve_delayed_timestamps_and_cap_future_timestamps() {
 }
 
 #[tokio::test]
+async fn steer_commands_after_done_preserve_delayed_timestamps_and_cap_future_timestamps() {
+    use zeron_doc::{SessionCommandEntry, SessionCommandPayload, SessionCommandStatus};
+
+    for offset in [-60_000, 60_000] {
+        let mut rig = Rig::new(false);
+        let (_, _controls, feed) = rig.launch("original turn").await;
+        feed.send(started()).unwrap();
+        feed.send(done(DoneStatus::Completed)).unwrap();
+        wait_for(|| !rig.core.sessions.turn_in_flight(CHAT)).await;
+        drop(feed);
+        wait_for(|| !lock(&rig.core.sessions.inner.runs).contains_key(CHAT)).await;
+
+        let handle = rig.core.doc_host.open(CHAT).unwrap();
+        let before = now_ms();
+        let issued_at = before + offset;
+        handle
+            .doc()
+            .queue_command(&SessionCommandEntry {
+                id: "cmd-after-done".into(),
+                payload: SessionCommandPayload::Steer {
+                    prompt: "fresh turn after Done".into(),
+                    message_id: Some("after-done".into()),
+                },
+                issued_by: "viewer".into(),
+                issued_at,
+                based_on: None,
+                expires_at: None,
+                status: SessionCommandStatus::Pending,
+                resolution: None,
+            })
+            .unwrap();
+        rig.core.doc_host.drain_commands(&handle).await;
+        let after = now_ms();
+        let command = handle
+            .doc()
+            .read_commands()
+            .unwrap()
+            .into_iter()
+            .find(|command| command.id == "cmd-after-done")
+            .unwrap();
+        assert_eq!(command.status, SessionCommandStatus::Applied);
+        assert_eq!(command.resolution.as_deref(), Some("queued as new turn"));
+
+        let entries = handle.doc().read_entries().unwrap();
+        let mut users = entries
+            .iter()
+            .filter(|entry| entry.id == "after-done" && entry.role == MessageRole::User);
+        let user = users.next().expect("fallback published its user");
+        assert!(
+            users.next().is_none(),
+            "fallback published the same user twice"
+        );
+        if offset < 0 {
+            assert_eq!(user.created_at, issued_at);
+        } else {
+            assert!(
+                (before..=after).contains(&user.created_at) && user.created_at < issued_at,
+                "future timestamp {issued_at} was not capped to host time: {}",
+                user.created_at
+            );
+        }
+        let (request, _controls, _feed) = rig.next_launch().await;
+        assert!(
+            request.prompt.ends_with("fresh turn after Done"),
+            "{}",
+            request.prompt
+        );
+        rig.core.shutdown().await;
+    }
+}
+
+#[tokio::test]
 async fn canceled_capacity_waiter_leaves_history_for_first_enqueued_dispatch() {
     let mut rig = Rig::new(false);
     let (_, mut controls, feed) = rig.launch("/status").await;

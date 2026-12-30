@@ -3165,6 +3165,21 @@ impl SessionsEngine {
                 .unwrap_or_default();
             if crashed && tail.finished {
                 if opener.is_none() {
+                    // Background subagents can outlive Done without opening a
+                    // new turn. Settle their local chips and close the journal
+                    // without replaying work or changing the completed status.
+                    handle.mark_abandoned_streams("Run ended before engine restart; final output may be incomplete")?;
+                    let done = self.inner.journal.events_rev(&chat_id)?
+                        .map_while(Result::ok)
+                        .map(|(_, event)| event)
+                        .find(|event| matches!(event, AgentEvent::Done { .. }))
+                        .unwrap_or(AgentEvent::Done {
+                            status: DoneStatus::Interrupted,
+                            result: None,
+                            error: Some("Run interrupted by engine restart".to_owned()),
+                            session_id: None,
+                        });
+                    self.inner.journal.append(&chat_id, &done)?;
                     if let Some(recorded) = recorded_opener.as_ref() {
                         self.inner.journal.clear_turn_opener_if(&chat_id, recorded);
                     }
