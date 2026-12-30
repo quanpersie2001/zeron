@@ -221,35 +221,50 @@ test("side creation: side remains available with no selected agent", function()
 	expect(calls(app)).never.to_contain("send:chat-1:")
 end)
 
-test("side creation: a handed-off question waits for late models and sends only once", function()
-	local app = open(true)
-	local catalog = table.clone(app:state("chat.catalog") :: any)
-	local session = table.clone(app:state("chat.session") :: any)
-	session.model = nil
-	app:set_state("chat.session", session)
-	local waiting = table.clone(catalog)
-	waiting.models = {}
-	app:set_state("chat.catalog", waiting)
-	app:frames(20)
-	app:fill(MAIN, "/side wait for models")
-	app:key("Enter")
-	app:frames(30)
-	local id = unsent(app)
-	expect(id).never.to_be("")
-	expect(app:text(BOX)).to_contain("wait for models")
-	expect(calls(app)).never.to_contain("history:")
-	app:set_state("chat.catalog", catalog)
-	app:frames(60)
-	expect(calls(app)).to_contain(`history:chat-1:{id}:side`)
-	expect(calls(app)).to_contain(`send:{id}:wait for models:fresh`)
-	app:set_state("chat.catalog", waiting)
-	app:set_state("chat.catalog", catalog)
-	app:frames(30)
-	local count = 0
-	for _ in calls(app):gmatch(`send:{id:gsub("%-", "%%-")}:`) do count += 1 end
-	expect(count).to_be(1)
-	expect(app:error()).to_be(nil)
-end)
+for _, mention in { false, true } do
+	test(`side creation: a handed-off question{if mention then " with a mention" else ""} waits for late models and sends only once`, function()
+		local app = open(true)
+		local catalog = table.clone(app:state("chat.catalog") :: any)
+		local session = table.clone(app:state("chat.session") :: any)
+		session.model = nil
+		app:set_state("chat.session", session)
+		local waiting = table.clone(catalog)
+		waiting.models = {}
+		app:set_state("chat.catalog", waiting)
+		app:frames(20)
+		local question = if mention then "café token tail" else "wait for models"
+		app:fill(MAIN, "/side " .. question)
+		if mention then
+			app:set_state("chat.composer.atoms", {
+				{ id = "mention", from = 11, to = 16, data = { kind = "chat", label = "token", link = "linked-mention" } },
+			})
+		end
+		app:key("Enter")
+		app:frames(30)
+		local id = unsent(app)
+		expect(id).never.to_be("")
+		expect(app:text(BOX)).to_contain(question)
+		if mention then
+			local atoms = app:state(`chat_lane_atoms_{id}`)
+			expect(atoms[1].from).to_be(5)
+			expect(atoms[1].to).to_be(10)
+		end
+		expect(calls(app)).never.to_contain("history:")
+		expect(calls(app)).never.to_contain("send:")
+		app:set_state("chat.catalog", catalog)
+		app:frames(60)
+		expect(calls(app)).to_contain(`history:chat-1:{id}:side`)
+		local sent = if mention then "café linked-mention tail" else question
+		expect(calls(app)).to_contain(`send:{id}:{sent}:fresh`)
+		app:set_state("chat.catalog", waiting)
+		app:set_state("chat.catalog", catalog)
+		app:frames(30)
+		local count = 0
+		for _ in calls(app):gmatch(`send:{id:gsub("%-", "%%-")}:`) do count += 1 end
+		expect(count).to_be(1)
+		expect(app:error()).to_be(nil)
+	end)
+end
 
 test("side creation: a handed-off question stays editable when no models arrive", function()
 	local app = open(true)

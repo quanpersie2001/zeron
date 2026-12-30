@@ -14,7 +14,7 @@ local Dock = require("@app/screens/chat/dock")
 local api = require("@app/screens/panel/home_api")
 local Previews = require("@app/screens/panel/previews")
 local lanes_seen = require("@app/screens/panel/lanes_seen")
-local lanes = require("@app/screens/chat/lanes")
+local chat_lanes = require("@app/screens/chat/lanes")
 
 local M = {}
 
@@ -1121,8 +1121,8 @@ M.Page = ui.component(function(props: Props): Node
 	end
 	if sid and props.new_side_chat then
 		local new_side = props.new_side_chat
-		table.insert(choices, { id = "panel-open-side-chat", icon = "side-chat", label = "panel.empty.side_chat", key = "S", showing = function(): boolean return lanes.takes_side(sid) end, run = function()
-			if not lanes.takes_side(sid) then return end
+		table.insert(choices, { id = "panel-open-side-chat", icon = "side-chat", label = "panel.empty.side_chat", key = "S", showing = function(): boolean return chat_lanes.takes_side(sid) end, run = function()
+			if not chat_lanes.takes_side(sid) then return end
 			new_side(sid)
 		end })
 	end

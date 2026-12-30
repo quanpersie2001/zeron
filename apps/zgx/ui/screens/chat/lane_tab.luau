@@ -650,7 +650,12 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		end
 		if not from_handoff and not lanes.takes_side(chat) and not (row_of(chat) and kids.is_child_thread(row_of(chat))) then
 			local side = ZeronCommands.of_text(draft:peek(), ZeronCommands.rows({}, true, true))
-			if side == "side" then return end
+			if side == "side" then
+				local held = ComposerAtoms.live(atoms)
+				-- The composer clears its value after on_send returns.
+				ui.after(0, function() ComposerAtoms.apply(draft, atoms, text, held) end)
+				return
+			end
 		end
 		local command: string? = nil
 		local arg: string? = nil
@@ -775,7 +780,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		local chosen = model:get()
 		local ready_access = access:get() ~= nil or lanes.blank_reason(chat, project:get(), device:get()) ~= nil
 		local text, entries, attached, files = draft:get(), atoms:get(), quotes:get(), Shared.cargo_of(chat)
-		if pending:get() and handed and (text ~= handed.text or not same(entries, handed.atoms or {}) or not same(attached, handed.quotes or {}) or not same(files, handed.cargo or {})) then
+		if pending:get() and handed and (text ~= handed.text or not ComposerAtoms.same(entries, handed.atoms or {}) or not same(attached, handed.quotes or {}) or not same(files, handed.cargo or {})) then
 			pending:set(false)
 			return
 		end
@@ -783,7 +788,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			ui.after(0, function()
 				if not pending:peek() then return end
 				pending:set(false)
-				if not handed or draft:peek() ~= handed.text or not same(ComposerAtoms.live(atoms), handed.atoms or {}) or not same(quotes:peek(), handed.quotes or {}) or not same(Shared.peek_cargo(chat), handed.cargo or {}) then return end
+				if not handed or draft:peek() ~= handed.text or not ComposerAtoms.same(ComposerAtoms.live(atoms), handed.atoms or {}) or not same(quotes:peek(), handed.quotes or {}) or not same(Shared.peek_cargo(chat), handed.cargo or {}) then return end
 				on_send(draft:peek(), true)
 			end)
 		end

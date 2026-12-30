@@ -701,6 +701,25 @@ function M.encode(text: string, atoms: { AtomEntry }?): string
 	return out
 end
 
+-- The editor adds presentation styles without changing the draft's atoms.
+function M.same(a: { AtomEntry }, b: { AtomEntry }): boolean
+	if #a ~= #b then return false end
+	for i, x in a do
+		local y = b[i]
+		if x.id ~= y.id or x.from ~= y.from or x.to ~= y.to then return false end
+		if x.data ~= y.data then
+			if not x.data or not y.data then return false end
+			for key, value in x.data do
+				if value ~= (y.data :: any)[key] then return false end
+			end
+			for key, value in y.data do
+				if value ~= (x.data :: any)[key] then return false end
+			end
+		end
+	end
+	return true
+end
+
 function M.restyle(atoms: { AtomEntry }?): { AtomEntry }
 	if not atoms or #atoms == 0 then
 		return atoms or {}

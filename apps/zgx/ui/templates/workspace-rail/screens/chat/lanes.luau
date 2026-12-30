@@ -410,7 +410,10 @@ end
 function M.Card(): Node
 	local function session(): string?
 		local s = route.session:get()
-		return if s then s.id else nil
+		if s then return s.id end
+		-- Promoted children are absent from route.session.
+		local id = route.chat:get().session
+		return if chat_row(id) then id else nil
 	end
 	return SessionLanes {
 		session = session,
@@ -425,7 +428,8 @@ function M.Card(): Node
 			return if s and s.id == session() then M.subagents() else {}
 		end,
 		can_new = function(): boolean
-			return M.takes_side(session())
+			local s = session()
+			return s == nil or M.takes_side(s)
 		end,
 		on_new = function()
 			M.new_side_chat(session())
