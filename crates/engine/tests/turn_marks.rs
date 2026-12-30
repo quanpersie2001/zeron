@@ -407,7 +407,7 @@ async fn a_crashed_turn_and_its_recovery_have_separate_marks() {
 }
 
 #[tokio::test]
-async fn the_first_turn_opener_is_durable_only_until_it_is_marked() {
+async fn every_turn_opener_is_durable_only_until_it_is_marked() {
     let (dir, core, stage) = begin().await;
     let journal = RunJournal::open(dir.path().join("orgs/dev-org/dev-user/journals")).unwrap();
     assert_eq!(journal.turn_opener(CHAT).as_deref(), Some("u1"));
@@ -417,10 +417,27 @@ async fn the_first_turn_opener_is_durable_only_until_it_is_marked() {
     core.sessions.steer(CHAT, "next", Some("u2".into())).await.unwrap();
     stage.send(steered());
     wait_for(|| core.sessions.running_turn(CHAT).as_deref() == Some("u2")).await;
-    assert_eq!(journal.turn_opener(CHAT), None, "marked chats need no opener sidecar");
+    assert_eq!(journal.turn_opener(CHAT).as_deref(), Some("u2"));
     stage.send(text("second answer"));
     stage.send(done(DoneStatus::Completed));
-    wait_for(|| marks(&core).len() == 2).await;
+    wait_for(|| marks(&core).len() == 2 && journal.turn_opener(CHAT).is_none()).await;
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_continued_turn_keeps_its_original_opener_until_it_is_marked() {
+    let (dir, core, stage) = begin().await;
+    let journal = RunJournal::open(dir.path().join("orgs/dev-org/dev-user/journals")).unwrap();
+    stage.send(text("first answer"));
+    stage.send(done(DoneStatus::Completed));
+    wait_for(|| marks(&core).len() == 1 && journal.turn_opener(CHAT).is_none()).await;
+    stage.send(steered());
+    wait_for(|| core.sessions.running_turn(CHAT).as_deref() == Some("u1")).await;
+    assert_eq!(journal.turn_opener(CHAT).as_deref(), Some("u1"));
+    stage.send(text("continued answer"));
+    stage.send(done(DoneStatus::Completed));
+    wait_for(|| marks(&core).len() == 2 && journal.turn_opener(CHAT).is_none()).await;
+    assert_eq!(marks(&core)[1], ("a2".into(), mark("u1", TurnOutcome::Completed)));
     core.shutdown().await;
 }
 
@@ -469,4 +486,44 @@ async fn a_crashed_first_turn_keeps_its_steered_segments_inside_the_turn() {
         assert_eq!(journal.turn_opener(CHAT), None);
         core.shutdown().await;
     }
+}
+
+#[tokio::test]
+async fn a_crashed_turn_keeps_an_opener_written_before_the_previous_reply() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("device-id"), DEVICE).unwrap();
+    let root = dir.path().join("orgs/dev-org/dev-user");
+    let store = DocsStore::open(&root).unwrap();
+    let doc = SessionDoc::init(CHAT).unwrap();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    for (id, role, status) in [
+        ("u1", MessageRole::User, MessageStatus::Complete),
+        ("u2", MessageRole::User, MessageStatus::Complete),
+        ("a1", MessageRole::Assistant, MessageStatus::Complete),
+        ("a2", MessageRole::Assistant, MessageStatus::Streaming),
+    ] {
+        doc.push_message(&SessionMessageEntry {
+            id: id.into(), role, status: Some(status),
+            parts: vec![MessagePart::Text { id: "t0".into(), text: id.into() }],
+            created_at: now, device_id: DEVICE.into(), continuation_of: None,
+            duration_ms: None, turn: None, context_omitted: None,
+        }).unwrap();
+    }
+    doc.set_turn_mark("a1", &mark("u1", TurnOutcome::Completed)).unwrap();
+    store.save_snapshot(CHAT, &doc.export_snapshot().unwrap()).unwrap();
+    let journal = RunJournal::open(root.join("journals")).unwrap();
+    journal.append(CHAT, &started()).unwrap();
+    journal.append(CHAT, &text("partial")).unwrap();
+    journal.note_turn_opener(CHAT, "u2");
+    drop(journal);
+    drop(store);
+    let core = assemble(dir.path(), Arc::new(Stage::default()));
+    wait_for(|| marks(&core).len() == 2).await;
+    assert_eq!(marks(&core), vec![
+        ("a1".into(), mark("u1", TurnOutcome::Completed)),
+        ("a2".into(), mark("u2", TurnOutcome::Interrupted)),
+    ]);
+    let turns = zeron_doc::turns(&entries(&core), None);
+    assert_eq!(turns.iter().find(|turn| turn.last_id == "a2").unwrap().opened_by.as_deref(), Some("u2"));
+    core.shutdown().await;
 }

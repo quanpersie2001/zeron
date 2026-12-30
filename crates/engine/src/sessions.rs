@@ -1530,7 +1530,7 @@ impl SessionsEngine {
                             note_context_omitted(handle.doc(), &user_id, carried.omitted);
                         }
                         if !st.active {
-                            note_first_turn_opener(&self.inner.journal, chat_id, handle.doc(), &user_id);
+                            self.inner.journal.note_turn_opener(chat_id, &user_id);
                         }
                         let scoped = turn.generation_scoped_stop();
                         let turn_gen = st.assign_steer_generation(scoped);
@@ -1800,7 +1800,7 @@ impl SessionsEngine {
         }
         if !idle {
             self.inner.journal.clear_user_stop(chat_id);
-            note_first_turn_opener(&self.inner.journal, chat_id, handle.doc(), &user_id);
+            self.inner.journal.note_turn_opener(chat_id, &user_id);
         }
         let opened_by = Arc::new(Mutex::new((!idle).then(|| user_id.clone())));
         handle.track_turn(opened_by.clone());
@@ -2236,7 +2236,7 @@ impl SessionsEngine {
                 note_context_omitted(handle.doc(), &user_id, carried.omitted);
             }
             if !st.active {
-                note_first_turn_opener(&self.inner.journal, chat_id, handle.doc(), &user_id);
+                self.inner.journal.note_turn_opener(chat_id, &user_id);
             }
             let scoped = turn.generation_scoped_stop();
             let turn_gen = st.assign_steer_generation(scoped);
@@ -6145,16 +6145,6 @@ fn finish_segment<'a>(
     .1)
 }
 
-fn note_first_turn_opener(journal: &RunJournal, chat_id: &str, doc: &SessionDoc, opened_by: &str) {
-    match doc.read_entries_shared() {
-        Ok(entries) if entries.iter().all(|entry| entry.turn.is_none()) => {
-            journal.note_turn_opener(chat_id, opened_by);
-        }
-        Ok(_) => {}
-        Err(err) => tracing::warn!(chat = %chat_id, error = %err, "turn opener lookup failed"),
-    }
-}
-
 /// The turn a run is on, until it settles.
 struct OpenTurn {
     opened_by: String,
@@ -7183,6 +7173,7 @@ async fn drive_run(
                     if open_turn.is_none() && let Some(opener) = &last_opener {
                         pending_checkpoint = None;
                         settled = None;
+                        inner.journal.note_turn_opener(&chat_id, opener);
                         open_turn = Some(OpenTurn { opened_by: opener.clone(), tail: None, continued: true });
                         *lock(&resume_state.opened_by) = Some(opener.clone());
                     }
@@ -7932,6 +7923,7 @@ async fn drive_run(
                 if open_turn.is_none() && let Some(opener) = &last_opener {
                     pending_checkpoint = None;
                     settled = None;
+                    inner.journal.note_turn_opener(&chat_id, opener);
                     open_turn = Some(OpenTurn { opened_by: opener.clone(), tail: None, continued: true });
                     *lock(&resume_state.opened_by) = Some(opener.clone());
                 }
@@ -8376,7 +8368,7 @@ async fn drive_run(
                 if let Some(turn) = open_turn.as_mut() {
                     turn.tail = Some(confirmed.message_id.clone());
                 } else {
-                    note_first_turn_opener(&inner.journal, &chat_id, doc_ref, &confirmed.message_id);
+                    inner.journal.note_turn_opener(&chat_id, &confirmed.message_id);
                     last_opener = Some(confirmed.message_id.clone());
                     pending_checkpoint = None;
                     settled = None;
@@ -8389,6 +8381,7 @@ async fn drive_run(
             } else if open_turn.is_none() && let Some(opener) = &last_opener {
                 pending_checkpoint = None;
                 settled = None;
+                inner.journal.note_turn_opener(&chat_id, opener);
                 open_turn = Some(OpenTurn { opened_by: opener.clone(), tail: None, continued: true });
             }
             *lock(&resume_state.opened_by) = open_turn.as_ref().map(|turn| turn.opened_by.clone());

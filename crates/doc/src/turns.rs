@@ -99,13 +99,16 @@ pub fn unsettled_turn<E: Borrow<SessionMessageEntry>>(
     opened_by: Option<&str>,
 ) -> Option<(String, String)> {
     let entries: Vec<&SessionMessageEntry> = entries.iter().map(Borrow::borrow).collect();
-    let opener = match entries.iter().rposition(|entry| entry.turn.is_some()) {
+    let tail = entries.iter().rfind(|entry| entry.role != MessageRole::System)?;
+    if tail.turn.is_some() {
+        return None;
+    }
+    let opener = opened_by.and_then(|id| entries.iter().position(|entry| {
+        entry.id == id && entry.role == MessageRole::User
+    })).or_else(|| match entries.iter().rposition(|entry| entry.turn.is_some()) {
         Some(last) => (last + 1..entries.len()).find(|&i| entries[i].role == MessageRole::User),
-        None => opened_by.and_then(|id| entries.iter().position(|entry| {
-            entry.id == id && entry.role == MessageRole::User
-        })).or_else(|| entries.iter().rposition(|entry| entry.role == MessageRole::User)),
-    }?;
-    let tail = entries[opener..].iter().rfind(|entry| entry.role != MessageRole::System)?;
+        None => entries.iter().rposition(|entry| entry.role == MessageRole::User),
+    })?;
     Some((entries[opener].id.clone(), tail.id.clone()))
 }
 
@@ -253,7 +256,21 @@ mod tests {
         assert_eq!(unsettled_turn(&entries, Some("missing")), Some(("u2".into(), "a2".into())));
         assert_eq!(unsettled_turn(&entries, Some("a1")), Some(("u2".into(), "a2".into())));
         entries[1].turn = Some(TurnMark { opened_by: "u1".into(), outcome: TurnOutcome::Completed });
-        assert_eq!(unsettled_turn(&entries, Some("u1")), Some(("u2".into(), "a2".into())));
+        assert_eq!(unsettled_turn(&entries, Some("u1")), Some(("u1".into(), "a2".into())));
+    }
+
+    #[test]
+    fn a_durable_opener_can_precede_the_last_mark_but_not_reopen_a_marked_tail() {
+        let mut entries = vec![
+            user("u1"), user("u2"),
+            marked(assistant("a1"), "u1", TurnOutcome::Completed), assistant("a2"),
+            entry("s", MessageRole::System),
+        ];
+        assert_eq!(unsettled_turn(&entries, Some("u2")), Some(("u2".into(), "a2".into())));
+        assert_eq!(unsettled_turn(&entries, Some("u1")), Some(("u1".into(), "a2".into())));
+        assert_eq!(unsettled_turn(&entries, None), None);
+        entries[3].turn = Some(TurnMark { opened_by: "u2".into(), outcome: TurnOutcome::Interrupted });
+        assert_eq!(unsettled_turn(&entries, Some("u2")), None);
     }
 
     #[test]
