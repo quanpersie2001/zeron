@@ -922,11 +922,13 @@ async fn captured_live_typed_forked_command_replays_into_its_chip() {
         .rposition(|e| matches!(e, AgentEvent::Done { .. }))
         .expect("the turn's Done");
     assert!(
-        matches!(&events[done - 2..=done], [
+        matches!(&events[done - 3..=done], [
             AgentEvent::Subagent { parent_tool_use_id, event },
             AgentEvent::ToolResult { id, is_error: false, .. },
+            AgentEvent::Checkpoint { id: checkpoint },
             AgentEvent::Done { status: DoneStatus::Completed, .. },
         ] if parent_tool_use_id == CHIP && id == CHIP
+            && checkpoint == "f1f0617b-93de-4a48-b42a-b1d72ae54d8d"
             && matches!(event.as_ref(), AgentEvent::Done { status: DoneStatus::Completed, .. })),
         "{events:?}"
     );

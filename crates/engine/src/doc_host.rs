@@ -7581,8 +7581,8 @@ mod inferred_turn_tests {
         Some(TurnMark { opened_by: opened_by.into(), outcome })
     }
 
-    #[test]
-    fn old_replies_are_published_with_their_turn_ends() {
+    #[tokio::test]
+    async fn old_replies_are_published_with_their_turn_ends() {
         let (_dir, host) = host();
         let handle = host.open("old").unwrap();
         append_turn(&handle, "u1", "a1");
@@ -7602,8 +7602,8 @@ mod inferred_turn_tests {
         }
     }
 
-    #[test]
-    fn a_running_turn_publishes_no_boundary() {
+    #[tokio::test]
+    async fn a_running_turn_publishes_no_boundary() {
         let (_dir, host) = host();
         let handle = host.open("running").unwrap();
         append_turn(&handle, "u1", "a1");
@@ -7629,8 +7629,8 @@ mod inferred_turn_tests {
         assert!(Arc::ptr_eq(&published[5], &raw[5]));
     }
 
-    #[test]
-    fn inferred_marks_are_not_written_to_the_doc() {
+    #[tokio::test]
+    async fn inferred_marks_are_not_written_to_the_doc() {
         let (_dir, host) = host();
         let handle = host.open("unmodified").unwrap();
         append_turn(&handle, "u1", "a1");
@@ -7642,8 +7642,8 @@ mod inferred_turn_tests {
         assert_eq!(handle.doc().doc().oplog_vv(), version);
     }
 
-    #[test]
-    fn an_unchanged_entry_keeps_its_published_arc() {
+    #[tokio::test]
+    async fn an_unchanged_entry_keeps_its_published_arc() {
         let (_dir, host) = host();
         let handle = host.open("cached").unwrap();
         append_turn(&handle, "u1", "a1");
@@ -7658,8 +7658,8 @@ mod inferred_turn_tests {
         assert!(lock(&handle.inferred_turns).entries.is_empty());
     }
 
-    #[test]
-    fn a_cold_tail_carries_the_same_marks_as_the_published_transcript() {
+    #[tokio::test]
+    async fn a_cold_tail_carries_the_same_marks_as_the_published_transcript() {
         let (_dir, host) = host();
         for (chat, opener) in [("old-tail", None), ("mixed-tail", Some("u2")), ("outside-tail", Some("u0"))] {
             let handle = host.open(chat).unwrap();
@@ -7687,8 +7687,8 @@ mod inferred_turn_tests {
         }
     }
 
-    #[test]
-    fn a_running_opener_outside_the_tail_prevents_inference_for_steers() {
+    #[tokio::test]
+    async fn a_running_opener_outside_the_tail_prevents_inference_for_steers() {
         let (_dir, host) = host();
         let handle = host.open("running-tail").unwrap();
         append_turn(&handle, "u0", "a0");
@@ -7701,8 +7701,8 @@ mod inferred_turn_tests {
         assert!(tail.iter().all(|entry| entry.turn.is_none()));
     }
 
-    #[test]
-    fn a_clipped_legacy_tail_leaves_unchanged_replies_for_the_full_since_frame() {
+    #[tokio::test]
+    async fn a_clipped_legacy_tail_leaves_unchanged_replies_for_the_full_since_frame() {
         let (_dir, host) = host();
         let handle = host.open("clipped-tail").unwrap();
         append_turn(&handle, "u0", "a0");

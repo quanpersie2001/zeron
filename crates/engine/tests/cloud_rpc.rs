@@ -533,6 +533,7 @@ async fn chats_run_on_cloud_get_their_own_session_machines() {
     let agent_creates = |chat_id: &str, device: Option<String>| {
         let mut op = serde_json::json!({
             "op": "createChat", "chatId": chat_id, "spaceId": "sp-app", "parentChatId": "chat-1",
+            "childKind": "subagent",
             "config": { "harness": "mock", "sandbox": "workspace-write", "access": "full-access" },
         });
         if let Some(device) = device {
