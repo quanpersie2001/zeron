@@ -583,7 +583,8 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			local left = table.clone(lanes.take_keys:peek())
 			left[chat] = nil
 			lanes.take_keys:set(left)
-			focus:add(1)
+			-- Wait until the mounted composer can receive focus.
+			ui.after(0, function() focus:add(1) end)
 		end)
 	end
 	local accounts = Shared.model_accounts(function(): string?

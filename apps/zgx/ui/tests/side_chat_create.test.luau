@@ -40,6 +40,15 @@ test("side creation: there is one launcher and closing an unsent tab creates not
 	expect(calls(app)).never.to_contain("history:")
 end)
 
+test("side creation: launcher moves focus from the main composer to the side composer", function()
+	local app = open(true)
+	app:click(MAIN)
+	expect(app:tree(MAIN)).to_contain("focused")
+	app:click('#session-lanes >> role:button "Side chat"')
+	app:frames(30)
+	expect(app:tree(BOX)).to_contain("focused")
+end)
+
 test("side creation: bare side keeps main cargo and does not send or stop a busy main chat", function()
 	local app = open(true)
 	app:command("main_draft")
