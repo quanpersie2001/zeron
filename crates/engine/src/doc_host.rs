@@ -571,14 +571,9 @@ fn inferred_turn_marks<'a, E: std::borrow::Borrow<SessionMessageEntry>>(
         entries.iter().position(|entry| entry.borrow().id == mark.opened_by).unwrap_or(at)
     });
     // A remote viewer cannot distinguish completed segments from replies split by a steer.
-    let unsettled_remote = running.is_none() && (
-        entries.iter().rev()
-            .find(|entry| entry.borrow().role == MessageRole::Assistant)
-            .is_some_and(|entry| entry.borrow().status == Some(MessageStatus::Streaming))
-        || entries.iter().rev()
-            .find(|entry| entry.borrow().role != MessageRole::System)
-            .is_some_and(|entry| entry.borrow().role == MessageRole::User)
-    );
+    let unsettled_remote = running.is_none() && entries.iter().rev()
+        .find(|entry| entry.borrow().role == MessageRole::Assistant)
+        .is_some_and(|entry| entry.borrow().status == Some(MessageStatus::Streaming));
     let turns = match marked_start {
         Some(0) => Vec::new(),
         Some(at) => zeron_doc::turns(&entries[..=at], None),
@@ -7614,18 +7609,6 @@ mod inferred_turn_tests {
         handle.publish_messages();
         assert_eq!(watch.borrow().entries[1].turn, mark("u1", TurnOutcome::Completed));
         assert_eq!(handle.newest_entries_with_turns(4, 100).unwrap()[1].turn, mark("u1", TurnOutcome::Completed));
-    }
-
-    #[tokio::test]
-    async fn a_remote_pending_user_does_not_publish_a_steered_segment_as_completed() {
-        let (_dir, host) = host();
-        let handle = host.open("pending-user").unwrap();
-        append_turn(&handle, "u1", "a1");
-        handle.doc().push_message(&entry("u2", MessageRole::User)).unwrap();
-        handle.doc().push_message(&entry("system", MessageRole::System)).unwrap();
-        let watch = handle.watch_messages();
-        assert!(watch.borrow().entries.iter().all(|entry| entry.turn.is_none()));
-        assert!(handle.newest_entries_with_turns(4, 100).unwrap().iter().all(|entry| entry.turn.is_none()));
     }
 
     #[tokio::test]
