@@ -287,7 +287,8 @@ for _, question in { "/settings", "/side x" } do
 	test(`side creation: handed-off {question} is sent as question text`, function()
 		local app = open(true)
 		app:fill(MAIN, `/side {question}`)
-		app:key("Escape")
+		if question == "/settings" then expect(app:has("role:option")).to_be(true) end
+		if app:has("role:option") then app:key("Escape") end
 		app:key("Enter")
 		app:frames(60)
 		local id = calls(app):match("history:chat%-1:([%w%-]+)") :: string
@@ -307,7 +308,8 @@ test("side creation: a manual retry after a handed-off failure recognizes Zeron 
 	local app = open(true)
 	app:command("send_fails")
 	app:fill(MAIN, "/side /settings")
-	app:key("Escape")
+	expect(app:has("role:option")).to_be(true)
+	if app:has("role:option") then app:key("Escape") end
 	app:key("Enter")
 	app:frames(60)
 	local id = calls(app):match("history:chat%-1:([%w%-]+)") :: string
@@ -316,7 +318,7 @@ test("side creation: a manual retry after a handed-off failure recognizes Zeron 
 	expect(app:text(BOX)).to_contain("/settings")
 	expect(app:state("shell_route_path")).to_be("/session/chat-1")
 	app:click(BOX)
-	app:key("Escape")
+	if app:has("role:option") then app:key("Escape") end
 	app:key("Enter")
 	app:frames(30)
 	expect(app:state("shell_route_path")).to_be("/settings/general")
