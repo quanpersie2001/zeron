@@ -7776,22 +7776,21 @@ impl DocHost {
                 crate::workspace_host::linked_worktree_root(Path::new(&spec.repo_path))
                     .unwrap_or_else(|| spec.repo_path.clone())
             }));
-        let marked = if let Some(cwd) = chat.as_ref().and_then(|chat| chat.cwd.as_deref())
-            && let Some(repos) = self.inner.repos.get()
-            && let Ok(head) = repos.git_head_path(Path::new(cwd)).await
-        {
-            std::fs::read_to_string(head.with_file_name("zeron-chat")).ok().as_deref() == Some(chat_id)
-        } else { false };
         let existing = chat.as_ref().and_then(|chat| chat.cwd.as_deref()).filter(|cwd| {
             let Some(project) = project.as_deref() else { return false };
-            // Only delegated children may reuse an unmarked registered checkout.
-            (delegated || marked)
-                && !crate::host_paths::same_path_identity(Path::new(cwd), Path::new(project))
+            !crate::host_paths::same_path_identity(Path::new(cwd), Path::new(project))
                 && crate::workspace_host::linked_worktree_root(Path::new(cwd)).is_some()
                 && crate::workspace_host::git_common_dir(Path::new(cwd)).is_some_and(|common| {
                     Some(common) == crate::workspace_host::git_common_dir(Path::new(project))
                 })
         });
+        // Only delegated children may reuse an unmarked registered checkout.
+        // Ordinary folders need no ownership probe at all.
+        let existing = if delegated { existing } else if let Some(cwd) = existing
+            && let Some(repos) = self.inner.repos.get()
+            && let Ok(head) = repos.git_head_path(Path::new(cwd)).await
+            && std::fs::read_to_string(head.with_file_name("zeron-chat")).ok().as_deref() == Some(chat_id)
+        { Some(cwd) } else { None };
         if let Some(cwd) = existing {
             request.cwd = cwd.to_owned();
             if let Some(spec) = request.worktree.take()
