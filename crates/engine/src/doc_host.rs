@@ -7361,9 +7361,6 @@ impl DocHost {
                     request.cwd = cwd;
                 }
                 self.prepare_run_checkout(chat_id, &mut request, Some(&entry.id)).await?;
-                if let Some(ws) = self.workspace() {
-                    ws.claim_chat(chat_id, Some(&request.cwd))?;
-                }
                 let harness = self.harness_for_request(chat_id, &request);
                 let chat_config = self.workspace().and_then(|ws| ws.chat_config(chat_id));
                 if let Some(config) = &chat_config {
@@ -7416,7 +7413,7 @@ impl DocHost {
                 sessions.note_provider_switch(chat_id, harness, handle, Some(message_id));
                 // Dispatch publishes the user together with its ledger registration.
                 // Discovery can await or fail before that atomic publication.
-                self.dispatch_with_source_context_at(
+                self.dispatch_prepared_with_source_context_at(
                     sessions,
                     chat_id,
                     harness,
@@ -7710,6 +7707,18 @@ impl DocHost {
     ) -> Result<String, EngineError> {
         let mut request = request;
         self.prepare_run_checkout(chat_id, &mut request, None).await?;
+        self.dispatch_prepared_with_source_context_at(sessions, chat_id, harness, request, message_id, issued_at).await
+    }
+
+    async fn dispatch_prepared_with_source_context_at(
+        &self,
+        sessions: &SessionsEngine,
+        chat_id: &str,
+        harness: HarnessId,
+        request: zeron_proto::RunRequest,
+        message_id: Option<String>,
+        issued_at: Option<i64>,
+    ) -> Result<String, EngineError> {
         if self.workspace().is_some() {
             let host = self.clone();
             let chat_id = chat_id.to_owned();
@@ -7736,7 +7745,10 @@ impl DocHost {
         request: &mut zeron_proto::RunRequest,
         command_id: Option<&str>,
     ) -> Result<(), EngineError> {
-        let chat = self.workspace().and_then(|ws| ws.chat(chat_id).ok().flatten());
+        let chat = if let Some(ws) = self.workspace() {
+            ws.claim_chat(chat_id, Some(&request.cwd))?;
+            Some(ws.chat(chat_id)?.ok_or_else(|| EngineError::Other("Chat no longer exists".into()))?)
+        } else { None };
         // A command can precede its row; claim_chat may just have assigned scratch.
         // Preserve explicit absolute home paths for standalone/side chats.
         if zeron_proto::projectless::is_home_cwd(&request.cwd)
@@ -7820,8 +7832,11 @@ impl DocHost {
         // registry cwd alone is not evidence that this chat allocated it.
         // Record the allocation before any further probe or file write can fail.
         if let Some(ws) = self.workspace() {
-            ws.set_chat_cwd(chat_id, &worktree.path)?;
-            ws.set_chat_branch(chat_id, &worktree.branch)?;
+            if !ws.set_chat_cwd(chat_id, &worktree.path)?
+                || !ws.set_chat_branch(chat_id, &worktree.branch)?
+            {
+                return Err(EngineError::CheckoutRetained(worktree.path.clone()));
+            }
         }
         let stamp = async {
             let head = repos.git_head_path(std::path::Path::new(&worktree.path)).await?;

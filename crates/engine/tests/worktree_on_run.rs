@@ -1257,3 +1257,30 @@ async fn a_side_of_a_side_needs_its_own_marked_checkout() {
     core.shutdown().await;
     assert_ne!(w1, w2, "REV side 2 asked for its own worktree");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_before_metadata_records_its_checkout_after_claim_and_reuses_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-b", "main"]);
+    git(&repo, &["-c", "user.name=Test", "-c", "user.email=t@example.test", "commit", "--allow-empty", "-m", "base"]);
+    let cwds = Arc::new(Mutex::new(Vec::new()));
+    let registry = Arc::new(HarnessRegistry::new());
+    registry.register(Arc::new(RecordingHarness { cwds: cwds.clone() }));
+    let core = EngineCore::assemble(&tmp.path().join("data"), registry, HarnessId::Mock, None).unwrap();
+    zeron_rpc::memory_client(core.rpc_service()).call(zeron_rpc::methods::SET_WORKTREE_SETTINGS, serde_json::json!({
+        "useCustomDirectory": true, "customDirectory": tmp.path().join("worktrees"),
+    })).await.unwrap();
+    for n in 0..2 {
+        let id = core.doc_host.queue_command(CHAT, run_payload(&format!("m{n}"), &repo.to_string_lossy(), None)).unwrap();
+        wait_for(|| command_state(&core, CHAT, &id).is_some_and(|(status, _)| status == SessionCommandStatus::Applied), "claimed run").await;
+        wait_for(|| complete_assistant_count(&core) == n + 1, "claimed reply").await;
+        let chat = core.workspace.chat(CHAT).unwrap().unwrap();
+        assert!(chat.branch.as_deref().is_some_and(|branch| branch.starts_with("zeron/")));
+        assert_eq!(chat.cwd.as_ref(), cwds.lock().unwrap().first());
+    }
+    let recorded = cwds.lock().unwrap().clone();
+    assert_eq!(recorded[0], recorded[1]);
+    core.shutdown().await;
+}
