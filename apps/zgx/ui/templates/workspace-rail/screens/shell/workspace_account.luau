@@ -10,7 +10,7 @@ local agents = require("@account/agents")
 local route = require("@app/screens/shell/route")
 local sidebar = require("@app/screens/shell/sidebar")
 
-local catalog = ui.shared("chat.catalog", { harnesses = {} } :: any)
+local catalog = ui.shared("chat.catalog", { state = "looking", harnesses = {}, models = {} } :: any)
 local fallback = {
 	codex = { label = "Codex", mark = "openai" },
 	["claude-code"] = { label = "Claude Code", mark = "claude" },
