@@ -818,7 +818,7 @@ pub(crate) fn describe_exit(status: Option<std::process::ExitStatus>) -> String 
 }
 
 pub(crate) fn redacted_log_text(text: &str) -> String {
-    crate::agent_launch::redact(text).into_owned()
+    crate::agent_launch::redact(&crate::redact::strip_ansi(text)).into_owned()
 }
 
 pub(crate) fn redacted_error(error: HarnessError) -> HarnessError {

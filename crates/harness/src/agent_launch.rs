@@ -333,6 +333,17 @@ pub fn set(id: HarnessId, launch: AgentLaunch) {
 /// Hides the secret values, current and recently replaced. For text that leaves the
 /// process: chat errors, stderr tails, sign-in output and RPC errors.
 pub fn redact(text: &str) -> Cow<'_, str> {
+    redact_values(text, false)
+}
+
+/// Short configured values are meaningful only in sign-in failure text.
+/// Strip terminal escapes before checking their word boundaries.
+pub fn redact_sign_in(text: &str) -> String {
+    let plain = crate::redact::strip_ansi(text);
+    redact_values(&plain, true).into_owned()
+}
+
+fn redact_values(text: &str, short_values: bool) -> Cow<'_, str> {
     let table = table().read().unwrap_or_else(PoisonError::into_inner);
     let mut secrets: Vec<&str> = table
         .launches
@@ -343,8 +354,8 @@ pub fn redact(text: &str) -> Cow<'_, str> {
             // Output read line by line never holds a multi-line value whole.
             let lines = value
                 .lines()
-                .filter(|line| !line.trim().is_empty());
-            std::iter::once(value).chain(lines)
+                .filter(|line| line.len() >= MIN_REDACTED_BYTES);
+            std::iter::once(value).filter(move |value| short_values || value.len() >= MIN_REDACTED_BYTES).chain(lines)
         })
         .collect();
     // Longest first, so a value holding another one goes whole.
@@ -427,9 +438,11 @@ mod tests {
         set(id, launch);
         assert_eq!(
             redact("a outer-secret-value-123 b secret-value 1234567 production"),
-            "a [redacted] b [redacted] [redacted] production"
+            "a [redacted] b [redacted] 1234567 production"
         );
         assert_eq!(redact("error: '1234567'; x1234567 1234567x"),
+            "error: '1234567'; x1234567 1234567x");
+        assert_eq!(redact_sign_in("error: '\x1b[31m1234567\x1b[0m'; x1234567 1234567x"),
             "error: '[redacted]'; x1234567 1234567x");
         set(id, AgentLaunch::default());
     }
@@ -452,8 +465,11 @@ mod tests {
         );
         assert_eq!(
             redact("got second-line-88bb, short"),
-            "got [redacted], [redacted]"
+            "got [redacted], short"
         );
+        assert_eq!(redact_sign_in("got short, second-line-88bb"), "got short, [redacted]");
+        set(id, env_only(&[("JSON", "{\n  \"token\": \"long-value-123\"\n}")]));
+        assert_eq!(redact("401 {\"error\": {\"code\": 5}}"), "401 {\"error\": {\"code\": 5}}");
         set(id, AgentLaunch::default());
     }
 

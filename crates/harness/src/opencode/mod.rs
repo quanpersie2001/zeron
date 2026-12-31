@@ -888,7 +888,7 @@ impl Server {
             tokio::spawn(async move {
                 let mut lines = crate::lossy_lines::lossy_lines(stdout);
                 while let Ok(Some(line)) = lines.next_line().await {
-                    tracing::debug!(target: "zeron_harness::opencode", "stdout: {line}");
+                    tracing::debug!(target: "zeron_harness::opencode", "stdout: {}", crate::redacted_log_text(&line));
                     if line.to_ascii_lowercase().contains("server listening on") {
                         listening.notify_one();
                     }

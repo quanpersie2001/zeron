@@ -7636,8 +7636,8 @@ fn wire_login_child(mut child: zeron_harness::process::Child) -> LoginChildHandl
 }
 
 fn redact_login_output(text: &str) -> String {
-    let text = zeron_harness::agent_launch::redact(text);
-    zeron_harness::redact::redact_output(text.as_ref())
+    let text = zeron_harness::agent_launch::redact_sign_in(text);
+    zeron_harness::redact::redact_output(&text)
 }
 
 fn codex_login_command_error(error: zeron_harness::HarnessError) -> String {
@@ -8308,7 +8308,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        let output = Mutex::new(format!("first line\nsign-in failed with {secret}\n"));
+        let output = Mutex::new(format!("first line\nsign-in failed with \x1b[31m{secret}\x1b[0m\n"));
         let failure = login_child_failure(Some(1), &output);
         assert_eq!(failure, "sign-in failed with [redacted]");
     }

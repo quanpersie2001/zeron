@@ -1990,7 +1990,7 @@ async fn report_lines(
         tracing::debug!(
             target: "zeron_harness::acp",
             "sign-in output: {}",
-            crate::redact::redact_output(&line)
+            crate::redact::redact_output(&crate::redacted_log_text(&line))
         );
         if let Some(url) = sign_in_url(&line) {
             on_progress(SignInProgress::OpenBrowser(url));
@@ -2615,7 +2615,7 @@ impl AcpHarness {
                     tracing::debug!(
                         target: "zeron_harness::acp",
                         "sign-in stderr: {}",
-                        crate::redact::redact_output(&line)
+                        crate::redact::redact_output(&crate::redacted_log_text(&line))
                     );
                     if let Some(url) = sign_in_url(&line).filter(|url| accept_url(url))
                         && !announced.swap(true, std::sync::atomic::Ordering::AcqRel)
