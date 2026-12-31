@@ -1560,6 +1560,13 @@ impl Repos {
                 "BISECT_LOG", "rebase-merge", "rebase-apply", "sequencer"]
                 .iter().any(|name| metadata.join(name).exists())
         { return Ok(false); }
+        let index = match self.git(&["ls-files", "-v", "-z"], Some(&path)).await {
+            Ok(index) => index,
+            Err(_) => return Ok(false),
+        };
+        if index.split('\0').filter_map(|entry| entry.as_bytes().first())
+            .any(|flag| flag.is_ascii_lowercase() || *flag == b'S')
+        { return Ok(false); }
         if !self.git(&["status", "--porcelain", "--untracked-files=all", "--ignored=matching"], Some(&path)).await?.is_empty() {
             return Ok(false);
         }
@@ -2522,7 +2529,7 @@ mod tests {
     #[tokio::test]
     async fn deleted_child_cleanup_requires_every_safety_condition() {
         for case in ["clean", "missing-mark", "wrong-mark", "unregistered", "outside-root", "shared",
-            "changed", "staged", "untracked", "ignored", "operation", "locked", "foreign-branch", "unmerged", "unknown-origin", "default-merged"] {
+            "changed", "staged", "untracked", "ignored", "assume-unchanged", "skip-worktree", "unreadable-index", "operation", "locked", "foreign-branch", "unmerged", "unknown-origin", "default-merged"] {
             let dir = tempfile::tempdir().unwrap();
             let repo = dir.path().join("repo");
             std::fs::create_dir(&repo).unwrap();
@@ -2550,6 +2557,12 @@ mod tests {
                 "missing-mark" => std::fs::remove_file(head.with_file_name("zeron-chat")).unwrap(),
                 "unregistered" => std::fs::remove_file(head.with_file_name("gitdir")).unwrap(),
                 "changed" => std::fs::write(path.join("tracked"), "changed").unwrap(),
+                "assume-unchanged" | "skip-worktree" => {
+                    let flag = if case == "assume-unchanged" { "--assume-unchanged" } else { "--skip-worktree" };
+                    repos.git(&["update-index", flag, "tracked"], Some(&path)).await.unwrap();
+                    std::fs::write(path.join("tracked"), "hidden work").unwrap();
+                }
+                "unreadable-index" => std::fs::write(head.with_file_name("index"), "broken").unwrap(),
                 "staged" => { std::fs::write(path.join("tracked"), "changed").unwrap(); repos.git(&["add", "tracked"], Some(&path)).await.unwrap(); }
                 "untracked" => std::fs::write(path.join("untracked"), "keep").unwrap(),
                 "ignored" => std::fs::write(path.join("ignored"), "keep").unwrap(),
