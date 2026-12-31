@@ -987,6 +987,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn separate_git_dirs_need_reverse_registration_before_delegating_another_checkout() {
+        let (_temp, core) = core().await;
+        let dirs = tempfile::tempdir().unwrap();
+        let repo = dirs.path().join("separate");
+        let metadata = dirs.path().join("metadata");
+        let linked = dirs.path().join("linked");
+        git(dirs.path(), &["init", "--separate-git-dir", metadata.to_str().unwrap(), repo.to_str().unwrap()]);
+        git(&repo, &["-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "--allow-empty", "-m", "base"]);
+        git(&repo, &["worktree", "add", "-b", "linked", linked.to_str().unwrap()]);
+        chat_at(&core, "parent", &repo).await;
+        create_space(&core, "separate-space", &repo);
+        let rpc = core.rpc_service();
+        let mut params = create_child(&core.device_id, "child", "parent", linked.to_str().unwrap());
+        params["spaceId"] = json!("separate-space");
+        let denied = with_caller(agent("parent"), async { rpc.agent_gate(methods::MUTATE, params.clone()) }).await;
+        assert!(matches!(denied, Err(RpcError::Failed(reason)) if reason == crate::workspace_host::UNVERIFIED_PROJECT_GITFILE));
+        git(dirs.path(), &["config", "--file", metadata.join("config").to_str().unwrap(), "core.worktree", repo.to_str().unwrap()]);
+        with_caller(agent("parent"), async { rpc.agent_gate(methods::MUTATE, params) }).await.unwrap();
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn another_project_is_checked_against_that_projects_repository() {
         let (_temp, core) = core().await;
         let dirs = tempfile::tempdir().unwrap();

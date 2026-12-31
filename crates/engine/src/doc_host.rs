@@ -241,6 +241,7 @@ mod command_resolution_tests {
                 DELEGATED_GIT_CWD,
                 DELEGATED_FOLDER_CWD,
                 DELEGATED_PROJECT_UNAVAILABLE,
+                crate::workspace_host::UNVERIFIED_PROJECT_GITFILE,
             ] {
                 assert_eq!(
                     command_error_resolution(&entry, EngineError::RunRefused(reason.into()))
