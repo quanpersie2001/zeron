@@ -37,7 +37,6 @@ export type View = {
 	code: CodeView,
 	busy: () -> string,
 	link_chip: (target: string, label: string?) -> { file: boolean?, skill: string?, chat: { title: string?, unresolved: boolean? }? }?,
-	link_tip: (target: string, label: string?) -> any,
 	path_tip: (target: string) -> any,
 	of_reply: (reply: string) -> View,
 }
@@ -156,9 +155,6 @@ function M.for_view(ctx: Context.Ctx | () -> Context.Ctx?, opts: ViewOptions?): 
 		link_menu = LinkMenu(open, session, current),
 		path_menu = LinkMenu(open, session, current, "tool"),
 		link_chip = LinkChips(session),
-		link_tip = function(target: string, label: string?): any
-			return Open.tip(target, current(), nil, label)
-		end,
 		path_tip = function(target: string): any
 			return Open.tip(target, current(), "tool")
 		end,

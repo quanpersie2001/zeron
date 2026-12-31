@@ -1562,7 +1562,7 @@ fn shared_v2_child_disclosure_is_visible_on_keyboard_focus() {
 }
 
 #[test]
-fn shared_localhost_markdown_hover_and_source_routing_work_in_both_templates() {
+fn shared_localhost_markdown_source_routing_works_in_both_templates() {
     let tests = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui/tests/lane_links.test.luau");
     for template in ["zeron-v2", "workspace-rail"] {
         let root = tempfile::tempdir().unwrap();

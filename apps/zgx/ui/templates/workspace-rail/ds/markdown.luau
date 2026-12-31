@@ -18,7 +18,6 @@ local ChatChipLook = require("@self/chat_chip_look")
 local AttachmentMentions = require("@self/attachment_mentions")
 local locale = require("@self/locale")
 local look = require("@self/look")
-local Tooltip = require("@self/tooltip")
 local FileCard = require("@self/file_card")
 
 export type LinkEntry = Links.Entry
@@ -50,7 +49,6 @@ export type Props = {
 	code: Code?,
 	settled: (() -> boolean)?,
 	busy: (() -> string)?,
-	link_tip: ((target: string, label: string?) -> any)?,
 	attached: { [string]: { kind: string, icon: string? } }?,
 	task: ((k: number, done: boolean) -> ())?,
 	window: { key: string, file: boolean?, view: Ref, offset: State<number>, live: (() -> boolean)?, at_end: State<boolean>?, row: Ref? }?,
@@ -283,7 +281,6 @@ type Ctx = {
 	owner: (string | () -> string?)?,
 	web_panel: (string | () -> string?)?,
 	link_menu: ((target: string) -> Links.Menu?)?,
-	link_tip: ((target: string, label: string?) -> any)?,
 	link_chip: ((target: string, label: string?) -> LinkChip?)?,
 	file_link: ((target: string) -> boolean)?,
 	file_cards: FileCard.Files?,
@@ -1274,21 +1271,6 @@ local function runs_render(list: { MarkdownRun }, style: { [string]: any }?, ctx
 					mention_chip(span, r.a, r.x, chip)
 				end
 				local target = r.a
-				if ctx and ctx.link_tip then
-					local tip = ui.use_state(target)
-					local turn = 0
-					span.tooltip = Tooltip { function(): string return tip:get() end }
-					span.on_hover = function(inside: boolean)
-						turn += 1
-						local mine = turn
-						if not inside then return end
-						local function said(text: any)
-							if mine == turn and type(text) == "string" then tip:set(text) end
-						end
-						local got = ctx.link_tip(target, r.x)
-						if type(got) == "table" and got.after then got:after(said, function() end) else said(got) end
-					end
-				end
 				local open = if ctx then ctx.open else nil
 				local asked = if ctx then ctx.link_menu else nil
 				if opens(target) then
@@ -2919,8 +2901,8 @@ return ui.component(function(props: Props): Node
 			epoch_seen = "",
 		}
 	end
-	local ctx: Ctx? = if props.image or props.open or props.owner or props.web_panel or props.link_menu or props.link_chip or props.link_tip or props.file_link or props.file_cards or codes or props.busy or props.attached or props.task or props.pictures or props.small
-		then { image = props.image, image_size = props.image_size, open = props.open, owner = props.owner, web_panel = props.web_panel, link_menu = props.link_menu, link_chip = props.link_chip, link_tip = props.link_tip, file_link = props.file_link, codes = codes, busy = props.busy, attached = props.attached, task = props.task, tasks = {}, pictures = props.pictures, group = props.group, small = props.small }
+	local ctx: Ctx? = if props.image or props.open or props.owner or props.web_panel or props.link_menu or props.link_chip or props.file_link or props.file_cards or codes or props.busy or props.attached or props.task or props.pictures or props.small
+		then { image = props.image, image_size = props.image_size, open = props.open, owner = props.owner, web_panel = props.web_panel, link_menu = props.link_menu, link_chip = props.link_chip, file_link = props.file_link, codes = codes, busy = props.busy, attached = props.attached, task = props.task, tasks = {}, pictures = props.pictures, group = props.group, small = props.small }
 		else nil
 	if ctx and props.file_cards then
 		ctx.file_cards = props.file_cards

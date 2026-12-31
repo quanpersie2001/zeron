@@ -292,12 +292,6 @@ test("localhost in side Markdown uses its source device and services, not its pa
 	app:click('.side-chat-tab >> role:link "the dev server"')
 	app:frames(10)
 	expect(calls(app)).to_contain("panel_for:chat-1:http://side.proj.localhost:7400/app")
-	-- A click dismisses the tooltip until the pointer leaves, as usual.
-	app:hover("#session-lanes")
-	app:frames(2)
-	app:hover('.side-chat-tab >> role:link "the dev server"')
-	expect(app:wait('.hover-card-frame', { timeout_ms = 2000 })).to_be(true)
-	expect(app:tree('.hover-card-frame')).to_contain("preview side")
 	expect(app:error()).to_be(nil)
 end)
 

@@ -311,7 +311,6 @@ local function Session(id: Id?): Node
 						open_path = links.open_path,
 						path_menu = links.path_menu,
 						path_tip = links.path_tip,
-						link_tip = links.link_tip,
 						link_owner = links.web_owner,
 						link_panel = links.web_panel,
 						link_chip = links.link_chip,

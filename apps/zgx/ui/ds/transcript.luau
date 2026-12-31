@@ -81,7 +81,6 @@ export type Props = {
 	open_link: ((target: string) -> ())?,
 	open_path: ((target: string) -> ())?,
 	path_menu: ((target: string) -> Markdown.LinkMenu?)?,
-	link_tip: ((target: string, label: string?) -> any)?,
 	path_tip: ((target: string) -> any?)?,
 	link_owner: (string | () -> string?)?,
 	link_panel: (string | () -> string?)?,
@@ -701,7 +700,6 @@ type View = {
 	busy: (() -> string)?,
 	open_path: ((target: string) -> ())?,
 	path_menu: ((target: string) -> Markdown.LinkMenu?)?,
-	link_tip: ((target: string, label: string?) -> any)?,
 	path_tip: ((target: string) -> any?)?,
 	open_subagent: ((sub: any) -> ())?,
 	chat_of: ((id: string) -> { title: string, mark: Mark.Name?, status: string?, detail: string? }?)?,
@@ -720,7 +718,6 @@ local function reply_links(props: Props, id: string): any
 		web_panel = props.link_panel,
 		link_menu = props.link_menu,
 		link_chip = props.link_chip,
-		link_tip = props.link_tip,
 		code = props.link_code,
 		busy = props.link_busy,
 		open_path = props.open_path,
@@ -940,7 +937,6 @@ local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, 
 			web_panel = if view then view.web_panel else nil,
 			link_menu = if view then view.link_menu else nil,
 			link_chip = if view then view.link_chip else nil,
-			link_tip = if view then view.link_tip else nil,
 			code = if view then view.code else nil,
 			settled = function(): boolean
 				return now().streaming ~= true
@@ -1326,7 +1322,6 @@ local function reply(
 			web_panel = if view then view.web_panel else nil,
 			link_menu = if view then view.link_menu else nil,
 			link_chip = if view then view.link_chip else nil,
-			link_tip = if view then view.link_tip else nil,
 			code = if view then view.code else nil,
 			settled = function(): boolean
 				return row:get().streaming ~= true
@@ -2415,7 +2410,6 @@ local function Transcript(props: Props): Node
 							web_panel = props.link_panel,
 							link_menu = props.link_menu,
 							link_chip = props.link_chip,
-							link_tip = props.link_tip,
 							pictures = props.sent_pictures,
 							find = if find_for then find_for(`{m.id}:u`) else nil,
 						},
@@ -2431,7 +2425,7 @@ local function Transcript(props: Props): Node
 						strip(m, state, hovered),
 						waiting_line(state, props.on_retry, props.turn_state),
 					}
-					else reply(m, state, props.draft, hovered, props.compact, { on_branch = props.on_branch, branch_locked = props.branch_locked, branch_offered = props.branch_offered, on_add_to_chat = props.on_add_to_chat, can_add_to_chat = props.can_add_to_chat, turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = own.open, owner = own.web_owner, web_panel = own.web_panel, link_menu = own.link_menu, link_chip = own.link_chip, link_tip = own.link_tip, code = own.code, busy = own.busy, open_path = own.open_path, path_menu = own.path_menu, path_tip = own.path_tip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for }),
+					else reply(m, state, props.draft, hovered, props.compact, { on_branch = props.on_branch, branch_locked = props.branch_locked, branch_offered = props.branch_offered, on_add_to_chat = props.on_add_to_chat, can_add_to_chat = props.can_add_to_chat, turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = own.open, owner = own.web_owner, web_panel = own.web_panel, link_menu = own.link_menu, link_chip = own.link_chip, code = own.code, busy = own.busy, open_path = own.open_path, path_menu = own.path_menu, path_tip = own.path_tip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for }),
 			},
 		}
 	end

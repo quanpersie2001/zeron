@@ -2226,12 +2226,9 @@ ui.command {
 	title = "Ask a link's tooltip",
 	run = function()
 		local Links = (require :: any)("@app/screens/chat/links")
-		local view = Links.for_view(function(): any
-			return Links.context.build(store.session:peek())
-		end)
-		local ask = if tip_source:peek() == "tool" then view.path_tip else view.link_tip
+		local ctx = Links.context.build(store.session:peek())
 		local label = tip_label:peek()
-		local p = ask(tip_target:peek(), if label ~= "" then label else nil)
+		local p = Links.open.tip(tip_target:peek(), ctx, if tip_source:peek() == "tool" then "tool" else nil, if label ~= "" then label else nil)
 		if not p then
 			tip_text:set("-")
 			return
