@@ -1184,3 +1184,32 @@ async fn a_remote_parent_does_not_grant_its_cwd_to_a_raw_local_run() {
     assert!(rig.stage.cwds.lock().unwrap().is_empty());
     rig.core.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retry_publishes_its_pending_attempt_before_ending_the_old_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path(), true);
+    rig.child("kid", HarnessId::Codex, "other-device");
+    let handle = rig.core.doc_host.open_local("kid").unwrap();
+    let old: zeron_doc::SessionCommandEntry = serde_json::from_value(json!({
+        "id":"old", "payload":{"kind":"run", "messageId":"retry-task", "request":run_request(HarnessId::Codex, "go")},
+        "issuedBy":rig.core.device_id, "issuedAt":1, "expiresAt":2, "status":"pending"
+    })).unwrap();
+    handle.doc().queue_command(&old).unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let changes = seen.clone();
+    let watched = handle.clone();
+    let _subscription = handle.doc().doc().subscribe_root(Arc::new(move |_| {
+        changes.lock().unwrap().push(watched.doc().read_commands().unwrap());
+    }));
+    rig.core.doc_host.retry_delivery("kid").unwrap();
+    let snapshots = seen.lock().unwrap();
+    assert!(!snapshots.is_empty());
+    for commands in snapshots.iter() {
+        assert!(commands.iter().any(|command| command.status == zeron_doc::SessionCommandStatus::Pending),
+            "a peer could observe a terminal send with no replacement: {commands:?}");
+    }
+    drop(snapshots);
+    assert_eq!(handle.doc().read_commands().unwrap().len(), 2);
+    rig.core.shutdown().await;
+}
