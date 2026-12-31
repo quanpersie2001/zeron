@@ -7817,18 +7817,10 @@ impl DocHost {
         let stamp = async {
             let head = repos.git_head_path(std::path::Path::new(&worktree.path)).await?;
             std::fs::write(head.with_file_name("zeron-chat"), chat_id)?;
-            let parent_cwd = self.workspace().and_then(|ws| ws.chat(chat_id).ok().flatten())
-                .and_then(|chat| chat.parent_chat_id)
-                .and_then(|id| self.workspace()?.chat(&id).ok().flatten())
-                .filter(|parent| parent.device_id == self.device_id())
-                .and_then(|parent| parent.cwd);
-            let base = if let Some(cwd) = parent_cwd
-                && crate::workspace_host::git_common_dir(Path::new(&cwd))
-                    == crate::workspace_host::git_common_dir(Path::new(&repo_path))
-            {
-                repos.current_branch(Path::new(&cwd)).await.unwrap_or_else(|_| spec.base.clone())
-            } else { spec.base.clone() };
-            repos.stamp_worktree_base(Path::new(&worktree.path), &base).await?;
+            // A commit-only spec has no provable source branch. Do not guess
+            // from the parent's later checkout: cleanup can use the default ref,
+            // or conservatively keep this allocation when its origin is unknown.
+            repos.stamp_worktree_base(Path::new(&worktree.path), &spec.base).await?;
             Ok::<_, EngineError>(())
         }.await;
         if let Err(error) = stamp {
