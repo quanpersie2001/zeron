@@ -1094,3 +1094,19 @@ fn workspace_rail_full_view_reveals_the_selected_tab_in_both_directions() {
     }
     assert_eq!(app.error(), None);
 }
+
+#[test]
+fn workspace_rail_cold_account_controls_seed_a_complete_catalog() {
+    let root = tempfile::tempdir().unwrap();
+    let ui = composed(root.path());
+    std::fs::write(ui.join("cold_catalog_fixture.luau"), r#"
+        require("@app/screens/shell/workspace_account")
+        local catalog = require("@app/screens/chat/store").catalog:peek()
+        assert(type(catalog.models) == "table", "cold account controls must not preempt the chat catalog schema")
+        assert(type(catalog.harnesses) == "table" and catalog.state == "looking")
+        return ui.div {}
+    "#).unwrap();
+    let app = TestApp::new(|runtime| ScriptHost::new(runtime, ui.join("cold_catalog_fixture.luau")));
+    app.frames(5);
+    assert_eq!(app.error(), None);
+}
