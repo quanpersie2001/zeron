@@ -128,6 +128,7 @@ fn public_command_resolution(resolution: &str) -> Option<&'static str> {
         DELEGATED_GIT_CWD,
         DELEGATED_FOLDER_CWD,
         DELEGATED_PROJECT_UNAVAILABLE,
+        crate::workspace_host::UNVERIFIED_PROJECT_GITFILE,
         "attachments never arrived",
         "interrupted before completion — retry to send again",
         "its time ran out while it waited — superseded by retry",
@@ -6831,6 +6832,9 @@ impl DocHost {
         let message = match (space, worktree) {
             (None, true) => DELEGATED_PROJECTLESS_WORKTREE,
             (None, false) => DELEGATED_PROJECTLESS_CWD,
+            (Some(space), _) if crate::workspace_host::unverified_project_gitfile(std::path::Path::new(&space.path)) => {
+                crate::workspace_host::UNVERIFIED_PROJECT_GITFILE
+            }
             (Some(_), true) => DELEGATED_WORKTREE,
             (Some(space), false)
                 if crate::workspace_host::git_common_dir(std::path::Path::new(&space.path))

@@ -50,6 +50,9 @@ fn refused_child_cwd(space: Option<&zeron_proto::Space>) -> RpcError {
         None => refused(format!(
             "A projectless delegated child's cwd must be its scratch folder; {alternatives}"
         )),
+        Some(space) if crate::workspace_host::unverified_project_gitfile(std::path::Path::new(&space.path)) => {
+            refused(crate::workspace_host::UNVERIFIED_PROJECT_GITFILE)
+        }
         Some(space)
             if crate::workspace_host::git_common_dir(std::path::Path::new(&space.path))
                 .is_some() =>

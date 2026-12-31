@@ -1841,21 +1841,11 @@ fn common_git_dir(git_dir: &std::path::Path) -> Option<std::path::PathBuf> {
     common.is_dir().then_some(common)
 }
 
-// A project's own metadata is trusted, unlike a child-supplied .git file.
-// Separate git-dir checkouts have no backlink at all; only use that exception
-// at the explicitly selected project root.
-fn project_git_common_dir(path: &std::path::Path) -> Option<std::path::PathBuf> {
-    if let Some(common) = git_common_dir(path) {
-        return Some(common);
-    }
-    let dot_git = path.join(".git");
-    let meta = std::fs::symlink_metadata(&dot_git).ok()?;
-    if meta.file_type().is_symlink() || !meta.is_file() {
-        return None;
-    }
-    let (target, _) = gitfile_target(path)?;
-    let target = std::fs::canonicalize(target).ok()?;
-    common_git_dir(&target)
+pub(crate) const UNVERIFIED_PROJECT_GITFILE: &str = "This project's .git file has no verifiable checkout registration (a gitdir backlink or core.worktree). Use the project's own folder, or ask the person to register this checkout before requesting another checkout.";
+
+pub(crate) fn unverified_project_gitfile(path: &std::path::Path) -> bool {
+    std::fs::symlink_metadata(path.join(".git")).is_ok_and(|meta| meta.is_file())
+        && git_common_dir(path).is_none()
 }
 
 // Repository identity is read from checkout metadata because the agent RPC
@@ -1968,7 +1958,7 @@ fn space_cwd_allowed(cwd: &str, space_path: &str) -> bool {
     if same_filesystem_path(&cwd, &space) {
         return true;
     }
-    let Some(space_common) = project_git_common_dir(&space) else {
+    let Some(space_common) = git_common_dir(&space) else {
         return false;
     };
     let Some(cwd_common) = git_common_dir(&cwd) else {
@@ -2007,12 +1997,12 @@ pub(crate) fn delegated_child_repo_allowed(repo_path: &str, space: Option<&Space
         return false;
     };
     if same_filesystem_path(&repo_path, &space_path) {
-        return project_git_common_dir(&space_path).is_some();
+        return git_common_dir(&space_path).is_some();
     }
     let Some(repo_common) = git_common_dir(&repo_path) else {
         return false;
     };
-    let Some(space_common) = project_git_common_dir(&space_path) else {
+    let Some(space_common) = git_common_dir(&space_path) else {
         return false;
     };
     repo_common == space_common
@@ -3208,11 +3198,17 @@ mod tests {
         git(&separate, &["-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "--allow-empty", "-m", "base"]);
         let linked = root.join("linked");
         git(&separate, &["worktree", "add", "-b", "linked", linked.to_str().unwrap()]);
+        // Git does not register the original checkout when --separate-git-dir
+        // is used. Without a reverse path it is indistinguishable from forgery.
+        assert!(!space_cwd_allowed(linked.to_str().unwrap(), separate.to_str().unwrap()));
+        assert!(unverified_project_gitfile(&separate));
+        git(&root, &["config", "--file", metadata.join("config").to_str().unwrap(), "core.worktree", separate.to_str().unwrap()]);
         assert!(space_cwd_allowed(linked.to_str().unwrap(), separate.to_str().unwrap()));
         let forged = root.join("forged");
         std::fs::create_dir(&forged).unwrap();
         std::fs::write(forged.join(".git"), format!("gitdir: {}", metadata.display())).unwrap();
         assert!(!space_cwd_allowed(forged.to_str().unwrap(), separate.to_str().unwrap()));
+        assert!(!space_cwd_allowed(linked.to_str().unwrap(), forged.to_str().unwrap()), "a forged project gitfile must not grant another checkout");
         let bare = root.join("bare.git");
         git(&root, &["clone", "--bare", separate.to_str().unwrap(), bare.to_str().unwrap()]);
         let bare_wt = root.join("bare-worktree");
