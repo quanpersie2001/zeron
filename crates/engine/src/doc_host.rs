@@ -6282,13 +6282,10 @@ impl DocHost {
             tracing::info!(chat = %chat_id, old = %old.id, new = %reissue.id,
                 "retry re-issues a dead send attempt");
             let transfers = command_transfers(&reissue);
-            if self.hold_reissue(chat_id, &reissue, &transfers)? {
-                // Leave the original pending until the held replacement lands.
-                continue;
-            }
-            // Publish the replacement before ending the old attempt. Even a
-            // peer observing between commits still sees a pending send.
-            handle.doc.queue_command(&reissue)?;
+            let held = self.hold_reissue(chat_id, &reissue, &transfers)?;
+            // An upload holds the message locally; otherwise publish its new
+            // attempt before ending the old one.
+            if !held { handle.doc.queue_command(&reissue)?; }
             if old.status == SessionCommandStatus::Pending {
                 let why = if ending(old) {
                     "its time ran out while it waited — superseded by retry"
@@ -6297,7 +6294,7 @@ impl DocHost {
                 };
                 self.resolve_command(&handle, &old.id, SessionCommandStatus::Rejected, Some(why));
             }
-            self.spawn_command_delivery(chat_id, reissue, transfers);
+            if !held { self.spawn_command_delivery(chat_id, reissue, transfers); }
         }
         if tokio::runtime::Handle::try_current().is_ok() {
             let host = self.clone();

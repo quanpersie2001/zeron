@@ -1622,3 +1622,25 @@ async fn a_row_whose_file_aged_out_fails_with_a_retry_that_sends_it() {
     assert_eq!(commands(&laptop)[1].status, SessionCommandStatus::Pending);
     laptop.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retry_waiting_for_upload_ends_the_old_command_immediately() {
+    let tmp = tempfile::tempdir().unwrap();
+    let edge = FakeEdge::start().await;
+    edge.fail_puts(&[503; 100]);
+    let core = sender(&tmp.path().join("laptop"), Some(&edge), HOST, true).await;
+    stage(&core, "up-1").await;
+    let mut old = entry("cmd-old", run_payload("m1", "up-1"), now());
+    old.expires_at = Some(now() + 30_000);
+    arrive(&core, &old);
+    core.doc_host.restart_waiting_clocks(CHAT).unwrap();
+    assert_eq!(commands(&core)[0].status, SessionCommandStatus::Rejected);
+    assert_eq!(commands(&core).len(), 1, "replacement is held for its upload");
+    assert_eq!(held(&core).len(), 1);
+    edge.state.lock().unwrap().put_statuses.clear();
+    core.doc_host.retry_delivery(CHAT).unwrap();
+    wait_for(|| commands(&core).len() == 2, "replacement upload").await;
+    assert_eq!(commands(&core)[0].status, SessionCommandStatus::Rejected);
+    assert_eq!(commands(&core)[1].status, SessionCommandStatus::Pending);
+    core.shutdown().await;
+}
