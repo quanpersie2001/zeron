@@ -43,7 +43,7 @@ fn marked(core: &EngineCore) -> Option<SessionMessageEntry> {
 }
 
 #[tokio::test]
-async fn checkpoints_before_and_after_done_attach_to_the_marked_entry() {
+async fn checkpoints_before_and_after_done_are_ignored_without_losing_the_mark() {
     for after_done in [false, true] {
         let (dir, core, stage) = begin().await;
         let journal = journal(&dir);
@@ -54,15 +54,11 @@ async fn checkpoints_before_and_after_done_attach_to_the_marked_entry() {
         wait_for(|| marked(&core).is_some() && core.sessions.running_turn(CHAT).is_none()).await;
         if after_done { stage.send(checkpoint); }
         let entry = marked(&core).unwrap();
-        wait_for(|| journal.checkpoint(CHAT, &entry.id).unwrap().is_some()).await;
-        let saved = journal.checkpoint(CHAT, &entry.id).unwrap().unwrap();
         assert_eq!(entry.turn.unwrap().outcome, TurnOutcome::Completed);
         assert_eq!(entry.role, MessageRole::Assistant);
-        assert_eq!(saved.harness, HarnessId::Mock);
-        assert_eq!(saved.session_id, "provider");
-        assert_eq!(saved.cwd, "/provider-work");
-        assert_eq!(saved.checkpoint, "provider-leaf");
         core.shutdown().await;
+        assert_eq!(journal.checkpoint(CHAT, &entry.id).unwrap(), None);
+        assert!(!dir.path().join("orgs/dev-org/dev-user/journals").join(format!("{CHAT}.checkpoints")).exists());
         assert!(!journal.replay(CHAT, 0).unwrap().iter().any(|(_, event)| matches!(event, AgentEvent::Checkpoint { .. })));
     }
 }
@@ -100,7 +96,7 @@ async fn stopping_the_runtime_discards_its_pending_checkpoint() {
 }
 
 #[tokio::test]
-async fn a_steered_turn_checkpoints_only_its_final_segment() {
+async fn a_steered_turn_keeps_its_final_mark_without_collecting_checkpoints() {
     let (dir, core, stage) = begin().await;
     stage.send(text("first"));
     core.sessions.dispatch(CHAT, HarnessId::Mock, request(), Some("u2".into())).await.unwrap();
@@ -110,7 +106,7 @@ async fn a_steered_turn_checkpoints_only_its_final_segment() {
     stage.send(AgentEvent::Checkpoint { id: "last-leaf".into() });
     stage.send(done(DoneStatus::Completed));
     let journal = journal(&dir);
-    wait_for(|| journal.checkpoint(CHAT, "a2").unwrap().is_some()).await;
+    wait_for(|| marked(&core).is_some()).await;
     let entries = entries(&core);
     let first = entries.iter().find(|entry| entry.parts.iter().any(|part| matches!(part, MessagePart::Text { text, .. } if text == "first"))).unwrap();
     assert!(first.turn.is_none());
@@ -120,7 +116,7 @@ async fn a_steered_turn_checkpoints_only_its_final_segment() {
 }
 
 #[tokio::test]
-async fn a_late_steer_without_more_output_checkpoints_the_physically_last_reply() {
+async fn a_late_steer_keeps_the_physically_last_reply_mark_without_a_checkpoint() {
     let (dir, core, stage) = begin().await;
     core.sessions.dispatch(CHAT, HarnessId::Mock, request(), Some("u2".into())).await.unwrap();
     stage.send(text("first"));
@@ -132,7 +128,7 @@ async fn a_late_steer_without_more_output_checkpoints_the_physically_last_reply(
     let reply = marked(&core).unwrap();
     assert_eq!(reply.role, MessageRole::Assistant);
     assert_eq!(reply.turn.unwrap().opened_by, "u1");
-    wait_for(|| journal.checkpoint(CHAT, &reply.id).unwrap().is_some()).await;
+    assert_eq!(journal.checkpoint(CHAT, &reply.id).unwrap(), None);
     assert_eq!(journal.checkpoint(CHAT, "u2").unwrap(), None);
     core.shutdown().await;
 }
@@ -149,7 +145,7 @@ async fn a_promoted_send_does_not_claim_the_previous_turns_late_checkpoint() {
     stage.send(done(DoneStatus::Completed));
     let journal = journal(&dir);
     wait_for(|| entries(&core).iter().filter(|entry| entry.turn.is_some()).count() == 2).await;
-    assert_eq!(journal.checkpoint(CHAT, &marked(&core).unwrap().id).unwrap().unwrap().checkpoint, "first-leaf");
+    assert_eq!(journal.checkpoint(CHAT, &marked(&core).unwrap().id).unwrap(), None);
     assert_eq!(journal.checkpoint(CHAT, "a2").unwrap(), None);
     core.shutdown().await;
 }
