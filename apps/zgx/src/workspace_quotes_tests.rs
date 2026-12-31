@@ -50,7 +50,7 @@ fn workspace_rail_official_overlay_headless_integration() {
     })
     .unwrap();
     // Eighteen capture/render, eight Transcript/side-chat, three model picker and the seven overlay tests below.
-    assert_eq!(report.outcomes.len(), 36, "{report:?}");
+    assert_eq!(report.outcomes.len(), 37, "{report:?}");
     assert_eq!(report.failed(), 0, "{report:?}");
 }
 
@@ -957,8 +957,8 @@ fn workspace_rail_plugin_pages_scroll_without_hiding_account_controls() {
     app.ui.scene.borrow_mut().resize(760., 480.);
     app.frames(25);
     app.host.shared("plugins.pages", Value::Nil).set(Value::List((0..14).map(|i| Value::record([
-        ("plugin", Value::from("audit")), ("id", Value::from(format!("page-{i}"))),
-        ("title", Value::from(format!("Page {i}"))),
+        ("plugin", Value::from("audit")), ("id", Value::from(format!("page-{i}").as_str())),
+        ("title", Value::from(format!("Page {i}").as_str())),
     ])).collect::<Vec<_>>().into()));
     app.frames(30);
     for selector in ["#workspace-home", "#workspace-account", "#workspace-settings", "#workspace-usage-empty"] {
@@ -974,13 +974,9 @@ fn workspace_rail_folded_accounts_have_one_keyboard_trigger() {
     let ui = composed(root.path());
     let fixture = std::fs::read_to_string(ui.join("usage_card_fixture.luau")).unwrap().replace(
         "return ui.column { pt = 300,", r#"
-        agents.on_device:set({ [""] = { ["claude-code"] = {
-            {id = "one", active = true, windows = {{label = "Session", used = 0.1}}},
-            {id = "two", windows = {{label = "Session", used = 0.2}}},
-            {id = "three", windows = {{label = "Session", used = 0.3}}},
-            {id = "four", windows = {{label = "Session", used = 0.4}}},
-            {id = "five", windows = {{label = "Session", used = 0.5}}},
-        } } })
+        local usage = {}
+        for i = 1, 5 do usage[`account-{i}`] = {{active = true, windows = {{label = "Session", used = i / 10}}}} end
+        agents.on_device:set({ [""] = usage })
         return ui.column { pt = 300,"#);
     std::fs::write(ui.join("usage_card_fixture.luau"), fixture).unwrap();
     let mut app = TestApp::new(|runtime| ScriptHost::new(runtime, ui.join("usage_card_fixture.luau")));

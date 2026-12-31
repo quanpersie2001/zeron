@@ -1,9 +1,8 @@
 -- Picking another model on a chat with history asks first: "Switch model?"
--- (the next response rereads the chat) or "Switch provider?" (the new agent
--- starts from a text copy of it). Yes lands the pick; 1 or Enter says yes
--- (Enter on a focused option, that option), 2 or Escape no.
+-- (the next response rereads the chat) or a provider switch (a text copy).
 
 local ds = require("@ds")
+local locale = require("@ds/locale")
 local store = require("@app/screens/chat/store")
 
 local M = {}
@@ -23,13 +22,6 @@ export type Ask = {
 	note: string,
 	note_hint: string,
 }
-
-local function fmt(msg: string, args: { [string]: any }?): string
-	return (string.gsub(msg, "{(%w+)}", function(key: string): string
-		local v = if args then args[key] else nil
-		return if v == nil then "" else tostring(v)
-	end))
-end
 
 local function model_of(value: string?): any
 	for _, m in store.catalog:peek().models do
@@ -65,49 +57,19 @@ end
 
 local function ask_for(from_value: string?, value: string): Ask
 	local from, to = model_of(from_value), model_of(value)
-	-- (An agent alone, "<agent>/": a profile with no model of its own, or a
-	-- chat with none.)
-	local from_label = if from then from.label elseif string.sub(from_value or "", -1) == "/" then agent_name(string.sub(from_value :: string, 1, -2)) else (from_value or "")
-	local to_label = if to then to.label elseif string.sub(value, -1) == "/" then agent_name(string.sub(value, 1, -2)) else value
-	local from_agent = if from then from.harness else string.match(from_value or "", "^([^/]+)/")
-	local to_agent = if to then to.harness else string.match(value, "^([^/]+)/")
-	if from_agent ~= to_agent then
-		local a, b = agent_name(from_agent), agent_name(to_agent)
-		return {
-			value = value,
-			title = "Switch provider?",
-			lead = fmt("{to} starts from a text copy of this chat", { to = to_label }),
-			body = fmt(
-				"{to} has never seen this chat. The {from} session is closed; on your next message the conversation so far is handed to {to} as plain text. Tool results, open files and {from}'s cache are not carried over.",
-				{ from = a, to = b }
-			),
-			yes = fmt("Yes, switch to {to}", { to = to_label }),
-			yes_detail = fmt("Same chat, same tab. A divider marks where {from} stopped.", { from = a }),
-			no = fmt("No, keep {from}", { from = a }),
-			no_detail = fmt("Keep {from} for this chat.", { from = a }),
-			note = `Provider changed from {a} to {b}.`,
-			note_hint = `{a} session closed. The messages above were handed to {b} as text on the next turn; {a}'s tool results and file state were not carried.`,
-		}
-	end
-	local body = if to_agent == "claude-code"
-		then fmt("This conversation is cached for the current model. Switching to {to} means the full history gets re-read on your next message.", { to = to_label })
-		elseif to_agent == "codex" then "Changing models mid-conversation will degrade performance. Context may automatically compact."
-		else fmt("Changing models mid-conversation may degrade performance. Switching to {to} means the full history gets re-read on your next message.", { to = to_label })
-	local hint = if to_agent == "claude-code"
-		then "Changing models mid-conversation drops the prompt cache. The full history is re-read on the next message."
-		elseif to_agent == "codex" then "Changing models mid-conversation will degrade performance. Context may automatically compact."
-		else "Changing models mid-conversation may degrade performance. The full history is re-read on the next message."
+	local a = if from then from.harness else string.match(from_value or "", "^([^/]+)/")
+	local b = if to then to.harness else string.match(value, "^([^/]+)/")
+	local from_label = if from then from.label else agent_name(a)
+	local to_label = if to then to.label else agent_name(b)
+	local args = { from = from_label, to = to_label, from_agent = agent_name(a), to_agent = agent_name(b) }
+	local provider = a ~= b
+	local kind = if provider then "provider" else "model"
+	local function words(name: string): string return locale.s(`workspace.model_switch.{name}`, args) end
 	return {
-		value = value,
-		title = "Switch model?",
-		lead = "Your next response will be slower and use more tokens",
-		body = body,
-		yes = fmt("Yes, switch to {to}", { to = to_label }),
-		yes_detail = "Applies to this chat only.",
-		no = "No, go back",
-		no_detail = fmt("Keep {from} for this chat.", { from = from_label }),
-		note = `Model changed from {from_label} to {to_label}.`,
-		note_hint = hint,
+		value = value, title = words(`{kind}_title`), lead = words(`{kind}_lead`),
+		body = words(if provider then "provider_body" elseif b == "codex" then "codex_body" else "model_body"),
+		yes = words("yes"), yes_detail = words("yes_detail"), no = words("no"), no_detail = words("no_detail"),
+		note = words(`{kind}_note`), note_hint = words(`{kind}_body`),
 	}
 end
 
@@ -147,7 +109,8 @@ function M.use(key: string, opts: { current: () -> string?, history: () -> boole
 		return true
 	end
 	local function now(): Ask
-		return asking:get() or ask_for(nil, "")
+		local a = asking:get()
+		return ask_for(opts.current(), if a then a.value else "")
 	end
 	local function yes()
 		local a = asking:peek()
@@ -160,102 +123,14 @@ function M.use(key: string, opts: { current: () -> string?, history: () -> boole
 	local function no()
 		open:set(false)
 	end
-	local function keys(e: any): boolean
-		if e.key == "1" or e.key == "Enter" then
-			yes()
-			return true
-		elseif e.key == "2" then
-			no()
-			return true
-		end
-		return false
-	end
-	local function option(id: string, number: string, title: () -> string, detail: () -> string, on_click: () -> ()): Node
-		local function own_keys(e: any): boolean
-			if e.key == "Enter" then
-				on_click()
-				return true
-			end
-			return keys(e)
-		end
-		return ui.button {
-			id = id,
-			w_full = true,
-			px = "$space.2",
-			py = "$space.2",
-			gap = "$space.2",
-			items = "start",
-			rounded = "$zeron.menu.row_radius",
-			bg = "#00000000",
-			hover = { bg = "$hover" },
-			focus = { bg = "$hover", outline = 0 },
-			label = title,
-			on_click = on_click,
-			on_key = own_keys,
-			ui.text { number, w = 16, shrink = 0, color = "$text.disabled" },
-			ui.column {
-				grow = 1,
-				min_w = 0,
-				gap = "$zeron.space.hair",
-				ui.text { title, color = "$text.primary", wrap = true, text_size = "$font.size.md" },
-				ui.text { detail, color = "$text.tertiary", wrap = true, text_size = "$font.size.sm" },
-			},
-		}
-	end
-	return take,
-		ds.Dialog {
-			open = open,
-			title = function(): string
-				return now().title
-			end,
-			cancel = false,
-			size = "sm",
-			ui.column {
-				id = "model-switch",
-				w_full = true,
-				on_key = keys,
-				ui.text {
-					function(): string
-						return now().lead
-					end,
-					mt = "$zeron.space.tight",
-					color = "$warning",
-					wrap = true,
-					text_size = "$font.size.md",
-				},
-				ui.text {
-					function(): string
-						return now().body
-					end,
-					mt = "$space.2",
-					color = "$text.secondary",
-					wrap = true,
-					text_size = "$font.size.md",
-				},
-				ui.div { w_full = true, h = 1, mt = "$space.3", bg = "$border" },
-				ui.column {
-					w_full = true,
-					mt = "$space.2",
-					gap = "$zeron.space.hair",
-					option("model-switch-yes", "1.", function(): string
-						return now().yes
-					end, function(): string
-						return now().yes_detail
-					end, yes),
-					option("model-switch-no", "2.", function(): string
-						return now().no
-					end, function(): string
-						return now().no_detail
-					end, no),
-				},
-				ui.text {
-					"1 · 2 choose · ↵ confirm · esc cancel",
-					mt = "$space.2",
-					color = "$text.disabled",
-					text_size = "$font.size.xs",
-				},
-			},
-		}
+	return take, ds.Dialog {
+		open = open, size = "sm",
+		title = function(): string return now().title end,
+		body = function(): string return now().lead .. "\n\n" .. now().body end,
+		confirm = { label = function(): string return now().yes end, on_click = yes },
+		cancel = locale.t("common.cancel"),
+	}
+
 end
 
 -- The stock picker writes the state it is given before its caller hears the

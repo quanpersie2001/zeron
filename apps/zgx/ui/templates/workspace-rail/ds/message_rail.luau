@@ -1,3 +1,4 @@
+local locale = require("@self/locale")
 local glass = require("@self/glass")
 local look = require("@self/look")
 local motion = require("@self/motion")
@@ -714,7 +715,7 @@ local function MessageRail(props: Props): Node
 			gap = "$space.2",
 			items = "start",
 			pt = ui.raw(5, "the mockup's row inset"),
-			rounded = ui.raw(8, "the mockup's row corner"),
+			rounded = "$radius.lg",
 			cursor = "pointer",
 			focus_on_press = false,
 			bg = function(): string
@@ -795,7 +796,7 @@ local function MessageRail(props: Props): Node
 			color = "$text.tertiary",
 			ui.text { function(): string
 				local count = n:get()
-				return if count == 1 then "1 prompt" else `{count} prompts`
+				return locale.s("workspace.prompts", { n = count })
 			end },
 		})
 		local placed = false

@@ -798,72 +798,6 @@ local function link_labels(list: { MarkdownRun }): { [number]: string }
 end
 
 local PIN_SIZE = 24
-local BADGE_DIGITS: { [string]: string } = {
-	["0"] = "M3.1 0.5C4.7 0.5 5.6 2.1 5.6 4.6C5.6 7.1 4.7 8.7 3.1 8.7C1.5 8.7 0.6 7.1 0.6 4.6C0.6 2.1 1.5 0.5 3.1 0.5Z",
-	["1"] = "M1.4 2.4L3.6 0.6L3.6 8.7",
-	["2"] = "M0.9 2.4C0.9 1.0 2.0 0.5 3.2 0.5C4.5 0.5 5.5 1.3 5.5 2.5C5.5 3.7 4.4 4.7 0.9 8.7L5.6 8.7",
-	["3"] = "M1.0 1.8C1.4 0.9 2.2 0.5 3.2 0.5C4.5 0.5 5.4 1.3 5.4 2.4C5.4 3.5 4.5 4.3 3.1 4.4C4.7 4.5 5.6 5.4 5.6 6.7C5.6 8.0 4.6 8.7 3.2 8.7C2.0 8.7 1.2 8.2 0.8 7.4",
-	["4"] = "M4.4 8.7L4.4 0.6L0.7 6.0L5.8 6.0",
-	["5"] = "M5.2 0.6L1.4 0.6L1.1 4.3C1.7 3.8 2.4 3.6 3.2 3.6C4.6 3.6 5.6 4.6 5.6 6.1C5.6 7.7 4.5 8.7 3.0 8.7C1.9 8.7 1.2 8.2 0.8 7.4",
-	["6"] = "M4.8 1.3C4.2 0.7 3.5 0.5 2.8 0.6C1.4 0.9 0.8 2.7 0.8 5.0C0.8 7.3 1.7 8.7 3.2 8.7C4.6 8.7 5.6 7.6 5.6 6.2C5.6 4.8 4.6 3.9 3.2 3.9C2.0 3.9 1.2 4.6 0.9 5.6",
-	["7"] = "M0.9 0.6L5.6 0.6L2.3 8.7",
-	["8"] = "M3.1 4.4C1.9 4.4 1.1 3.6 1.1 2.4C1.1 1.3 1.9 0.5 3.1 0.5C4.3 0.5 5.2 1.3 5.2 2.4C5.2 3.6 4.4 4.4 3.1 4.4ZM3.1 4.4C1.7 4.4 0.8 5.3 0.8 6.6C0.8 7.9 1.7 8.7 3.1 8.7C4.5 8.7 5.5 7.9 5.5 6.6C5.5 5.3 4.6 4.4 3.1 4.4Z",
-	["9"] = "M1.4 8.0C2.0 8.6 2.7 8.8 3.4 8.7C4.8 8.4 5.5 6.6 5.5 4.2C5.5 1.9 4.5 0.5 3.0 0.5C1.6 0.5 0.7 1.6 0.7 3.0C0.7 4.4 1.6 5.4 3.0 5.4C4.2 5.4 5.1 4.6 5.4 3.6",
-}
-local BADGE_SVG_CACHE: { [string]: string } = {}
-local BADGE_PIN = "M3.2 11.4A9.4 9.4 0 1 1 12.6 20.8L6.0 20.8Q3.2 20.8 3.2 18.0Z"
-
-local function svg_hex(token: string, fallback: string): string
-	local v = ui.theme.get(token)
-	if type(v) == "string" and string.sub(v, 1, 1) == "#" and #v >= 7 then
-		return string.sub(v, 1, 7)
-	end
-	return fallback
-end
-
-local function quote_badge_svg(index: any): string
-	ui.theme.current:get()
-	local label = tostring(index or "")
-	local fill = svg_hex("accent", "#3b82f6")
-	local ink = svg_hex("accent.text", "#ffffff")
-	local light = string.find(ui.theme.kind(), "dark", 1, true) == nil
-	local key = `{label}|{fill}|{ink}|{if light then "l" else "d"}`
-	local hit = BADGE_SVG_CACHE[key]
-	if hit then
-		return hit
-	end
-	local digits = {}
-	for i = 1, #label do
-		local d = BADGE_DIGITS[string.sub(label, i, i)]
-		if d then
-			table.insert(digits, d)
-		end
-	end
-	local count = #digits
-	local scale = if count <= 1 then 1.08 elseif count == 2 then 0.82 else 0.64
-	local step = if count <= 2 then 7.0 else 6.6
-	local total_w = if count > 0 then (count - 1) * step + 6.2 else 0
-	local ox = 12.5 - (total_w * scale) / 2
-	local oy = 11.4 - (9.2 * scale) / 2
-	local parts = {
-		'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">',
-		`<path d="{BADGE_PIN}" transform="translate(0,0.8)" fill="#000000" fill-opacity="{if light then "0.14" else "0.28"}" stroke="#000000" stroke-opacity="{if light then "0.16" else "0.24"}" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>`,
-		`<path d="{BADGE_PIN}" fill="{fill}" stroke="#ffffff" stroke-width="1.65" stroke-linejoin="round" stroke-linecap="round"/>`,
-	}
-	if count > 0 then
-		table.insert(parts, `<g fill="none" stroke="{ink}" stroke-width="2.05" stroke-linecap="round" stroke-linejoin="round">`)
-		for i, d in digits do
-			local dx = ox + (i - 1) * step * scale
-			table.insert(parts, `<path d="{d}" transform="translate({string.format("%.2f", dx)},{string.format("%.2f", oy)}) scale({scale})"/>`)
-		end
-		table.insert(parts, "</g>")
-	end
-	table.insert(parts, "</svg>")
-	local svg = table.concat(parts)
-	BADGE_SVG_CACHE[key] = svg
-	return svg
-end
-
 local PIN_HEADROOM = 16
 
 local function pin_pos(mark: any, node: any, line_h: number, box_w: number, min_top: number): (number, number)
@@ -903,14 +837,19 @@ end
 
 local function floating_pin(quotes: any, node: any, mark: any, line_h: number, sized: State<number>, stack_dx: number, get_box_w: () -> number, min_top: number): Node
 	return ui.button {
-		label = `Comment {mark.q.index or ""}`,
+		label = locale.s("workspace.annotation.comment", { n = mark.q.index or "" }),
 		absolute = true,
 		z = 5,
 		w = PIN_SIZE,
 		h = PIN_SIZE,
 		p = 0,
-		bg = ui.raw("#00000000", "transparent floating comment pin"),
-		border = 0,
+		bg = "$accent",
+		color = "$accent.text",
+		border = 1,
+		border_color = "$border.strong",
+		hover = { bg = "$accent.hover" },
+		active = { bg = "$zeron.accent.active" },
+		focus = require("@self/control").ring,
 		rounded = "$radius.full",
 		items = "center",
 		justify = "center",
@@ -935,15 +874,7 @@ local function floating_pin(quotes: any, node: any, mark: any, line_h: number, s
 		on_click = function()
 			quotes.edit(mark, node.ref)
 		end,
-		ui.svg {
-			src = function(): string
-				return `code:{quote_badge_svg(mark.q.index)}`
-			end,
-			w = PIN_SIZE,
-			h = PIN_SIZE,
-			shrink = 0,
-			aria_hidden = true,
-		},
+		ui.text { tostring(mark.q.index or ""), literal = true, text_size = "$font.size.xs", weight = "$font.weight.medium", aria_hidden = true },
 	}
 end
 

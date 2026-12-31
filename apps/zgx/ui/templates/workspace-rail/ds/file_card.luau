@@ -12,33 +12,8 @@ local locale = require("@self/locale")
 
 local M = {}
 
--- File-card words are local to this module: Zeron's catalog doesn't carry
--- the fork's keys, and a template can't add catalog entries without
--- replacing unrelated locale files.
-local FILE_CARD_WORDS: { [string]: string } = {
-	gone = "No longer on this machine",
-	detail = "{kind} · {size}",
-	show_all = "Show all {n} lines",
-	show_fewer = "Show fewer lines",
-	more_in_panel = "More in the Files panel",
-	text = "Text",
-	file = "File",
-	open_in_pane = "Open in right pane",
-	open_file_in_pane = "Open {name} in the right pane",
-	quick_look = "Quick look",
-	quick_look_file = "Quick look {name}",
-	close_preview = "Close preview",
-	count = "{n, plural, one {# file} other {# files}}",
-	open_file_in_browser = "Open {name} in the browser",
-	open_in_browser = "Open in browser",
-	copy_contents = "Copy contents",
-	copy_image = "Copy image",
-	copy_file = "Copy the contents of {name}",
-	copy_image_file = "Copy the image {name}",
-	copy_failed = "Couldn't copy {name}",
-}
 local function fc(key: string, args: { [string]: any }?): string
-	return locale.format(FILE_CARD_WORDS[key], args)
+	return locale.s(`workspace.file_card.{key}`, args)
 end
 
 -- The picture to the clipboard, through Zeron's host (`image.copy`).
@@ -90,8 +65,8 @@ local COPY_MOST = 8 * 1024 * 1024
 local PROSE = { md = true, markdown = true }
 local PROSE_LINES, RENDER_MOST = 40, 360
 local WHOLE_MOST = 2000
-local OPEN_MOVE = { duration = 200, ease = "cubicBezier(.2,.8,.2,1)" }
-local HOVER_MOVE = { duration = 100, ease = "linear" }
+local OPEN_MOVE = { duration = motion.PANEL_MS, ease = motion.PANEL_EASE }
+local HOVER_MOVE = motion.hover()
 local ROW_H, LIST_MOST = 38, 560
 
 M.shown = {} :: { [string]: boolean }
@@ -650,7 +625,7 @@ M.Row = ui.component(function(props: RowProps): Node
 				pr = "$space.2",
 				bg = "#00000000",
 				hover = { bg = "#00000000" },
-				active = { bg = "#00000000" },
+				active = { bg = "$pressed" },
 				on_click = function()
 					if gone(target) then
 						return
@@ -810,7 +785,7 @@ M.Row = ui.component(function(props: RowProps): Node
 			w_full = true,
 			max_w = LIST_MOST,
 			min_w = 0,
-			rounded = ui.raw(12, "the mockup's file list corner"),
+			rounded = "$radius.xl",
 			border = 1,
 			border_color = "$border",
 			overflow = "hidden",

@@ -1,3 +1,4 @@
+local locale = require("@ds/locale")
 local ds = require("@ds")
 local HoverCard = require("@ds/hover_card")
 local PrivateText = require("@ds/private_text")
@@ -32,10 +33,8 @@ local LOW, OUT = 0.4, 0.15
 -- A click on the deck slides them up to their places; leaving them, or picking one, folds them again.
 local FOLD_OVER = 3
 local DECK_STEP, DECK_SCALE, DECK_SHOWN = 4, 0.56, 3
-local HOVER_MS, FOLD_MS, STAGGER = 150, 200, 25
+local STAGGER = 25
 local LINGER = 1500 -- ms outside the open accounts (and their hover card) before they fold back
-local HOVER_FADE = "cubicBezier(.4, 0, .2, 1)"
-local FOLD_EASE = "cubicBezier(.22, 1, .36, 1)"
 local CARD_RADIUS = "$radius.xl"
 -- The hover card, as reina-zeron's rail usage card: it stays while the pointer moves into it, and shows sooner.
 local TIP_DELAY = 120
@@ -207,7 +206,7 @@ local function refresh()
 end
 
 local function fade(target: any): any
-	return ui.tween(target, { duration = math.max(motion.ms(HOVER_MS), 1), ease = HOVER_FADE })
+	return motion.tween(target, motion.hover())
 end
 
 -- The hover wash, eased in and out (an IconButton's snaps).
@@ -236,7 +235,7 @@ local function Badge(props: { [string]: any }): Node
 		rounded = "$radius.full",
 		bg = "$danger",
 		pointer_events = "none",
-		ui.text { "!", text_size = "$font.size.xs", weight = "$font.weight.bold", color = "$accent.text" },
+		ui.text { "!", text_size = "$font.size.xs", weight = "$font.weight.bold", color = "$zeron.destructive.text" },
 	}
 	for k, v in props do
 		p[k] = v
@@ -385,7 +384,7 @@ local function usage_card(row: State<Usage>, item: Usage, acts: CardActs): Hover
 					},
 					ui.text {
 						function(): string
-							return `{percent(f())} left`
+							return locale.s("workspace.usage.left", { percent = percent(f()) })
 						end,
 						tabular = true,
 						text_size = "$font.size.xs",
@@ -420,7 +419,7 @@ local function usage_card(row: State<Usage>, item: Usage, acts: CardActs): Hover
 					return w:get().used >= 1
 				end, ui.text {
 					function(): string
-						return `Limit reached · {row:get().label} waits for this window to reset`
+						return locale.s("workspace.usage.limit", { name = row:get().label })
 					end,
 					wrap = true,
 					text_size = "$font.size.xs",
@@ -434,7 +433,7 @@ end
 local function detail(u: Usage): string
 	local parts = { u.label }
 	for _, window in u.windows do
-		table.insert(parts, `{window.label}: {percent(left(window))} left`)
+		table.insert(parts, locale.s("workspace.usage.window_left", { window = window.label, percent = percent(left(window)) }))
 	end
 	return table.concat(parts, " · ")
 end
@@ -445,6 +444,7 @@ type Place = { at: number, from_bottom: number, n: number, deck: number, hidden:
 -- ones under it don't show through.
 local Cell = ui.component(function(props: { size: number, step: number, item: Usage, row: State<Usage>, place: () -> Place, on_pick: () -> (), keep: (key: string, inside: boolean) -> () }): Node
 	local size, item, row = props.size, props.item, props.row
+	local button_ref = ui.ref()
 	local over = ui.use_state(false)
 	local clicked = ui.use_state(false)
 	local folded = ui.use_state(if props.place().hidden then 1 else 0)
@@ -455,12 +455,14 @@ local Cell = ui.component(function(props: { size: number, step: number, item: Us
 			return
 		end
 		was_hidden = p.hidden
-		anime.animate(folded, {
-			value = if p.hidden then 1 else 0,
-			duration = math.max(motion.ms(FOLD_MS), 1),
-			delay = motion.ms(math.min(p.from_bottom, DECK_SHOWN) * STAGGER),
-			ease = FOLD_EASE,
-		})
+		if not p.hidden and p.at == 0 then
+			ui.after(0, function() local el = button_ref:peek(); if el then el:focus { scroll = false } end end)
+		end
+		local target = if p.hidden then 1 else 0
+		if motion.reduced_now() then folded:set(target); return end
+		local params = motion.panel(target)
+		params.delay = motion.ms(math.min(p.from_bottom, DECK_SHOWN) * STAGGER)
+		anime.animate(folded, params)
 	end)
 	ui.on_cleanup(function()
 		props.keep(`card:{item.id}`, false)
@@ -492,7 +494,9 @@ local Cell = ui.component(function(props: { size: number, step: number, item: Us
 		end,
 		ui.button {
 			id = `workspace-usage-{item.id}`,
-			focusable = function(): boolean return not props.place().hidden end,
+			ref = button_ref,
+			disabled = function(): boolean return props.place().hidden end,
+			dim = false,
 			aria_hidden = function(): boolean return props.place().hidden end,
 			class = "workspace-usage",
 			relative = true,
@@ -603,7 +607,8 @@ local Zone = ui.component(function(props: { size: number, rows: State<{ Usage }>
 			return
 		end
 		zone_hidden = h
-		anime.animate(zone, { value = if h then 1 else 0, duration = math.max(motion.ms(FOLD_MS), 1), ease = FOLD_EASE })
+		local target = if h then 1 else 0
+		if motion.reduced_now() then zone:set(target) else anime.animate(zone, motion.panel(target)) end
 	end)
 
 	local function name(): string
@@ -614,9 +619,9 @@ local Zone = ui.component(function(props: { size: number, rows: State<{ Usage }>
 			end
 		end
 		if held > 0 then
-			return `Show {n()} accounts · {held} at its limit`
+			return locale.s("workspace.usage.show_limited", { n = n(), held = held })
 		end
-		return `Show {n()} accounts`
+		return locale.s("workspace.usage.show", { n = n() })
 	end
 	local function any_blocked(): boolean
 		for _, u in rows:get() do
@@ -663,7 +668,7 @@ local Zone = ui.component(function(props: { size: number, rows: State<{ Usage }>
 	return ui.column {
 		id = "workspace-usage",
 		role = "group",
-		label = "Account usage",
+		label = locale.s("workspace.usage.title"),
 		on_key = function(e: any): boolean?
 			if e.key == "Escape" and opened:peek() then fold(); return true end
 			return nil
@@ -762,7 +767,7 @@ return function(size: number): Node
 		ui.show(function(): boolean return #rows:get() > 0 end, Zone { size = size, rows = rows }),
 		ui.show(function(): boolean return #rows:get() == 0 end, ds.IconButton {
 			id = "workspace-usage-empty",
-			label = "Account usage",
+			label = locale.s("workspace.usage.title"),
 			icon = "clock-circle",
 			w = size,
 			h = size,

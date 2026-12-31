@@ -1,3 +1,4 @@
+local locale = require("@ds/locale")
 -- The main window, after setup: Zeron's shell.
 
 local ds = require("@ds")
@@ -21,25 +22,25 @@ local motion = require("@ds/motion")
 local WorkspaceAccount = require("@app/screens/shell/workspace_account")
 local CommandPalette = require("@ds/command_palette")
 
-local TOP_BAR = 42
-local RAIL_BUTTON = 30
+local RAIL_WIDTH = 42
+local RAIL_BUTTON = (ui.theme.get("zeron.icon_button.lg") :: number?) or 28
 local HOME_ICON = [[code:<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10a1 1 0 0 1 .4-.8l8-6a1 1 0 0 1 1.2 0l8 6a1 1 0 0 1-.6 1.8h-1v8a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-8H4a1 1 0 0 1-1-1Z"/><path d="M10 21v-5a2 2 0 0 1 4 0v5"/></svg>]]
 local pages = ui.shared("plugins.pages", {} :: { any })
 
 local function workspace_rail(): Node
 	return ui.column {
 		id = "workspace-rail",
-		w = TOP_BAR,
+		w = RAIL_WIDTH,
 		h_full = true,
 		shrink = 0,
 		items = "center",
 		pl = ui.raw(5, "balance the 5 px gutter between the rail and the adjacent card"),
-		pt = ui.raw(TOP_BAR + 8, "match the sidebar's top inset"),
+		pt = function(): number return ui.raw(ds.TitleBar.bar_height() + 8, "match the sidebar's top inset") end,
 		pb = "$space.3",
 		gap = "$zeron.list.gap",
 		ds.IconButton {
 			id = "workspace-home",
-			label = "Home",
+			label = locale.s("workspace.home"),
 			tooltip_side = "right",
 			w = RAIL_BUTTON,
 			h = RAIL_BUTTON,
@@ -51,7 +52,7 @@ local function workspace_rail(): Node
 			on_click = function()
 				route.new_chat()
 			end,
-			ui.svg { src = HOME_ICON, tint = "currentColor", w = 20, h = 20, aria_hidden = true },
+			ui.svg { src = HOME_ICON, tint = "currentColor", w = require("@ds/icon_button").glyph_size("lg"), h = require("@ds/icon_button").glyph_size("lg"), aria_hidden = true },
 		},
 		ui.scroll {
 			grow = 1, min_h = 0, w_full = true,
@@ -75,7 +76,7 @@ local function workspace_rail(): Node
 				on_click = function()
 					route.plugin_page(page.plugin, page.id)
 				end,
-				ds.Icon { name = function(): any return now:get().icon or "widget" end, size = 20 },
+				ds.Icon { name = function(): any return now:get().icon or "widget" end, size = require("@ds/icon_button").glyph_size("lg") },
 			}
 		end, { key = function(page: any): string return `{page.plugin}/{page.id}` end, gap = "$zeron.list.gap" }),
 			},
@@ -437,7 +438,7 @@ return function(): Node
 	return ui.column {
 		ref = root,
 		on_resize = function(size)
-			fit.set_viewport(math.max(0, size.w - TOP_BAR))
+			fit.set_viewport(math.max(0, size.w - RAIL_WIDTH))
 		end,
 		id = "shell",
 		on_aux_click = route.aux_click,
@@ -509,8 +510,8 @@ return function(): Node
 							collapsed = collapsed :: any,
 							limit = sidebar_limit,
 							direct = sidebar_direct,
-							top = TOP_BAR,
-							titlebar_offset = TOP_BAR,
+							top = ds.TitleBar.bar_height,
+							titlebar_offset = RAIL_WIDTH,
 						}
 					end),
 				},

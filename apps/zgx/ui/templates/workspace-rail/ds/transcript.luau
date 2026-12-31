@@ -2372,20 +2372,9 @@ local function Transcript(props: Props): Node
 			return true
 		end)
 		local function word(text: Label, label: Label, act: ((q: Quote.Quote) -> ())?): Node
-			return ui.button {
+			return Button {
+				tone = "ghost", size = "sm", shape = "pill",
 				label = label,
-				h = WORD,
-				px = "$zeron.space.snug",
-				items = "center",
-				justify = "center",
-				rounded = "$radius.full",
-				bg = ui.raw("#00000000", "transparent selection action over menu glass"),
-				color = "$text.primary",
-				text_size = "$font.size.sm",
-				weight = "$font.weight.medium",
-				cursor = "pointer",
-				hover = { bg = "$hover" },
-				active = { bg = "$pressed" },
 				on_click = function()
 					local at = spot:peek()
 					take(act, if at then at.q else nil)
@@ -2436,15 +2425,8 @@ local function Transcript(props: Props): Node
 		local editing = at.id ~= nil
 		local draft = ui.use_state(at.q.note or "")
 		local pill = ui.ref()
-		local measure = ui.ref()
-		local spoken = Dictation.bind(draft, function(): string
-			return `{quote_key() or ""}|{at.id or "pending"}`
-		end, function(): boolean
-			local current = editor:get()
-			return current == nil or current.token ~= at.token
-		end, `inline-quote:{props.name or props.quote_key or "main"}`)
+		local submitter = { dictating = ui.use_state(false) } :: any
 		local function submit()
-			if spoken.before_send() then return end
 			local q = table.clone(at.q)
 			q.note = draft:peek()
 			if at.id then
@@ -2460,7 +2442,6 @@ local function Transcript(props: Props): Node
 			end
 			cancel_comment()
 		end
-		spoken.send = submit
 		local function anchor(): (any?, any?, any?)
 			-- These are geometry dependencies, not editor identity: scrolling,
 			-- reflow and virtual remounts must never recreate the draft.
@@ -2470,11 +2451,6 @@ local function Transcript(props: Props): Node
 			return if ref then ref:get() else nil, segment, list:get()
 		end
 		local COMMENT_W = 300
-		local COMMENT_LINE = 20
-		local field_h = ui.computed(function(): number
-			local h = measure.height or COMMENT_LINE
-			return math.clamp(h, COMMENT_LINE, COMMENT_LINE * 6)
-		end)
 		local card: any = {
 			ref = pill,
 			absolute = true,
@@ -2500,62 +2476,19 @@ local function Transcript(props: Props): Node
 			w = function(): number return math.min(COMMENT_W, math.max(0, (list.width or (COMMENT_W + MARGIN * 2)) - MARGIN * 2)) end,
 			px = "$space.3",
 			pt = "$space.3",
-			pb = "$space.2",
+			pb = "$space.3",
 			gap = "$space.2",
 			selectable = false,
-			ui.overlay {
-				w_full = true,
-				relative = true,
-				h = field_h,
-				overflow = "hidden",
-				ui.textarea(EditorMenu.on({
-					ref = spoken.editor,
-					value = draft,
-					w_full = true,
-					h_full = true,
-					px = 0,
-					py = 0,
-					border = 0,
-					rounded = 0,
-					wrap = true,
-					line_height = COMMENT_LINE,
-					bg = ui.raw("#00000000", "the comment editor shares its menu glass"),
-					focus = { border = 0, outline = 0 },
-					label = "Optional comment",
-					placeholder = "Add an optional comment...",
-					placeholder_color = "$text.tertiary",
-					color = "$text.primary",
-					caret_color = "$zeron.composer.caret",
-					text_size = "$font.size.sm",
-					on_mount = function(el) el:focus(); spoken.on_focus() end,
-					on_focus = spoken.on_focus,
-					on_blur = spoken.on_blur,
-					on_caret = spoken.on_caret,
-					on_change = spoken.on_change,
-					on_key_up = spoken.on_key_up,
-					on_key = function(e: any): boolean
-						if e.key == "Escape" then cancel_comment(); return true end
-						if spoken.on_key(e) then return true end
-						if e.key == "Enter" and not e.shift then submit(); return true end
-						return false
-					end,
-				})),
-				ui.text {
-					ref = measure,
-					absolute = true,
-					left = 0,
-					right = 0,
-					top = 0,
-					opacity = 0,
-					pointer_events = "none",
-					aria_hidden = true,
-					wrap = true,
-					text_size = "$font.size.sm",
-					line_height = COMMENT_LINE,
-					function(): string
-						return draft:get() .. "\u{200B}"
-					end,
-				},
+			require("@self/text_area") {
+				value = draft, label = locale.t("workspace.annotation.optional"),
+				placeholder = locale.t("workspace.annotation.placeholder"),
+				rows = 1, max_rows = 6, autofocus = true, w_full = true,
+				submitter = submitter, on_submit = submit,
+				on_key = function(e: any): boolean
+					if e.key == "Escape" then cancel_comment(); return true end
+					if e.key == "Enter" and not e.shift then submit(); return true end
+					return false
+				end,
 			},
 			ui.row {
 				w_full = true,
@@ -2567,30 +2500,29 @@ local function Transcript(props: Props): Node
 					size = "sm",
 					icon = true,
 					shrink = 0,
-					label = "Delete annotation",
+					label = locale.t("workspace.annotation.delete"),
 					on_click = remove_comment,
 					Icon { name = "trash-bin-minimalistic", size = 15 },
 				} else nil,
 				ui.div { grow = 1 },
-				spoken.mic(),
 				if editing then Button {
 					tone = "secondary",
 					shape = "pill",
 					size = "sm",
 					shrink = 0,
-					label = "Cancel",
+					label = locale.t("common.cancel"),
 					on_click = cancel_comment,
-					"Cancel",
+					locale.t("common.cancel"),
 				} else nil,
 				if editing then Button {
 					tone = "primary",
 					shape = "pill",
 					size = "sm",
 					shrink = 0,
-					label = "Save",
-					on_press = spoken.on_send_press,
-					on_click = submit,
-					"Save",
+					label = locale.t("common.save"),
+					on_press = function() if submitter.press then submitter.press() end end,
+					on_click = function() if submitter.send then submitter.send() else submit() end end,
+					locale.t("common.save"),
 				} else Button {
 					tone = "primary",
 					shape = "pill",
@@ -2598,14 +2530,13 @@ local function Transcript(props: Props): Node
 					icon = true,
 					shrink = 0,
 					label = locale.s("ds.transcript.add_to_chat"),
-					on_press = spoken.on_send_press,
-					on_click = submit,
+					on_press = function() if submitter.press then submitter.press() end end,
+					on_click = function() if submitter.send then submitter.send() else submit() end end,
 					Icon { name = "arrow-up", size = 14 },
 				},
 			},
 		}
 		glass.style(card, "menu")
-		card.rounded = "$zeron.island.radius"
 		return ui.overlay {
 			absolute = true, left = 0, right = 0, top = 0, bottom = 0,
 			ui.div { absolute = true, left = 0, right = 0, top = 0, bottom = 0, on_click = cancel_comment },

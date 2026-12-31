@@ -1364,7 +1364,7 @@ local function component(props: Props): Node
 		edge = true,
 		tone = "neutral",
 		title = function(): string
-			return `Line {bad_line() or 0} isn't well-formed CSV, so this shows its source.`
+			return locale.s("workspace.csv.bad_line", { n = bad_line() or 0 })
 		end,
 	})
 
@@ -1549,7 +1549,7 @@ local function component(props: Props): Node
 						end,
 						tsv = ext(doc_.path) == "tsv",
 						label = function(): string
-							return `{name}, as a table`
+							return locale.s("workspace.csv.table", { name = name })
 						end,
 						waiting = loading,
 						on_bad = function(line: number)

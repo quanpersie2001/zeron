@@ -30,7 +30,7 @@ export type Props = {
 }
 
 local TITLE_H = 38
-local TOP_BAR = 42
+local function top_bar(): number return ds.TitleBar.bar_height() end
 local WINDOW_EDGE = 5
 local SIDEBAR_GAP = 5
 local EXPAND = 24
@@ -919,7 +919,7 @@ return function(props: Props): Node
 			right = function(): number
 				return ui.raw(WINDOW_EDGE + open_w:get() + gap_before:get() / 2 - seam.REACH, "the seam's reach past the gap's middle")
 			end,
-			top = ui.raw(TOP_BAR, "as the panel's top"),
+			top = ui.raw(top_bar(), "as the panel's top"),
 			bottom = ui.raw(WINDOW_EDGE, "the window's edge"),
 			w = function(): number
 				return if expanded() then 0 else ui.raw(2 * seam.REACH, "the seam's reach either side")
@@ -1518,7 +1518,7 @@ return function(props: Props): Node
 			return 0
 		end
 		if expanded() then
-			return math.max(exit_pill_ref.width or 116, 100)
+			return EXPAND
 		end
 		return EXPAND
 	end
@@ -1547,7 +1547,7 @@ return function(props: Props): Node
 		min_w = 0,
 		h_full = true,
 		relative = true,
-		pt = ui.raw(TOP_BAR, "room for the top bar"),
+		pt = ui.raw(top_bar(), "room for the top bar"),
 		pb = ui.raw(WINDOW_EDGE, "the window's edge"),
 		pl = function(): number
 			local shown = math.min(shell_view.sidebar_shown:get(), WINDOW_EDGE)
@@ -1627,42 +1627,19 @@ return function(props: Props): Node
 				return ui.raw(panel_toggle_w() + ds.TitleBar.actions_right(), "off the panel toggle")
 			end,
 			top = function(): number
-				return ui.raw(ds.TitleBar.middle() - (if expanded() then 13 else EXPAND / 2), "centered on the title bar")
+				return ui.raw(ds.TitleBar.middle() - EXPAND / 2, "centered on the title bar")
 			end,
 			pointer_events = "auto",
 			ui.presence(function(): string
 				return if expanded() then "collapse" else "expand"
 			end, function(which: string): Node
 				if which == "collapse" then
-					return ui.row {
-						id = "panel-expand",
-						ref = exit_pill_ref,
-						role = "button",
-						label = "Exit full view",
-						h = 26,
-						px = ui.raw(10, "exit full view pill inset"),
-						gap = ui.raw(6, "icon and label gap"),
-						items = "center",
-						rounded = "$radius.full",
-						bg = "$zeron.selected.flat.bg",
-						border = 1,
-						border_color = "$zeron.inset.edge",
-						color = "$text.primary",
-						cursor = "pointer",
-						hover = { bg = "$hover" },
-						active = { bg = "$pressed" },
-						focus = control.ring,
-						on_click = function()
-							full_focus:set("side")
-							shell_view.toggle_expanded()
-						end,
-						ds.Icon { name = "collapse-arrows", size = 13, glyph_stroke = true },
-						ui.text {
-							"Exit full view",
-							text_size = "$font.size.sm",
-							weight = "$font.weight.medium",
-							color = "$text.primary",
-						},
+					return ds.IconButton {
+						id = "panel-expand", ref = exit_pill_ref,
+						label = ui.t("panel.strip.collapse"), tooltip_side = "bottom",
+						w = EXPAND, h = EXPAND, tone = "bar",
+						on_click = function() full_focus:set("side"); shell_view.toggle_expanded() end,
+						ds.Icon { name = "collapse-arrows", size = 14, glyph_stroke = true },
 					}
 				end
 				return ds.IconButton {

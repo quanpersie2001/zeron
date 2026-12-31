@@ -8,9 +8,34 @@ export type Props = {
 	label: string?,
 }
 
+local M = {}
+
+function M.HeaderText(props: { [any]: any }): Node
+	local p = table.clone(props)
+	p.literal, p.wrap = true, true
+	p.text_size, p.line_height = "$zeron.visual.text.sm.size", "$zeron.visual.text.sm.line"
+	p.weight, p.color = "$font.weight.medium", "$text.secondary"
+	return ui.text(p)
+end
+
+function M.Row(props: { [any]: any }, head: boolean?, hover: boolean?): Node
+	local p = table.clone(props)
+	p.class = if head then "data-table-head" else "data-table-row"
+	p.w_full = true
+	if not head then
+		p.rounded = "$radius.md"
+		p.hover = if hover ~= false then { bg = "$hover" } else nil
+	end
+	return ui.row(p)
+end
+
+function M.Rule(head: boolean?): Node
+	return ui.div { h = 1, shrink = 0, mx = "$space.3", bg = if head then "$border" else "$border.subtle" }
+end
+
 local JUSTIFY = { start = "start", center = "center", ["end"] = "end" }
 
-return function(props: Props): Node
+local function render(props: Props): Node
 	local columns = props.columns
 	local count = math.max(props.count or 0, #columns)
 	local hover = props.hover ~= false
@@ -47,41 +72,24 @@ return function(props: Props): Node
 				head,
 				cell(
 					c,
-					ui.text {
+					M.HeaderText {
 						col.label or "",
-						literal = true,
-						wrap = true,
 						min_w = 0,
-						text_size = "$zeron.visual.text.sm.size",
-						line_height = "$zeron.visual.text.sm.line",
-						weight = "$font.weight.medium",
-						color = "$text.secondary",
 					}
 				)
 			)
 		end
-		table.insert(out, ui.row { class = "data-table-head", w_full = true, head })
+		table.insert(out, M.Row({ head }, true))
 	end
 	for r = 1, props.rows do
 		if r > 1 or labelled then
-			table.insert(out, ui.div {
-				h = 1,
-				shrink = 0,
-				mx = "$space.3",
-				bg = if r == 1 then "$border" else "$border.subtle",
-			})
+			table.insert(out, M.Rule(r == 1))
 		end
 		local cells: { Node } = {}
 		for c = 1, count do
 			table.insert(cells, cell(c, props.cell(r, c)))
 		end
-		table.insert(out, ui.row {
-			class = "data-table-row",
-			w_full = true,
-			rounded = "$radius.md",
-			hover = if hover then { bg = "$hover" } else nil,
-			cells,
-		})
+		table.insert(out, M.Row({ cells }, false, hover))
 	end
 	return ui.column {
 		class = "data-table",
@@ -92,3 +100,5 @@ return function(props: Props): Node
 		out,
 	}
 end
+
+return setmetatable(M, { __call = function(_, props: Props): Node return render(props) end })

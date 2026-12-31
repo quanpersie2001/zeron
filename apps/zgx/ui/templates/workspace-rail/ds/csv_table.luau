@@ -1,4 +1,5 @@
 local Csv = require("@self/csv")
+local DataTable = require("@self/data_table")
 
 local STEPS = 2000
 local SAMPLE = 500
@@ -97,25 +98,26 @@ return ui.component(function(props: Props): Node
 	end)
 
 	local function cell(r: number, c: number, head: boolean): Node
-		return ui.text {
+		local props = {
 			function(): string
 				version:get()
 				local row = rows[r]
 				return shown(if row then row[c] else nil)
 			end,
 			literal = true,
-			truncate = true,
+			truncate = not head,
 			shrink = 0,
 			w = function(): any
 				version:get()
 				return ui.raw(widths[c] or width_of(2), "the column's width, from its content")
 			end,
 			px = "$space.3",
-			font = "$font.mono",
+			font = if head then nil else "$font.mono",
 			text_size = "$font.size.sm",
 			weight = if head then "$font.weight.medium" else nil,
 			color = if head then "$text.secondary" else "$text.primary",
 		}
+		return if head then DataTable.HeaderText(props) else ui.text(props)
 	end
 	local function number_cell(content: () -> string): Node
 		return ui.text {
@@ -135,12 +137,14 @@ return ui.component(function(props: Props): Node
 	local function line(r: number, n: number, head: boolean): Node
 		local out: ContainerProps = {
 			w_full = true,
-			h = ROW,
+			h = if head then function(): number
+				local lines = 1
+				for c = 1, n do lines = math.max(lines, math.ceil(chars(shown((rows[1] or {})[c])) / MOST_CHARS)) end
+				return lines * 20 + pad * 2
+			end else ROW,
 			shrink = 0,
-			bg = if head then "$surface.raised" else nil,
+			relative = true,
 			items = "center",
-			border_sides = { 0, 0, 1, 0 },
-			border_color = "$border.subtle",
 			number_cell(function(): string
 				return if head then "" else tostring(r - 1)
 			end),
@@ -148,7 +152,8 @@ return ui.component(function(props: Props): Node
 		for c = 1, n do
 			table.insert(out, cell(r, c, head))
 		end
-		return ui.row(out)
+		table.insert(out, ui.div { absolute = true, left = 0, right = 0, bottom = 0, DataTable.Rule(head) })
+		return DataTable.Row(out, head)
 	end
 
 	return ui.presence(function(): string

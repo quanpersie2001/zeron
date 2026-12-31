@@ -140,7 +140,7 @@ end
 -- pill's right edge and is never wider than the column: placement knows the window's edges, not a split's.
 local function annotations_pill(quotes: { Attachment }, room: () -> number): Node
 	local count = #quotes
-	local label = if count == 1 then "1 annotation" else `{count} annotations`
+	local label = locale.s("workspace.annotation.count", { n = count })
 	local rows: { Node } = {}
 	for i, a in quotes do
 		local selected, comment = quote_parts(a)
