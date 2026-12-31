@@ -178,7 +178,7 @@ async fn run_with_worktree_spec_materializes_on_host_and_reuses() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn worktree_location_supports_native_path_aliases() {
+async fn a_run_before_metadata_records_its_checkout_after_claim_and_reuses_it() {
     check_worktree_setup_and_reuse(false, false, false).await;
 }
 
@@ -274,6 +274,7 @@ async fn check_worktree_setup_and_reuse(use_project_symlink: bool, test_setup: b
         .expect("save setup Action");
     }
 
+    if test_setup {
     client
         .call(
             zeron_rpc::methods::MUTATE,
@@ -288,6 +289,10 @@ async fn check_worktree_setup_and_reuse(use_project_symlink: bool, test_setup: b
     core.workspace
         .rename_chat(CHAT, "Pre-titled")
         .expect("rename chat");
+
+    } else {
+        assert!(core.workspace.chat(CHAT).unwrap().is_none());
+    }
 
     let mut first_payload = run_payload("msg-wt-1", &repo_path, Some("space-worktree-run"));
     if let SessionCommandPayload::Run { request, .. } = &mut first_payload {
@@ -548,15 +553,15 @@ async fn a_spec_pointing_at_a_linked_worktree_is_named_after_the_repository() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cloud_side_allocates_its_own_worktree_from_an_inherited_checkout() {
-    check_cloud_side_worktree(false).await;
+    check_cloud_side_worktree(false, false).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cloud_side_cannot_reuse_another_chats_allocated_worktree() {
-    check_cloud_side_worktree(true).await;
+    check_cloud_side_worktree(true, false).await;
 }
 
-async fn check_cloud_side_worktree(source_allocated_by_chat: bool) {
+async fn check_cloud_side_worktree(source_allocated_by_chat: bool, from_side_history: bool) {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
     let data = root.join("data");
@@ -587,9 +592,14 @@ async fn check_cloud_side_worktree(source_allocated_by_chat: bool) {
         git(&repo, &["worktree", "add", "-b", "source", &source.to_string_lossy()]);
         source
     };
+    if from_side_history {
+        core.workspace.create_chat("root", None, Some(&core.device_id), None, Some(repo.to_string_lossy().into_owned())).unwrap();
+    }
     core.workspace.create_chat_hosted(
         CHAT, None, Some(&core.device_id), None, None,
-        Some(source.to_string_lossy().into_owned()), None, None,
+        Some(source.to_string_lossy().into_owned()),
+        from_side_history.then(|| "root".into()),
+        from_side_history.then_some(zeron_proto::ChildKind::Side),
     ).unwrap();
     if source_allocated_by_chat {
         core.doc_host.queue_command(CHAT, run_payload("source-run", &repo.to_string_lossy(), None)).unwrap();
@@ -599,10 +609,16 @@ async fn check_cloud_side_worktree(source_allocated_by_chat: bool) {
     std::fs::write(PathBuf::from(&source).join("source-only"), "keep source checkout").unwrap();
     // Exercise cloud_chat_host, which inherits the parent's linked cwd even
     // though a worktree send intentionally supplies no cwd when creating.
-    let created: serde_json::Value = client.call(zeron_rpc::methods::MUTATE, serde_json::json!({
-        "op": "createChat", "chatId": "cloud-side-worktree",
-        "parentChatId": CHAT, "childKind": "side",
-    })).await.unwrap();
+    let created: serde_json::Value = if from_side_history {
+        client.call(zeron_rpc::methods::CREATE_FROM_HISTORY, serde_json::json!({
+            "chatId": "cloud-side-worktree", "sourceChatId": CHAT, "mode": "side",
+        })).await.unwrap()
+    } else {
+        client.call(zeron_rpc::methods::MUTATE, serde_json::json!({
+            "op": "createChat", "chatId": "cloud-side-worktree",
+            "parentChatId": CHAT, "childKind": "side",
+        })).await.unwrap()
+    };
     assert_eq!(created["deviceId"], core.device_id);
     assert_eq!(created["cwd"], source);
     let side = core.workspace.chat("cloud-side-worktree").unwrap().unwrap();
@@ -1220,71 +1236,7 @@ async fn a_failed_ownership_stamp_keeps_and_reports_the_allocated_checkout() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_side_of_a_side_needs_its_own_marked_checkout() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path().canonicalize().unwrap();
-    let data = root.join("data");
-    std::fs::create_dir(&data).unwrap();
-    std::fs::write(data.join("device-id"), "cloud-worktree-test").unwrap();
-    let repo = root.join("repo");
-    std::fs::create_dir(&repo).unwrap();
-    git(&repo, &["init", "-b", "main"]);
-    std::fs::write(repo.join("README.md"), "hello\n").unwrap();
-    git(&repo, &["add", "."]);
-    git(&repo, &["-c","user.name=T","-c","user.email=t@example.test","commit", "-m", "init"]);
-    let cwds = Arc::new(Mutex::new(Vec::new()));
-    let registry = Arc::new(HarnessRegistry::new());
-    registry.register(Arc::new(RecordingHarness { cwds: cwds.clone() }));
-    let core = EngineCore::assemble(&data, registry.clone(), HarnessId::Mock, None).unwrap();
-    let client = zeron_rpc::memory_client(core.rpc_service());
-    client.call(zeron_rpc::methods::SET_WORKTREE_SETTINGS, serde_json::json!({
-        "useCustomDirectory": true, "customDirectory": root.join("worktrees"),
-    })).await.unwrap();
-    core.workspace.create_chat_hosted(CHAT, None, Some(&core.device_id), None, None,
-        Some(repo.to_string_lossy().into_owned()), None, None).unwrap();
-    core.doc_host.queue_command(CHAT, plain_run_payload("p", &repo.to_string_lossy())).unwrap();
-    wait_for(|| cwds.lock().unwrap().len() == 1, "parent").await;
-    // side 1: allocates its own worktree
-    client.call(zeron_rpc::methods::MUTATE, serde_json::json!({
-        "op": "createChat", "chatId": "s1", "parentChatId": CHAT, "childKind": "side"})).await.unwrap();
-    core.doc_host.queue_command("s1", run_payload("s1-run", &repo.to_string_lossy(), None)).unwrap();
-    wait_for(|| cwds.lock().unwrap().len() == 2, "s1").await;
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    let w1 = cwds.lock().unwrap()[1].clone();
-    // side 2: the app's "side chat" made from s1, new worktree chosen
-    let _made: serde_json::Value = client.call(zeron_rpc::methods::CREATE_FROM_HISTORY, serde_json::json!({
-        "chatId": "s2", "sourceChatId": "s1", "mode": "side"})).await.unwrap();
-    core.doc_host.queue_command("s2", run_payload("s2-run", &w1, None)).unwrap();
-    wait_for(|| cwds.lock().unwrap().len() == 3, "s2").await;
-    let w2 = cwds.lock().unwrap()[2].clone();
-    core.shutdown().await;
-    assert_ne!(w1, w2, "REV side 2 asked for its own worktree");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_run_before_metadata_records_its_checkout_after_claim_and_reuses_it() {
-    let tmp = tempfile::tempdir().unwrap();
-    let repo = tmp.path().join("repo");
-    std::fs::create_dir(&repo).unwrap();
-    git(&repo, &["init", "-b", "main"]);
-    git(&repo, &["-c", "user.name=Test", "-c", "user.email=t@example.test", "commit", "--allow-empty", "-m", "base"]);
-    let cwds = Arc::new(Mutex::new(Vec::new()));
-    let registry = Arc::new(HarnessRegistry::new());
-    registry.register(Arc::new(RecordingHarness { cwds: cwds.clone() }));
-    let core = EngineCore::assemble(&tmp.path().join("data"), registry, HarnessId::Mock, None).unwrap();
-    zeron_rpc::memory_client(core.rpc_service()).call(zeron_rpc::methods::SET_WORKTREE_SETTINGS, serde_json::json!({
-        "useCustomDirectory": true, "customDirectory": tmp.path().join("worktrees"),
-    })).await.unwrap();
-    for n in 0..2 {
-        let id = core.doc_host.queue_command(CHAT, run_payload(&format!("m{n}"), &repo.to_string_lossy(), None)).unwrap();
-        wait_for(|| command_state(&core, CHAT, &id).is_some_and(|(status, _)| status == SessionCommandStatus::Applied), "claimed run").await;
-        wait_for(|| complete_assistant_count(&core) == n + 1, "claimed reply").await;
-        let chat = core.workspace.chat(CHAT).unwrap().unwrap();
-        assert!(chat.branch.as_deref().is_some_and(|branch| branch.starts_with("zeron/")));
-        assert_eq!(chat.cwd.as_ref(), cwds.lock().unwrap().first());
-    }
-    let recorded = cwds.lock().unwrap().clone();
-    assert_eq!(recorded[0], recorded[1]);
-    core.shutdown().await;
+    check_cloud_side_worktree(true, true).await;
 }
 
 #[cfg(unix)]
