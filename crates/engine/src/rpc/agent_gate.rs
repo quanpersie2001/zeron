@@ -50,6 +50,9 @@ fn refused_child_cwd(space: Option<&zeron_proto::Space>) -> RpcError {
         None => refused(format!(
             "A projectless delegated child's cwd must be its scratch folder; {alternatives}"
         )),
+        Some(space) if crate::workspace_host::unverified_project_gitfile(std::path::Path::new(&space.path)) => {
+            refused(crate::workspace_host::UNVERIFIED_PROJECT_GITFILE)
+        }
         Some(space)
             if crate::workspace_host::git_common_dir(std::path::Path::new(&space.path))
                 .is_some() =>
@@ -65,7 +68,7 @@ fn refused_child_cwd(space: Option<&zeron_proto::Space>) -> RpcError {
 }
 
 impl EngineRpc {
-    fn check_child_cwd(&self, params: &Value, parent: &Chat) -> Result<(), RpcError> {
+    fn check_child_cwd(&self, params: &mut Value, parent: &Chat) -> Result<(), RpcError> {
         if params["cloud"].as_bool().unwrap_or(false) {
             return Ok(());
         }
@@ -108,12 +111,17 @@ impl EngineRpc {
             // repeat it before execution, where synced rows and raw RPC land.
             return Ok(());
         }
+        if space.is_none() && crate::workspace_host::home_cwd(cwd) {
+            params.as_object_mut().unwrap().remove("cwd");
+            return Ok(());
+        }
         let assigned_scratch = projectless::is_scratch_cwd(cwd).then_some(cwd);
         if crate::workspace_host::delegated_child_cwd_allowed(
             cwd,
             space.as_ref(),
             assigned_scratch,
             &self.repos.scratch_root(),
+            (parent.device_id == self.workspace.device_id()).then_some(parent.cwd.as_deref()).flatten(),
         ) {
             Ok(())
         } else {
@@ -234,7 +242,7 @@ impl EngineRpc {
         }
         let command = matches!(
             method,
-            methods::RUN_COMMAND | methods::READ_COMMAND_OUTPUT | methods::STOP_COMMAND | methods::LIST_BACKGROUND_COMMANDS
+            methods::RUN_COMMAND | methods::READ_COMMAND_OUTPUT | methods::STOP_COMMAND | methods::LIST_BACKGROUND_COMMANDS | methods::CHANGE_PROVIDER
         );
         if !command
             && !matches!(
@@ -257,7 +265,7 @@ impl EngineRpc {
             });
             if !full {
                 return Err(refused(
-                    "A command runs as the person, unconfined: only a chat with full access runs one. Ask the person to give this chat full access, or to run it themselves",
+                    "A command runs as the person, unconfined: only a chat with full access runs one or changes a provider. Ask the person to give this chat full access, or to run it themselves",
                 ));
             }
             if let Some(chat) = chat
@@ -323,7 +331,7 @@ impl EngineRpc {
                         if parent.parent_chat_id.is_some() {
                             return Err(refused("That chat is itself a delegated chat: only top-level chats have child threads."));
                         }
-                        self.check_child_cwd(&params, &parent)?;
+                        self.check_child_cwd(&mut params, &parent)?;
                     }
                     let Some(config) = params.get_mut("config").filter(|c| c.is_object()) else {
                         return Err(refused("An agent's new chat names its config (harness, sandbox, access)"));
@@ -979,6 +987,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn separate_git_dirs_need_reverse_registration_before_delegating_another_checkout() {
+        let (_temp, core) = core().await;
+        let dirs = tempfile::tempdir().unwrap();
+        let repo = dirs.path().join("separate");
+        let metadata = dirs.path().join("metadata");
+        let linked = dirs.path().join("linked");
+        git(dirs.path(), &["init", "--separate-git-dir", metadata.to_str().unwrap(), repo.to_str().unwrap()]);
+        git(&repo, &["-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "--allow-empty", "-m", "base"]);
+        git(&repo, &["worktree", "add", "-b", "linked", linked.to_str().unwrap()]);
+        chat_at(&core, "parent", &repo).await;
+        create_space(&core, "separate-space", &repo);
+        let rpc = core.rpc_service();
+        let mut params = create_child(&core.device_id, "child", "parent", linked.to_str().unwrap());
+        params["spaceId"] = json!("separate-space");
+        let denied = with_caller(agent("parent"), async { rpc.agent_gate(methods::MUTATE, params.clone()) }).await;
+        assert!(matches!(denied, Err(zeron_rpc::RpcError::Failed(reason)) if reason == crate::workspace_host::UNVERIFIED_PROJECT_GITFILE));
+        git(dirs.path(), &["config", "--file", metadata.join("config").to_str().unwrap(), "core.worktree", repo.to_str().unwrap()]);
+        with_caller(agent("parent"), async { rpc.agent_gate(methods::MUTATE, params) }).await.unwrap();
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn another_project_is_checked_against_that_projects_repository() {
         let (_temp, core) = core().await;
         let dirs = tempfile::tempdir().unwrap();
@@ -1059,6 +1089,18 @@ mod tests {
         };
         assert!(message.contains("must be an absolute path"), "{message}");
         core.sessions.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_remote_parents_cwd_does_not_authorize_a_local_projectless_child() {
+        let (_temp, core) = core().await;
+        let dir = tempfile::tempdir().unwrap();
+        core.workspace.create_chat_hosted("remote-parent", None, Some("other-device"), None,
+            None, Some(dir.path().to_string_lossy().into_owned()), None, None).unwrap();
+        let parent = core.workspace.chat("remote-parent").unwrap().unwrap();
+        let mut params = create_child(&core.device_id, "local-child", "remote-parent", dir.path().to_str().unwrap());
+        assert!(core.rpc_service().check_child_cwd(&mut params, &parent).is_err());
+        core.shutdown().await;
     }
 
     #[tokio::test]
@@ -1150,6 +1192,7 @@ mod tests {
             params
         };
         for method in [
+            methods::CHANGE_PROVIDER,
             methods::RUN_COMMAND,
             methods::READ_COMMAND_OUTPUT,
             methods::STOP_COMMAND,

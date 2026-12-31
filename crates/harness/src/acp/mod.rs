@@ -1990,7 +1990,7 @@ async fn report_lines(
         tracing::debug!(
             target: "zeron_harness::acp",
             "sign-in output: {}",
-            crate::redact::redact_output(&line)
+            crate::redact::redact_output(&crate::redacted_log_text(&line))
         );
         if let Some(url) = sign_in_url(&line) {
             on_progress(SignInProgress::OpenBrowser(url));
@@ -2615,7 +2615,7 @@ impl AcpHarness {
                     tracing::debug!(
                         target: "zeron_harness::acp",
                         "sign-in stderr: {}",
-                        crate::redact::redact_output(&line)
+                        crate::redact::redact_output(&crate::redacted_log_text(&line))
                     );
                     if let Some(url) = sign_in_url(&line).filter(|url| accept_url(url))
                         && !announced.swap(true, std::sync::atomic::Ordering::AcqRel)
@@ -3000,7 +3000,7 @@ impl AcpHarness {
                 let mut lines = crate::lossy_lines::lossy_lines(stderr);
                 while let Ok(Some(line)) = lines.next_line().await {
                     let line = crate::redact::strip_ansi(&line);
-                    tracing::debug!(target: "zeron_harness::acp", "registry stderr: {line}");
+                    tracing::debug!(target: "zeron_harness::acp", "registry stderr: {}", crate::redacted_log_text(&line));
                     tail.push(&line);
                 }
                 tail.close();
@@ -3572,7 +3572,7 @@ impl AcpHarness {
             tokio::spawn(async move {
                 let mut lines = crate::lossy_lines::lossy_lines(stderr);
                 while let Ok(Some(line)) = lines.next_line().await {
-                    tracing::debug!(target: "zeron_harness::acp", "stderr: {line}");
+                    tracing::debug!(target: "zeron_harness::acp", "stderr: {}", crate::redacted_log_text(&line));
                     tail.push(&line);
                     if is_sign_in_prompt(harness, &line) {
                         prompted.cancel();

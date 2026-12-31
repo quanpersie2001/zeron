@@ -251,6 +251,13 @@ async fn local_get_and_set_are_forwarded_with_their_params() {
     assert_eq!(saved["agents"]["pi"]["args"], json!("--extension remote"));
     assert!(!viewer_dir.join("agent-launch.json").exists());
 
+    let denied = agent.call(methods::CHANGE_PROVIDER, json!({"provider":"pi", "targetDeviceId":"device-b",
+        "change":{"args":"must-not-be-forwarded"}})).await.unwrap_err();
+    assert!(denied.to_string().contains("only a chat with full access"));
+    assert_eq!(host.agent_launches.stored(HarnessId::Pi).args.as_deref(), Some("--extension remote"));
+    client.call(methods::MUTATE, json!({"op":"createChat", "chatId":"chat-1", "deviceId":"device-a",
+        "config":{"harness":"pi", "sandbox":"workspace-write", "access":"full-access"}})).await.unwrap();
+
     let mut watch = client
         .subscribe(methods::WATCH_HARNESS_UPDATES, json!({"targetDeviceId": "device-b"}))
         .await

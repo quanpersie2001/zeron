@@ -60,6 +60,25 @@ async fn registry_and_own_agents_keep_their_settings_in_the_launch_store() {
             {"name": "TOKEN", "value": "moved-secret-value", "secret": true}
         ])
     );
+    // An older build writes another file after the first migration. Import
+    // missing names, never replace a current value, and never replace a backup.
+    core.shutdown().await;
+    drop(client);
+    drop(core);
+    let legacy = "MODE=older-value\nNEW_KEY=older-key\nPATH=/blocked\n1INVALID=keep-me\n";
+    std::fs::write(&old_file, legacy).unwrap();
+    let core = assemble(dir.path());
+    let client = zeron_rpc::memory_client(core.rpc_service());
+    let vars = saved(dir.path())["agents"][slug]["env"].as_array().unwrap().clone();
+    assert!(vars.iter().any(|v| v["name"] == "MODE" && v["value"] == "plain"));
+    assert!(vars.iter().any(|v| v["name"] == "NEW_KEY" && v["value"] == "older-key"));
+    let backup = old_file.with_file_name("env.old.1");
+    assert_eq!(std::fs::read_to_string(&backup).unwrap(), legacy);
+    assert_eq!(std::fs::read_to_string(old_file.with_file_name("env.old")).unwrap(), kept);
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(backup).unwrap().permissions().mode() & 0o777, 0o600);
+    }
     let view = client.call(methods::GET_AGENT_LAUNCH, json!({ "harness": slug })).await.unwrap();
     assert_eq!(view["fields"], json!(["binary", "args", "env", "sign_in_method"]));
     assert!(!view.to_string().contains("moved-secret-value"), "{view}");

@@ -115,6 +115,8 @@ const DELEGATED_FOLDER_CWD: &str = concat!(
 );
 const DELEGATED_PROJECT_UNAVAILABLE: &str =
     "A delegated child's project is unavailable on this device";
+const ISOLATED_CHECKOUT_PREPARATION_FAILED: &str = "The isolated checkout could not be prepared. Check that the project has a commit and that the worktree location is writable, then retry.";
+const ISOLATED_CHECKOUT_RETAINED: &str = "The isolated checkout was kept. Sending again will use it.";
 
 // A command's resolution can contain arbitrary provider output (including
 // echoed prompts or credentials), and may have been written by an older peer.
@@ -128,6 +130,9 @@ fn public_command_resolution(resolution: &str) -> Option<&'static str> {
         DELEGATED_GIT_CWD,
         DELEGATED_FOLDER_CWD,
         DELEGATED_PROJECT_UNAVAILABLE,
+        crate::workspace_host::UNVERIFIED_PROJECT_GITFILE,
+        ISOLATED_CHECKOUT_PREPARATION_FAILED,
+        ISOLATED_CHECKOUT_RETAINED,
         "attachments never arrived",
         "interrupted before completion — retry to send again",
         "its time ran out while it waited — superseded by retry",
@@ -145,6 +150,22 @@ fn send_message_id(command: &SessionCommandEntry) -> Option<&str> {
     }
 }
 
+pub(crate) fn failed_delegated_send(commands: &[SessionCommandEntry], message: &str) -> Option<&'static str> {
+    let attempts: Vec<_> = commands.iter().filter(|entry| send_message_id(entry) == Some(message)).collect();
+    if attempts.iter().any(|entry| matches!(entry.status,
+        SessionCommandStatus::Pending | SessionCommandStatus::Applied)) {
+        return None;
+    }
+    let entry = attempts.into_iter().max_by_key(|entry| entry.issued_at)?;
+    let fallback = match entry.status {
+        SessionCommandStatus::Rejected => "The child's first run was rejected before it could start.",
+        SessionCommandStatus::Expired => "The child's first run expired before it could start.",
+        SessionCommandStatus::Superseded => "The child's first run was superseded before it could start.",
+        _ => return None,
+    };
+    Some(entry.resolution.as_deref().and_then(public_command_resolution).unwrap_or(fallback))
+}
+
 fn command_error_resolution(entry: &SessionCommandEntry, error: EngineError) -> Option<String> {
     if !matches!(
         entry.payload,
@@ -154,6 +175,7 @@ fn command_error_resolution(entry: &SessionCommandEntry, error: EngineError) -> 
     }
     match error {
         EngineError::CommandDiscovery(_) => Some(COMMAND_DISCOVERY_FAILURE.into()),
+        EngineError::CheckoutRetained(_) => Some(ISOLATED_CHECKOUT_RETAINED.into()),
         EngineError::RunRefused(reason) => public_command_resolution(&reason).map(str::to_owned),
         _ => None,
     }
@@ -162,6 +184,50 @@ fn command_error_resolution(entry: &SessionCommandEntry, error: EngineError) -> 
 #[cfg(test)]
 mod command_resolution_tests {
     use super::*;
+
+    #[test]
+    fn failed_first_run_ignores_older_messages_and_live_retries() {
+        let mut entry: SessionCommandEntry = serde_json::from_value(serde_json::json!({
+            "id":"first", "payload":{"kind":"run", "messageId":"task",
+                "request":{"prompt":"go", "cwd":"/tmp", "sandbox":"read-only"}},
+            "issuedBy":"device", "issuedAt":1, "status":"rejected", "resolution":"private diagnostic"
+        })).unwrap();
+        for status in [SessionCommandStatus::Rejected, SessionCommandStatus::Expired, SessionCommandStatus::Superseded] {
+            entry.status = status;
+            assert!(failed_delegated_send(&[entry.clone()], "task").is_some());
+            assert!(failed_delegated_send(&[entry.clone()], "other-task").is_none());
+            for live in [SessionCommandStatus::Pending, SessionCommandStatus::Applied] {
+                let mut retry = entry.clone();
+                retry.id = "retry".into();
+                retry.issued_at = 2;
+                retry.status = live;
+                assert!(failed_delegated_send(&[entry.clone(), retry], "task").is_none());
+            }
+        }
+        assert!(!failed_delegated_send(&[entry.clone()], "task").unwrap().contains("private"));
+        entry.payload = SessionCommandPayload::Steer {
+            prompt: "go".into(), message_id: Some("task".into()),
+        };
+        for status in [SessionCommandStatus::Rejected, SessionCommandStatus::Expired] {
+            entry.status = status;
+            assert!(failed_delegated_send(&[entry.clone()], "task").is_some());
+            let mut retry = entry.clone();
+            retry.status = SessionCommandStatus::Pending;
+            assert!(failed_delegated_send(&[entry.clone(), retry], "task").is_none());
+        }
+    }
+
+    #[test]
+    fn a_retained_checkout_reports_the_retry_to_the_parent_without_its_private_path() {
+        let mut entry: SessionCommandEntry = serde_json::from_value(serde_json::json!({
+            "id":"first", "payload":{"kind":"run", "messageId":"task",
+                "request":{"prompt":"go", "cwd":"/tmp", "sandbox":"read-only"}},
+            "issuedBy":"device", "issuedAt":1, "status":"rejected"
+        })).unwrap();
+        entry.resolution = command_error_resolution(&entry, EngineError::CheckoutRetained("/private/path".into()));
+        assert_eq!(entry.resolution.as_deref(), Some(ISOLATED_CHECKOUT_RETAINED));
+        assert_eq!(failed_delegated_send(&[entry], "task"), Some(ISOLATED_CHECKOUT_RETAINED));
+    }
 
     #[test]
     fn send_errors_preserve_fixed_refusals_and_redact_diagnostics() {
@@ -200,6 +266,9 @@ mod command_resolution_tests {
                 DELEGATED_GIT_CWD,
                 DELEGATED_FOLDER_CWD,
                 DELEGATED_PROJECT_UNAVAILABLE,
+                crate::workspace_host::UNVERIFIED_PROJECT_GITFILE,
+                ISOLATED_CHECKOUT_PREPARATION_FAILED,
+                ISOLATED_CHECKOUT_RETAINED,
             ] {
                 assert_eq!(
                     command_error_resolution(&entry, EngineError::RunRefused(reason.into()))
@@ -461,6 +530,7 @@ struct DocHostInner {
     connectivity_grace: Mutex<DegradeGrace>,
     executing: Mutex<HashSet<String>>,
     retry_delivery_gate: Mutex<()>,
+    command_changes: watch::Sender<u64>,
     links: OnceLock<Arc<zeron_rpc::LinkCache>>,
     http: reqwest::Client,
     held_active: Mutex<HashSet<String>>,
@@ -723,21 +793,31 @@ fn inferred_turn_marks<'a, E: std::borrow::Borrow<SessionMessageEntry>>(
     entries: &'a [E],
     running: Option<&str>,
     remote_settled: Option<&'a std::collections::HashSet<String>>,
+    has_marks: bool,
 ) -> impl Iterator<Item = (String, TurnMark)> + 'a {
-    let marked_start = zeron_doc::marked_turn_start(entries);
     // A remote viewer cannot distinguish completed segments from replies split by a steer.
     let unsettled_remote = running.is_none() && entries.iter().rev()
         .find(|entry| entry.borrow().role == MessageRole::Assistant)
         .is_some_and(|entry| entry.borrow().status == Some(MessageStatus::Streaming));
-    let turns = match marked_start {
-        Some(0) => Vec::new(),
-        Some(at) => zeron_doc::turns(&entries[..=at], running),
-        None => zeron_doc::turns(entries, running),
+    // Walk marked spans without constructing the full turn reader's range tree.
+    // A later marked opener is the evidence needed to infer an older-build gap.
+    let needs_inference = !has_marks || {
+        let mut active = std::collections::HashSet::new();
+        let mut later_boundary = false;
+        let gap = entries.iter().rev().any(|entry| {
+            let entry = entry.borrow();
+            if let Some(mark) = &entry.turn { active.insert(mark.opened_by.as_str()); }
+            let gap = later_boundary && active.is_empty() && entry.role == MessageRole::Assistant
+                && entry.turn.is_none();
+            if active.remove(entry.id.as_str()) { later_boundary = true; }
+            gap
+        });
+        gap || !active.is_empty() // malformed/missing openers need the full reader
     };
+    let turns = if needs_inference { zeron_doc::turns(entries, running) } else { Vec::new() };
     turns.into_iter().filter_map(move |turn| {
-        if (marked_start.is_none() && unsettled_remote
+        if (!has_marks && unsettled_remote
             && !remote_settled.is_some_and(|ids| ids.contains(&turn.last_id)))
-            || marked_start.is_some_and(|at| turn.end >= at)
             || entries[turn.end].borrow().turn.is_some()
         {
             return None;
@@ -755,7 +835,8 @@ fn with_inferred_turns(
     running: Option<&str>,
     kept: &mut InferredTurns,
 ) -> Vec<Arc<SessionMessageEntry>> {
-    if zeron_doc::marked_turn_start(&raw).is_some() {
+    let has_marks = raw.iter().any(|entry| entry.turn.is_some());
+    if has_marks {
         kept.remote_settled = None;
     } else if running.is_none() && raw.iter().rev()
         .find(|entry| entry.role == MessageRole::Assistant)
@@ -763,7 +844,7 @@ fn with_inferred_turns(
     {
         kept.remote_settled.get_or_insert_with(|| kept.entries.keys().cloned().collect());
     }
-    let mut marks: HashMap<_, _> = inferred_turn_marks(&raw, running, kept.remote_settled.as_ref())
+    let mut marks: HashMap<_, _> = inferred_turn_marks(&raw, running, kept.remote_settled.as_ref(), has_marks)
         .map(|(id, mark)| (id, (mark, false)))
         .collect();
     let mut joined = zeron_doc::join_continuation_shared(raw);
@@ -1653,7 +1734,7 @@ impl ChatDocHandle {
         let kept = lock(&self.inferred_turns);
         let settled = kept.remote_settled.clone()
             .unwrap_or_else(|| kept.entries.keys().cloned().collect());
-        let mut marks: HashMap<_, _> = inferred_turn_marks(&tail, running.as_deref(), Some(&settled)).collect();
+        let mut marks: HashMap<_, _> = inferred_turn_marks(&tail, running.as_deref(), Some(&settled), tail.iter().any(|entry| entry.turn.is_some())).collect();
         drop(kept);
         for entry in &mut tail {
             if entry.turn.is_none() {
@@ -2093,6 +2174,7 @@ impl DocHost {
                 connectivity_grace: Mutex::new(DegradeGrace::default()),
                 executing: Mutex::new(HashSet::new()),
                 retry_delivery_gate: Mutex::new(()),
+                command_changes: watch::channel(0).0,
                 links: OnceLock::new(),
                 http: reqwest::Client::builder()
                     .pool_max_idle_per_host(2)
@@ -2627,6 +2709,29 @@ impl DocHost {
         false
     }
 
+    pub(crate) fn watch_command_changes(&self) -> watch::Receiver<u64> {
+        self.inner.command_changes.subscribe()
+    }
+
+    pub(crate) fn delegated_send_failure(&self, chat_id: &str, message: &str) -> Option<&'static str> {
+        let _retry = lock(&self.inner.retry_delivery_gate);
+        if self.held_message_ids(chat_id).iter().any(|id| id == message) {
+            return None;
+        }
+        let handle = lock(&self.inner.handles).get(chat_id).cloned()?;
+        if lock(&handle.held_sends).contains_key(message)
+            || handle.doc.read_entries_shared().ok()?.iter().any(|entry| entry.id == message)
+        {
+            return None;
+        }
+        let commands = handle.doc.read_commands().ok()?;
+        if commands.iter().any(|entry| send_message_id(entry) == Some(message)
+            && lock(&self.inner.executing).contains(&entry.id)) {
+            return None;
+        }
+        failed_delegated_send(&commands, message)
+    }
+
     pub fn open_local(&self, chat_id: &str) -> Result<Arc<ChatDocHandle>, EngineError> {
         if chat_id.is_empty() {
             return Err(EngineError::Other("a chat needs an id".into()));
@@ -2804,6 +2909,7 @@ impl DocHost {
         let history = transcript_history.clone();
         let watched = messages_tx.clone();
         let weak_doc = Arc::downgrade(&doc);
+        let command_changes = self.inner.command_changes.clone();
         let sub = doc.doc().subscribe_root(Arc::new(move |diff| {
             if watched.receiver_count() > 0 {
                 if let Some(doc) = weak_doc.upgrade() {
@@ -2816,6 +2922,10 @@ impl DocHost {
                 persistence.dirty(false);
             }
             changed_tx.send_modify(|v| *v = v.wrapping_add(1));
+            if diff.events.iter().any(|event| matches!(event.path.first(),
+                Some((_, loro::Index::Key(key))) if key.as_str() == "commands")) {
+                command_changes.send_modify(|v| *v = v.wrapping_add(1));
+            }
         }));
         let initial_queue = doc.read_queue().unwrap_or_default();
         let recovered_queue_pending = !initial_queue.is_empty();
@@ -2940,6 +3050,9 @@ impl DocHost {
         }
         lock(&self.inner.handles).insert(chat_id.to_string(), handle.clone());
         drop(opening);
+        if handle.doc.read_commands().is_ok_and(|commands| !commands.is_empty()) {
+            self.inner.command_changes.send_modify(|v| *v = v.wrapping_add(1));
+        }
         self.kick_sync();
         self.spawn_worker(chat_task(self.clone(), Arc::downgrade(&handle), changed_rx));
         self.evict_over_budget();
@@ -6294,6 +6407,7 @@ impl DocHost {
             self.resolve_command(&handle, &entry.id, *status, resolution.as_deref());
         }
         lock(&self.inner.executing).remove(&entry.id);
+        self.inner.command_changes.send_modify(|v| *v = v.wrapping_add(1));
         result
     }
 
@@ -6795,6 +6909,9 @@ impl DocHost {
         let message = match (space, worktree) {
             (None, true) => DELEGATED_PROJECTLESS_WORKTREE,
             (None, false) => DELEGATED_PROJECTLESS_CWD,
+            (Some(space), _) if crate::workspace_host::unverified_project_gitfile(std::path::Path::new(&space.path)) => {
+                crate::workspace_host::UNVERIFIED_PROJECT_GITFILE
+            }
             (Some(_), true) => DELEGATED_WORKTREE,
             (Some(space), false)
                 if crate::workspace_host::git_common_dir(std::path::Path::new(&space.path))
@@ -6834,6 +6951,9 @@ impl DocHost {
             space.as_ref(),
             chat.cwd.as_deref(),
             &self.scratch_root(),
+            chat.parent_chat_id.as_deref().and_then(|id| workspace.chat(id).ok().flatten())
+                .as_ref().filter(|parent| parent.device_id == self.device_id())
+                .and_then(|parent| parent.cwd.as_deref()),
         ) {
             return Err(self.delegated_run_refusal(space.as_ref(), false));
         }
@@ -6960,6 +7080,7 @@ impl DocHost {
                         tracing::error!(chat = %handle.chat_id, error = %err,
                             "processed-ledger write failed; halting drain");
                         lock(&self.inner.executing).remove(&entry.id);
+                        self.inner.command_changes.send_modify(|v| *v = v.wrapping_add(1));
                         return;
                     }
                     tracing::warn!(chat = %handle.chat_id, command = %entry.id,
@@ -6972,6 +7093,7 @@ impl DocHost {
                         Some("attachments never arrived"),
                     );
                     lock(&self.inner.executing).remove(&entry.id);
+                    self.inner.command_changes.send_modify(|v| *v = v.wrapping_add(1));
                     continue;
                 }
             }
@@ -6982,6 +7104,7 @@ impl DocHost {
             if let Err(err) = self.inner.store.mark_processed(&entry.id) {
                 tracing::error!(chat = %handle.chat_id, error = %err, "processed-ledger write failed; halting drain");
                 lock(&self.inner.executing).remove(&entry.id);
+                self.inner.command_changes.send_modify(|v| *v = v.wrapping_add(1));
                 return;
             }
             match disposition {
@@ -7011,6 +7134,7 @@ impl DocHost {
                 }
             }
             lock(&self.inner.executing).remove(&entry.id);
+            self.inner.command_changes.send_modify(|v| *v = v.wrapping_add(1));
         }
     }
 
@@ -7239,45 +7363,7 @@ impl DocHost {
                 {
                     request.cwd = cwd;
                 }
-                self.validate_delegated_run(chat_id, &request)?;
-                let worktree_spec = request.worktree.take();
-                let fresh_worktree = match &worktree_spec {
-                    Some(spec) => {
-                        let (cwd, fresh) = self.materialize_worktree(chat_id, spec).await?;
-                        request.cwd = cwd;
-                        fresh
-                    }
-                    None => None,
-                };
-                if let Some(ws) = self.workspace() {
-                    ws.claim_chat(chat_id, Some(&request.cwd))?;
-                    if zeron_proto::projectless::is_home_cwd(&request.cwd)
-                        && let Ok(Some(chat)) = ws.chat(chat_id)
-                        && let Some(cwd) = chat.cwd.filter(|cwd| {
-                            chat.space_id.is_none() && zeron_proto::projectless::is_scratch_cwd(cwd)
-                        })
-                    {
-                        request.cwd = cwd;
-                    }
-                    if let Some(wt) = &fresh_worktree {
-                        if let Err(err) = ws.set_chat_cwd(chat_id, &wt.path) {
-                            tracing::warn!(chat = %chat_id, error = %err, "worktree cwd stamp failed");
-                        }
-                        if let Err(err) = ws.set_chat_branch(chat_id, &wt.branch) {
-                            tracing::warn!(chat = %chat_id, error = %err, "worktree branch stamp failed");
-                        }
-                    }
-                }
-                if let Some(spec) = worktree_spec.as_ref()
-                    && spec.space_id.is_some()
-                {
-                    self.complete_worktree_setup_handoff(
-                        &entry.id,
-                        chat_id,
-                        spec,
-                        fresh_worktree.as_ref(),
-                    );
-                }
+                self.prepare_run_checkout(chat_id, &mut request, Some(&entry.id)).await?;
                 let harness = self.harness_for_request(chat_id, &request);
                 let chat_config = self.workspace().and_then(|ws| ws.chat_config(chat_id));
                 if let Some(config) = &chat_config {
@@ -7330,7 +7416,7 @@ impl DocHost {
                 sessions.note_provider_switch(chat_id, harness, handle, Some(message_id));
                 // Dispatch publishes the user together with its ledger registration.
                 // Discovery can await or fail before that atomic publication.
-                self.dispatch_with_source_context_at(
+                self.dispatch_prepared_with_source_context_at(
                     sessions,
                     chat_id,
                     harness,
@@ -7622,7 +7708,20 @@ impl DocHost {
         message_id: Option<String>,
         issued_at: Option<i64>,
     ) -> Result<String, EngineError> {
-        self.validate_delegated_run(chat_id, &request)?;
+        let mut request = request;
+        self.prepare_run_checkout(chat_id, &mut request, None).await?;
+        self.dispatch_prepared_with_source_context_at(sessions, chat_id, harness, request, message_id, issued_at).await
+    }
+
+    async fn dispatch_prepared_with_source_context_at(
+        &self,
+        sessions: &SessionsEngine,
+        chat_id: &str,
+        harness: HarnessId,
+        request: zeron_proto::RunRequest,
+        message_id: Option<String>,
+        issued_at: Option<i64>,
+    ) -> Result<String, EngineError> {
         if self.workspace().is_some() {
             let host = self.clone();
             let chat_id = chat_id.to_owned();
@@ -7642,6 +7741,76 @@ impl DocHost {
             .await
     }
 
+    // All new turns, including queue, steer fallback and revival, share this gate.
+    async fn prepare_run_checkout(
+        &self,
+        chat_id: &str,
+        request: &mut zeron_proto::RunRequest,
+        command_id: Option<&str>,
+    ) -> Result<(), EngineError> {
+        let chat = if let Some(ws) = self.workspace() {
+            ws.claim_chat(chat_id, Some(&request.cwd))?;
+            Some(ws.chat(chat_id)?.ok_or_else(|| EngineError::Other("Chat no longer exists".into()))?)
+        } else { None };
+        // A command can precede its row; claim_chat may just have assigned scratch.
+        // Preserve explicit absolute home paths for standalone/side chats.
+        if zeron_proto::projectless::is_home_cwd(&request.cwd)
+            && let Some(chat) = &chat
+            && chat.space_id.is_none()
+            && let Some(cwd) = chat.cwd.as_ref().filter(|cwd| zeron_proto::projectless::is_scratch_cwd(cwd))
+        {
+            request.cwd = cwd.clone();
+        }
+        let delegated = chat.as_ref().is_some_and(|chat| chat.child_kind == Some(zeron_proto::ChildKind::Subagent));
+        if delegated && request.worktree.is_none() {
+            request.worktree = self.open_local(chat_id)?.doc.read_commands()?.iter().rev()
+                .find_map(|command| match &command.payload {
+                    SessionCommandPayload::Run { request, .. } => request.worktree.clone(),
+                    _ => None,
+                });
+        }
+        let space = chat.as_ref().and_then(|chat| chat.space_id.as_deref())
+            .and_then(|id| self.workspace()?.space(id).ok().flatten());
+        let project = space.as_ref().map(|space| space.path.clone())
+            .or_else(|| request.worktree.as_ref().map(|spec| {
+                crate::workspace_host::linked_worktree_root(Path::new(&spec.repo_path))
+                    .unwrap_or_else(|| spec.repo_path.clone())
+            }));
+        let existing = chat.as_ref().and_then(|chat| chat.cwd.as_deref()).filter(|cwd| {
+            let Some(project) = project.as_deref() else { return false };
+            !crate::host_paths::same_path_identity(Path::new(cwd), Path::new(project))
+                && crate::workspace_host::linked_worktree_root(Path::new(cwd)).is_some()
+                && crate::workspace_host::git_common_dir(Path::new(cwd)).is_some_and(|common| {
+                    Some(common) == crate::workspace_host::git_common_dir(Path::new(project))
+                })
+        });
+        // Only delegated children may reuse an unmarked registered checkout.
+        // Ordinary folders need no ownership probe at all.
+        let existing = if delegated { existing } else if let Some(cwd) = existing
+            && let Some(repos) = self.inner.repos.get()
+            && let Ok(head) = repos.git_head_path(Path::new(cwd)).await
+            && std::fs::read_to_string(head.with_file_name("zeron-chat")).ok().as_deref() == Some(chat_id)
+        { Some(cwd) } else { None };
+        if let Some(cwd) = existing {
+            request.cwd = cwd.to_owned();
+            if let Some(spec) = request.worktree.take()
+                && let Some(command_id) = command_id
+            {
+                self.complete_worktree_setup_handoff(command_id, chat_id, &spec, None);
+            }
+        } else {
+            self.validate_delegated_run(chat_id, request)?;
+            if let Some(spec) = request.worktree.take() {
+                let (cwd, fresh) = self.materialize_worktree(chat_id, &spec).await?;
+                request.cwd = cwd;
+                if let Some(command_id) = command_id {
+                    self.complete_worktree_setup_handoff(command_id, chat_id, &spec, fresh.as_ref());
+                }
+            }
+        }
+        self.validate_delegated_run(chat_id, request)
+    }
+
     async fn materialize_worktree(
         &self,
         chat_id: &str,
@@ -7655,27 +7824,35 @@ impl DocHost {
             .repos
             .get()
             .ok_or_else(|| EngineError::Other("repos engine not wired".into()))?;
-        if let Some(ws) = self.workspace()
-            && let Ok(Some(chat)) = ws.chat(chat_id)
-            && let Some(cwd) = chat.cwd
-            && crate::workspace_host::linked_worktree_root(std::path::Path::new(&cwd))
-                .is_some_and(|root| {
-                    same_file::is_same_file(&root, &repo_path).unwrap_or(false)
-                })
-            && let Ok(head) = repos.git_head_path(std::path::Path::new(&cwd)).await
-            && std::fs::read_to_string(head.with_file_name("zeron-chat"))
-                .is_ok_and(|owner| owner == chat_id)
-        {
-            tracing::info!(chat = %chat_id, cwd = %cwd, "worktree spec: reusing the chat's existing worktree");
-            return Ok((cwd, None));
-        }
-        let worktree = repos
-            .create_worktree(std::path::Path::new(&repo_path), &spec.base)
-            .await?;
+        let (worktree, preparation_error) = repos
+            .allocate_worktree(std::path::Path::new(&repo_path), &spec.base)
+            .await.map_err(|_| {
+                // Git's own words can carry signed URLs, so they stay out of the log.
+                tracing::warn!(chat = %chat_id, "isolated checkout preparation failed");
+                EngineError::RunRefused(ISOLATED_CHECKOUT_PREPARATION_FAILED.into())
+            })?;
         // A cloud side chat can inherit another chat's linked checkout. The
         // registry cwd alone is not evidence that this chat allocated it.
-        let head = repos.git_head_path(std::path::Path::new(&worktree.path)).await?;
-        std::fs::write(head.with_file_name("zeron-chat"), chat_id)?;
+        // Record the allocation before any further probe or file write can fail.
+        if let Some(ws) = self.workspace() {
+            if !ws.set_chat_cwd(chat_id, &worktree.path)?
+                || !ws.set_chat_branch(chat_id, &worktree.branch)?
+            {
+                return Err(EngineError::CheckoutRetained(worktree.path.clone()));
+            }
+        }
+        let stamp = async {
+            let head = repos.git_head_path(std::path::Path::new(&worktree.path)).await?;
+            std::fs::write(head.with_file_name("zeron-chat"), chat_id)?;
+            Ok::<_, EngineError>(())
+        }.await;
+        if let Err(error) = stamp {
+            tracing::warn!(chat = %chat_id, path = %worktree.path, %error, "allocated worktree kept; ownership stamp needs repair");
+            // Ownership is a deletion guard, never a requirement for execution.
+        }
+        if preparation_error.is_some() {
+            return Err(EngineError::CheckoutRetained(worktree.path.clone()));
+        }
         tracing::info!(
             chat = %chat_id,
             path = %worktree.path,
@@ -7739,8 +7916,7 @@ impl DocHost {
             ));
         }
         let project_root = std::fs::canonicalize(&space.path)?;
-        let requested_root = std::fs::canonicalize(&spec.repo_path)?;
-        if project_root != requested_root {
+        if !crate::workspace_host::delegated_child_repo_allowed(&spec.repo_path, Some(&space)) {
             return Err(EngineError::Other(
                 "Project path does not match worktree repository".into(),
             ));
@@ -8308,6 +8484,19 @@ mod inferred_turn_tests {
         let again = with_inferred_turns(raw.clone(), None, &mut kept);
         assert!(Arc::ptr_eq(&published[1], &again[1]));
         assert!(again[2..].iter().zip(&raw[2..]).all(|(a, b)| Arc::ptr_eq(a, b)));
+    }
+
+    #[test]
+    fn exporting_mixed_build_turns_marks_the_proven_gap() {
+        let raw = vec![
+            Arc::new(entry("u1", MessageRole::User)),
+            Arc::new(SessionMessageEntry { turn: mark("u1", TurnOutcome::Completed), ..entry("a1", MessageRole::Assistant) }),
+            Arc::new(entry("u2", MessageRole::User)), Arc::new(entry("a2", MessageRole::Assistant)),
+            Arc::new(entry("u3", MessageRole::User)),
+            Arc::new(SessionMessageEntry { turn: mark("u3", TurnOutcome::Completed), ..entry("a3", MessageRole::Assistant) }),
+        ];
+        let published = with_inferred_turns(raw, None, &mut InferredTurns::default());
+        assert_eq!(published[3].turn, mark("u2", TurnOutcome::Completed));
     }
 
     #[test]

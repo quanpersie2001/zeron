@@ -989,14 +989,8 @@ async fn parent_worktree_spec(cwd: &str, space_id: Option<String>) -> anyhow::Re
         .unwrap_or_else(|_| PathBuf::from(root))
         .to_string_lossy()
         .into_owned();
-    let branch = git_stdout(&cwd, &["branch", "--show-current"]).await?;
-    let base = if branch.is_empty() {
-        git_stdout(&cwd, &["rev-parse", "--verify", "HEAD^{commit}"])
-            .await
-            .context("the parent's checkout has no commit to base a worktree on")?
-    } else {
-        branch
-    };
+    let base = git_stdout(&cwd, &["rev-parse", "--verify", "HEAD^{commit}"])
+        .await.context("the parent's checkout has no commit to base a worktree on")?;
     Ok(WorktreeSpec { repo_path, base, space_id })
 }
 
@@ -2013,6 +2007,9 @@ impl Tools {
                 .map(str::to_owned)
                 .or_else(|| inherited.as_ref().and_then(|own| own.cwd.clone()))
         };
+        if space.is_none() && cwd.as_deref().is_some_and(zeron_proto::projectless::is_home_cwd) {
+            cwd = None;
+        }
         if space.is_none()
             && cwd.is_none()
             && !args.cloud
@@ -3606,7 +3603,7 @@ mod tests {
         let spec = &run["command"]["request"]["worktree"];
         let expected_repo = std::fs::canonicalize(&repo).unwrap().to_string_lossy().into_owned();
         assert_eq!(spec["repoPath"].as_str(), Some(expected_repo.as_str()));
-        assert_eq!(spec["base"], "feature/parent");
+        assert_eq!(spec["base"], git(&linked, &["rev-parse", "HEAD^{commit}"]));
         assert_eq!(spec["spaceId"], "space-1");
     }
 
@@ -3697,7 +3694,7 @@ mod tests {
         let spec = parent_worktree_spec(&linked.to_string_lossy(), None).await.unwrap();
         let expected = std::fs::canonicalize(&bare).unwrap().to_string_lossy().into_owned();
         assert_eq!(spec.repo_path, expected);
-        assert_eq!(spec.base, "feature/bare");
+        assert_eq!(spec.base, git(&linked, &["rev-parse", "HEAD^{commit}"]));
     }
 
     #[tokio::test]
@@ -3798,7 +3795,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("run for {prompt}"))
         };
         assert!(request("shared work").get("worktree").is_none());
-        assert_eq!(request("isolated work")["worktree"]["base"], "main");
+        assert_eq!(request("isolated work")["worktree"]["base"], git(&repo, &["rev-parse", "HEAD^{commit}"]));
     }
 
     #[tokio::test]

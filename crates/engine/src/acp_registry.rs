@@ -101,43 +101,78 @@ pub(crate) fn import_env_files(launches: &AgentLaunches) {
         let Some(file) = reg::env_file(agent) else {
             continue;
         };
+        // Only regular bytes are migratable; following a symlink here is read-only.
+        if !std::fs::metadata(&file).is_ok_and(|meta| meta.is_file()) {
+            continue;
+        }
         let Ok(text) = std::fs::read_to_string(&file) else {
             continue;
         };
         let id = HarnessId::Registry(agent);
-        let mut refused = Vec::new();
-        if launches.stored(id).env.is_empty() {
-            let saved = reg::parse_env(&text).is_ok_and(|mut old| {
-                old.env.retain(|name, value| {
-                    let usable = agent_launch::check_env_name(id, name).is_ok()
-                        && agent_launch::check_env_value(value).is_ok();
-                    if !usable {
-                        refused.push(agent_launch::name_for_error(name));
-                    }
-                    usable
-                });
-                // The old file didn't distinguish API keys from ordinary values.
-                launches.set(id, &env_patch(old, true)).is_ok()
-            });
-            if !saved {
-                tracing::warn!(agent = agent.registry_id(), "old variables weren't moved");
+        let stored = launches.stored(id);
+        let mut missing = AgentLaunch::default();
+        let mut kept_names = Vec::new();
+        for line in text.lines() {
+            let Ok(old) = reg::parse_env(line) else {
+                // Malformed lines may also contain credentials. Never log them.
                 continue;
+            };
+            for (name, value) in old.env {
+                kept_names.push(agent_launch::name_for_error(&name));
+                let exists = stored.env.iter().any(|var| {
+                    if cfg!(windows) { var.name.eq_ignore_ascii_case(&name) } else { var.name == name }
+                });
+                if !exists && agent_launch::check_env_name(id, &name).is_ok()
+                    && agent_launch::check_env_value(&value).is_ok()
+                {
+                    missing.env.insert(name, value);
+                }
             }
         }
-        let result = if refused.is_empty() {
-            std::fs::remove_file(&file)
-        } else {
-            tracing::warn!(
-                agent = agent.registry_id(),
-                ?refused,
-                "some old variables can't be used; they stay in env.old"
-            );
-            std::fs::rename(&file, file.with_file_name("env.old"))
-        };
-        if let Err(error) = result {
-            tracing::warn!(agent = agent.registry_id(), %error, "an old variables file stayed");
+        if !missing.env.is_empty() && launches.set(id, &env_patch(missing, true)).is_err() {
+            tracing::warn!(agent = agent.registry_id(), "old variables weren't moved");
+            continue;
+        }
+        // Even an apparently missing key may have been removed deliberately in
+        // this build. Keep every original byte so switching builds loses nothing.
+        let result = backup_env_file(&file);
+        match result {
+            Ok(path) => tracing::warn!(agent = agent.registry_id(), names = ?kept_names,
+                path = %path.display(), "old variables kept in an owner-only backup"),
+            Err(error) => tracing::warn!(agent = agent.registry_id(), %error, "an old variables file stayed"),
         }
     }
+}
+
+
+fn backup_env_file(file: &Path) -> std::io::Result<PathBuf> {
+    let is_link = std::fs::symlink_metadata(file)?.file_type().is_symlink();
+    let mut backup = file.with_file_name("env.old");
+    let mut n = 0;
+    while backup.symlink_metadata().is_ok() {
+        n += 1;
+        backup = file.with_file_name(format!("env.old.{n}"));
+    }
+    if is_link {
+        // Copy bytes, not the link; never chmod or mutate its shared target.
+        use std::io::Write;
+        let bytes = std::fs::read(file)?;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)] {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        options.open(&backup)?.write_all(&bytes)?;
+        std::fs::remove_file(file)?;
+    } else {
+        #[cfg(unix)] {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600))?;
+        }
+        std::fs::rename(file, &backup)?;
+    }
+    Ok(backup)
 }
 
 fn env_patch(launch: AgentLaunch, hide_all: bool) -> LaunchPatch {
@@ -819,6 +854,24 @@ impl AcpRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn env_symlink_backup_keeps_bytes_without_changing_its_target() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("shared");
+        let file = dir.path().join("env");
+        std::fs::write(&target, "KEY=original\n").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
+        symlink(&target, &file).unwrap();
+        let backup = backup_env_file(&file).unwrap();
+        assert!(!std::fs::symlink_metadata(&backup).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::metadata(&backup).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o644);
+        std::fs::write(&target, "KEY=later\n").unwrap();
+        assert_eq!(std::fs::read_to_string(backup).unwrap(), "KEY=original\n");
+    }
 
     #[test]
     fn unsaved_variables_are_explained_in_words() {

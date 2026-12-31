@@ -72,11 +72,26 @@ pub(crate) fn expand_home(cwd: &str) -> Result<String, &'static str> {
     }
 }
 
+pub(crate) fn is_scratch_child_path(path: &Path, scratch_root: &Path) -> bool {
+    path.parent().is_some_and(|parent| parent == scratch_root
+        || crate::host_paths::same_path_identity(parent, scratch_root))
+}
+
 pub(crate) fn resolve_chat_cwd(cwd: &str, scratch_root: &Path) -> Result<String, String> {
     if !zeron_proto::projectless::is_scratch_cwd(cwd) {
-        return expand_home(cwd).map_err(str::to_string);
+        let expanded = expand_home(cwd).map_err(str::to_string)?;
+        let path: PathBuf = Path::new(&expanded).components().collect();
+        if is_scratch_child_path(&path, scratch_root)
+            && std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink())
+        {
+            return Err("The chat's scratch folder is a symlink; choose a regular folder before retrying".into());
+        }
+        return Ok(expanded);
     }
     let name = cwd.trim().rsplit('/').next().unwrap_or_default();
+    if !matches!(Path::new(name).components().next(), Some(std::path::Component::Normal(_))) {
+        return Err("The chat's scratch folder must be a direct child folder".into());
+    }
     let folder = scratch_root.join(name);
     std::fs::create_dir_all(&folder).map_err(|error| {
         format!(
@@ -84,6 +99,9 @@ pub(crate) fn resolve_chat_cwd(cwd: &str, scratch_root: &Path) -> Result<String,
             folder.display()
         )
     })?;
+    if std::fs::symlink_metadata(&folder).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return Err("The chat's scratch folder is a symlink; choose a regular folder before retrying".into());
+    }
     Ok(folder.to_string_lossy().into_owned())
 }
 
@@ -1253,6 +1271,31 @@ impl Repos {
         repo_path: &Path,
         branch: &str,
     ) -> Result<Worktree, EngineError> {
+        let (worktree, preparation_error) = self.allocate_worktree(repo_path, branch).await?;
+        if preparation_error.is_some() {
+            return Err(EngineError::CheckoutRetained(worktree.path));
+        }
+        Ok(worktree)
+    }
+
+    pub(crate) async fn allocate_worktree(
+        &self, repo_path: &Path, branch: &str,
+    ) -> Result<(Worktree, Option<EngineError>), EngineError> {
+        let bare = repo_path.join("HEAD").is_file() && repo_path.join("objects").is_dir()
+            && repo_path.join("refs").is_dir();
+        if bare && std::fs::symlink_metadata(repo_path.join(".git")).is_ok() {
+            return Err(EngineError::Other("A bare repository root must not contain .git".into()));
+        }
+        if let Some(expected) = crate::workspace_host::git_common_dir(repo_path) {
+            let actual = self.git(&["rev-parse", "--git-common-dir"], Some(repo_path)).await?;
+            if !crate::host_paths::same_path_identity(&expected, &repo_path.join(actual.trim())) {
+                return Err(EngineError::Other("Git selected different repository metadata; refusing worktree creation".into()));
+            }
+        }
+        let full_branch = if branch.starts_with("refs/") { branch.to_owned() } else { format!("refs/heads/{branch}") };
+        let resolved = self.git(&["show-ref", "--verify", "--hash", &full_branch], Some(repo_path))
+            .await.unwrap_or_else(|_| branch.to_owned());
+        let base_ref = self.git(&["rev-parse", "--verify", &format!("{resolved}^{{commit}}")], Some(repo_path)).await?;
         let repo_name = repo_path
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
@@ -1275,6 +1318,7 @@ impl Repos {
             .unwrap_or_default()
             .into_iter()
             .collect();
+        std::fs::create_dir_all(&base)?;
         let mut name = None;
         for attempt in 0..50u64 {
             let seed = std::time::SystemTime::now()
@@ -1287,43 +1331,60 @@ impl Repos {
                 ADJECTIVES[(seed % ADJECTIVES.len() as u64) as usize],
                 NOUNS[((seed / 31) % NOUNS.len() as u64) as usize]
             );
-            if !base.join(&candidate).exists() && !existing.contains(&format!("zeron/{candidate}"))
-            {
-                name = Some(candidate);
-                break;
+            if existing.contains(&format!("zeron/{candidate}")) { continue; }
+            match std::fs::create_dir(base.join(&candidate)) {
+                Ok(()) => { name = Some(candidate); break; }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error.into()),
             }
         }
         let name =
             name.ok_or_else(|| EngineError::Other("Could not allocate a worktree name".into()))?;
         let path = base.join(&name);
         #[cfg(windows)]
-        validate_windows_worktree_path(&path.to_string_lossy())?;
-        std::fs::create_dir_all(&base)?;
+        if let Err(error) = validate_windows_worktree_path(&path.to_string_lossy()) {
+            let _ = std::fs::remove_dir(&path);
+            return Err(error);
+        }
         let branch_name = format!("zeron/{name}");
         #[cfg(windows)]
-        self.add_worktree_in_two_steps(repo_path, &path, &branch_name, branch)
-            .await?;
+        let added = self.add_worktree_in_two_steps(repo_path, &path, &branch_name, &base_ref).await;
         #[cfg(not(windows))]
-        self.git(
+        let added = self.git(
             &[
                 "worktree",
                 "add",
                 "-b",
                 &branch_name,
                 &path.to_string_lossy(),
-                branch,
+                &base_ref,
             ],
             Some(repo_path),
-        )
-        .await?;
-        let checkout = self.checkout_identity(&path).await?;
-        Ok(Worktree {
+        ).await;
+        let preparation_error = match added {
+            Ok(_) => None,
+            Err(error) => {
+                if !self.worktree_paths(repo_path).await.is_ok_and(|paths| paths.iter().any(|registered| {
+                    crate::host_paths::same_path_identity(registered, &path)
+                })) {
+                    // Only our exclusive reservation is ours to remove; never
+                    // remove content left by Git or a hook after a failed add.
+                    let _ = std::fs::remove_dir(&path);
+                    return Err(error);
+                }
+                tracing::warn!(path = %path.display(), "git reported failure after registering checkout; retaining it");
+                Some(error)
+            }
+        };
+        // Identity is optional; a failed probe must not hide a newly allocated checkout.
+        let checkout = self.checkout_identity(&path).await.ok();
+        Ok((Worktree {
             repo_path: repo_path.to_string_lossy().to_string(),
             path: path.to_string_lossy().to_string(),
             branch: branch_name,
             name,
-            checkout_id: Some(checkout.id),
-        })
+            checkout_id: checkout.map(|checkout| checkout.id),
+        }, preparation_error))
     }
 
     #[cfg(any(windows, test))]
@@ -1489,6 +1550,45 @@ impl Repos {
         let output = Self::git_command(args, Some(path)).as_std_mut().output();
         Self::git_output(output, args, Some(path))?;
         current_branch()
+    }
+
+    /// Best-effort disposal, deliberately separate from the person's force-delete API.
+    pub(crate) async fn cleanup_deleted_child_worktree(
+        &self, path: &Path, owner: &str, unshared: impl Fn() -> bool,
+    ) -> Result<bool, EngineError> {
+        let path = std::fs::canonicalize(path)?;
+        let root = std::fs::canonicalize(self.inner.worktrees.root())?;
+        if path == root || !path.starts_with(&root) { return Ok(false); }
+        let Some(repo) = crate::workspace_host::linked_worktree_root(&path) else { return Ok(false) };
+        let repo = Path::new(&repo);
+        if !self.worktree_paths(repo).await?.iter().any(|registered| {
+            crate::host_paths::same_path_identity(registered, &path)
+        }) { return Ok(false); }
+        let head = self.git_head_path(&path).await?;
+        let metadata = head.parent().ok_or_else(|| EngineError::Other("Missing worktree metadata".into()))?;
+        if std::fs::read_to_string(metadata.join("zeron-chat")).ok().as_deref() != Some(owner)
+            || ["locked", "index.lock", "HEAD.lock", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD",
+                "BISECT_LOG", "rebase-merge", "rebase-apply", "sequencer"]
+                .iter().any(|name| metadata.join(name).exists())
+        { return Ok(false); }
+        let index = match self.git(&["ls-files", "-v", "-z"], Some(&path)).await {
+            Ok(index) => index,
+            Err(_) => return Ok(false),
+        };
+        if index.split('\0').filter_map(|entry| entry.as_bytes().first())
+            .any(|flag| flag.is_ascii_lowercase() || *flag == b'S')
+        { return Ok(false); }
+        if !self.git(&["status", "--porcelain", "--untracked-files=all", "--ignored=matching"], Some(&path)).await?.is_empty() {
+            return Ok(false);
+        }
+        let branch = self.current_branch(&path).await?;
+        if !branch.starts_with("zeron/") { return Ok(false); }
+        let own_ref = format!("refs/heads/{branch}");
+        let containing = self.git(&["for-each-ref", "--format=%(refname)", "--contains", "HEAD", "refs/heads", "refs/remotes"], Some(&path)).await?;
+        if !containing.lines().any(|reference| reference != own_ref) || !unshared() { return Ok(false); }
+        self.git(&["worktree", "remove", &path.to_string_lossy()], Some(repo)).await?;
+        self.git(&["branch", "-d", "--", &branch], Some(repo)).await?;
+        Ok(true)
     }
 
     pub async fn delete_worktree(
@@ -2410,6 +2510,136 @@ mod tests {
     }
 
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn worktree_allocation_reserves_its_path_before_git_and_releases_empty_failures() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        let root = dir.path().join("worktrees");
+        let repos = Repos::new(&dir.path().join("data"), "test");
+        repos.set_worktree_settings(zeron_proto::WorktreeSettings {
+            use_custom_directory: true, custom_directory: Some(root.to_string_lossy().into_owned()),
+        }).await.unwrap();
+        repos.git(&["init", "-q", "-b", "main", repo.to_str().unwrap()], Some(dir.path())).await.unwrap();
+        repos.git(&["-c", "user.name=Test", "-c", "user.email=t@example.test", "commit", "--allow-empty", "-qm", "base"], Some(&repo)).await.unwrap();
+        let hook = repo.join(".git/hooks/reference-transaction");
+        std::fs::write(&hook, format!(r#"#!/bin/sh
+[ "$1" = prepared ] || exit 0
+while read old new ref; do
+  case "$ref" in refs/heads/zeron/*) test -d '{}/repo/'"${{ref#refs/heads/zeron/}}" || exit 1;; esac
+done
+"#, root.display())).unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let first = repos.create_worktree(&repo, "main").await.unwrap();
+        let second = repos.create_worktree(&repo, "main").await.unwrap();
+        assert_ne!(first.path, second.path);
+        std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+        assert!(repos.create_worktree(&repo, "main").await.is_err());
+        assert_eq!(std::fs::read_dir(root.join("repo")).unwrap().count(), 2, "empty reservation must be removed");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ordinary_worktree_creation_trusts_git_when_metadata_is_unreadable() {
+        for case in ["separate", "symlink"] {
+            let dir = tempfile::tempdir().unwrap();
+            let repo = dir.path().join("repo");
+            let meta = dir.path().join("meta");
+            let repos = Repos::new(&dir.path().join("data"), "test");
+            repos.set_worktree_settings(zeron_proto::WorktreeSettings {
+                use_custom_directory: true,
+                custom_directory: Some(dir.path().join("worktrees").to_string_lossy().into_owned()),
+            }).await.unwrap();
+            repos.git(&["init", "-q", "-b", "main", repo.to_str().unwrap()], Some(dir.path())).await.unwrap();
+            std::fs::rename(repo.join(".git"), &meta).unwrap();
+            if case == "symlink" {
+                std::os::unix::fs::symlink(&meta, repo.join(".git")).unwrap();
+            } else {
+                std::fs::write(repo.join(".git"), format!("gitdir: {}", meta.display())).unwrap();
+            }
+            repos.git(&["-c", "user.name=Test", "-c", "user.email=t@example.test", "commit", "--allow-empty", "-qm", "base"], Some(&repo)).await.unwrap();
+            assert!(crate::workspace_host::git_common_dir(&repo).is_none());
+            let worktree = repos.create_worktree(&repo, "main").await.unwrap();
+            assert!(Path::new(&worktree.path).join(".git").is_file(), "{case}");
+        }
+    }
+
+    #[tokio::test]
+    async fn deleted_child_cleanup_requires_every_safety_condition() {
+        for case in ["clean", "missing-mark", "wrong-mark", "unregistered", "outside-root", "shared",
+            "changed", "staged", "untracked", "ignored", "operation", "locked", "foreign-branch", "unmerged", "unknown-origin", "default-merged"] {
+            check_deleted_child_cleanup(case).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn deleted_child_cleanup_keeps_hidden_or_unreadable_index_entries() {
+        for case in ["assume-unchanged", "skip-worktree", "unreadable-index"] {
+            check_deleted_child_cleanup(case).await;
+        }
+    }
+
+    async fn check_deleted_child_cleanup(case: &str) {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        let repos = Repos::new(&dir.path().join("data"), "test");
+        repos.set_worktree_settings(zeron_proto::WorktreeSettings {
+            use_custom_directory: true,
+            custom_directory: Some(dir.path().join("worktrees").to_string_lossy().into_owned()),
+        }).await.unwrap();
+        repos.git(&["init", "-q", "-b", "main"], Some(&repo)).await.unwrap();
+        std::fs::write(repo.join("tracked"), "base").unwrap();
+        std::fs::write(repo.join(".gitignore"), "ignored\n").unwrap();
+        repos.git(&["add", "."], Some(&repo)).await.unwrap();
+        repos.git(&["-c", "user.name=Test", "-c", "user.email=t@example.test", "commit", "-qm", "base"], Some(&repo)).await.unwrap();
+        let base = repos.git(&["rev-parse", "HEAD"], Some(&repo)).await.unwrap();
+        let wt = repos.create_worktree(&repo, &base).await.unwrap();
+        let mut path = PathBuf::from(&wt.path);
+        if case == "outside-root" {
+            let outside = dir.path().join("outside");
+            repos.git(&["worktree", "move", path.to_str().unwrap(), outside.to_str().unwrap()], Some(&repo)).await.unwrap();
+            path = outside;
+        }
+        let head = repos.git_head_path(&path).await.unwrap();
+        std::fs::write(head.with_file_name("zeron-chat"), if case == "wrong-mark" { "another" } else { "child" }).unwrap();
+        if matches!(case, "assume-unchanged" | "skip-worktree" | "unreadable-index") {
+            repos.git(&["update-ref", "refs/remotes/origin/main", "HEAD"], Some(&repo)).await.unwrap();
+            repos.git(&["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"], Some(&repo)).await.unwrap();
+        }
+        match case {
+            "missing-mark" => std::fs::remove_file(head.with_file_name("zeron-chat")).unwrap(),
+            "unregistered" => std::fs::remove_file(head.with_file_name("gitdir")).unwrap(),
+            "changed" => std::fs::write(path.join("tracked"), "changed").unwrap(),
+            "assume-unchanged" | "skip-worktree" => {
+                let flag = if case == "assume-unchanged" { "--assume-unchanged" } else { "--skip-worktree" };
+                repos.git(&["update-index", flag, "tracked"], Some(&path)).await.unwrap();
+                std::fs::write(path.join("tracked"), "hidden work").unwrap();
+            }
+            "unreadable-index" => std::fs::write(head.with_file_name("index"), "broken").unwrap(),
+            "staged" => { std::fs::write(path.join("tracked"), "changed").unwrap(); repos.git(&["add", "tracked"], Some(&path)).await.unwrap(); }
+            "untracked" => std::fs::write(path.join("untracked"), "keep").unwrap(),
+            "ignored" => std::fs::write(path.join("ignored"), "keep").unwrap(),
+            "operation" => std::fs::write(head.with_file_name("CHERRY_PICK_HEAD"), "operation").unwrap(),
+            "locked" => std::fs::write(head.with_file_name("locked"), "keep").unwrap(),
+            "foreign-branch" => { repos.git(&["branch", "-m", "personal"], Some(&path)).await.unwrap(); }
+            "unmerged" => { repos.git(&["-c", "user.name=Test", "-c", "user.email=t@example.test", "commit", "--allow-empty", "-qm", "own work"], Some(&path)).await.unwrap(); }
+            "unknown-origin" | "default-merged" => {
+                if case == "default-merged" {
+                    repos.git(&["update-ref", "refs/remotes/origin/main", "HEAD"], Some(&repo)).await.unwrap();
+                    repos.git(&["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"], Some(&repo)).await.unwrap();
+                }
+            }
+            _ => {}
+        }
+        let removed = repos.cleanup_deleted_child_worktree(&path, "child", || case != "shared").await.unwrap();
+        let expected = matches!(case, "clean" | "unknown-origin" | "default-merged");
+        assert_eq!(removed, expected, "{case}");
+        assert_eq!(path.exists(), !expected, "{case}");
+        if expected { assert!(!repos.branch_exists(&repo, &wt.branch).await); }
+    }
 
     #[tokio::test]
     async fn prepared_worktree_rename_rechecks_head_before_mutating() {

@@ -128,6 +128,7 @@ impl KeyedLocks {
 struct WorkspaceHostInner {
     store: Arc<DocsStore>,
     history_creates: KeyedLocks,
+    repos: std::sync::OnceLock<crate::repos::Repos>,
     checkout_changes: KeyedLocks,
     config: WorkspaceHostConfig,
     reg: Arc<Mutex<RegistryDoc>>,
@@ -321,6 +322,7 @@ impl WorkspaceHost {
             inner: Arc::new(WorkspaceHostInner {
                 store,
                 history_creates: KeyedLocks::default(),
+                repos: std::sync::OnceLock::new(),
                 checkout_changes: KeyedLocks::default(),
                 config,
                 reg: Arc::new(Mutex::new(doc)),
@@ -790,6 +792,7 @@ impl WorkspaceHost {
     }
 
     fn space_for_path(&self, path: &str) -> Result<String, EngineError> {
+        refuse_metadata_project(Path::new(path))?;
         let device_id = &self.inner.config.device_id;
         let spaces = self.read(|doc| doc.read_spaces())?;
         if let Some(space) = spaces
@@ -798,7 +801,10 @@ impl WorkspaceHost {
         {
             return Ok(space.id.clone());
         }
-        let root = linked_worktree_root(std::path::Path::new(path));
+        // A common git directory can be bare or submodule metadata, not a checkout.
+        let root = linked_worktree_root(std::path::Path::new(path))
+            .filter(|root| std::path::Path::new(root).join(".git").exists()
+                && git_common_dir(Path::new(root)).is_some());
         if let Some(root) = root.as_deref()
             && let Some(space) = spaces.iter().find(|s| {
                 s.device_id == *device_id
@@ -960,6 +966,8 @@ impl WorkspaceHost {
             }
         };
         let created_at = Utc::now();
+        let cwd = cwd.filter(|cwd| !(child_kind == Some(zeron_proto::ChildKind::Subagent)
+            && host_device == self.device_id() && home_cwd(cwd)));
         let cwd = match &space {
             Some(space) => cwd.unwrap_or_else(|| space.path.clone()),
             None if projectless::is_projectless_cwd(cwd.as_deref()) => {
@@ -1023,6 +1031,7 @@ impl WorkspaceHost {
         name: Option<String>,
         git_detected: bool,
     ) -> Result<(), EngineError> {
+        if device_id == self.device_id() { refuse_metadata_project(Path::new(path))?; }
         let spaces = self.read(|doc| doc.read_spaces())?;
         if spaces.iter().any(|s| {
             s.id == space_id || (s.device_id == device_id && same_spelling(&s.path, path))
@@ -1054,6 +1063,7 @@ impl WorkspaceHost {
         name: Option<String>,
         created_by_chat_id: Option<String>,
     ) -> Result<(Space, bool), EngineError> {
+        refuse_metadata_project(folder)?;
         let device_id = &self.inner.config.device_id;
         let path = folder.to_string_lossy().into_owned();
         let named = |s: &Space| s.device_id == *device_id && same_spelling(&s.path, &path);
@@ -1347,10 +1357,43 @@ impl WorkspaceHost {
         Ok(self.mutate(|doc| doc.set_chat_config(chat_id, config))?)
     }
 
+    pub(crate) fn set_repos(&self, repos: crate::repos::Repos) {
+        let _ = self.inner.repos.set(repos);
+    }
+
     pub fn delete_chat(&self, chat_id: &str) -> Result<bool, EngineError> {
         let changing = self.history_create_lock(chat_id);
         let _changing = lock(&changing);
-        Ok(self.mutate(|doc| doc.delete_chat(chat_id))?)
+        let chat = self.chat(chat_id)?;
+        let deleted = self.mutate(|doc| doc.delete_chat(chat_id))?;
+        if deleted
+            && let Some(chat) = chat
+            && chat.device_id == self.device_id()
+            && chat.child_kind == Some(zeron_proto::ChildKind::Subagent)
+            && let Some(cwd) = chat.cwd
+            && let Some(repos) = self.inner.repos.get().cloned()
+        {
+            let workspace = self.clone();
+            let id = chat.id;
+            // No registry lock or deletion result depends on filesystem cleanup.
+            tokio::spawn(async move {
+                let path = std::path::PathBuf::from(&cwd);
+                let result = tokio::time::timeout(std::time::Duration::from_secs(20),
+                    repos.cleanup_deleted_child_worktree(&path, &id, || {
+                        workspace.chat_deleted(&id) && workspace.read_chats().is_ok_and(|chats| {
+                            !chats.iter().filter(|chat| chat.device_id == workspace.device_id())
+                                .filter_map(|chat| chat.cwd.as_deref())
+                                .any(|cwd| cwd_inside_checkout(cwd, &path))
+                        })
+                    })).await;
+                match result {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(error)) => tracing::warn!(chat = %id, path = %cwd, %error, "deleted child's checkout kept or partially cleaned up"),
+                    Err(_) => tracing::warn!(chat = %id, path = %cwd, "deleted child's checkout cleanup timed out"),
+                }
+            });
+        }
+        Ok(deleted)
     }
 
     pub fn rename_device(&self, device_id: &str, name: &str) -> Result<bool, EngineError> {
@@ -1781,7 +1824,31 @@ fn verified_gitfile_target(checkout: &std::path::Path) -> Option<std::path::Path
     } else {
         target
     };
-    (target.is_dir() && gitdir_backlink_matches(checkout, &target)).then_some(target)
+    if !target.is_dir() {
+        return None;
+    }
+    if gitdir_backlink_matches(checkout, &target) {
+        return Some(target);
+    }
+    // Submodules register their checkout with core.worktree in their own config.
+    let config = target.join("config");
+    if !std::fs::metadata(&config).is_ok_and(|meta| meta.is_file()) {
+        return None;
+    }
+    let mut command = std::process::Command::new("git");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    let output = command.args(["config", "--file"]).arg(config)
+        .args(["--get", "core.worktree"]).output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let registered = String::from_utf8(output.stdout).ok()?;
+    let registered = target.join(registered.trim());
+    crate::host_paths::same_path_identity(&registered, checkout).then_some(target)
 }
 
 fn common_git_dir(git_dir: &std::path::Path) -> Option<std::path::PathBuf> {
@@ -1804,6 +1871,20 @@ fn common_git_dir(git_dir: &std::path::Path) -> Option<std::path::PathBuf> {
     common.is_dir().then_some(common)
 }
 
+fn refuse_metadata_project(path: &Path) -> Result<(), EngineError> {
+    if path.join("HEAD").is_file() && path.join("objects").is_dir() && path.join("refs").is_dir() {
+        return Err(EngineError::Other("Choose a repository checkout, not a bare repository or Git metadata folder".into()));
+    }
+    Ok(())
+}
+
+pub(crate) const UNVERIFIED_PROJECT_GITFILE: &str = "This project's .git file has no verifiable checkout registration (a gitdir backlink or core.worktree). Use the project's own folder, or ask the person to register this checkout before requesting another checkout.";
+
+pub(crate) fn unverified_project_gitfile(path: &std::path::Path) -> bool {
+    std::fs::symlink_metadata(path.join(".git")).is_ok_and(|meta| meta.is_file())
+        && git_common_dir(path).is_none()
+}
+
 // Repository identity is read from checkout metadata because the agent RPC
 // gate is synchronous; a linked checkout is trusted only when git's back-link
 // names the same `.git` file.
@@ -1812,6 +1893,10 @@ pub(crate) fn git_common_dir(cwd: &std::path::Path) -> Option<std::path::PathBuf
         return None;
     }
     let cwd = std::fs::canonicalize(cwd).ok()?;
+    if cwd.join("HEAD").is_file() && cwd.join("objects").is_dir() && cwd.join("refs").is_dir() {
+        // Git would prefer this .git over the apparent bare repository.
+        return std::fs::symlink_metadata(cwd.join(".git")).is_err().then_some(cwd);
+    }
     for dir in cwd.ancestors() {
         let dot_git = dir.join(".git");
         let Ok(meta) = std::fs::symlink_metadata(&dot_git) else {
@@ -1831,6 +1916,9 @@ pub(crate) fn git_common_dir(cwd: &std::path::Path) -> Option<std::path::PathBuf
         }
         let git_dir = verified_gitfile_target(dir)?;
         let common = common_git_dir(&git_dir)?;
+        if git_dir == common && !gitdir_backlink_matches(dir, &git_dir) {
+            return Some(common); // verified core.worktree registration
+        }
         let worktrees = git_dir.parent()?;
         if canonicalized(worktrees.to_path_buf()) != canonicalized(common.join("worktrees")) {
             return None;
@@ -1848,15 +1936,38 @@ pub(crate) fn linked_worktree_root(path: &std::path::Path) -> Option<String> {
     }
     let target = verified_gitfile_target(path)?;
     let worktrees = target.parent()?;
-    let dot_git = worktrees.parent()?;
-    if worktrees.file_name()? != "worktrees" || dot_git.file_name()? != ".git" {
+    let common = common_git_dir(&target)?;
+    if worktrees.file_name()? != "worktrees" || canonicalized(worktrees.parent()?.to_path_buf()) != common {
         return None;
     }
-    Some(dot_git.parent()?.to_string_lossy().into_owned())
+    let raw_common = worktrees.parent()?;
+    let root = if raw_common.file_name()? == ".git" { raw_common.parent()? } else { raw_common };
+    Some(root.to_string_lossy().into_owned())
+}
+
+/// Whether a chat works in `checkout`. A folder that is gone holds no work; one
+/// that can't be read counts as inside, so the checkout stays.
+fn cwd_inside_checkout(cwd: &str, checkout: &Path) -> bool {
+    if projectless::is_scratch_cwd(cwd) {
+        return false;
+    }
+    let Ok(cwd) = crate::repos::expand_home(cwd) else {
+        return true;
+    };
+    match std::fs::canonicalize(cwd) {
+        Ok(cwd) => crate::host_paths::path_within(&cwd, checkout),
+        Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+    }
 }
 
 fn same_filesystem_path(left: &std::path::Path, right: &std::path::Path) -> bool {
-    canonicalized(left.to_path_buf()) == canonicalized(right.to_path_buf())
+    crate::host_paths::same_path_identity(left, right)
+}
+
+pub(crate) fn home_cwd(cwd: &str) -> bool {
+    projectless::is_home_cwd(cwd) || expanded_absolute_path(cwd)
+        .zip(crate::repos::session_home_dir().ok())
+        .is_some_and(|(cwd, home)| same_filesystem_path(&cwd, &home))
 }
 
 fn scratch_path(cwd: &str, scratch_root: &std::path::Path) -> Option<std::path::PathBuf> {
@@ -1871,23 +1982,24 @@ fn assigned_scratch_path(
     cwd: &str,
     scratch_root: &std::path::Path,
 ) -> Option<std::path::PathBuf> {
-    let path = scratch_path(cwd, scratch_root)?;
+    let path: std::path::PathBuf = scratch_path(cwd, scratch_root)?.components().collect();
+    if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return None;
+    }
     let root = canonicalized(scratch_root.to_path_buf());
-    let path = canonicalized(path);
-    (path.parent() == Some(root.as_path())).then_some(path)
+    let name = path.file_name()?;
+    let parent = canonicalized(path.parent()?.to_path_buf());
+    (parent == root).then(|| root.join(name))
 }
 
 fn same_scratch_folder(cwd: &str, assigned: &str, scratch_root: &std::path::Path) -> bool {
-    if zeron_proto::projectless::is_scratch_cwd(cwd) && cwd.trim() == assigned.trim() {
-        return true;
-    }
     let Some(assigned) = assigned_scratch_path(assigned, scratch_root) else {
         return false;
     };
-    let Some(cwd) = scratch_path(cwd, scratch_root) else {
+    let Some(cwd) = assigned_scratch_path(cwd, scratch_root) else {
         return false;
     };
-    canonicalized(cwd) == assigned
+    cwd == assigned
 }
 
 fn space_cwd_allowed(cwd: &str, space_path: &str) -> bool {
@@ -1914,11 +2026,25 @@ pub(crate) fn delegated_child_cwd_allowed(
     space: Option<&Space>,
     assigned_scratch: Option<&str>,
     scratch_root: &std::path::Path,
+    parent_cwd: Option<&str>,
 ) -> bool {
     match space {
         Some(space) => space_cwd_allowed(cwd, &space.path),
         None => assigned_scratch
-            .is_some_and(|assigned| same_scratch_folder(cwd, assigned, scratch_root)),
+            .is_some_and(|assigned| same_scratch_folder(cwd, assigned, scratch_root))
+            || parent_cwd.is_some_and(|parent| {
+                !home_cwd(parent) && !projectless::is_scratch_cwd(parent)
+                    && expanded_absolute_path(cwd).zip(expanded_absolute_path(parent))
+                        .is_some_and(|(cwd, parent)| {
+                            let scratch_link = |path: &std::path::Path| {
+                                let path: std::path::PathBuf = path.components().collect();
+                                crate::repos::is_scratch_child_path(&path, scratch_root)
+                                    && std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink())
+                            };
+                            !scratch_link(&cwd) && !scratch_link(&parent)
+                                && same_filesystem_path(&cwd, &parent)
+                        })
+            }),
     }
 }
 
@@ -1932,6 +2058,9 @@ pub(crate) fn delegated_child_repo_allowed(repo_path: &str, space: Option<&Space
     let Some(space_path) = expanded_absolute_path(&space.path) else {
         return false;
     };
+    if same_filesystem_path(&repo_path, &space_path) {
+        return git_common_dir(&space_path).is_some();
+    }
     let Some(repo_common) = git_common_dir(&repo_path) else {
         return false;
     };
@@ -2723,6 +2852,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn only_delegated_children_turn_an_explicit_home_cwd_into_scratch() {
+        let docs = tempfile::tempdir().unwrap();
+        let host = project_host(docs.path());
+        let home = crate::repos::session_home_dir().unwrap();
+        for (id, kind) in [("standalone", None), ("side", Some(zeron_proto::ChildKind::Side)),
+            ("child", Some(zeron_proto::ChildKind::Subagent))] {
+            host.create_chat_hosted(id, None, Some(host.device_id()), None, None,
+                Some(home.join(".").to_string_lossy().into_owned()),
+                kind.map(|_| "parent".into()), kind).unwrap();
+            let chat = host.chat(id).unwrap().unwrap();
+            if id == "child" {
+                assert!(zeron_proto::projectless::is_scratch_cwd(chat.cwd.as_deref().unwrap()));
+            } else {
+                assert!(super::home_cwd(chat.cwd.as_deref().unwrap()));
+            }
+        }
+        #[cfg(target_os = "macos")]
+        if home.starts_with("/Users") {
+            let alias = format!("/System/Volumes/Data{}", home.display());
+            assert!(super::home_cwd(&alias));
+            assert!(!super::delegated_child_cwd_allowed(&alias, None, None, &docs.path().join("scratch"), Some(&alias)));
+        }
+    }
+
+    #[tokio::test]
     async fn a_folder_thats_already_a_project_comes_back_as_it_is() {
         let docs = tempfile::tempdir().unwrap();
         let dir = tempfile::tempdir().unwrap();
@@ -3093,6 +3247,80 @@ mod tests {
             super::git_common_dir(&wt),
             Some(std::fs::canonicalize(root.join(".git")).unwrap())
         );
+    }
+
+    #[test]
+    fn delegated_checkouts_support_separate_git_dirs_submodules_and_bare_worktrees() {
+        use super::*;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let git = |cwd: &std::path::Path, args: &[&str]| {
+            let out = std::process::Command::new("git").current_dir(cwd).args(args).output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        };
+        let separate = root.join("separate");
+        let metadata = root.join("metadata");
+        git(&root, &["init", "--separate-git-dir", metadata.to_str().unwrap(), separate.to_str().unwrap()]);
+        git(&separate, &["-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "--allow-empty", "-m", "base"]);
+        let linked = root.join("linked");
+        git(&separate, &["worktree", "add", "-b", "linked", linked.to_str().unwrap()]);
+        // Git does not register the original checkout when --separate-git-dir
+        // is used. Without a reverse path it is indistinguishable from forgery.
+        assert!(!space_cwd_allowed(linked.to_str().unwrap(), separate.to_str().unwrap()));
+        assert!(unverified_project_gitfile(&separate));
+        git(&root, &["config", "--file", metadata.join("config").to_str().unwrap(), "core.worktree", separate.to_str().unwrap()]);
+        assert!(space_cwd_allowed(linked.to_str().unwrap(), separate.to_str().unwrap()));
+        let forged = root.join("forged");
+        std::fs::create_dir(&forged).unwrap();
+        std::fs::write(forged.join(".git"), format!("gitdir: {}", metadata.display())).unwrap();
+        assert!(!space_cwd_allowed(forged.to_str().unwrap(), separate.to_str().unwrap()));
+        assert!(!space_cwd_allowed(linked.to_str().unwrap(), forged.to_str().unwrap()), "a forged project gitfile must not grant another checkout");
+        let bare = root.join("bare.git");
+        git(&root, &["clone", "--bare", separate.to_str().unwrap(), bare.to_str().unwrap()]);
+        let bare_wt = root.join("bare-worktree");
+        git(&bare, &["worktree", "add", bare_wt.to_str().unwrap(), "HEAD"]);
+        assert!(space_cwd_allowed(bare_wt.to_str().unwrap(), bare.to_str().unwrap()));
+        assert_eq!(linked_worktree_root(&bare_wt).as_deref(), bare.to_str());
+        #[cfg(unix)] {
+            std::os::unix::fs::symlink(metadata.join(".git"), bare.join(".git")).unwrap();
+            assert!(git_common_dir(&bare).is_none(), "bare root with .git must not authorize Git writes");
+            std::fs::remove_file(bare.join(".git")).unwrap();
+        }
+        let parent = root.join("parent");
+        git(&root, &["init", parent.to_str().unwrap()]);
+        git(&parent, &["-c", "protocol.file.allow=always", "submodule", "add", separate.to_str().unwrap(), "sub"]);
+        let sub = parent.join("sub");
+        let sub_wt = root.join("sub-worktree");
+        git(&sub, &["worktree", "add", "-b", "sub-linked", sub_wt.to_str().unwrap()]);
+        assert!(space_cwd_allowed(sub_wt.to_str().unwrap(), sub.to_str().unwrap()));
+        assert!(git_common_dir(&sub).is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_scratch_symlink_is_refused_even_when_its_written_name_matches() {
+        let tmp = tempfile::tempdir().unwrap();
+        let scratch = tmp.path().join("scratch");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir(&scratch).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, scratch.join("assigned")).unwrap();
+        let cwd = "~/.zeron/scratch/assigned";
+        assert!(!super::delegated_child_cwd_allowed(cwd, None, Some(cwd), &scratch, None));
+        assert!(crate::repos::resolve_chat_cwd(cwd, &scratch).is_err());
+        let absolute = scratch.join("assigned").to_string_lossy().into_owned();
+        assert!(!super::delegated_child_cwd_allowed(&absolute, None, Some(&absolute), &scratch, Some(&absolute)));
+        assert!(crate::repos::resolve_chat_cwd(&absolute, &scratch).is_err());
+        assert!(crate::repos::resolve_chat_cwd("~/.zeron/scratch/..", &scratch).is_err());
+        for suffix in ["/", "/."] {
+            let disguised = format!("{absolute}{suffix}");
+            assert!(!super::delegated_child_cwd_allowed(&disguised, None, Some(&disguised), &scratch, Some(&disguised)));
+            assert!(crate::repos::resolve_chat_cwd(&disguised, &scratch).is_err());
+        }
+        std::fs::remove_file(scratch.join("assigned")).unwrap();
+        std::fs::create_dir(scratch.join("assigned")).unwrap();
+        assert!(super::delegated_child_cwd_allowed(&absolute, None, Some(&absolute), &scratch, Some(&absolute)));
+        assert!(super::delegated_child_cwd_allowed(&absolute, None, None, &scratch, Some(&absolute)), "a regular absolute parent scratch remains shareable");
     }
 
     #[test]

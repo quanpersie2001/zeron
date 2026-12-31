@@ -83,6 +83,7 @@ pub(crate) fn load<T: Default>(path: &Path, parse: impl FnOnce(&[u8]) -> Option<
     match std::fs::rename(path, &bad) {
         Ok(()) => tracing::warn!(path = %bad.display(), "unusable settings were moved aside"),
         Err(error) => {
+            lock(&UNREADABLE).insert(path.to_path_buf());
             tracing::warn!(path = %path.display(), %error, "unusable settings stay in place")
         }
     }
@@ -157,6 +158,23 @@ mod tests {
         let read = |name: &str| std::fs::read_to_string(tmp.path().join(name)).unwrap();
         assert_eq!(read("some.json.bad"), "first");
         assert_eq!(read("some.json.bad.1"), "second");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unusable_settings_that_cannot_be_moved_are_not_overwritten() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("settings");
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("some.json");
+        std::fs::write(&path, "newer-format").unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        assert_eq!(load(&path, number), 0);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(save(&path, &7).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "newer-format");
+        assert!(matches!(problem(&path), Some(Problem::Unreadable { .. })));
     }
 
     #[test]

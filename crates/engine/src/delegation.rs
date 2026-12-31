@@ -466,13 +466,24 @@ impl Supervisor {
         let mut chats = self.workspace.watch_chats();
         let mut changed = self.tasks.inner.changed.subscribe();
         let mut wake = zeron_sync::wake::subscribe();
+        let mut commands = self.doc_host.watch_command_changes();
         let mut known: HashSet<String> = HashSet::new();
+        // Recover command-only failures once, even when no child document was
+        // opened by a session after restart. Heartbeats never reopen documents.
+        let sessions = rows.borrow().clone();
+        for task in self.tasks.held().into_iter().filter(DelegatedTask::is_open) {
+            if evidence(&task, row_of(&sessions, &task), Utc::now()).is_none() {
+                let _ = self.doc_host.open_local(&task.child_chat_id);
+            }
+        }
         self.redeliver().await;
+        let mut send_revision = None;
         loop {
             let sessions = rows.borrow_and_update().clone();
             let chat_rows = chats.borrow_and_update().clone();
-            changed.borrow_and_update();
-            let next = self.look(&sessions, &chat_rows).await;
+            let revision = (*changed.borrow_and_update(), *commands.borrow_and_update());
+            let inspect_sends = send_revision.replace(revision) != Some(revision);
+            let next = self.look(&sessions, &chat_rows, inspect_sends).await;
             let parents = self.tasks.parents();
             for parent in known.union(&parents) {
                 self.sessions.refresh_delegated(parent);
@@ -492,6 +503,7 @@ impl Supervisor {
                 }
             };
             tokio::select! {
+                changed = commands.changed() => if changed.is_err() { return },
                 changed = rows.changed() => if changed.is_err() { return },
                 changed = chats.changed() => if changed.is_err() { return },
                 changed = changed.changed() => if changed.is_err() { return },
@@ -526,7 +538,7 @@ impl Supervisor {
         }
     }
 
-    async fn look(&self, sessions: &[Session], chats: &[Chat]) -> Option<Duration> {
+    async fn look(&self, sessions: &[Session], chats: &[Chat], inspect_sends: bool) -> Option<Duration> {
         let now = Utc::now();
         let mut next: Option<Duration> = None;
         for parent in self.tasks.parents() {
@@ -554,6 +566,17 @@ impl Supervisor {
                 continue;
             }
             let Some(status) = evidence(&task, row_of(sessions, &task), now) else {
+                // Heartbeats and row refreshes aren't command changes. A new
+                // task or a command/execution update is what merits this read.
+                if !inspect_sends { continue; }
+                let row = row_of(sessions, &task);
+                let resuming = row.is_some_and(|row| row.status == zeron_proto::SessionStatus::Working
+                    || row.last_turn_outcome.as_ref().is_some_and(|outcome| outcome.resumes));
+                if !resuming
+                    && let Some(reason) = self.doc_host.delegated_send_failure(&task.child_chat_id, &task.message_id)
+                {
+                    self.settle(&task.task_id, DelegatedStatus::Failed, Some(reason.into()));
+                }
                 continue;
             };
             if status.is_settled() {

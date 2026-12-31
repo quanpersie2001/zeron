@@ -34,7 +34,7 @@ A later message to the same child supersedes its open task.
 
 A turn cut off by its own engine stopping isn't over: its row's outcome says `resumes`, and the next start picks it up.
 
-With no project, device or folder named, a child works in its parent's folder. The message a parent sends a child tells
+With no project, device or folder named, a child works in its parent's folder (or a new scratch folder when the parent uses home). The message a parent sends a child tells
 it that its final reply goes back by itself; messaging the parent to report is refused unless the child says it must
 (`peer: true`).
 

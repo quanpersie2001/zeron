@@ -172,17 +172,22 @@ fn git(cwd: &std::path::Path, args: &[&str]) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn run_with_worktree_spec_materializes_on_host_and_reuses() {
-    check_worktree_setup_and_reuse(false, true).await;
+    check_worktree_setup_and_reuse(false, true, false).await;
     #[cfg(unix)]
-    check_worktree_setup_and_reuse(true, true).await;
+    check_worktree_setup_and_reuse(true, true, false).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn worktree_location_supports_native_path_aliases() {
-    check_worktree_setup_and_reuse(false, false).await;
+async fn a_run_before_metadata_records_its_checkout_after_claim_and_reuses_it() {
+    check_worktree_setup_and_reuse(false, false, false).await;
 }
 
-async fn check_worktree_setup_and_reuse(use_project_symlink: bool, test_setup: bool) {
+#[tokio::test(flavor = "multi_thread")]
+async fn a_registered_separate_git_dir_still_runs_project_setup() {
+    check_worktree_setup_and_reuse(false, true, true).await;
+}
+
+async fn check_worktree_setup_and_reuse(use_project_symlink: bool, test_setup: bool, separate: bool) {
     let tmp = tempfile::tempdir().unwrap();
     let tmp_path = tmp.path().canonicalize().unwrap();
     let worktrees_root = tmp_path.join("Worktrees con espacios 日本語");
@@ -195,6 +200,14 @@ async fn check_worktree_setup_and_reuse(use_project_symlink: bool, test_setup: b
     std::fs::write(repo_dir.join("README.md"), "hello\n").unwrap();
     git(&repo_dir, &["add", "."]);
     git(&repo_dir, &["commit", "-m", "init"]);
+    git(&repo_dir, &["tag", "main"]);
+    git(&repo_dir, &["tag", "refs/heads/main"]);
+    git(&repo_dir, &["-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "--allow-empty", "-m", "advance branch"]);
+    if separate {
+        let metadata = tmp_path.join("metadata");
+        git(&repo_dir, &["init", "--separate-git-dir", metadata.to_str().unwrap()]);
+        git(&repo_dir, &["config", "core.worktree", repo_dir.to_str().unwrap()]);
+    }
     std::fs::write(repo_dir.join("local-only.txt"), "keep my original checkout").unwrap();
     let repo_path = repo_dir.to_string_lossy().to_string();
     #[cfg(unix)]
@@ -261,27 +274,37 @@ async fn check_worktree_setup_and_reuse(use_project_symlink: bool, test_setup: b
         .expect("save setup Action");
     }
 
-    client
-        .call(
-            zeron_rpc::methods::MUTATE,
-            serde_json::json!({
-                "op": "createChat",
-                "chatId": CHAT,
-                "deviceId": core.device_id,
-            }),
-        )
-        .await
-        .expect("createChat");
-    core.workspace
-        .rename_chat(CHAT, "Pre-titled")
-        .expect("rename chat");
+    if test_setup {
+        client
+            .call(
+                zeron_rpc::methods::MUTATE,
+                serde_json::json!({
+                    "op": "createChat",
+                    "chatId": CHAT,
+                    "deviceId": core.device_id,
+                }),
+            )
+            .await
+            .expect("createChat");
+        core.workspace
+            .rename_chat(CHAT, "Pre-titled")
+            .expect("rename chat");
+    } else {
+        assert!(core.workspace.chat(CHAT).unwrap().is_none());
+    }
 
+    let mut first_payload = run_payload("msg-wt-1", &repo_path, Some("space-worktree-run"));
+    if let SessionCommandPayload::Run { request, .. } = &mut first_payload {
+        if separate {
+            request.worktree.as_mut().unwrap().repo_path = tmp_path.join("metadata").to_string_lossy().into_owned();
+        } else {
+            // A command synced from round 1 carries a full ref, not a commit id.
+            request.worktree.as_mut().unwrap().base = "refs/heads/main".into();
+        }
+    }
     let first_command = core
         .doc_host
-        .queue_command(
-            CHAT,
-            run_payload("msg-wt-1", &repo_path, Some("space-worktree-run")),
-        )
+        .queue_command(CHAT, first_payload)
         .expect("queue run command");
     wait_for(|| complete_assistant_count(&core) == 1, "first turn").await;
 
@@ -367,7 +390,7 @@ async fn check_worktree_setup_and_reuse(use_project_symlink: bool, test_setup: b
         second_cwd, first_cwd,
         "a second Run with the spec must reuse the chat's worktree"
     );
-    let minted = std::fs::read_dir(worktrees_root.join("repo"))
+    let minted = std::fs::read_dir(worktrees_root.join(if separate { "metadata" } else { "repo" }))
         .map(|entries| entries.count())
         .unwrap_or(0);
     assert_eq!(minted, 1, "exactly one worktree minted for the chat");
@@ -529,15 +552,15 @@ async fn a_spec_pointing_at_a_linked_worktree_is_named_after_the_repository() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cloud_side_allocates_its_own_worktree_from_an_inherited_checkout() {
-    check_cloud_side_worktree(false).await;
+    check_cloud_side_worktree(false, false).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cloud_side_cannot_reuse_another_chats_allocated_worktree() {
-    check_cloud_side_worktree(true).await;
+    check_cloud_side_worktree(true, false).await;
 }
 
-async fn check_cloud_side_worktree(source_allocated_by_chat: bool) {
+async fn check_cloud_side_worktree(source_allocated_by_chat: bool, from_side_history: bool) {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
     let data = root.join("data");
@@ -568,9 +591,14 @@ async fn check_cloud_side_worktree(source_allocated_by_chat: bool) {
         git(&repo, &["worktree", "add", "-b", "source", &source.to_string_lossy()]);
         source
     };
+    if from_side_history {
+        core.workspace.create_chat("root", None, Some(&core.device_id), None, Some(repo.to_string_lossy().into_owned())).unwrap();
+    }
     core.workspace.create_chat_hosted(
         CHAT, None, Some(&core.device_id), None, None,
-        Some(source.to_string_lossy().into_owned()), None, None,
+        Some(source.to_string_lossy().into_owned()),
+        from_side_history.then(|| "root".into()),
+        from_side_history.then_some(zeron_proto::ChildKind::Side),
     ).unwrap();
     if source_allocated_by_chat {
         core.doc_host.queue_command(CHAT, run_payload("source-run", &repo.to_string_lossy(), None)).unwrap();
@@ -580,10 +608,16 @@ async fn check_cloud_side_worktree(source_allocated_by_chat: bool) {
     std::fs::write(PathBuf::from(&source).join("source-only"), "keep source checkout").unwrap();
     // Exercise cloud_chat_host, which inherits the parent's linked cwd even
     // though a worktree send intentionally supplies no cwd when creating.
-    let created: serde_json::Value = client.call(zeron_rpc::methods::MUTATE, serde_json::json!({
-        "op": "createChat", "chatId": "cloud-side-worktree",
-        "parentChatId": CHAT, "childKind": "side",
-    })).await.unwrap();
+    let created: serde_json::Value = if from_side_history {
+        client.call(zeron_rpc::methods::CREATE_FROM_HISTORY, serde_json::json!({
+            "chatId": "cloud-side-worktree", "sourceChatId": CHAT, "mode": "side",
+        })).await.unwrap()
+    } else {
+        client.call(zeron_rpc::methods::MUTATE, serde_json::json!({
+            "op": "createChat", "chatId": "cloud-side-worktree",
+            "parentChatId": CHAT, "childKind": "side",
+        })).await.unwrap()
+    };
     assert_eq!(created["deviceId"], core.device_id);
     assert_eq!(created["cwd"], source);
     let side = core.workspace.chat("cloud-side-worktree").unwrap().unwrap();
@@ -1158,4 +1192,84 @@ async fn worktree_location_rejects_unlaunchable_windows_destinations() {
             .iter()
             .all(|branch| !branch.starts_with("zeron/"))
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_ownership_stamp_keeps_and_reports_the_allocated_checkout() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let repo = root.join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-b", "main"]);
+    git(&repo, &["-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "--allow-empty", "-m", "base"]);
+    let hook = repo.join(".git/hooks/post-checkout");
+    std::fs::write(&hook, "#!/bin/sh\nmkdir \"$(git rev-parse --git-path zeron-chat)\"\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let cwds = Arc::new(Mutex::new(Vec::new()));
+    let registry = HarnessRegistry::new();
+    registry.register(Arc::new(RecordingHarness { cwds: cwds.clone() }));
+    let core = EngineCore::assemble(&root.join("data"), Arc::new(registry), HarnessId::Mock, None).unwrap();
+    core.repos.set_worktree_settings(zeron_proto::WorktreeSettings {
+        use_custom_directory: true,
+        custom_directory: Some(root.join("worktrees").to_string_lossy().into_owned()),
+    }).await.unwrap();
+    core.workspace.create_space("space", &core.device_id, &repo.to_string_lossy(), None, true).unwrap();
+    core.workspace.create_chat("parent", Some("space"), Some(&core.device_id), None, None).unwrap();
+    core.workspace.create_chat_hosted(CHAT, Some("space"), Some(&core.device_id), None, None, None,
+        Some("parent".into()), Some(zeron_proto::ChildKind::Subagent)).unwrap();
+    for message in ["first", "retry"] {
+        let command = core.doc_host.queue_command(CHAT, run_payload(message, &repo.to_string_lossy(), Some("space"))).unwrap();
+        wait_for(|| command_state(&core, CHAT, &command).is_some_and(|(s, _)| s == SessionCommandStatus::Applied), "checkout runs despite a missing deletion mark").await;
+    }
+    let chat = core.workspace.chat(CHAT).unwrap().unwrap();
+    let allocated = PathBuf::from(chat.cwd.unwrap());
+    assert!(allocated.starts_with(root.join("worktrees")));
+    assert_ne!(allocated, repo);
+    assert!(allocated.is_dir());
+    assert_eq!(std::fs::read_dir(allocated.parent().unwrap()).unwrap().count(), 1);
+    assert_eq!(cwds.lock().unwrap().len(), 2);
+    core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_side_of_a_side_needs_its_own_marked_checkout() {
+    check_cloud_side_worktree(true, true).await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn direct_worktree_rpc_reports_hook_failure_and_never_runs_setup() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-b", "main"]);
+    git(&repo, &["-c", "user.name=Test", "-c", "user.email=t@example.test", "commit", "--allow-empty", "-m", "base"]);
+    let hook = repo.join(".git/hooks/post-checkout");
+    std::fs::write(&hook, "#!/bin/sh\nexit 2\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let core = EngineCore::assemble(&tmp.path().join("data"), Arc::new(HarnessRegistry::new()), HarnessId::Mock, None).unwrap();
+    core.repos.set_worktree_settings(zeron_proto::WorktreeSettings {
+        use_custom_directory: true, custom_directory: Some(tmp.path().join("worktrees").to_string_lossy().into_owned()),
+    }).await.unwrap();
+    core.workspace.create_space("space", &core.device_id, &repo.to_string_lossy(), None, true).unwrap();
+    let client = zeron_rpc::memory_client(core.rpc_service());
+    client.call(zeron_rpc::methods::UPSERT_PROJECT_ACTION, serde_json::json!({
+        "spaceId": "space", "action": ProjectActionDraft {
+            name: "Setup".into(), command: "touch setup-must-not-run".into(),
+            icon: ProjectActionIcon::Configure, run_on_worktree_create: true,
+        }
+    })).await.unwrap();
+    let result = client.call(zeron_rpc::methods::CREATE_WORKTREE, serde_json::json!({
+        "repoPath": repo, "branch": "main", "spaceId": "space",
+    })).await;
+    let path = std::fs::read_dir(tmp.path().join("worktrees/repo")).unwrap().next().unwrap().unwrap().path();
+    let setup_started = core.terminals.any_open();
+    core.shutdown().await;
+    let error = result.unwrap_err();
+    assert!(error.to_string().contains(path.to_str().unwrap()));
+    assert!(!setup_started, "setup must not start after a hook failure");
+    assert!(!path.join("setup-must-not-run").exists());
 }

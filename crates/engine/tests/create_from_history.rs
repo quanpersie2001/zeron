@@ -120,6 +120,8 @@ async fn a_side_chat_takes_the_newest_successful_turn() {
         user("u4"), reply("a4", "u4", TurnOutcome::Interrupted),
     ];
     entries[0].context_omitted = Some(42);
+    // An older build answered this turn between two marked turns.
+    entries[3].turn = None;
     write(&core, "main", &entries);
     create(&core, "side", "main", "side", None).await.unwrap();
     let copied = read(&core, "side");
@@ -129,6 +131,8 @@ async fn a_side_chat_takes_the_newest_successful_turn() {
     assert_eq!(copied.len(), 5);
     assert!(matches!(seam(&copied), MessagePart::Fork { fork_kind: Some(ForkKind::Side), through_entry_id: Some(id), .. } if id == "a2"));
     assert_eq!(read(&core, "main"), entries);
+    create(&core, "mixed-branch", "main", "branch", Some("a2")).await.unwrap();
+    assert_eq!(read(&core, "mixed-branch").len(), 5);
     // A legacy transcript still goes through the same boundary reader.
     source(&core, "legacy");
     write(&core, "legacy", &[user("old-u"), entry("old-a", MessageRole::Assistant)]);

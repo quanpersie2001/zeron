@@ -150,6 +150,8 @@ pub enum EngineError {
     CommandDiscovery(#[source] zeron_harness::HarnessError),
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
+    #[error("Isolated checkout preparation failed; kept registered checkout at {0}. Retry to use it.")]
+    CheckoutRetained(String),
     #[error("{0}")]
     RunRefused(String),
     #[error("{0}")]
@@ -354,6 +356,7 @@ impl EngineCore {
         }
         doc_host.spawn_transcript_salvage(profile.store_root().join("journals"));
         let repos = Repos::new(data_dir, &device_id);
+        workspace.set_repos(repos.clone());
         sessions.set_scratch_root(repos.scratch_root());
         doc_host.set_repos(repos.clone());
         let change_requests = CheckoutChangeRequests::start(repos.clone(), &device_id);
@@ -370,13 +373,6 @@ impl EngineCore {
         );
         let terminals = Terminals::new();
         sessions.track_terminal_activity(terminals.clone(), workspace.clone());
-        delegation::Supervisor {
-            tasks: sessions.delegations(),
-            sessions: sessions.clone(),
-            doc_host: doc_host.clone(),
-            workspace: workspace.clone(),
-        }
-        .spawn();
         let commands = commands::Commands::default();
         commands.follow_chats(workspace.watch_chats());
         let project_actions = ProjectActionsStore::open(profile.store_root())?;
@@ -473,6 +469,15 @@ impl EngineCore {
         }));
         let spaces_sync = SpacesSync::start(repos.clone(), workspace.clone(), &device_id);
         plugins.start();
+        // It opens the children it recovers, which can start their waiting sends:
+        // everything a run needs is wired by now.
+        delegation::Supervisor {
+            tasks: sessions.delegations(),
+            sessions: sessions.clone(),
+            doc_host: doc_host.clone(),
+            workspace: workspace.clone(),
+        }
+        .spawn();
         Ok(Self {
             sessions,
             doc_host,

@@ -34,7 +34,7 @@ impl HostPathPolicy {
             user_roots: user_roots
                 .into_iter()
                 .map(|root| canonicalize_lenient(&root))
-                .filter(|root| root.starts_with(&data_dir) && *root != data_dir)
+                .filter(|root| path_within(root, &data_dir) && !same_path_identity(root, &data_dir))
                 .collect(),
             data_dir,
         }
@@ -80,11 +80,11 @@ impl HostPathPolicy {
         if let Some(rejection) = windows_device_kind(&canonical) {
             return Err(rejection);
         }
-        if canonical.starts_with(&self.data_dir) {
+        if path_within(&canonical, &self.data_dir) {
             let in_user_root = self
                 .user_roots
                 .iter()
-                .any(|root| canonical.starts_with(root));
+                .any(|root| path_within(&canonical, root));
             if !in_user_root {
                 return Err(HostPathRejection::Internal);
             }
@@ -514,6 +514,34 @@ fn windows_device_kind(path: &Path) -> Option<HostPathRejection> {
     None
 }
 
+// macOS firmlinks may keep distinct canonical spellings of the same folder.
+// Compare ancestor identities too, including the existing prefix of a new path.
+pub(crate) fn same_path_identity(left: &Path, right: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        match (std::fs::metadata(left), std::fs::metadata(right)) {
+            (Ok(left), Ok(right)) => left.dev() == right.dev() && left.ino() == right.ino(),
+            _ => false,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        // Windows canonicalization resolves junctions and case without opening
+        // a file for reading (which could block on a device or named pipe).
+        match (std::fs::canonicalize(left), std::fs::canonicalize(right)) {
+            (Ok(left), Ok(right)) => left == right,
+            _ => false,
+        }
+    }
+}
+
+pub(crate) fn path_within(path: &Path, root: &Path) -> bool {
+    path.starts_with(root) || path.ancestors().any(|ancestor| {
+        same_path_identity(ancestor, root)
+    })
+}
+
 fn canonicalize_lenient(path: &Path) -> PathBuf {
     if let Ok(canonical) = std::fs::canonicalize(path) {
         return canonical;
@@ -543,6 +571,38 @@ fn canonicalize_lenient(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn firmlink_aliases_do_not_expose_internal_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let file = root.join("agent-launch.json");
+        std::fs::write(&file, "synthetic private data").unwrap();
+        let alias = PathBuf::from(format!("/System/Volumes/Data{}", file.display()));
+        assert!(same_file::is_same_file(&file, &alias).unwrap());
+        let policy = HostPathPolicy::new(&root, []);
+        assert_eq!(policy.resolve(alias.to_str().unwrap()), Err(HostPathRejection::Internal));
+        assert!(path_within(&alias, &root));
+        let reverse = HostPathPolicy::new(alias.parent().unwrap(), []);
+        assert_eq!(reverse.resolve(file.to_str().unwrap()), Err(HostPathRejection::Internal));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolving_an_outside_fifo_does_not_open_it() {
+        use std::os::unix::ffi::OsStrExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data");
+        std::fs::create_dir(&data).unwrap();
+        let fifo = tmp.path().join("fifo");
+        let name = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let policy = HostPathPolicy::new(&data, []);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || { tx.send(policy.resolve(fifo.to_str().unwrap())).unwrap(); });
+        assert!(rx.recv_timeout(std::time::Duration::from_secs(1)).unwrap().is_ok());
+    }
 
     fn data_dir() -> tempfile::TempDir {
         tempfile::tempdir().unwrap()

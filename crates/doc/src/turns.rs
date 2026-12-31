@@ -33,7 +33,12 @@ pub fn turns<E: Borrow<SessionMessageEntry>>(entries: &[E], running: Option<&str
     let running_start = running.and_then(|id| {
         entries.iter().position(|entry| entry.id == id).map(|i| i.max(after_last_mark))
     });
-    let marked_start = marked_turn_start(&entries);
+    let openers: std::collections::HashMap<_, _> = entries.iter().enumerate()
+        .map(|(at, entry)| (entry.id.as_str(), at)).collect();
+    let marked_start = entries.iter().enumerate().filter_map(|(end, entry)| {
+        let mark = entry.turn.as_ref()?;
+        Some(openers.get(mark.opened_by.as_str()).copied().filter(|&at| at <= end).unwrap_or(end))
+    }).min();
     // After marking begins, even a complete segment may belong to an unsettled turn.
     let inferred_end = marked_start.unwrap_or(entries.len()).min(running_start.unwrap_or(entries.len()));
     let last_id = |end: usize| {
@@ -84,8 +89,7 @@ pub fn turns<E: Borrow<SessionMessageEntry>>(entries: &[E], running: Option<&str
     let marked: Vec<_> = entries.iter().enumerate().filter_map(|(end, entry)| {
         entry.turn.as_ref().map(|mark| (end, mark))
     }).collect();
-    let openers: std::collections::HashMap<_, _> = entries.iter().enumerate()
-        .map(|(at, entry)| (entry.id.as_str(), at)).collect();
+
     // Walk backwards so each opener points to its nearest later mark, rather
     // than a subsequent recovery using the same opener. A range-max tree lets
     // an empty queued turn wait for every older opener in O(log n) per mark.
@@ -128,6 +132,18 @@ pub fn turns<E: Borrow<SessionMessageEntry>>(entries: &[E], running: Option<&str
             openers.get(mark.opened_by.as_str()).copied()
                 .filter(|&at| at >= next && at <= end).unwrap_or(next)
         };
+        // A later durable opener proves that an intervening older-build reply
+        // is no longer part of an unsettled marked turn. Infer only that gap,
+        // never a marked span, queued mark, or the current running turn.
+        if start > next && entries[next..start].iter().all(|entry| entry.turn.is_none())
+            && running_start.is_none_or(|running| running >= start)
+        {
+            for mut turn in turns(&entries[next..start], None) {
+                turn.start += next;
+                turn.end += next;
+                out.push(turn);
+            }
+        }
         out.push(Turn {
             opened_by: Some(mark.opened_by.clone()),
             outcome: Some(mark.outcome),
@@ -381,6 +397,21 @@ mod tests {
         assert!(turns(&entries[..7], None).is_empty());
         assert_eq!(turns(&entries[..7], Some("u")), vec![turn(Some("u"), None, 0, 6, "a")]);
         assert_eq!(turns(&entries[..7], Some("steer2")), vec![turn(Some("steer2"), None, 5, 6, "a")]);
+    }
+
+    #[test]
+    fn an_older_builds_reply_between_marked_turns_is_preserved() {
+        use TurnOutcome::Completed;
+        let entries = vec![
+            user("u1"), marked(assistant("a1"), "u1", Completed),
+            user("u2"), assistant("a2"),
+            user("u3"), marked(assistant("a3"), "u3", Completed),
+        ];
+        assert_eq!(turns(&entries, None), vec![
+            turn(Some("u1"), Some(Completed), 0, 1, "a1"),
+            turn(Some("u2"), Some(Completed), 2, 3, "a2"),
+            turn(Some("u3"), Some(Completed), 4, 5, "a3"),
+        ]);
     }
 
     #[test]
