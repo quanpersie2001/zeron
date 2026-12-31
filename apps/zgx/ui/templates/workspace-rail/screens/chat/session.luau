@@ -313,6 +313,7 @@ local function Session(id: Id?): Node
 						path_tip = links.path_tip,
 						link_tip = links.link_tip,
 						link_owner = links.web_owner,
+						link_panel = links.web_panel,
 						link_chip = links.link_chip,
 						link_menu = links.link_menu,
 						link_code = links.code,

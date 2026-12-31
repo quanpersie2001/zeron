@@ -17,6 +17,7 @@ export type Props = {
 	id: string?,
 	open: ((target: string, mods: any?) -> ())?,
 	owner: (string | () -> string?)?,
+	web_panel: (string | () -> string?)?,
 	link_menu: ((target: string) -> Markdown.LinkMenu?)?,
 	link_tip: ((target: string, label: string?) -> any)?,
 	link_chip: ((target: string) -> Markdown.LinkChip?)?,
@@ -367,7 +368,7 @@ return ui.component(function(props: Props): Node
 					ref = body,
 					w_full = true,
 					shrink = 0,
-					Markdown { text = props.text, breaks = true, open = props.open, owner = props.owner, link_menu = props.link_menu, link_chip = props.link_chip, link_tip = props.link_tip, find = props.find, attached = attached_by_name(props.attachments) },
+					Markdown { text = props.text, breaks = true, open = props.open, owner = props.owner, web_panel = props.web_panel, link_menu = props.link_menu, link_chip = props.link_chip, link_tip = props.link_tip, find = props.find, attached = attached_by_name(props.attachments) },
 				},
 			},
 			ui.show(

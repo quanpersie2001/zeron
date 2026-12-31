@@ -66,6 +66,10 @@ function M.web_owner(ctx: any): string?
 	return if ctx then ctx.owner else nil
 end
 
+function M.web_panel(ctx: any): string?
+	return if ctx then panel_of(ctx) else nil
+end
+
 local function whole(ctx: any, path: string): string
 	return `{(string.gsub(ctx.root or "", "/+$", ""))}/{path}`
 end

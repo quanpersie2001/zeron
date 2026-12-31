@@ -163,7 +163,8 @@ end
 
 function M.s(key: string, args: { [string]: any }?): string
 	if catalog() then
-		return ui.t(key, args):get()
+		local text = ui.t(key, args):get()
+		return if text == key then english_of(key, args) else text
 	end
 	return english_of(key, args)
 end

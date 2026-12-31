@@ -1209,6 +1209,7 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		path_menu = links.path_menu,
 		path_tip = links.path_tip,
 		link_owner = links.web_owner,
+		link_panel = links.web_panel,
 		chat_of = Shared.chat_of,
 		open_sender = function(chat: string, title: string)
 			local home = home_session()
