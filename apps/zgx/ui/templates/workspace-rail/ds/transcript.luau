@@ -2776,7 +2776,7 @@ local function Transcript(props: Props): Node
 						waiting_line(state, props.on_retry, props.turn_state),
 					}
 					else reply(m, state, props.draft, hovered, props.compact, { on_branch = props.on_branch, branch_locked = props.branch_locked, branch_offered = props.branch_offered, on_add_to_chat = props.on_add_to_chat, can_add_to_chat = props.can_add_to_chat, turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = own.open, owner = own.owner_of, web_panel = own.web_owner, link_menu = own.link_menu, link_chip = own.link_chip, file_link = own.file_link, file_cards = own.file_cards, code = own.code, busy = own.busy, open_path = own.open_path, path_menu = own.path_menu, path_tip = own.path_tip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for }),
-			} end, { w_full = true, min_w = 0 }),
+			} end, { w_full = true, max_w = measure, min_w = 0 }),
 		}
 	end
 

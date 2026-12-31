@@ -1577,3 +1577,27 @@ fn shared_localhost_markdown_source_routing_works_in_both_templates() {
         assert_eq!(report.failed(), 0, "{template}: {report:?}");
     }
 }
+
+#[test]
+fn workspace_rail_wide_messages_share_the_composer_centre() {
+    let root = tempfile::tempdir().unwrap();
+    let ui = composed(root.path());
+    let mut app = TestApp::new(|rt| ScriptHost::new(rt, ui.join("chat_fixture.luau")));
+    app.ui.scene.borrow_mut().resize(1400., 800.);
+    app.frames(30);
+    app.host.run_command("bench.long");
+    app.frames(40);
+    assert_eq!(app.error(), None);
+    let textbox = app.target("role:textbox").unwrap();
+    let scene = app.ui.scene.borrow();
+    let mut composer_node = textbox;
+    while scene.bounds(composer_node).width < 684. { composer_node = scene.parent(composer_node).unwrap(); }
+    let composer = scene.bounds(composer_node);
+    let articles: Vec<_> = app.ui.semantics.borrow().iter()
+        .filter(|(_, m)| format!("{:?}", m.role) == "Article")
+        .map(|(n, _)| scene.bounds(n)).collect();
+    assert!(!articles.is_empty());
+    for b in articles {
+        assert!((b.x + b.width / 2. - composer.x - composer.width / 2.).abs() < 2., "message {b:?}, composer {composer:?}");
+    }
+}
