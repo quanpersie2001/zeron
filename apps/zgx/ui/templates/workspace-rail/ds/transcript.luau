@@ -225,6 +225,7 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean, ad
 	local focused = ui.use_state(0)
 	local function focus() focused:add(1) end
 	local function blur() focused:set(math.max(0, focused:peek() - 1)) end
+	local function visible(): boolean return hovered() or open:get() or focused:get() > 0 end
 	return ui.row {
 		on_visible = function(visible: boolean)
 			if not visible then open:set(false) end
@@ -241,12 +242,12 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean, ad
 		end, function(): Node
 			return ui.row {
 				class = "message-actions",
-				opacity = function(): number return if hovered() or open:get() or focused:get() > 0 then 1 else 0 end,
+				opacity = function(): number return if visible() then 1 else 0 end,
 				gap = "$space.2",
 				items = "center",
 				ui.text {
 					function(): string
-						return row:get().at or ""
+						return if visible() then row:get().at or "" else ""
 					end,
 					text_size = "$font.size.sm",
 					color = "$text.secondary",
