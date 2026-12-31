@@ -1679,6 +1679,22 @@ mod round3 {
     }
 
     #[test]
+    fn workspace_rail_two_pins_apart_in_one_line_each_stay_at_their_words() {
+        let root = tempfile::tempdir().unwrap();
+        let ui = composed(root.path());
+        let mut app = open(&ui, "Last paragraph here.");
+        for (from, to) in [(2., 50.), (84., 136.)] {
+            let at = texts(&app, "Last")[0];
+            drag(&mut app, (at.x+from, at.y+10.), (at.x+to, at.y+10.));
+            app.click("role:button \"Add to chat\""); wait(&mut app);
+            app.key(Key::Enter); wait(&mut app);
+        }
+        let (one, two) = (app.bounds("role:button \"Comment 1\""), app.bounds("role:button \"Comment 2\""));
+        assert!((two.x - one.x - 86.).abs() < 12., "one {one:?}, two {two:?}");
+        assert_eq!(app.error(), None);
+    }
+
+    #[test]
     fn workspace_rail_partial_maps_keep_both_real_selection_endpoints() {
         for reverse in [false, true] {
             let root = tempfile::tempdir().unwrap();

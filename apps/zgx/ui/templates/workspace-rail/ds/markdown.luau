@@ -919,14 +919,18 @@ local function with_floating_badges(
 		for _, mark in marks do
 			if not mark.badge then continue end
 			local px, py = pin_pos(mark, node, line_h, box_w, top_floor)
-			local bx, by = px or 0, py or 0
+			-- Before the text is measured, where it was pinned tells the pins apart.
+			local bx = px or (if mark.pin then mark.pin.x else nil)
+			local by = py or (if mark.pin then mark.pin.y else nil)
 			local shift = 0
-			for _, prior in placed do
-				if math.abs((bx + shift) - prior.x) < 20 and math.abs(by - prior.y) < 16 then
-					shift += PIN_SIZE
+			if bx and by then
+				for _, prior in placed do
+					if math.abs((bx + shift) - prior.x) < 20 and math.abs(by - prior.y) < 16 then
+						shift += PIN_SIZE
+					end
 				end
+				table.insert(placed, { x = bx + shift, y = by })
 			end
-			table.insert(placed, { x = bx + shift, y = by })
 			table.insert(buttons, floating_pin(quotes, node, mark, line_h, sized, shift, get_box_w, top_floor))
 		end
 		if #buttons == 1 then
