@@ -1701,4 +1701,31 @@ mod round3 {
         }
     }
 
+    #[test]
+    fn shared_message_actions_fade_in_with_zeron_motion() {
+        for template in ["zeron", "workspace-rail"] {
+            let root = tempfile::tempdir().unwrap();
+            let ui = laid(root.path(), template);
+            let mut app = open(&ui, "Answer plain message");
+            let a = texts(&app, "Answer")[0];
+            app.ui.dispatch(InputEvent::PointerMove { x: a.x+20., y: a.y+5. });
+            let mut intermediate = false;
+            for _ in 0..12 {
+                app.frame();
+                let scene = app.ui.scene.borrow();
+                let opacity = app.ui.semantics.borrow().iter()
+                    .filter(|(_, m)| AsRef::<str>::as_ref(&m.label) == "Copy message")
+                    .map(|(n, _)| {
+                        let mut o = 1.; let mut at = Some(n);
+                        while let Some(n) = at { o *= scene.effects(n).opacity; at = scene.parent(n); } o
+                    }).fold(0f32, f32::max);
+                intermediate |= opacity > 0. && opacity < 1.;
+                drop(scene);
+                std::thread::sleep(std::time::Duration::from_millis(16));
+            }
+            assert!(intermediate, "{template}: actions must fade, not appear at once");
+            assert_eq!(app.error(), None);
+        }
+    }
+
 }

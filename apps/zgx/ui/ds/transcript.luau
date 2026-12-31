@@ -229,7 +229,7 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean, ad
 		end, function(): Node
 			return ui.row {
 				class = "message-actions",
-				opacity = function(): number return if visible() then 1 else 0 end,
+				opacity = motion.tween(ui.computed(function(): number return if visible() then 1 else 0 end), motion.hover()),
 				gap = "$space.2",
 				items = "center",
 				ui.text {
