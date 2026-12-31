@@ -7728,6 +7728,15 @@ impl DocHost {
         command_id: Option<&str>,
     ) -> Result<(), EngineError> {
         let chat = self.workspace().and_then(|ws| ws.chat(chat_id).ok().flatten());
+        // A command can precede its row; claim_chat may just have assigned scratch.
+        // Preserve explicit absolute home paths for standalone/side chats.
+        if zeron_proto::projectless::is_home_cwd(&request.cwd)
+            && let Some(chat) = &chat
+            && chat.space_id.is_none()
+            && let Some(cwd) = chat.cwd.as_ref().filter(|cwd| zeron_proto::projectless::is_scratch_cwd(cwd))
+        {
+            request.cwd = cwd.clone();
+        }
         let delegated = chat.as_ref().is_some_and(|chat| chat.child_kind == Some(zeron_proto::ChildKind::Subagent));
         if delegated && request.worktree.is_none() {
             request.worktree = self.open_local(chat_id)?.doc.read_commands()?.iter().rev()
