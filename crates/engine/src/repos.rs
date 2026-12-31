@@ -72,9 +72,21 @@ pub(crate) fn expand_home(cwd: &str) -> Result<String, &'static str> {
     }
 }
 
+pub(crate) fn is_scratch_child_path(path: &Path, scratch_root: &Path) -> bool {
+    path.parent().is_some_and(|parent| parent == scratch_root
+        || crate::host_paths::same_path_identity(parent, scratch_root))
+}
+
 pub(crate) fn resolve_chat_cwd(cwd: &str, scratch_root: &Path) -> Result<String, String> {
     if !zeron_proto::projectless::is_scratch_cwd(cwd) {
-        return expand_home(cwd).map_err(str::to_string);
+        let expanded = expand_home(cwd).map_err(str::to_string)?;
+        let path = Path::new(&expanded);
+        if is_scratch_child_path(path, scratch_root)
+            && std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
+        {
+            return Err("The chat's scratch folder is a symlink; choose a regular folder before retrying".into());
+        }
+        return Ok(expanded);
     }
     let name = cwd.trim().rsplit('/').next().unwrap_or_default();
     if !matches!(Path::new(name).components().next(), Some(std::path::Component::Normal(_))) {
