@@ -177,6 +177,7 @@ fn command_error_resolution(entry: &SessionCommandEntry, error: EngineError) -> 
     }
     match error {
         EngineError::CommandDiscovery(_) => Some(COMMAND_DISCOVERY_FAILURE.into()),
+        error @ EngineError::CheckoutRetained(_) => Some(error.to_string()),
         EngineError::RunRefused(reason) => public_command_resolution(&reason).map(str::to_owned),
         _ => None,
     }
@@ -7288,57 +7289,9 @@ impl DocHost {
                 {
                     request.cwd = cwd;
                 }
-                // The command log is durable across builds and sync. Preserve an
-                // isolated child's intent even when a later send omits its spec.
-                if request.worktree.is_none()
-                    && self.workspace().and_then(|ws| ws.chat(chat_id).ok().flatten())
-                        .is_some_and(|chat| chat.child_kind == Some(zeron_proto::ChildKind::Subagent))
-                {
-                    request.worktree = handle.doc.read_commands()?.iter().rev().find_map(|command| {
-                        match &command.payload {
-                            SessionCommandPayload::Run { request, .. } => request.worktree.clone(),
-                            _ => None,
-                        }
-                    });
-                }
-                self.validate_delegated_run(chat_id, &request)?;
-                let worktree_spec = request.worktree.take();
-                let fresh_worktree = match &worktree_spec {
-                    Some(spec) => {
-                        let (cwd, fresh) = self.materialize_worktree(chat_id, spec).await?;
-                        request.cwd = cwd;
-                        fresh
-                    }
-                    None => None,
-                };
+                self.prepare_run_checkout(chat_id, &mut request, Some(&entry.id)).await?;
                 if let Some(ws) = self.workspace() {
                     ws.claim_chat(chat_id, Some(&request.cwd))?;
-                    if zeron_proto::projectless::is_home_cwd(&request.cwd)
-                        && let Ok(Some(chat)) = ws.chat(chat_id)
-                        && let Some(cwd) = chat.cwd.filter(|cwd| {
-                            chat.space_id.is_none() && zeron_proto::projectless::is_scratch_cwd(cwd)
-                        })
-                    {
-                        request.cwd = cwd;
-                    }
-                    if let Some(wt) = &fresh_worktree {
-                        if let Err(err) = ws.set_chat_cwd(chat_id, &wt.path) {
-                            tracing::warn!(chat = %chat_id, error = %err, "worktree cwd stamp failed");
-                        }
-                        if let Err(err) = ws.set_chat_branch(chat_id, &wt.branch) {
-                            tracing::warn!(chat = %chat_id, error = %err, "worktree branch stamp failed");
-                        }
-                    }
-                }
-                if let Some(spec) = worktree_spec.as_ref()
-                    && spec.space_id.is_some()
-                {
-                    self.complete_worktree_setup_handoff(
-                        &entry.id,
-                        chat_id,
-                        spec,
-                        fresh_worktree.as_ref(),
-                    );
                 }
                 let harness = self.harness_for_request(chat_id, &request);
                 let chat_config = self.workspace().and_then(|ws| ws.chat_config(chat_id));
@@ -7684,7 +7637,8 @@ impl DocHost {
         message_id: Option<String>,
         issued_at: Option<i64>,
     ) -> Result<String, EngineError> {
-        self.validate_delegated_run(chat_id, &request)?;
+        let mut request = request;
+        self.prepare_run_checkout(chat_id, &mut request, None).await?;
         if self.workspace().is_some() {
             let host = self.clone();
             let chat_id = chat_id.to_owned();
@@ -7704,6 +7658,48 @@ impl DocHost {
             .await
     }
 
+    // All new turns, including queue, steer fallback and revival, share this gate.
+    async fn prepare_run_checkout(
+        &self,
+        chat_id: &str,
+        request: &mut zeron_proto::RunRequest,
+        command_id: Option<&str>,
+    ) -> Result<(), EngineError> {
+        let chat = self.workspace().and_then(|ws| ws.chat(chat_id).ok().flatten());
+        if let Some(chat) = &chat
+            && chat.child_kind == Some(zeron_proto::ChildKind::Subagent)
+        {
+            if let Some(cwd) = &chat.cwd
+                && let Some(space) = chat.space_id.as_deref()
+                    .and_then(|id| self.workspace()?.space(id).ok().flatten())
+                && !crate::host_paths::same_path_identity(Path::new(cwd), Path::new(&space.path))
+                && crate::workspace_host::linked_worktree_root(Path::new(cwd)).is_some()
+                && crate::workspace_host::delegated_child_cwd_allowed(
+                    cwd, Some(&space), None, &self.scratch_root(), None)
+            {
+                request.cwd = cwd.clone();
+                request.worktree = None;
+                return self.validate_delegated_run(chat_id, request);
+            }
+            if request.worktree.is_none() {
+                request.worktree = self.open_local(chat_id)?.doc.read_commands()?.iter().rev()
+                    .find_map(|command| match &command.payload {
+                        SessionCommandPayload::Run { request, .. } => request.worktree.clone(),
+                        _ => None,
+                    });
+            }
+        }
+        self.validate_delegated_run(chat_id, request)?;
+        if let Some(spec) = request.worktree.take() {
+            let (cwd, fresh) = self.materialize_worktree(chat_id, &spec).await?;
+            request.cwd = cwd;
+            if let Some(command_id) = command_id {
+                self.complete_worktree_setup_handoff(command_id, chat_id, &spec, fresh.as_ref());
+            }
+        }
+        self.validate_delegated_run(chat_id, request)
+    }
+
     async fn materialize_worktree(
         &self,
         chat_id: &str,
@@ -7717,38 +7713,10 @@ impl DocHost {
             .repos
             .get()
             .ok_or_else(|| EngineError::Other("repos engine not wired".into()))?;
-        if let Some(ws) = self.workspace()
-            && let Ok(Some(chat)) = ws.chat(chat_id)
-            && let Some(cwd) = chat.cwd
-            && crate::workspace_host::linked_worktree_root(std::path::Path::new(&cwd))
-                .is_some_and(|root| {
-                    crate::host_paths::same_path_identity(Path::new(&root), Path::new(&repo_path))
-                })
-            && let Ok(head) = repos.git_head_path(std::path::Path::new(&cwd)).await
-            && std::fs::read_to_string(head.with_file_name("zeron-chat"))
-                .is_ok_and(|owner| owner == chat_id)
-        {
-            tracing::info!(chat = %chat_id, cwd = %cwd, "worktree spec: reusing the chat's existing worktree");
-            return Ok((cwd, None));
-        }
-        if let Some(ws) = self.workspace()
-            && let Ok(Some(chat)) = ws.chat(chat_id)
-            && chat.branch.as_deref().is_some_and(|branch| branch.starts_with("zeron/"))
-            && let Some(cwd) = chat.cwd
-            && crate::workspace_host::linked_worktree_root(Path::new(&cwd))
-                .is_some_and(|root| crate::host_paths::same_path_identity(Path::new(&root), Path::new(&repo_path)))
-            && repos.current_branch(Path::new(&cwd)).await.ok() == chat.branch
-        {
-            // A recorded allocation without our ownership proof must not be
-            // deleted or replaced with another checkout on every retry.
-            tracing::warn!(chat = %chat_id, path = %cwd, "worktree kept: ownership cannot be verified");
-            return Err(EngineError::RunRefused(ISOLATED_CHECKOUT_RETAINED.into()));
-        }
-        let worktree = repos
-            .create_worktree(std::path::Path::new(&repo_path), &spec.base)
+        let (worktree, preparation_error) = repos
+            .allocate_worktree(std::path::Path::new(&repo_path), &spec.base)
             .await.map_err(|error| {
-                let diagnostic = error.to_string();
-                tracing::warn!(chat = %chat_id, error = %zeron_harness::agent_launch::redact(&diagnostic), "isolated checkout preparation failed");
+                tracing::warn!(chat = %chat_id, error = %zeron_harness::agent_launch::redact(&error.to_string()), "isolated checkout preparation failed");
                 EngineError::RunRefused(ISOLATED_CHECKOUT_PREPARATION_FAILED.into())
             })?;
         // A cloud side chat can inherit another chat's linked checkout. The
@@ -7766,6 +7734,9 @@ impl DocHost {
         if let Err(error) = stamp {
             tracing::warn!(chat = %chat_id, path = %worktree.path, %error, "allocated worktree kept; ownership stamp needs repair");
             return Err(EngineError::RunRefused(ISOLATED_CHECKOUT_RETAINED.into()));
+        }
+        if preparation_error.is_some() {
+            return Err(EngineError::CheckoutRetained(worktree.path.clone()));
         }
         tracing::info!(
             chat = %chat_id,

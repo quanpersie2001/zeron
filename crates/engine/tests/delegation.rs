@@ -947,3 +947,186 @@ async fn audit_failed_worktree_leaves_parent_waiting() {
     assert!(rig.core.sessions.session_status("kid").is_none());
     rig.core.shutdown().await;
 }
+
+
+fn git(cwd: &Path, args: &[&str]) {
+    let out = std::process::Command::new("git").current_dir(cwd)
+        .args(["-c","user.name=T","-c","user.email=t@example.test"]).args(args).output().unwrap();
+    assert!(out.status.success(), "{args:?} {}", String::from_utf8_lossy(&out.stderr));
+}
+
+async fn isolated(dir: &Path, work: &Path, repo: &Path) -> Rig {
+    let rig = Rig::new(dir, true);
+    rig.core.repos.set_worktree_settings(zeron_proto::WorktreeSettings {
+        use_custom_directory: true,
+        custom_directory: Some(work.join("worktrees").to_string_lossy().into_owned()),
+    }).await.unwrap();
+    rig.core.workspace.create_space("iso", &rig.core.device_id, &repo.display().to_string(), None, true).unwrap();
+    rig.core.workspace.create_chat_hosted("kid", Some("iso"), Some(&rig.core.device_id), None,
+        Some(config(HarnessId::Codex)), None, Some("parent".into()), Some(ChildKind::Subagent)).unwrap();
+    rig
+}
+
+fn iso_run(rig: &Rig, repo: &Path, prompt: &str, spec: bool) -> String {
+    let mut request = run_request(HarnessId::Codex, prompt);
+    request.cwd = repo.display().to_string();
+    if spec {
+        request.worktree = Some(zeron_proto::WorktreeSpec { repo_path: repo.display().to_string(), base: "main".into(), space_id: Some("iso".into()) });
+    }
+    rig.core.doc_host.queue_command("kid", SessionCommandPayload::Run { request, message_id: uuid::Uuid::new_v4().to_string() }).unwrap()
+}
+
+fn status(rig: &Rig, id: &str) -> zeron_doc::SessionCommandStatus {
+    rig.core.doc_host.open("kid").unwrap().doc().read_commands().unwrap().into_iter().find(|c| c.id == id).unwrap().status
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rev_steer_and_queue_after_failed_isolation() {
+    for way in ["steer", "queue"] {
+        let dir = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let repo = work.path().join("unborn");
+        std::fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        let rig = isolated(dir.path(), work.path(), &repo).await;
+        let id = iso_run(&rig, &repo, "first", true);
+        rig.until("rejected", |r| status(r, &id) == zeron_doc::SessionCommandStatus::Rejected).await;
+        let agent = zeron_rpc::memory_client(zeron_rpc::agent_service(rig.core.rpc_service(), "parent".into()));
+        let sent = if way == "steer" {
+            agent.call(methods::QUEUE_COMMAND, json!({"chatId":"kid","command":{"kind":"steer","prompt":"again","messageId":"again-1"}})).await
+        } else {
+            agent.call(methods::QUEUE_MESSAGE, json!({"chatId":"kid","text":"again"})).await
+        };
+        assert!(sent.is_ok());
+        let end = tokio::time::Instant::now() + Duration::from_secs(6);
+        while rig.stage.cwds.lock().unwrap().is_empty() && tokio::time::Instant::now() < end {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let ran = rig.stage.cwds.lock().unwrap().clone();
+        assert!(ran.is_empty(), "{way} ran in shared checkout: {ran:?}");
+        rig.core.shutdown().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rev_failing_post_checkout_hook_leaks_each_time() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let repo = work.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "base"]);
+    let hook = repo.join(".git/hooks/post-checkout");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, "#!/bin/sh\nexit 2\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let rig = isolated(dir.path(), work.path(), &repo).await;
+    for n in 0..3 {
+        let id = iso_run(&rig, &repo, "go", n == 0);
+        rig.until("settled", |r| status(r, &id) != zeron_doc::SessionCommandStatus::Pending).await;
+        let made = std::fs::read_dir(work.path().join("worktrees/repo")).map(|d| d.count()).unwrap_or(0);
+        let c = rig.core.doc_host.open("kid").unwrap().doc().read_commands().unwrap().into_iter().find(|c| c.id == id).unwrap();
+        assert_eq!(made, 1);
+        assert_ne!(rig.core.workspace.chat("kid").unwrap().unwrap().cwd.as_deref(), repo.to_str());
+        if n == 0 { assert_eq!(c.status, zeron_doc::SessionCommandStatus::Rejected); assert!(c.resolution.unwrap().contains("worktrees")); } else { assert_eq!(c.status, zeron_doc::SessionCommandStatus::Applied); }
+    }
+    rig.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rev_crash_before_applied_settles_a_resuming_child() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path(), true);
+    rig.child("a", HarnessId::Codex, &rig.core.device_id);
+    rig.parent_working().await;
+    rig.delegate("a", HarnessId::Codex, "hold a", "always").await;
+    rig.until("a works", |r| r.status_of("a") == Some(SessionStatus::Working)).await;
+    rig.parent_parked().await;
+    let stage = rig.stage.clone();
+    rig.core.shutdown().await;
+    drop(rig);
+    // The state on disk when the engine dies after the user message is written and before the command's outcome is.
+    {
+        let store = zeron_sync::DocsStore::open(dir.path().join("orgs/dev-org/dev-user")).unwrap();
+        let raw = loro::LoroDoc::new();
+        raw.import(&store.load_snapshot("a").unwrap().unwrap()).unwrap();
+        let doc = zeron_doc::SessionDoc::from_doc(raw);
+        let id = doc.read_commands().unwrap()[0].id.clone();
+        doc.set_command_status(&id, zeron_doc::SessionCommandStatus::Pending, None).unwrap();
+        store.save_snapshot("a", &doc.export_snapshot().unwrap()).unwrap();
+    }
+    let rig = Rig::watch(assemble(dir.path(), &stage, true), stage);
+    rig.until("a is picked back up", |r| r.status_of("a") == Some(SessionStatus::Working)).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let t = rig.core.sessions.delegations().of_parent("parent");
+    assert!(!t[0].status.is_settled());
+    assert!(rig.wakes().is_empty());
+    rig.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rev_scratch_behind_a_symlinked_data_dir() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    std::fs::create_dir_all(root.join("real/scratch")).unwrap();
+    for (name, link) in [("real", false), ("link", true)] {
+        let dir = root.join(name);
+        if link { std::os::unix::fs::symlink(root.join("real"), &dir).unwrap(); }
+        let stage = Arc::new(Stage::default());
+        let core = assemble(&dir, &stage, true);
+        let rpc = core.rpc_service();
+        let person = zeron_rpc::memory_client(rpc.clone());
+        let parent = format!("p-{name}");
+        person.call(methods::MUTATE, json!({"op":"createChat","chatId":parent,"deviceId":core.device_id,
+            "config":{"harness":"codex","sandbox":"workspace-write","access":"full-access"}})).await.unwrap();
+        let agent = zeron_rpc::memory_client(zeron_rpc::agent_service(rpc.clone(), parent.clone()));
+        let made = agent.call(methods::MUTATE, json!({"op":"createChat","chatId":format!("k-{name}"),"deviceId":core.device_id,
+            "parentChatId":parent,"childKind":"subagent","cwd":format!("~/.zeron/scratch/2026-12-31-{name}"),
+            "config":{"harness":"codex","sandbox":"workspace-write","access":"supervised"}})).await;
+        assert!(made.is_ok(), "{name}: {made:?}");
+        core.shutdown().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rev_bare_layout_claim() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let root = work.path().canonicalize().unwrap();
+    git(&root, &["init", "-q", "-b", "main", "seed"]);
+    git(&root.join("seed"), &["commit", "-q", "--allow-empty", "-m", "b"]);
+    std::fs::create_dir(root.join("proj")).unwrap();
+    git(&root, &["clone", "-q", "--bare", "seed", "proj/.bare"]);
+    git(&root.join("proj/.bare"), &["worktree", "add", "-q", "../main", "main"]);
+    let rig = Rig::new(dir.path(), true);
+    rig.core.workspace.claim_chat("c", Some(root.join("proj/main").to_str().unwrap())).unwrap();
+    let c = rig.core.workspace.chat("c").unwrap().unwrap();
+    let s = rig.core.workspace.space(c.space_id.as_deref().unwrap()).unwrap().unwrap();
+    assert_eq!(Path::new(&s.path), root.join("proj/main"));
+    rig.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unmarked_child_keeps_its_registered_checkout_on_any_branch() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let repo = work.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "base"]);
+    let rig = isolated(dir.path(), work.path(), &repo).await;
+    let checkout = work.path().join("legacy");
+    git(&repo, &["worktree", "add", "-b", "old-child", checkout.to_str().unwrap()]);
+    rig.core.workspace.set_chat_cwd("kid", checkout.to_str().unwrap()).unwrap();
+    std::fs::write(checkout.join("ongoing"), "work in progress").unwrap();
+    for branch in ["old-child", "another-branch"] {
+        if branch == "another-branch" { git(&checkout, &["checkout", "-b", branch]); }
+        let id = iso_run(&rig, &repo, "go", true);
+        rig.until("legacy child runs", |r| status(r, &id) == zeron_doc::SessionCommandStatus::Applied).await;
+        assert_eq!(rig.core.workspace.chat("kid").unwrap().unwrap().cwd.as_deref(), checkout.to_str());
+        assert!(checkout.join("ongoing").is_file());
+    }
+    assert!(rig.stage.cwds.lock().unwrap().iter().all(|(_, cwd)| Path::new(cwd) == checkout));
+    rig.core.shutdown().await;
+}

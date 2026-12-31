@@ -1271,15 +1271,16 @@ impl Repos {
         repo_path: &Path,
         branch: &str,
     ) -> Result<Worktree, EngineError> {
-        // Resolve branch names as full refs so an identically named tag cannot
-        // change (or make ambiguous) the base selected by the person.
+        self.allocate_worktree(repo_path, branch).await.map(|(worktree, _)| worktree)
+    }
+
+    pub(crate) async fn allocate_worktree(
+        &self, repo_path: &Path, branch: &str,
+    ) -> Result<(Worktree, Option<EngineError>), EngineError> {
         let full_branch = format!("refs/heads/{branch}");
-        let base_ref = if !branch.starts_with("refs/")
-            && self.git(&["show-ref", "--verify", &full_branch], Some(repo_path)).await.is_ok()
-        {
-            full_branch.as_str()
-        } else {
-            branch
+        let base_ref = match self.git(&["show-ref", "--verify", "--hash", &full_branch], Some(repo_path)).await {
+            Ok(sha) => sha,
+            Err(_) => self.git(&["rev-parse", "--verify", &format!("{branch}^{{commit}}")], Some(repo_path)).await?,
         };
         let repo_name = repo_path
             .file_name()
@@ -1329,30 +1330,40 @@ impl Repos {
         std::fs::create_dir_all(&base)?;
         let branch_name = format!("zeron/{name}");
         #[cfg(windows)]
-        self.add_worktree_in_two_steps(repo_path, &path, &branch_name, base_ref)
-            .await?;
+        let added = self.add_worktree_in_two_steps(repo_path, &path, &branch_name, &base_ref).await;
         #[cfg(not(windows))]
-        self.git(
+        let added = self.git(
             &[
                 "worktree",
                 "add",
                 "-b",
                 &branch_name,
                 &path.to_string_lossy(),
-                base_ref,
+                &base_ref,
             ],
             Some(repo_path),
-        )
-        .await?;
+        ).await;
+        let preparation_error = match added {
+            Ok(_) => None,
+            Err(error) => {
+                if !self.worktree_paths(repo_path).await?.iter().any(|registered| {
+                    crate::host_paths::same_path_identity(registered, &path)
+                }) {
+                    return Err(error);
+                }
+                tracing::warn!(path = %path.display(), "git reported failure after registering checkout; retaining it");
+                Some(error)
+            }
+        };
         // Identity is optional; a failed probe must not hide a newly allocated checkout.
         let checkout = self.checkout_identity(&path).await.ok();
-        Ok(Worktree {
+        Ok((Worktree {
             repo_path: repo_path.to_string_lossy().to_string(),
             path: path.to_string_lossy().to_string(),
             branch: branch_name,
             name,
             checkout_id: checkout.map(|checkout| checkout.id),
-        })
+        }, preparation_error))
     }
 
     #[cfg(any(windows, test))]

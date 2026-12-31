@@ -150,6 +150,8 @@ pub enum EngineError {
     CommandDiscovery(#[source] zeron_harness::HarnessError),
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
+    #[error("Isolated checkout preparation failed; kept registered checkout at {0}. Retry to use it.")]
+    CheckoutRetained(String),
     #[error("{0}")]
     RunRefused(String),
     #[error("{0}")]
