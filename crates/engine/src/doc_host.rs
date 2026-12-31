@@ -7747,11 +7747,22 @@ impl DocHost {
         }
         let space = chat.as_ref().and_then(|chat| chat.space_id.as_deref())
             .and_then(|id| self.workspace()?.space(id).ok().flatten());
-        let project = space.as_ref().map(|space| space.path.as_str())
-            .or_else(|| request.worktree.as_ref().map(|spec| spec.repo_path.as_str()));
+        let project = space.as_ref().map(|space| space.path.clone())
+            .or_else(|| request.worktree.as_ref().map(|spec| {
+                crate::workspace_host::linked_worktree_root(Path::new(&spec.repo_path))
+                    .unwrap_or_else(|| spec.repo_path.clone())
+            }));
+        let inherited = chat.as_ref().and_then(|chat| chat.parent_chat_id.as_deref())
+            .and_then(|id| self.workspace()?.chat(id).ok().flatten())
+            .and_then(|parent| parent.cwd);
         let existing = chat.as_ref().and_then(|chat| chat.cwd.as_deref()).filter(|cwd| {
-            let Some(project) = project else { return false };
-            !crate::host_paths::same_path_identity(Path::new(cwd), Path::new(project))
+            let Some(project) = project.as_deref() else { return false };
+            // Delegated children own any registered project checkout. A side
+            // chat instead needs its recorded allocation, not its parent's cwd.
+            (delegated || (chat.as_ref().and_then(|chat| chat.branch.as_deref())
+                .is_some_and(|branch| branch.starts_with("zeron/"))
+                && !inherited.as_deref().is_some_and(|parent| crate::host_paths::same_path_identity(Path::new(cwd), Path::new(parent)))))
+                && !crate::host_paths::same_path_identity(Path::new(cwd), Path::new(project))
                 && crate::workspace_host::linked_worktree_root(Path::new(cwd)).is_some()
                 && crate::workspace_host::git_common_dir(Path::new(cwd)).is_some_and(|common| {
                     Some(common) == crate::workspace_host::git_common_dir(Path::new(project))
