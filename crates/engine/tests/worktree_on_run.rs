@@ -1284,3 +1284,37 @@ async fn a_run_before_metadata_records_its_checkout_after_claim_and_reuses_it() 
     assert_eq!(recorded[0], recorded[1]);
     core.shutdown().await;
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn direct_worktree_rpc_reports_hook_failure_and_never_runs_setup() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-b", "main"]);
+    git(&repo, &["-c", "user.name=Test", "-c", "user.email=t@example.test", "commit", "--allow-empty", "-m", "base"]);
+    let hook = repo.join(".git/hooks/post-checkout");
+    std::fs::write(&hook, "#!/bin/sh\nexit 2\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let core = EngineCore::assemble(&tmp.path().join("data"), Arc::new(HarnessRegistry::new()), HarnessId::Mock, None).unwrap();
+    core.repos.set_worktree_settings(zeron_proto::WorktreeSettings {
+        use_custom_directory: true, custom_directory: Some(tmp.path().join("worktrees").to_string_lossy().into_owned()),
+    }).await.unwrap();
+    core.workspace.create_space("space", &core.device_id, &repo.to_string_lossy(), None, true).unwrap();
+    let client = zeron_rpc::memory_client(core.rpc_service());
+    client.call(zeron_rpc::methods::UPSERT_PROJECT_ACTION, serde_json::json!({
+        "spaceId": "space", "action": ProjectActionDraft {
+            name: "Setup".into(), command: "touch setup-must-not-run".into(),
+            icon: ProjectActionIcon::Configure, run_on_worktree_create: true,
+        }
+    })).await.unwrap();
+    let error = client.call(zeron_rpc::methods::CREATE_WORKTREE, serde_json::json!({
+        "repoPath": repo, "branch": "main", "spaceId": "space",
+    })).await.unwrap_err();
+    let path = std::fs::read_dir(tmp.path().join("worktrees/repo")).unwrap().next().unwrap().unwrap().path();
+    assert!(error.to_string().contains(path.to_str().unwrap()));
+    assert!(!core.terminals.any_open(), "setup must not start after a hook failure");
+    assert!(!path.join("setup-must-not-run").exists());
+    core.shutdown().await;
+}

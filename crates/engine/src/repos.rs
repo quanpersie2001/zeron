@@ -1271,7 +1271,11 @@ impl Repos {
         repo_path: &Path,
         branch: &str,
     ) -> Result<Worktree, EngineError> {
-        self.allocate_worktree(repo_path, branch).await.map(|(worktree, _)| worktree)
+        let (worktree, preparation_error) = self.allocate_worktree(repo_path, branch).await?;
+        if preparation_error.is_some() {
+            return Err(EngineError::CheckoutRetained(worktree.path));
+        }
+        Ok(worktree)
     }
 
     pub(crate) async fn allocate_worktree(
