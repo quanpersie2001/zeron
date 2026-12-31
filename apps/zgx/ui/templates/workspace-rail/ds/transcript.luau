@@ -2,7 +2,6 @@ local opened_at = 0
 local Icon = require("@self/icon")
 local Menu = require("@self/menu")
 local Button = require("@self/button")
-local EditorMenu = require("@self/editor_menu")
 local Markdown = require("@self/markdown")
 local UserMessage = require("@self/user_message")
 local Lightbox = require("@self/lightbox")
@@ -21,7 +20,6 @@ local InlineQuotes = require("@self/inline_quotes")
 local MessageRail = require("@self/message_rail")
 local ComposerCargo = require("@self/composer_cargo")
 local Shared = require("@app/screens/chat/shared")
-local Dictation = require("@app/screens/chat/dictation")
 local SelectionMenu = require("@self/selection_menu")
 local Rail = require("@self/rail")
 local motion = require("@self/motion")
@@ -169,7 +167,7 @@ local ROW_ESTIMATE: any = {
 	},
 	default = { height = ESTIMATE },
 }
-local WORD, ACTION, CLEAR, MARGIN, FOOT = 26, 32, 6, 8, 46
+local ACTION, CLEAR, MARGIN, FOOT = 32, 6, 8, 46
 local WATCH = 200
 
 local TAIL = 32
@@ -2487,7 +2485,10 @@ local function Transcript(props: Props): Node
 				submitter = submitter, on_submit = submit,
 				on_key = function(e: any): boolean
 					if e.key == "Escape" then cancel_comment(); return true end
-					if e.key == "Enter" and not e.shift then submit(); return true end
+					if e.key == "Enter" and not e.shift then
+						if submitter.send then submitter.send() else submit() end
+						return true
+					end
 					return false
 				end,
 			},

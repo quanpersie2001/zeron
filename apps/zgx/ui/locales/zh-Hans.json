@@ -4661,9 +4661,6 @@
       "codex_body": "聊天中途切换模型会降低性能，上下文可能自动压缩。",
       "provider_body": "{to_agent} 尚未读取此聊天。{from_agent} 的会话将关闭；下次发送消息时，现有对话将以纯文本交给 {to_agent}。工具结果、打开的文件和缓存不会转移。",
       "yes": "是，切换到 {to}",
-      "yes_detail": "仅应用于此聊天。",
-      "no": "否，返回",
-      "no_detail": "此聊天继续使用 {from}。",
       "model_note": "模型已从 {from} 切换到 {to}。",
       "provider_note": "提供方已从 {from_agent} 切换到 {to_agent}。"
     },

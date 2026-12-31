@@ -16,9 +16,6 @@ export type Ask = {
 	lead: string,
 	body: string,
 	yes: string,
-	yes_detail: string,
-	no: string,
-	no_detail: string,
 	note: string,
 	note_hint: string,
 }
@@ -68,7 +65,7 @@ local function ask_for(from_value: string?, value: string): Ask
 	return {
 		value = value, title = words(`{kind}_title`), lead = words(`{kind}_lead`),
 		body = words(if provider then "provider_body" elseif b == "codex" then "codex_body" else "model_body"),
-		yes = words("yes"), yes_detail = words("yes_detail"), no = words("no"), no_detail = words("no_detail"),
+		yes = words("yes"),
 		note = words(`{kind}_note`), note_hint = words(`{kind}_body`),
 	}
 end
@@ -119,9 +116,6 @@ function M.use(key: string, opts: { current: () -> string?, history: () -> boole
 		if a then
 			opts.land(a.value, a)
 		end
-	end
-	local function no()
-		open:set(false)
 	end
 	return take, ds.Dialog {
 		open = open, size = "sm",

@@ -4661,9 +4661,6 @@
       "codex_body": "Changing models mid-conversation will degrade performance. Context may automatically compact.",
       "provider_body": "{to_agent} has never seen this chat. The {from_agent} session is closed; on your next message the conversation so far is handed to {to_agent} as plain text. Tool results, open files and {from_agent}'s cache are not carried over.",
       "yes": "Yes, switch to {to}",
-      "yes_detail": "Applies to this chat only.",
-      "no": "No, go back",
-      "no_detail": "Keep {from} for this chat.",
       "model_note": "Model changed from {from} to {to}.",
       "provider_note": "Provider changed from {from_agent} to {to_agent}."
     },
