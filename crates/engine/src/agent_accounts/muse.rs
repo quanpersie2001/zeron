@@ -55,7 +55,15 @@ fn link_entries(
             Ok(meta) if restore && meta.is_file() && target.is_file() => {
                 let mut aside = name.clone();
                 aside.push(".replaced");
-                std::fs::rename(&link, into.join(aside))?;
+                let mut backup = into.join(&aside);
+                let mut n = 0;
+                while backup.symlink_metadata().is_ok() {
+                    n += 1;
+                    let mut numbered = aside.clone();
+                    numbered.push(format!(".{n}"));
+                    backup = into.join(numbered);
+                }
+                std::fs::rename(&link, backup)?;
             }
             Ok(_) => continue,
             Err(_) => {}
@@ -541,6 +549,11 @@ mod tests {
             std::fs::read_to_string(root.join("muse/settings.json.replaced")).unwrap(),
             "saved in the account"
         );
+        std::fs::write(&saved, "saved a second time").unwrap();
+        std::fs::rename(&saved, root.join("muse/settings.json")).unwrap();
+        mirror_config(&first, &second, &root).unwrap();
+        assert_eq!(std::fs::read_to_string(root.join("muse/settings.json.replaced")).unwrap(), "saved in the account");
+        assert_eq!(std::fs::read_to_string(root.join("muse/settings.json.replaced.1")).unwrap(), "saved a second time");
         assert_eq!(
             std::fs::read_to_string(first.join("muse/settings.json")).unwrap(),
             "first"
