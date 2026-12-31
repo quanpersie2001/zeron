@@ -49,7 +49,7 @@ fn workspace_rail_official_overlay_headless_integration() {
         }
     })
     .unwrap();
-    // Eighteen capture/render, eight Transcript/side-chat, three model picker and the seven overlay tests below.
+    // Eighteen capture/render, eight Transcript/side-chat, four model picker and the seven overlay tests below.
     assert_eq!(report.outcomes.len(), 37, "{report:?}");
     assert_eq!(report.failed(), 0, "{report:?}");
 }

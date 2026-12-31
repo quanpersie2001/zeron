@@ -1394,6 +1394,7 @@ function M.view(id: string, c: Context): Node
 			gap = "$space.4",
 			ds.Settings.Group { default_select(id, c, rows) },
 			search_card.SearchCard {
+				-- Inline custom editors grow their row; ancestor lists require fixed heights.
 				page_size = 40,
 				search = {
 					value = query(id),
