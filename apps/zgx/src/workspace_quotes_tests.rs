@@ -1601,3 +1601,81 @@ fn workspace_rail_wide_messages_share_the_composer_centre() {
         assert!((b.x + b.width / 2. - composer.x - composer.width / 2.).abs() < 2., "message {b:?}, composer {composer:?}");
     }
 }
+
+mod round3 {
+    use super::*;
+    use zgx::input::{InputEvent, PointerButton, Key};
+    fn wait(app: &mut TestApp) {
+        for _ in 0..20 { app.frame(); std::thread::sleep(std::time::Duration::from_millis(16)); }
+    }
+    fn drag(app: &mut TestApp, a: (f32, f32), b: (f32, f32)) {
+        app.ui.dispatch(InputEvent::PointerMove { x: a.0, y: a.1 });
+        app.ui.dispatch(InputEvent::PointerDown { x: a.0, y: a.1, button: PointerButton::Primary });
+        for i in 1..=4 {
+            let f = i as f32 / 4.;
+            app.ui.dispatch(InputEvent::PointerMove { x: a.0 + (b.0-a.0)*f, y: a.1 + (b.1-a.1)*f });
+            app.frame();
+        }
+        app.ui.dispatch(InputEvent::PointerUp { x: b.0, y: b.1, button: PointerButton::Primary });
+        wait(app);
+    }
+    fn open(ui: &Path, text: &str) -> TestApp {
+        std::fs::write(ui.join("round3_fixture.luau"), format!(r#"
+            require("@ds").setup()
+            require("./cloud_stub")
+            local Shared = require("@app/screens/chat/shared")
+            local got = ui.state("round3_got", {{}})
+            return ui.component(function() return require("@ds/transcript").Transcript {{
+                messages = ui.use_state({{{{id = "a1", role = "assistant", model = "Agent", copy = "x", at = "10:01", text = {text:?}}},
+                    {{id = "u2", role = "user", text = "Followup plain message", at = "10:02"}}}}),
+                quote_key = "round3",
+                on_attach = function(q) got:set(q) Shared.attach_quote(q, "round3") end,
+                on_side_chat = function(q) got:set(q) end,
+            }} end) {{}}
+        "#)).unwrap();
+        let mut app = TestApp::with_desktop(|rt| ScriptHost::new(rt, ui.join("round3_fixture.luau")));
+        let selection = app.host.shared("selection", Value::Nil);
+        let weak = app.ui.downgrade();
+        app.host.action("read_selection", move |_| { if let Some(ui) = weak.upgrade() { selection.set(crate::selected(&ui)); } });
+        let weak = app.ui.downgrade();
+        app.host.action("clear_selection", move |_| { if let Some(ui) = weak.upgrade() { ui.clear_text_selection(); } });
+        let weak = app.ui.downgrade();
+        app.host.function("text_range_end", move |r| weak.upgrade().map_or(Value::Nil, |ui| crate::text_range_end(&ui, &r)));
+        app.ui.scene.borrow_mut().resize(1000., 900.);
+        wait(&mut app);
+        app
+    }
+    fn got(app: &TestApp) -> Value { app.host.states().into_iter().find(|(n, _)| n == "round3_got").unwrap().1 }
+    fn texts(app: &TestApp, prefix: &str) -> Vec<zgx::scene::Rect> {
+        let scene = app.ui.scene.borrow();
+        let mut out: Vec<_> = app.ui.semantics.borrow().iter().filter(|(n, _)| match scene.kind(*n) {
+            zgx::scene::NodeKind::Text { text, .. } => text.starts_with(prefix),
+            zgx::scene::NodeKind::RichText { text } => text.text().starts_with(prefix), _ => false,
+        }).map(|(n, _)| scene.bounds(n)).collect();
+        out.sort_by(|a,b| a.y.partial_cmp(&b.y).unwrap()); out
+    }
+    #[test]
+    fn workspace_rail_first_quote_waits_for_layout_and_pins_the_selected_paragraph() {
+        for text in ["Same paragraph here.\n\nSame paragraph here.", "Last paragraph above.\n\nLast paragraph here.", "```lua\nlocal code = 1\n```\n\nLast paragraph here."] {
+            let root = tempfile::tempdir().unwrap();
+            let ui = composed(root.path());
+            let mut app = open(&ui, text);
+            let end = *texts(&app, if text.starts_with("Same") {"Same"} else {"Last"}).last().unwrap();
+            let start = if text.starts_with("```") { texts(&app, "local code")[0] } else { end };
+            drag(&mut app, (start.x+2., start.y+10.), (end.x+90., end.y+10.));
+            let selected = app.ui.selected_text();
+            assert!(!selected.is_empty());
+            app.click("role:button \"Add to chat\""); wait(&mut app);
+            let field = app.bounds("role:textbox \"Optional comment\"");
+            assert!((field.y-end.y).abs() < 100., "field {field:?}, selection {end:?}");
+            app.key(Key::Enter); wait(&mut app);
+            assert_eq!(app.error(), None);
+            let q = got(&app);
+            assert_eq!(q.field("text"), Some(&Value::Str(selected.into())));
+            let pin = app.bounds("role:button \"Comment 1\"");
+            let current = *texts(&app, if text.starts_with("Same") {"Same"} else {"Last"}).last().unwrap();
+            assert!((pin.y - current.y + 12.).abs() < 5., "pin {pin:?}, selected paragraph {current:?}; {q:?}");
+            if text.starts_with("```") { assert_eq!(q.field("segments").unwrap().list().len(), 2); }
+        }
+    }
+}

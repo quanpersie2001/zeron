@@ -806,11 +806,9 @@ end
 local PIN_SIZE = 24
 local PIN_HEADROOM = 16
 
-local function pin_pos(mark: any, node: any, line_h: number, box_w: number, min_top: number): (number, number)
+local function pin_pos(mark: any, node: any, line_h: number, box_w: number, min_top: number): (number?, number?)
 	local el = if node and node.ref then node.ref:peek() else nil
-	if el and el.width and el.width > 0 then
-		node._w, node._h = el.width, el.height
-	end
+	if not el or (el.width or 0) <= 0 or (el.height or 0) <= 0 then return nil, nil end
 	local w = if el and el.width and el.width > 0 then el.width elseif node and node._w and node._w > 0 then node._w else 0
 	local pin = mark.pin
 	local start_byte, end_byte = math.max(0, (mark[1] or 1) - 1), mark[2] or 0
@@ -841,7 +839,13 @@ local function pin_pos(mark: any, node: any, line_h: number, box_w: number, min_
 end
 
 local function floating_pin(quotes: any, node: any, mark: any, line_h: number, sized: State<number>, stack_dx: number, get_box_w: () -> number, min_top: number): Node
+	local position = ui.computed(function(): any
+		sized:get()
+		local x, y = pin_pos(mark, node, line_h, get_box_w(), min_top)
+		return if x and y then { x = x, y = y } else nil
+	end)
 	return ui.button {
+		opacity = function(): number return if position:get() then 1 else 0 end,
 		label = locale.s("workspace.annotation.comment", { n = mark.q.index or "" }),
 		absolute = true,
 		z = 5,
@@ -862,14 +866,12 @@ local function floating_pin(quotes: any, node: any, mark: any, line_h: number, s
 		selectable = false,
 		pointer_events = "auto",
 		left = function(): number
-			sized:get()
-			local x = pin_pos(mark, node, line_h, get_box_w(), min_top)
-			return x + stack_dx
+			local p = position:get()
+			return if p then p.x + stack_dx else 0
 		end,
 		top = function(): number
-			sized:get()
-			local _, y = pin_pos(mark, node, line_h, get_box_w(), min_top)
-			return y + PIN_HEADROOM
+			local p = position:get()
+			return if p then p.y + PIN_HEADROOM else 0
 		end,
 		on_hover = function(inside: boolean)
 			if quotes.hover then
@@ -904,15 +906,20 @@ local function with_floating_badges(
 		local sig = if quotes.badge_signature then quotes.badge_signature(node) else ""
 		return if sig ~= "" then sig else nil
 	end, function(): Node
-		ui.after(0, function()
-			sized:add(1)
+		local tries = 0
+		ui.every(16, function(): boolean
+			tries += 1
+			local el = node.ref:peek()
+			if el and (el.width or 0) > 0 and (el.height or 0) > 0 then sized:add(1); return false end
+			return tries < 32
 		end)
 		local marks = quotes.marks(node)
 		local placed: { { x: number, y: number } } = {}
 		local buttons: { Node } = {}
 		for _, mark in marks do
 			if not mark.badge then continue end
-			local bx, by = pin_pos(mark, node, line_h, box_w, top_floor)
+			local px, py = pin_pos(mark, node, line_h, box_w, top_floor)
+			local bx, by = px or 0, py or 0
 			local shift = 0
 			for _, prior in placed do
 				if math.abs((bx + shift) - prior.x) < 20 and math.abs(by - prior.y) < 16 then

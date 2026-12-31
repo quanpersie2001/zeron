@@ -766,6 +766,7 @@ fn text_range_end(ui: &Ui, request: &Value) -> Value {
             _ => false,
         };
         let bounds = scene.bounds(node);
+        if bounds.width <= 0. || bounds.height <= 0. { continue; }
         if !matches || (f64::from(bounds.x) - number("x")).abs() > 0.5 || (f64::from(bounds.y) - number("y")).abs() > 0.5 { continue; }
         let end = number("end_byte") as usize;
         if let Some(rect) = scene.text_range_rects(node, number("start_byte") as usize..end).last() {

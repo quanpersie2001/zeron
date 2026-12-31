@@ -2224,6 +2224,7 @@ local function Transcript(props: Props): Node
 		end)
 	end)
 	local function cancel_comment()
+		comment_serial += 1
 		editor:set(nil)
 		inline.pending:set(nil)
 		inline.select({})
@@ -2342,8 +2343,15 @@ local function Transcript(props: Props): Node
 				s.segments[i] = copy
 			end
 		end
-		inline.select(selection_ids(s))
-		ui.after(0, function()
+		local ids = selection_ids(s)
+		inline.select(ids)
+		comment_serial += 1
+		local token, key = comment_serial, quote_key()
+		inline.ready(ids, function(): boolean
+			if token ~= comment_serial or key ~= quote_key() then return false end
+			for _, id in ids do if not message_of(id) then return false end end
+			return true
+		end, function()
 		q = quote_of(s)
 		local el = list:peek()
 		if not el or not s.top then return end
