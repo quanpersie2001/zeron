@@ -798,7 +798,9 @@ impl WorkspaceHost {
         {
             return Ok(space.id.clone());
         }
-        let root = linked_worktree_root(std::path::Path::new(path));
+        // A common git directory can be bare or submodule metadata, not a checkout.
+        let root = linked_worktree_root(std::path::Path::new(path))
+            .filter(|root| std::path::Path::new(root).join(".git").exists());
         if let Some(root) = root.as_deref()
             && let Some(space) = spaces.iter().find(|s| {
                 s.device_id == *device_id
@@ -960,7 +962,8 @@ impl WorkspaceHost {
             }
         };
         let created_at = Utc::now();
-        let cwd = cwd.filter(|cwd| !(host_device == self.device_id() && home_cwd(cwd)));
+        let cwd = cwd.filter(|cwd| !(child_kind == Some(zeron_proto::ChildKind::Subagent)
+            && host_device == self.device_id() && home_cwd(cwd)));
         let cwd = match &space {
             Some(space) => cwd.unwrap_or_else(|| space.path.clone()),
             None if projectless::is_projectless_cwd(cwd.as_deref()) => {
@@ -1810,8 +1813,13 @@ fn verified_gitfile_target(checkout: &std::path::Path) -> Option<std::path::Path
     if !std::fs::metadata(&config).is_ok_and(|meta| meta.is_file()) {
         return None;
     }
-    let output = std::process::Command::new("git")
-        .args(["config", "--file"]).arg(config)
+    let mut command = std::process::Command::new("git");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    let output = command.args(["config", "--file"]).arg(config)
         .args(["--get", "core.worktree"]).output().ok()?;
     if !output.status.success() {
         return None;
@@ -1857,7 +1865,8 @@ pub(crate) fn git_common_dir(cwd: &std::path::Path) -> Option<std::path::PathBuf
     }
     let cwd = std::fs::canonicalize(cwd).ok()?;
     if cwd.join("HEAD").is_file() && cwd.join("objects").is_dir() && cwd.join("refs").is_dir() {
-        return Some(cwd);
+        // Git would prefer this .git over the apparent bare repository.
+        return std::fs::symlink_metadata(cwd.join(".git")).is_err().then_some(cwd);
     }
     for dir in cwd.ancestors() {
         let dot_git = dir.join(".git");
@@ -1908,7 +1917,7 @@ pub(crate) fn linked_worktree_root(path: &std::path::Path) -> Option<String> {
 }
 
 fn same_filesystem_path(left: &std::path::Path, right: &std::path::Path) -> bool {
-    canonicalized(left.to_path_buf()) == canonicalized(right.to_path_buf())
+    crate::host_paths::same_path_identity(left, right)
 }
 
 pub(crate) fn home_cwd(cwd: &str) -> bool {
@@ -1929,13 +1938,13 @@ fn assigned_scratch_path(
     cwd: &str,
     scratch_root: &std::path::Path,
 ) -> Option<std::path::PathBuf> {
-    let path = scratch_path(cwd, scratch_root)?;
+    let path: std::path::PathBuf = scratch_path(cwd, scratch_root)?.components().collect();
     if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink()) {
         return None;
     }
     let root = canonicalized(scratch_root.to_path_buf());
-    let path = canonicalized(path);
-    (path.parent() == Some(root.as_path())).then_some(path)
+    let parent = canonicalized(path.parent()?.to_path_buf());
+    (parent == root).then(|| root.join(path.file_name().unwrap()))
 }
 
 fn same_scratch_folder(cwd: &str, assigned: &str, scratch_root: &std::path::Path) -> bool {
@@ -1983,8 +1992,9 @@ pub(crate) fn delegated_child_cwd_allowed(
                     && expanded_absolute_path(cwd).zip(expanded_absolute_path(parent))
                         .is_some_and(|(cwd, parent)| {
                             let scratch_link = |path: &std::path::Path| {
-                                crate::repos::is_scratch_child_path(path, scratch_root)
-                                    && std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
+                                let path: std::path::PathBuf = path.components().collect();
+                                crate::repos::is_scratch_child_path(&path, scratch_root)
+                                    && std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink())
                             };
                             !scratch_link(&cwd) && !scratch_link(&parent)
                                 && same_filesystem_path(&cwd, &parent)
@@ -3222,6 +3232,11 @@ mod tests {
         git(&bare, &["worktree", "add", bare_wt.to_str().unwrap(), "HEAD"]);
         assert!(space_cwd_allowed(bare_wt.to_str().unwrap(), bare.to_str().unwrap()));
         assert_eq!(linked_worktree_root(&bare_wt).as_deref(), bare.to_str());
+        #[cfg(unix)] {
+            std::os::unix::fs::symlink(metadata.join(".git"), bare.join(".git")).unwrap();
+            assert!(git_common_dir(&bare).is_none(), "bare root with .git must not authorize Git writes");
+            std::fs::remove_file(bare.join(".git")).unwrap();
+        }
         let parent = root.join("parent");
         git(&root, &["init", parent.to_str().unwrap()]);
         git(&parent, &["-c", "protocol.file.allow=always", "submodule", "add", separate.to_str().unwrap(), "sub"]);
@@ -3248,6 +3263,11 @@ mod tests {
         assert!(!super::delegated_child_cwd_allowed(&absolute, None, Some(&absolute), &scratch, Some(&absolute)));
         assert!(crate::repos::resolve_chat_cwd(&absolute, &scratch).is_err());
         assert!(crate::repos::resolve_chat_cwd("~/.zeron/scratch/..", &scratch).is_err());
+        for suffix in ["/", "/."] {
+            let disguised = format!("{absolute}{suffix}");
+            assert!(!super::delegated_child_cwd_allowed(&disguised, None, Some(&disguised), &scratch, Some(&disguised)));
+            assert!(crate::repos::resolve_chat_cwd(&disguised, &scratch).is_err());
+        }
         std::fs::remove_file(scratch.join("assigned")).unwrap();
         std::fs::create_dir(scratch.join("assigned")).unwrap();
         assert!(super::delegated_child_cwd_allowed(&absolute, None, Some(&absolute), &scratch, Some(&absolute)));

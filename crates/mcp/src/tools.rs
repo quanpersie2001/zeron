@@ -989,14 +989,8 @@ async fn parent_worktree_spec(cwd: &str, space_id: Option<String>) -> anyhow::Re
         .unwrap_or_else(|_| PathBuf::from(root))
         .to_string_lossy()
         .into_owned();
-    let branch = git_stdout(&cwd, &["branch", "--show-current"]).await?;
-    let base = if branch.is_empty() {
-        git_stdout(&cwd, &["rev-parse", "--verify", "HEAD^{commit}"])
-            .await
-            .context("the parent's checkout has no commit to base a worktree on")?
-    } else {
-        format!("refs/heads/{branch}")
-    };
+    let base = git_stdout(&cwd, &["rev-parse", "--verify", "HEAD^{commit}"])
+        .await.context("the parent's checkout has no commit to base a worktree on")?;
     Ok(WorktreeSpec { repo_path, base, space_id })
 }
 
@@ -3609,7 +3603,7 @@ mod tests {
         let spec = &run["command"]["request"]["worktree"];
         let expected_repo = std::fs::canonicalize(&repo).unwrap().to_string_lossy().into_owned();
         assert_eq!(spec["repoPath"].as_str(), Some(expected_repo.as_str()));
-        assert_eq!(spec["base"], "refs/heads/feature/parent");
+        assert_eq!(spec["base"], git(&linked, &["rev-parse", "HEAD^{commit}"]));
         assert_eq!(spec["spaceId"], "space-1");
     }
 
@@ -3801,7 +3795,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("run for {prompt}"))
         };
         assert!(request("shared work").get("worktree").is_none());
-        assert_eq!(request("isolated work")["worktree"]["base"], "refs/heads/main");
+        assert_eq!(request("isolated work")["worktree"]["base"], git(&repo, &["rev-parse", "HEAD^{commit}"]));
     }
 
     #[tokio::test]

@@ -121,7 +121,7 @@ impl EngineRpc {
             space.as_ref(),
             assigned_scratch,
             &self.repos.scratch_root(),
-            parent.cwd.as_deref(),
+            (parent.device_id == self.workspace.device_id()).then_some(parent.cwd.as_deref()).flatten(),
         ) {
             Ok(())
         } else {

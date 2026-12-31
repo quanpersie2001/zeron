@@ -6924,7 +6924,8 @@ impl DocHost {
             chat.cwd.as_deref(),
             &self.scratch_root(),
             chat.parent_chat_id.as_deref().and_then(|id| workspace.chat(id).ok().flatten())
-                .as_ref().and_then(|parent| parent.cwd.as_deref()),
+                .as_ref().filter(|parent| parent.device_id == self.device_id())
+                .and_then(|parent| parent.cwd.as_deref()),
         ) {
             return Err(self.delegated_run_refusal(space.as_ref(), false));
         }
@@ -7842,8 +7843,7 @@ impl DocHost {
             ));
         }
         let project_root = std::fs::canonicalize(&space.path)?;
-        let requested_root = std::fs::canonicalize(&spec.repo_path)?;
-        if project_root != requested_root {
+        if !crate::workspace_host::delegated_child_repo_allowed(&spec.repo_path, Some(&space)) {
             return Err(EngineError::Other(
                 "Project path does not match worktree repository".into(),
             ));

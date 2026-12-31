@@ -25,6 +25,7 @@ use zeron_rpc::methods;
 struct Stage {
     gates: Mutex<HashMap<String, watch::Sender<bool>>>,
     prompts: Mutex<Vec<String>>,
+    cwds: Mutex<Vec<(String, String)>>,
 }
 
 impl Stage {
@@ -135,6 +136,7 @@ impl Harness for Scripted {
         request: RunRequest,
         mut controls: RunControls,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+        self.stage.cwds.lock().unwrap().push((request.prompt.clone(), request.cwd.clone()));
         let (tx, rx) = mpsc::channel(16);
         let (stage, persistent) = (self.stage.clone(), self.persistent);
         tokio::spawn(async move {

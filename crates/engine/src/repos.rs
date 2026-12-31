@@ -80,9 +80,9 @@ pub(crate) fn is_scratch_child_path(path: &Path, scratch_root: &Path) -> bool {
 pub(crate) fn resolve_chat_cwd(cwd: &str, scratch_root: &Path) -> Result<String, String> {
     if !zeron_proto::projectless::is_scratch_cwd(cwd) {
         let expanded = expand_home(cwd).map_err(str::to_string)?;
-        let path = Path::new(&expanded);
-        if is_scratch_child_path(path, scratch_root)
-            && std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
+        let path: PathBuf = Path::new(&expanded).components().collect();
+        if is_scratch_child_path(&path, scratch_root)
+            && std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink())
         {
             return Err("The chat's scratch folder is a symlink; choose a regular folder before retrying".into());
         }
@@ -1277,6 +1277,12 @@ impl Repos {
     pub(crate) async fn allocate_worktree(
         &self, repo_path: &Path, branch: &str,
     ) -> Result<(Worktree, Option<EngineError>), EngineError> {
+        let expected = crate::workspace_host::git_common_dir(repo_path)
+            .ok_or_else(|| EngineError::Other("Repository metadata is not a verified checkout or bare repository (a bare root must not contain .git)".into()))?;
+        let actual = self.git(&["rev-parse", "--git-common-dir"], Some(repo_path)).await?;
+        if !crate::host_paths::same_path_identity(&expected, &repo_path.join(actual.trim())) {
+            return Err(EngineError::Other("Git selected different repository metadata; refusing worktree creation".into()));
+        }
         let full_branch = format!("refs/heads/{branch}");
         let base_ref = match self.git(&["show-ref", "--verify", "--hash", &full_branch], Some(repo_path)).await {
             Ok(sha) => sha,
