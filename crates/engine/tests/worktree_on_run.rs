@@ -1215,3 +1215,45 @@ async fn a_failed_ownership_stamp_keeps_and_reports_the_allocated_checkout() {
     assert_eq!(cwds.lock().unwrap().len(), 2);
     core.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_side_of_a_side_needs_its_own_marked_checkout() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let data = root.join("data");
+    std::fs::create_dir(&data).unwrap();
+    std::fs::write(data.join("device-id"), "cloud-worktree-test").unwrap();
+    let repo = root.join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-b", "main"]);
+    std::fs::write(repo.join("README.md"), "hello\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["-c","user.name=T","-c","user.email=t@example.test","commit", "-m", "init"]);
+    let cwds = Arc::new(Mutex::new(Vec::new()));
+    let registry = Arc::new(HarnessRegistry::new());
+    registry.register(Arc::new(RecordingHarness { cwds: cwds.clone() }));
+    let core = EngineCore::assemble(&data, registry.clone(), HarnessId::Mock, None).unwrap();
+    let client = zeron_rpc::memory_client(core.rpc_service());
+    client.call(zeron_rpc::methods::SET_WORKTREE_SETTINGS, serde_json::json!({
+        "useCustomDirectory": true, "customDirectory": root.join("worktrees"),
+    })).await.unwrap();
+    core.workspace.create_chat_hosted(CHAT, None, Some(&core.device_id), None, None,
+        Some(repo.to_string_lossy().into_owned()), None, None).unwrap();
+    core.doc_host.queue_command(CHAT, plain_run_payload("p", &repo.to_string_lossy())).unwrap();
+    wait_for(|| cwds.lock().unwrap().len() == 1, "parent").await;
+    // side 1: allocates its own worktree
+    client.call(zeron_rpc::methods::MUTATE, serde_json::json!({
+        "op": "createChat", "chatId": "s1", "parentChatId": CHAT, "childKind": "side"})).await.unwrap();
+    core.doc_host.queue_command("s1", run_payload("s1-run", &repo.to_string_lossy(), None)).unwrap();
+    wait_for(|| cwds.lock().unwrap().len() == 2, "s1").await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let w1 = cwds.lock().unwrap()[1].clone();
+    // side 2: the app's "side chat" made from s1, new worktree chosen
+    let _made: serde_json::Value = client.call(zeron_rpc::methods::CREATE_FROM_HISTORY, serde_json::json!({
+        "chatId": "s2", "sourceChatId": "s1", "mode": "side"})).await.unwrap();
+    core.doc_host.queue_command("s2", run_payload("s2-run", &w1, None)).unwrap();
+    wait_for(|| cwds.lock().unwrap().len() == 3, "s2").await;
+    let w2 = cwds.lock().unwrap()[2].clone();
+    core.shutdown().await;
+    assert_ne!(w1, w2, "REV side 2 asked for its own worktree");
+}
