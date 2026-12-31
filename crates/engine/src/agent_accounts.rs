@@ -1010,15 +1010,6 @@ impl AgentAccounts {
         self.machine_login(slot).await.is_some()
     }
 
-    async fn refresh_held_by_machine_default(&self, slot: &Slot) -> bool {
-        match self.machine_login(slot).await {
-            None => false,
-            Some(MachineLogin::SameAccount) => !slot.credentials_verified
-                || slot.source_fingerprint.as_deref() != Some(CONFIG_FOLDER_LOGIN),
-            Some(_) => true,
-        }
-    }
-
     fn config_folder_mark(&self, harness: HarnessId) -> Option<String> {
         self.separate_machine_folder(harness)
             .map(|_| CONFIG_FOLDER_LOGIN.to_owned())
@@ -5536,7 +5527,7 @@ impl AgentAccounts {
 
     /// Whether Zeron may refresh this login: no Claude Code on this machine is using it.
     async fn claude_slot_is_not_live(&self, slot: &Slot) -> bool {
-        !self.refresh_held_by_machine_default(slot).await && self.claude_slot_is_not_in_use(slot).await
+        !self.held_by_machine_default(slot).await && self.claude_slot_is_not_in_use(slot).await
     }
 
     async fn claude_slot_is_not_in_use(&self, slot: &Slot) -> bool {

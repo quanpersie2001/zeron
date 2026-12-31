@@ -159,7 +159,7 @@ impl AgentAccounts {
                 let mut token = str_field(&oauth, "accessToken").ok_or_else(signed_out)?;
                 let expires = oauth.get("expiresAt").and_then(|v| v.as_i64()).unwrap_or(0);
                 if expires - now_ms() < CLAUDE_REFRESH_MARGIN.as_millis() as i64 {
-                    if self.refresh_held_by_machine_default(&slot).await {
+                    if self.held_by_machine_default(&slot).await {
                         if expires <= now_ms() {
                             return Err(signed_out());
                         }
