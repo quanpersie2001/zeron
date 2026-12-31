@@ -35,7 +35,7 @@ test("branching: completed answers offer one action and keep it when the pointer
 	expect(app:count("role:menuitem")).to_be(1)
 	app:key("Escape")
 	app:frames(20)
-	expect(app:has(BRANCH)).to_be(false)
+	expect(showing(app, BRANCH)).to_be(false)
 	-- A keyboard-reachable action may stay visible while focus returns to it.
 	app:click("#elsewhere")
 	app:frames(10)
