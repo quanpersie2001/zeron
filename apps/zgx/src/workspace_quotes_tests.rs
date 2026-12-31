@@ -838,7 +838,7 @@ fn workspace_rail_large_images_are_files_in_both_attachment_paths() {
         local Shared = require("@app/screens/chat/shared")
         local sessions = require("@account/sessions")
         sessions.now:set_key("here", "local")
-        sessions.now:set_key("projects", {{path = "/root", device = "local"}})
+        sessions.now:set_key("projects", {{id = "audit", name = "Audit", path = "/root", device = "local"}})
         ui.command { id = "attach", title = "attach", run = function()
             Shared.attach_files({{name = "large.png", path = "/large.png", size = 25 * 1024 * 1024}}, "image-chat")
             Shared.attach_files({{name = "small.png", size = 100}}, "image-chat")
