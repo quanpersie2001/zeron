@@ -5,6 +5,7 @@ local ReplyPicture = require("@self/reply_picture")
 local Markdown = require("@self/markdown")
 local FadeText = require("@self/fade_text")
 local HoverCard = require("@self/hover_card")
+local Cargo = require("@self/composer_cargo")
 local locale = require("@self/locale")
 
 export type Attachment = { kind: "image" | "file" | "chat", name: string, src: string?, meta: string?, icon: string?, chat: string?, mark: string?, quote: string?, comment: string?, appshot: { app: string, title: string?, bundle: string? }? }
@@ -135,8 +136,6 @@ local function quote_parts(a: Attachment): (string, string?)
 	return raw, nil
 end
 
-local CARD_W = 340
-
 -- `room`: the message column's width. The pill ends the right-aligned row, so its card hangs from the
 -- pill's right edge and is never wider than the column: placement knows the window's edges, not a split's.
 local function annotations_pill(quotes: { Attachment }, room: () -> number): Node
@@ -145,43 +144,20 @@ local function annotations_pill(quotes: { Attachment }, room: () -> number): Nod
 	local rows: { Node } = {}
 	for i, a in quotes do
 		local selected, comment = quote_parts(a)
-		table.insert(
-			rows,
-			ui.row {
-				w_full = true,
-				gap = "$space.2",
-				items = "start",
-				pt = if i > 1 then "$space.2" else 0,
-				border_sides = if i > 1 then { 1, 0, 0, 0 } else nil,
-				border_color = if i > 1 then "$border.subtle" else nil,
-				ui.text { `{i}.`, literal = true, shrink = 0, tabular = true, text_size = "$font.size.xs", color = "$text.tertiary" },
-				ui.column {
-					grow = 1,
-					min_w = 0,
-					gap = "$zeron.space.hair",
-					ui.text { "Selected text:", text_size = "$font.size.xs", color = "$text.tertiary" },
-					ui.text { selected, literal = true, wrap = true, text_size = "$font.size.sm", color = "$text.primary" },
-					if comment and comment ~= ""
-						then ui.column {
-							w_full = true,
-							pt = "$space.1",
-							gap = "$zeron.space.hair",
-							ui.text { "User comment:", text_size = "$font.size.xs", color = "$text.tertiary" },
-							ui.text { comment, literal = true, wrap = true, text_size = "$font.size.sm", color = "$text.primary" },
-						}
-						else nil,
-				},
-			}
-		)
+		table.insert(rows, Cargo.annotation(function(): string?
+			return comment
+		end, function(): string
+			return selected
+		end, if count > 1 then i else nil))
 	end
 	local card = HoverCard.Card {
 		id = "annotations-card",
 		w = function(): number
 			local w = room()
-			return if w > 0 then math.min(CARD_W, w) else CARD_W
+			return if w > 0 then math.min(Cargo.ANNOTATION_W, w) else Cargo.ANNOTATION_W
 		end,
-		p = "$space.3",
-		gap = "$space.2",
+		p = 0,
+		gap = 0,
 		table.unpack(rows),
 	}
 	return ui.row {
