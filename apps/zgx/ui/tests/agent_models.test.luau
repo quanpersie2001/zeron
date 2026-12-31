@@ -1291,28 +1291,37 @@ test("models tab a large catalog grows its rows and searches the whole catalog",
 	end
 	catalog(app, rows)
 	models_tab(app, "Claude Code")
-	local mounted = 0
-	for _ in app:tree(PAGE):gmatch('switch "Show Model ') do mounted += 1 end
-	expect(mounted > 0).to_be(true)
-	expect(mounted < 50).to_be(true)
-	app:resize(1200, 6000)
-	app:frames(15)
-	app:click(`{PAGE} >> role:button "Show 40 more"`)
+	local function tab_to(label: string)
+		local role = if label == "Search models" then "textbox" else "button"
+		local target = `{PAGE} >> role:{role} "{label}"`
+		for _ = 1, 500 do
+			if app:tree(target):find("focused", 1, true) then return end
+			app:key("Tab")
+		end
+		error(`Tab could not reach {label}`)
+	end
+	local mounted = app:count(`{PAGE} >> #catalog-card >> role:switch`)
+	expect(mounted > 0 and mounted < 50).to_be(true)
+	tab_to("Show 40 more")
+	app:key("Enter")
 	app:frames(12)
 	expect(app:has(`{PAGE} >> role:switch "Show Model 41 in the model picker"`)).to_be(true)
-	app:resize(1200, 6000)
-	app:frames(15)
-	app:click(`{PAGE} >> role:button "Star Model 60"`)
+	tab_to("Star Model 60")
+	app:key("Enter")
 	app:frames(20)
-	expect(app:has(`{PAGE} >> role:button "Unstar Model 60"`)).to_be(true)
-	app:resize(1200, 6000)
-	app:frames(15)
-	app:click(`{PAGE} >> role:button "Unstar Model 60"`)
+	expect(app:tree(PAGE)).to_contain('button "Unstar Model 60"')
+	expect(app:tree(`{PAGE} >> role:button "Unstar Model 60"`)).to_contain("focused")
+	app:key("Enter")
 	app:frames(20)
-	expect(app:has(`{PAGE} >> role:button "Star Model 60"`)).to_be(true)
+	expect(app:tree(`{PAGE} >> role:button "Star Model 60"`)).to_contain("focused")
+	tab_to("Search models")
 	app:fill(`{PAGE} >> role:textbox "Search models"`, "Model 300")
 	app:frames(20)
 	expect(app:has(`{PAGE} >> role:switch "Show Model 300 in the model picker"`)).to_be(true)
+	app:fill(`{PAGE} >> role:textbox "Search models"`, "")
+	app:frames(20)
+	mounted = app:count(`{PAGE} >> #catalog-card >> role:switch`)
+	expect(mounted).to_be(40)
 	expect(app:error()).to_be(nil)
 	clear(app)
 end)

@@ -73,6 +73,7 @@ local Attribution = ui.component(function(): Node
 		} :: { any }),
 		name = "workspace-attribution", quote_key = "quotes-attribution", ref = viewport,
 		on_attach = function(q) Shared.attach_quote(q, "quotes-attribution"); attributed:set(q) end,
+		on_side_chat = function(q) attributed:set(q) end,
 	}
 	Inline.new = make
 	return tree

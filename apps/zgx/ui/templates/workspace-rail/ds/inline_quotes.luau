@@ -265,7 +265,7 @@ function M.new(key: () -> string?, edit: (any, any, Ref) -> (), message_at: ((y:
 					end
 					local a, b = source.start_byte, source.end_byte
 					if a ~= nil and b ~= nil then
-						if source.node_text == node.display_text or (not node.ref and source.node_text and string.sub(node.display_text, 1, #source.node_text) == source.node_text) then a, b = plain_offset(node, a), plain_offset(node, b) end
+						if source.node_text == node.display_text or (source.node_text and node.display_text and string.sub(node.display_text, 1, b) == string.sub(source.node_text, 1, b)) then a, b = plain_offset(node, a), plain_offset(node, b) end
 						consider(a, b, 0)
 					else
 						-- Legacy text-only payload: approximate only the occurrence *within*
@@ -285,7 +285,18 @@ function M.new(key: () -> string?, edit: (any, any, Ref) -> (), message_at: ((y:
 					end
 				end
 			end
-			if msg then scan(ordered(msg, source.node_text)) end
+			if msg then
+				local candidates = {}
+				for _, node in ordered(msg, nil) do
+					local shown = node.display_text or node.text
+					local finish = source.end_byte
+					if source.node_text == nil or node.text == source.node_text or shown == source.node_text
+						or (finish and string.sub(shown, 1, finish) == string.sub(source.node_text, 1, finish)) then
+						table.insert(candidates, node)
+					end
+				end
+				scan(candidates)
+			end
 			-- Geometry's valid live match is authoritative, even when another
 			-- message's retained display happens to share this native prefix.
 			if not best then

@@ -2266,24 +2266,6 @@ local function Transcript(props: Props): Node
 		end
 		return { y = floor, right = b.x + b.w - el.x }
 	end
-	local function quote_of(s: any): Quote.Quote
-		local first = if s.top then row_at(s.top.y + s.top.h / 2) else nil
-		local said: Message? = if first then first.state:peek() else nil
-		local final = if s.bottom then row_at(s.bottom.y + s.bottom.h / 2) else nil
-		local from = if said and first == final then said.at else nil
-		local q: any = inline.capture({ text = s.text, who = who_of(said, if final then final.state:peek() else nil), from = from, msg_id = if said then said.id else nil }, s)
-		local segments = q.segments
-		if segments and #segments > 0 then
-			-- Painted endpoints can omit an offscreen mounted user/assistant row.
-			-- Attribution follows the actual mapped segment endpoints instead.
-			local first_id, last_id = segments[1].msg_id, segments[#segments].msg_id
-			local first_message, last_message = message_of(first_id), message_of(last_id)
-			q.msg_id = first_id
-			q.who = who_of(first_message, last_message)
-			q.from = if first_id == last_id and first_message then first_message.at else nil
-		end
-		return q
-	end
 	local function selection_ids(s: any): { string }
 		local ids, seen = {}, {}
 		local function add(y: number)
@@ -2310,17 +2292,30 @@ local function Transcript(props: Props): Node
 		end
 		return ids
 	end
+	local function quote_of(s: any): Quote.Quote
+		local ids = selection_ids(s)
+		local first = if ids[1] then message_of(ids[1]) else nil
+		local final = if ids[#ids] then message_of(ids[#ids]) else nil
+		local from = if first and #ids == 1 then first.at else nil
+		local q: any = inline.capture({ text = s.text, who = who_of(first, final), from = from, msg_id = if first then first.id else nil }, s)
+		local segments = q.segments
+		if segments and #segments > 0 then
+			-- Painted endpoints can omit an offscreen mounted user/assistant row.
+			-- Attribution follows the actual mapped segment endpoints instead.
+			local first_id, last_id = segments[1].msg_id, segments[#segments].msg_id
+			local first_message, last_message = message_of(first_id), message_of(last_id)
+			q.msg_id = first_id
+			q.who = who_of(first_message, last_message)
+			q.from = if first_id == last_id and first_message then first_message.at else nil
+		end
+		return q
+	end
 	local function settle()
 		local s = read()
 		if not s then spot:set(nil); return end
 		local at = place(s)
 		if at then
 			local q = quote_of(s)
-			local ids = selection_ids(s)
-			if #ids > 0 and not q.segments then
-				q.msg_id = ids[1]
-				q.who = who_of(message_of(ids[1]), message_of(ids[#ids]))
-			end
 			if not string.find(q.text, "%S") then at = nil
 			else at.q, at.selection, at.offset = q, s, offset:peek() end
 		end
@@ -2404,7 +2399,7 @@ local function Transcript(props: Props): Node
 		if #first ~= #last then return false end
 		for i, segment in first do
 			local other = last[i]
-			if segment.node ~= other.node or segment.node_text ~= other.node_text
+			if segment.node ~= other.node
 				or segment.start_byte ~= other.start_byte or segment.end_byte ~= other.end_byte then return false end
 		end
 		return true

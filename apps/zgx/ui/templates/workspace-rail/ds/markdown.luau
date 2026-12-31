@@ -808,29 +808,23 @@ local function pin_pos(mark: any, node: any, line_h: number, box_w: number, min_
 		node._w, node._h = el.width, el.height
 	end
 	local w = if el and el.width and el.width > 0 then el.width elseif node and node._w and node._w > 0 then node._w else 0
-	local h = if el and el.height and el.height > 0 then el.height elseif node and node._h and node._h > 0 then node._h else line_h
 	local pin = mark.pin
-	local ax, ay
-	if pin and pin.x ~= nil and pin.y ~= nil and (w == 0 or pin.w == nil or math.abs(w - pin.w) <= 4) then
-		ax, ay = pin.x, pin.y
-	else
-		local start_byte, end_byte = math.max(0, (mark[1] or 1) - 1), mark[2] or 0
-		-- Canonical bytes may have native chip padding in the displayed text.
-		local function displayed(byte: number): number
-			for _, piece in node.display_map or {} do
-				if byte >= piece[3] and byte <= piece[4] and piece[3] ~= piece[4] then
-					return piece[1] + byte - piece[3]
-				end
+	local start_byte, end_byte = math.max(0, (mark[1] or 1) - 1), mark[2] or 0
+	-- Canonical bytes may have native chip padding in the displayed text.
+	local function displayed(byte: number): number
+		for _, piece in node.display_map or {} do
+			if byte >= piece[3] and byte <= piece[4] and piece[3] ~= piece[4] then
+				return piece[1] + byte - piece[3]
 			end
-			return byte
 		end
-		local ok, point = pcall(ui.call_sync, "text_range_end", {
-			text = node.display_text or node.text, x = if el then el.x else 0, y = if el then el.y else 0,
-			start_byte = displayed(start_byte), end_byte = displayed(end_byte),
-		})
-		ax = if ok and point then point.x else (if pin then pin.x else 0)
-		ay = if ok and point then point.y else (if pin then pin.y else 0)
+		return byte
 	end
+	local ok, point = pcall(ui.call_sync, "text_range_end", {
+		text = node.display_text or node.text, x = if el then el.x else 0, y = if el then el.y else 0,
+		start_byte = displayed(start_byte), end_byte = displayed(end_byte),
+	})
+	local ax = if ok and point then point.x else (if pin then pin.x else 0)
+	local ay = if ok and point then point.y else (if pin then pin.y else 0)
 	local left = ax - 3
 	local bound = math.max(box_w, w)
 	if bound > 0 then
@@ -2918,8 +2912,8 @@ return ui.component(function(props: Props): Node
 			epoch_seen = "",
 		}
 	end
-	local ctx: Ctx? = if props.image or props.open or props.owner or props.link_menu or props.link_chip or props.file_link or props.file_cards or codes or props.busy or props.attached or props.task or props.pictures or props.small
-		then { image = props.image, image_size = props.image_size, open = props.open, owner = props.owner, link_menu = props.link_menu, link_chip = props.link_chip, file_link = props.file_link, codes = codes, busy = props.busy, attached = props.attached, task = props.task, tasks = {}, pictures = props.pictures, group = props.group, small = props.small }
+	local ctx: Ctx? = if props.image or props.open or props.owner or props.link_menu or props.link_chip or props.link_tip or props.file_link or props.file_cards or codes or props.busy or props.attached or props.task or props.pictures or props.small
+		then { image = props.image, image_size = props.image_size, open = props.open, owner = props.owner, link_menu = props.link_menu, link_chip = props.link_chip, link_tip = props.link_tip, file_link = props.file_link, codes = codes, busy = props.busy, attached = props.attached, task = props.task, tasks = {}, pictures = props.pictures, group = props.group, small = props.small }
 		else nil
 	if ctx and props.file_cards then
 		ctx.file_cards = props.file_cards

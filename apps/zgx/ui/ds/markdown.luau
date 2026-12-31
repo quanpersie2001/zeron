@@ -2003,7 +2003,7 @@ return function(props: Props): Node
 			epoch_seen = "",
 		}
 	end
-	local ctx: Ctx? = if props.image or props.open or props.owner or props.link_menu or props.link_chip or codes or props.busy or props.attached or props.task or props.pictures or props.small
+	local ctx: Ctx? = if props.image or props.open or props.owner or props.link_menu or props.link_chip or props.link_tip or codes or props.busy or props.attached or props.task or props.pictures or props.small
 		then { image = props.image, image_size = props.image_size, open = props.open, owner = props.owner, link_menu = props.link_menu, link_chip = props.link_chip, link_tip = props.link_tip, codes = codes, busy = props.busy, attached = props.attached, task = props.task, tasks = {}, pictures = props.pictures, group = props.group, small = props.small }
 		else nil
 	if type(text) == "function" then

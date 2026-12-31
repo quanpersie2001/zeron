@@ -748,7 +748,7 @@ local Zone = ui.component(function(props: { size: number, rows: State<{ Usage }>
 					end
 				end,
 				on_key = function(e: any): boolean?
-					if e.key == "Enter" or e.key == "Space" then
+					if e.key == "Enter" or e.key == "Space" or e.key == " " then
 						hold()
 						opened:set(true)
 						keyboard_open:add(1)

@@ -1195,11 +1195,6 @@
     },
     "message_rail": {
       "open": "Open message navigation"
-    },
-    "search_card": {
-      "previous_page": "Previous page",
-      "next_page": "Next page",
-      "page": "{page} of {pages}"
     }
   },
   "settings": {

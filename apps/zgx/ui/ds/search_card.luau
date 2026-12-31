@@ -188,6 +188,7 @@ function M.SearchCard(props: SearchCardProps, tab: State<string>?): Node
 			end
 			return ui.column { w_full = true, M.Rule(), ui.button {
 				label = label, w_full = true, h = 28, px = "$space.2", items = "center",
+				rounded = ui.raw(control.nest("$radius.xl", 1, "$space.1"), "a row's corner, nested in the card's"),
 				bg = "#00000000", hover = { bg = "$hover" }, focus = control.ring,
 				on_click = function() shown:add(size :: number) end,
 				ui.text { label, text_size = "$font.size.sm", color = "$text.secondary" },

@@ -171,6 +171,7 @@ return ui.component(function(props: Props): Node
 		end
 		local n = columns:peek()
 		return ui.scroll_x {
+			id = "csv-columns",
 			w_full = true,
 			h_full = true,
 			scrollbar = true,
@@ -185,6 +186,7 @@ return ui.component(function(props: Props): Node
 				end,
 				line(1, n, true),
 				ui.list {
+					id = "csv-rows",
 					w_full = true,
 					grow = 1,
 					min_h = 0,

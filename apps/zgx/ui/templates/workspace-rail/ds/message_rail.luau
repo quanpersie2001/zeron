@@ -556,7 +556,7 @@ local function MessageRail(props: Props): Node
 			cancel_close()
 			cancel_close = nil
 		end
-		if over_rail or over_panel then
+		if over_rail or over_panel or keyed then
 			if not open:peek() then
 				open:set(true)
 			end
@@ -564,7 +564,7 @@ local function MessageRail(props: Props): Node
 		end
 		cancel_close = ui.after(CLOSE_MS, function()
 			cancel_close = nil
-			if not over_rail and not over_panel then
+			if not over_rail and not over_panel and not keyed then
 				close()
 			end
 		end)
