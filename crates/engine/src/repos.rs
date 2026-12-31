@@ -1521,12 +1521,6 @@ impl Repos {
         current: &str,
         target: Option<&str>,
     ) -> Result<String, EngineError> {
-        Self::apply_worktree_rename_if(path, current, target, || true)
-    }
-
-    pub(crate) fn apply_worktree_rename_if(
-        path: &Path, current: &str, target: Option<&str>, still_current: impl FnOnce() -> bool,
-    ) -> Result<String, EngineError> {
         let current_branch = || -> Result<String, EngineError> {
             let args = &["branch", "--show-current"];
             let output = Self::git_command(args, Some(path)).as_std_mut().output();
@@ -1537,7 +1531,6 @@ impl Repos {
         // since then; never rename the old branch after switching checkouts.
         let actual = current_branch()?;
         let Some(target) = target.filter(|_| actual == current) else { return Ok(actual) };
-        if !still_current() { return Ok(actual); }
         let args = &["branch", "-m", "--", current, target];
         let output = Self::git_command(args, Some(path)).as_std_mut().output();
         Self::git_output(output, args, Some(path))?;
@@ -2603,9 +2596,6 @@ mod tests {
         assert!(!repos.branch_exists(&path, "zeron/changed").await);
 
         repos.git(&["checkout", "-q", original], Some(&path)).await.unwrap();
-        assert_eq!(Repos::apply_worktree_rename_if(&path, &current, target.as_deref(), || false).unwrap(), original);
-        assert!(repos.branch_exists(&path, original).await);
-        assert!(!repos.branch_exists(&path, "zeron/changed").await);
         assert_eq!(Repos::apply_worktree_rename(&path, &current, target.as_deref()).unwrap(), "zeron/changed");
         assert_eq!(repos.current_branch(&path).await.unwrap(), "zeron/changed");
         assert!(!repos.branch_exists(&path, original).await);

@@ -1306,15 +1306,6 @@ impl WorkspaceHost {
     ) -> Result<R, EngineError> {
         let checkout = self.checkout_lock(expected.cwd.as_deref().unwrap_or_default());
         let _guard = lock(&checkout);
-        self.with_current_chat(source_id, expected, apply)
-    }
-
-    pub(crate) fn with_current_chat<R>(
-        &self,
-        source_id: &str,
-        expected: &Chat,
-        apply: impl FnOnce(&mut RegistryDoc, Chat) -> Result<R, EngineError>,
-    ) -> Result<R, EngineError> {
         self.mutate(|doc| {
             let source = doc.chat(source_id)?
                 .ok_or_else(|| EngineError::Other("Source chat no longer exists".into()))?;
@@ -1333,24 +1324,16 @@ impl WorkspaceHost {
     ) -> Result<(), EngineError> {
         // The caller already owns the id lock; do not acquire it again here.
         let expected = chat.clone();
-        let checkout = self.checkout_lock(expected.cwd.as_deref().unwrap_or_default());
-        let _guard = lock(&checkout);
-        let target_id = chat.id.clone();
-        let check_id = |doc: &RegistryDoc| {
-            if doc.chat_id_used(&target_id) {
-                Err(EngineError::Other("Chat id already exists".into()))
-            } else {
-                Ok(())
+        self.with_chat_checkout(source_id, &expected, |doc, source| {
+            if doc.chat_id_used(&chat.id) {
+                return Err(EngineError::Other("Chat id already exists".into()));
             }
-        };
-        self.with_current_chat(source_id, &expected, |doc, _| check_id(doc))?;
-        // Snapshot IO can be large. The per-id and checkout locks serialize
-        // creation, but unrelated registry reads/writes remain available.
-        publish()?;
-        self.with_current_chat(source_id, &expected, |doc, source| {
-            check_id(doc)?;
+            // A rename may have completed while we copied the transcript.
             chat.branch = source.branch;
             chat.checkout_id = source.checkout_id;
+            // Ownership and id rejection must precede transcript/outbox writes.
+            // Keep the registry locked until both the snapshot and row exist.
+            publish()?;
             if !doc.insert_history_chat(chat)? {
                 return Err(EngineError::Other("Chat id already exists".into()));
             }
@@ -2380,27 +2363,6 @@ mod deletion_tests;
 
 #[cfg(test)]
 mod tests {
-
-    #[tokio::test]
-    async fn history_snapshot_publication_does_not_hold_the_registry_lock() {
-        use super::*;
-        let tmp = tempfile::tempdir().unwrap();
-        let core = crate::EngineCore::assemble(tmp.path(), Arc::new(crate::HarnessRegistry::new()), zeron_proto::HarnessId::Mock, None).unwrap();
-        let ws = &core.workspace;
-        ws.create_chat("source", None, Some(&core.device_id), None, Some("/tmp".into())).unwrap();
-        let mut target = ws.chat("source").unwrap().unwrap();
-        target.id = "target".into();
-        let (tx, rx) = std::sync::mpsc::channel();
-        let mut responsive = false;
-        ws.insert_history_chat("source", &mut target, || {
-            let ws = ws.clone();
-            std::thread::spawn(move || { tx.send(ws.chat("source").is_ok()).unwrap(); });
-            responsive = rx.recv_timeout(std::time::Duration::from_secs(1)).unwrap_or(false);
-            Ok(())
-        }).unwrap();
-        assert!(responsive, "snapshot IO blocked an unrelated registry read");
-        core.shutdown().await;
-    }
 
     #[test]
     fn relay_probes_slow_down_with_how_long_a_device_has_been_gone() {
