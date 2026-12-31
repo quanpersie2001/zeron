@@ -1935,22 +1935,22 @@ fn assigned_scratch_path(
     scratch_root: &std::path::Path,
 ) -> Option<std::path::PathBuf> {
     let path = scratch_path(cwd, scratch_root)?;
+    if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return None;
+    }
     let root = canonicalized(scratch_root.to_path_buf());
     let path = canonicalized(path);
     (path.parent() == Some(root.as_path())).then_some(path)
 }
 
 fn same_scratch_folder(cwd: &str, assigned: &str, scratch_root: &std::path::Path) -> bool {
-    if zeron_proto::projectless::is_scratch_cwd(cwd) && cwd.trim() == assigned.trim() {
-        return true;
-    }
     let Some(assigned) = assigned_scratch_path(assigned, scratch_root) else {
         return false;
     };
-    let Some(cwd) = scratch_path(cwd, scratch_root) else {
+    let Some(cwd) = assigned_scratch_path(cwd, scratch_root) else {
         return false;
     };
-    canonicalized(cwd) == assigned
+    cwd == assigned
 }
 
 fn space_cwd_allowed(cwd: &str, space_path: &str) -> bool {
@@ -3222,6 +3222,21 @@ mod tests {
         git(&sub, &["worktree", "add", "-b", "sub-linked", sub_wt.to_str().unwrap()]);
         assert!(space_cwd_allowed(sub_wt.to_str().unwrap(), sub.to_str().unwrap()));
         assert!(git_common_dir(&sub).is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_scratch_symlink_is_refused_even_when_its_written_name_matches() {
+        let tmp = tempfile::tempdir().unwrap();
+        let scratch = tmp.path().join("scratch");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir(&scratch).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, scratch.join("assigned")).unwrap();
+        let cwd = "~/.zeron/scratch/assigned";
+        assert!(!super::delegated_child_cwd_allowed(cwd, None, Some(cwd), &scratch, None));
+        assert!(crate::repos::resolve_chat_cwd(cwd, &scratch).is_err());
+        assert!(crate::repos::resolve_chat_cwd("~/.zeron/scratch/..", &scratch).is_err());
     }
 
     #[test]

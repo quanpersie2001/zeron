@@ -77,6 +77,9 @@ pub(crate) fn resolve_chat_cwd(cwd: &str, scratch_root: &Path) -> Result<String,
         return expand_home(cwd).map_err(str::to_string);
     }
     let name = cwd.trim().rsplit('/').next().unwrap_or_default();
+    if !matches!(Path::new(name).components().next(), Some(std::path::Component::Normal(_))) {
+        return Err("The chat's scratch folder must be a direct child folder".into());
+    }
     let folder = scratch_root.join(name);
     std::fs::create_dir_all(&folder).map_err(|error| {
         format!(
@@ -84,6 +87,9 @@ pub(crate) fn resolve_chat_cwd(cwd: &str, scratch_root: &Path) -> Result<String,
             folder.display()
         )
     })?;
+    if std::fs::symlink_metadata(&folder).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return Err("The chat's scratch folder is a symlink; choose a regular folder before retrying".into());
+    }
     Ok(folder.to_string_lossy().into_owned())
 }
 
