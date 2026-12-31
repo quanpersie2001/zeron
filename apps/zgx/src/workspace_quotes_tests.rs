@@ -1678,4 +1678,27 @@ mod round3 {
             if text.starts_with("```") { assert_eq!(q.field("segments").unwrap().list().len(), 2); }
         }
     }
+    #[test]
+    fn workspace_rail_partial_maps_keep_both_real_selection_endpoints() {
+        for reverse in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let ui = composed(root.path());
+            let mut app = open(&ui, "Answer plain message");
+            let a = texts(&app, "Answer")[0];
+            drag(&mut app, (a.x+2., a.y+10.), (a.x+60., a.y+10.));
+            app.click("role:button \"Add to chat\""); wait(&mut app);
+            app.key(Key::Enter); wait(&mut app);
+            let a = texts(&app, "Answer")[0];
+            let b = texts(&app, "Followup")[0];
+            let (a,b) = ((a.x+30., a.y+10.), (b.x+70., b.y+10.));
+            if reverse { drag(&mut app, b, a); } else { drag(&mut app, a, b); }
+            app.click("role:button \"Ask in side chat\""); wait(&mut app);
+            let q = got(&app);
+            assert_eq!(q.field("msg_id"), Some(&Value::Str("a1".into())), "{q:?}");
+            assert_eq!(q.field("who"), Some(&Value::Str("Agent and You".into())), "{q:?}");
+            assert_eq!(q.field("from"), None, "{q:?}");
+            assert_eq!(app.error(), None);
+        }
+    }
+
 }

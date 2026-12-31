@@ -2269,6 +2269,7 @@ local function Transcript(props: Props): Node
 		return { y = floor, right = b.x + b.w - el.x }
 	end
 	local function selection_ids(s: any): { string }
+		if s.message_ids then return s.message_ids end
 		local ids, seen = {}, {}
 		local function add(y: number)
 			local row = row_at(y)
@@ -2302,14 +2303,13 @@ local function Transcript(props: Props): Node
 		local q: any = inline.capture({ text = s.text, who = who_of(first, final), from = from, msg_id = if first then first.id else nil }, s)
 		local segments = q.segments
 		if segments and #segments > 0 then
-			-- Painted endpoints can omit an offscreen mounted user/assistant row.
-			-- Attribution follows the actual mapped segment endpoints instead.
-			local first_id, last_id = segments[1].msg_id, segments[#segments].msg_id
-			local first_message, last_message = message_of(first_id), message_of(last_id)
-			q.msg_id = first_id
-			q.who = who_of(first_message, last_message)
-			q.from = if first_id == last_id and first_message then first_message.at else nil
+			-- A partial map supplements missing endpoints, never replaces known ones.
+			first = first or message_of(segments[1].msg_id)
+			final = final or message_of(segments[#segments].msg_id)
 		end
+		q.msg_id = if first then first.id else nil
+		q.who = who_of(first, final)
+		q.from = if first and final and first.id == final.id then first.at else nil
 		return q
 	end
 	local function settle()
@@ -2333,6 +2333,7 @@ local function Transcript(props: Props): Node
 	local function comment(q: any, s: any)
 		-- Preserve source ownership before maps add headroom or reflow a row.
 		s = table.clone(s)
+		s.message_ids = selection_ids(s)
 		if s.segments then
 			s.segments = table.clone(s.segments)
 			for i, source in s.segments do
