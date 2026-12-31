@@ -63,10 +63,6 @@ local function panel_of(ctx: any): string
 end
 
 function M.web_owner(ctx: any): string?
-	return if ctx then ctx.owner else nil
-end
-
-function M.web_panel(ctx: any): string?
 	return if ctx then panel_of(ctx) else nil
 end
 
@@ -283,7 +279,7 @@ end
 function M.tip(target: string, ctx: any, source: string?, label: string?): any
 	target = string.match(target, "^%s*(.-)%s*$") or target
 	if Links.web(target) and string.find(target, "^%a[%w+.%-]*://") then
-		local extra = if Links.loopback(target) then Loopback.tip(target, M.web_owner(ctx)) else nil
+		local extra = if Links.loopback(target) then Loopback.tip(target, if ctx then ctx.owner else nil) else nil
 		local text = Tip.web(target, label, extra)
 		if not text then
 			return nil

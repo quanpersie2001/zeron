@@ -24,7 +24,6 @@ export type View = {
 	owner: string?,
 	owner_of: () -> string?,
 	web_owner: () -> string?,
-	web_panel: () -> string?,
 	open: (target: string, mods: Open.Mods?, source: string?) -> (),
 	open_path: (target: string, mods: Open.Mods?) -> (),
 	link_menu: (target: string) -> Links.Menu?,
@@ -135,9 +134,6 @@ function M.for_view(ctx: Context.Ctx | () -> Context.Ctx?, opts: ViewOptions?): 
 		end,
 		web_owner = function(): string?
 			return Open.web_owner(current())
-		end,
-		web_panel = function(): string?
-			return Open.web_panel(current())
 		end,
 		open = open,
 		open_path = open_path,
