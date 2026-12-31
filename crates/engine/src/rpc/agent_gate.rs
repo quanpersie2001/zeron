@@ -1002,7 +1002,7 @@ mod tests {
         let mut params = create_child(&core.device_id, "child", "parent", linked.to_str().unwrap());
         params["spaceId"] = json!("separate-space");
         let denied = with_caller(agent("parent"), async { rpc.agent_gate(methods::MUTATE, params.clone()) }).await;
-        assert!(matches!(denied, Err(RpcError::Failed(reason)) if reason == crate::workspace_host::UNVERIFIED_PROJECT_GITFILE));
+        assert!(matches!(denied, Err(zeron_rpc::RpcError::Failed(reason)) if reason == crate::workspace_host::UNVERIFIED_PROJECT_GITFILE));
         git(dirs.path(), &["config", "--file", metadata.join("config").to_str().unwrap(), "core.worktree", repo.to_str().unwrap()]);
         with_caller(agent("parent"), async { rpc.agent_gate(methods::MUTATE, params) }).await.unwrap();
         core.shutdown().await;
