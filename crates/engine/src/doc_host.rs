@@ -3050,6 +3050,9 @@ impl DocHost {
         }
         lock(&self.inner.handles).insert(chat_id.to_string(), handle.clone());
         drop(opening);
+        if handle.doc.read_commands().is_ok_and(|commands| !commands.is_empty()) {
+            self.inner.command_changes.send_modify(|v| *v = v.wrapping_add(1));
+        }
         self.kick_sync();
         self.spawn_worker(chat_task(self.clone(), Arc::downgrade(&handle), changed_rx));
         self.evict_over_budget();

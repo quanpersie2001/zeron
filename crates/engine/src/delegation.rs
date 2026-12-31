@@ -468,6 +468,14 @@ impl Supervisor {
         let mut wake = zeron_sync::wake::subscribe();
         let mut commands = self.doc_host.watch_command_changes();
         let mut known: HashSet<String> = HashSet::new();
+        // Recover command-only failures once, even when no child document was
+        // opened by a session after restart. Heartbeats never reopen documents.
+        let sessions = rows.borrow().clone();
+        for task in self.tasks.held().into_iter().filter(DelegatedTask::is_open) {
+            if evidence(&task, row_of(&sessions, &task), Utc::now()).is_none() {
+                let _ = self.doc_host.open_local(&task.child_chat_id);
+            }
+        }
         self.redeliver().await;
         let mut send_revision = None;
         loop {
