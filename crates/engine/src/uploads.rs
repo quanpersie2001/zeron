@@ -711,7 +711,7 @@ fn resolve_host_image_without_links(
     if blocked_roots.iter().any(|root| {
         std::fs::canonicalize(root)
             .ok()
-            .is_some_and(|blocked| canonical.starts_with(&blocked))
+            .is_some_and(|blocked| crate::host_paths::path_within(&canonical, &blocked))
     }) {
         return Err("Image is inside Zeron's internal data or a protected path");
     }

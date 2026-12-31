@@ -34,7 +34,7 @@ impl HostPathPolicy {
             user_roots: user_roots
                 .into_iter()
                 .map(|root| canonicalize_lenient(&root))
-                .filter(|root| root.starts_with(&data_dir) && *root != data_dir)
+                .filter(|root| path_within(root, &data_dir) && !same_file::is_same_file(root, &data_dir).unwrap_or(*root == data_dir))
                 .collect(),
             data_dir,
         }
@@ -80,11 +80,11 @@ impl HostPathPolicy {
         if let Some(rejection) = windows_device_kind(&canonical) {
             return Err(rejection);
         }
-        if canonical.starts_with(&self.data_dir) {
+        if path_within(&canonical, &self.data_dir) {
             let in_user_root = self
                 .user_roots
                 .iter()
-                .any(|root| canonical.starts_with(root));
+                .any(|root| path_within(&canonical, root));
             if !in_user_root {
                 return Err(HostPathRejection::Internal);
             }
@@ -514,6 +514,14 @@ fn windows_device_kind(path: &Path) -> Option<HostPathRejection> {
     None
 }
 
+// macOS firmlinks may keep distinct canonical spellings of the same folder.
+// Compare ancestor identities too, including the existing prefix of a new path.
+pub(crate) fn path_within(path: &Path, root: &Path) -> bool {
+    path.starts_with(root) || path.ancestors().any(|ancestor| {
+        same_file::is_same_file(ancestor, root).unwrap_or(false)
+    })
+}
+
 fn canonicalize_lenient(path: &Path) -> PathBuf {
     if let Ok(canonical) = std::fs::canonicalize(path) {
         return canonical;
@@ -543,6 +551,22 @@ fn canonicalize_lenient(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn firmlink_aliases_do_not_expose_internal_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let file = root.join("agent-launch.json");
+        std::fs::write(&file, "synthetic private data").unwrap();
+        let alias = PathBuf::from(format!("/System/Volumes/Data{}", file.display()));
+        assert!(same_file::is_same_file(&file, &alias).unwrap());
+        let policy = HostPathPolicy::new(&root, []);
+        assert_eq!(policy.resolve(alias.to_str().unwrap()), Err(HostPathRejection::Internal));
+        assert!(path_within(&alias, &root));
+        let reverse = HostPathPolicy::new(alias.parent().unwrap(), []);
+        assert_eq!(reverse.resolve(file.to_str().unwrap()), Err(HostPathRejection::Internal));
+    }
 
     fn data_dir() -> tempfile::TempDir {
         tempfile::tempdir().unwrap()
