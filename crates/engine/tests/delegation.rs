@@ -1152,3 +1152,19 @@ async fn deletion_cleans_a_safe_child_checkout_but_archiving_keeps_it() {
     rig.until("deleted child's clean checkout removed", |_| !Path::new(&cwd).exists()).await;
     rig.core.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_remote_parent_does_not_grant_its_cwd_to_a_raw_local_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path(), true);
+    rig.core.workspace.set_chat_host("parent", "other-device").unwrap();
+    rig.core.workspace.create_chat_hosted("kid", None, Some(&rig.core.device_id), None,
+        Some(config(HarnessId::Codex)), Some(dir.path().to_string_lossy().into_owned()),
+        Some("parent".into()), Some(ChildKind::Subagent)).unwrap();
+    let id = rig.core.doc_host.queue_command("kid", SessionCommandPayload::Run {
+        request: run_request(HarnessId::Codex, "go"), message_id: "raw".into(),
+    }).unwrap();
+    rig.until("raw run refused", |r| status(r, &id) == zeron_doc::SessionCommandStatus::Rejected).await;
+    assert!(rig.stage.cwds.lock().unwrap().is_empty());
+    rig.core.shutdown().await;
+}

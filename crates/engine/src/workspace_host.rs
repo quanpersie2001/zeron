@@ -1978,8 +1978,9 @@ fn assigned_scratch_path(
         return None;
     }
     let root = canonicalized(scratch_root.to_path_buf());
+    let name = path.file_name()?;
     let parent = canonicalized(path.parent()?.to_path_buf());
-    (parent == root).then(|| root.join(path.file_name().unwrap()))
+    (parent == root).then(|| root.join(name))
 }
 
 fn same_scratch_folder(cwd: &str, assigned: &str, scratch_root: &std::path::Path) -> bool {
@@ -2860,6 +2861,31 @@ mod tests {
             },
         )
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn only_delegated_children_turn_an_explicit_home_cwd_into_scratch() {
+        let docs = tempfile::tempdir().unwrap();
+        let host = project_host(docs.path());
+        let home = crate::repos::session_home_dir().unwrap();
+        for (id, kind) in [("standalone", None), ("side", Some(zeron_proto::ChildKind::Side)),
+            ("child", Some(zeron_proto::ChildKind::Subagent))] {
+            host.create_chat_hosted(id, None, Some(host.device_id()), None, None,
+                Some(home.join(".").to_string_lossy().into_owned()),
+                kind.map(|_| "parent".into()), kind).unwrap();
+            let chat = host.chat(id).unwrap().unwrap();
+            if id == "child" {
+                assert!(zeron_proto::projectless::is_scratch_cwd(chat.cwd.as_deref().unwrap()));
+            } else {
+                assert!(super::home_cwd(chat.cwd.as_deref().unwrap()));
+            }
+        }
+        #[cfg(target_os = "macos")]
+        if home.starts_with("/Users") {
+            let alias = format!("/System/Volumes/Data{}", home.display());
+            assert!(super::home_cwd(&alias));
+            assert!(!super::delegated_child_cwd_allowed(&alias, None, None, &docs.path().join("scratch"), Some(&alias)));
+        }
     }
 
     #[tokio::test]

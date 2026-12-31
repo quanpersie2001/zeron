@@ -792,14 +792,15 @@ fn inferred_turn_marks<'a, E: std::borrow::Borrow<SessionMessageEntry>>(
     let needs_inference = !has_marks || {
         let mut active = std::collections::HashSet::new();
         let mut later_boundary = false;
-        entries.iter().rev().any(|entry| {
+        let gap = entries.iter().rev().any(|entry| {
             let entry = entry.borrow();
             if let Some(mark) = &entry.turn { active.insert(mark.opened_by.as_str()); }
             let gap = later_boundary && active.is_empty() && entry.role == MessageRole::Assistant
                 && entry.turn.is_none();
             if active.remove(entry.id.as_str()) { later_boundary = true; }
             gap
-        })
+        });
+        gap || !active.is_empty() // malformed/missing openers need the full reader
     };
     let turns = if needs_inference { zeron_doc::turns(entries, running) } else { Vec::new() };
     turns.into_iter().filter_map(move |turn| {
