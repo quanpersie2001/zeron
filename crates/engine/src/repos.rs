@@ -1565,38 +1565,12 @@ impl Repos {
         }
         let branch = self.current_branch(&path).await?;
         if !branch.starts_with("zeron/") { return Ok(false); }
-        let mut bases = Vec::new();
-        if let Ok(base) = std::fs::read_to_string(metadata.join("zeron-base")) {
-            if base.starts_with("refs/heads/") { bases.push(base); }
-        }
-        if let Ok(default) = self.git(&["symbolic-ref", "refs/remotes/origin/HEAD"], Some(repo)).await {
-            if default.starts_with("refs/remotes/") { bases.push(default); }
-        }
-        let mut merged = false;
-        for base in bases {
-            let base = match self.git(&["show-ref", "--verify", "--hash", &base], Some(&path)).await {
-                Ok(base) => base,
-                Err(_) => continue,
-            };
-            if self.git(&["merge-base", "--is-ancestor", "HEAD", &base], Some(&path)).await.is_ok() {
-                merged = true;
-                break;
-            }
-        }
-        if !merged || !unshared() { return Ok(false); }
+        let own_ref = format!("refs/heads/{branch}");
+        let containing = self.git(&["for-each-ref", "--format=%(refname)", "--contains", "HEAD", "refs/heads", "refs/remotes"], Some(&path)).await?;
+        if !containing.lines().any(|reference| reference != own_ref) || !unshared() { return Ok(false); }
         self.git(&["worktree", "remove", &path.to_string_lossy()], Some(repo)).await?;
         self.git(&["branch", "-d", "--", &branch], Some(repo)).await?;
         Ok(true)
-    }
-
-    pub(crate) async fn stamp_worktree_base(&self, path: &Path, base: &str) -> Result<(), EngineError> {
-        let reference = if base.starts_with("refs/heads/") { base.to_owned() } else { format!("refs/heads/{base}") };
-        // Old/unverifiable origins need no migration: their checkout is simply retained.
-        if self.git(&["show-ref", "--verify", &reference], Some(path)).await.is_ok() {
-            let head = self.git_head_path(path).await?;
-            std::fs::write(head.with_file_name("zeron-base"), reference)?;
-        }
-        Ok(())
     }
 
     pub async fn delete_worktree(
@@ -2562,7 +2536,8 @@ mod tests {
             std::fs::write(repo.join(".gitignore"), "ignored\n").unwrap();
             repos.git(&["add", "."], Some(&repo)).await.unwrap();
             repos.git(&["-c", "user.name=Test", "-c", "user.email=t@example.test", "commit", "-qm", "base"], Some(&repo)).await.unwrap();
-            let wt = repos.create_worktree(&repo, "main").await.unwrap();
+            let base = repos.git(&["rev-parse", "HEAD"], Some(&repo)).await.unwrap();
+            let wt = repos.create_worktree(&repo, &base).await.unwrap();
             let mut path = PathBuf::from(&wt.path);
             if case == "outside-root" {
                 let outside = dir.path().join("outside");
@@ -2571,7 +2546,6 @@ mod tests {
             }
             let head = repos.git_head_path(&path).await.unwrap();
             std::fs::write(head.with_file_name("zeron-chat"), if case == "wrong-mark" { "another" } else { "child" }).unwrap();
-            repos.stamp_worktree_base(&path, "main").await.unwrap();
             match case {
                 "missing-mark" => std::fs::remove_file(head.with_file_name("zeron-chat")).unwrap(),
                 "unregistered" => std::fs::remove_file(head.with_file_name("gitdir")).unwrap(),
@@ -2584,7 +2558,6 @@ mod tests {
                 "foreign-branch" => { repos.git(&["branch", "-m", "personal"], Some(&path)).await.unwrap(); }
                 "unmerged" => { repos.git(&["-c", "user.name=Test", "-c", "user.email=t@example.test", "commit", "--allow-empty", "-qm", "own work"], Some(&path)).await.unwrap(); }
                 "unknown-origin" | "default-merged" => {
-                    std::fs::remove_file(head.with_file_name("zeron-base")).unwrap();
                     if case == "default-merged" {
                         repos.git(&["update-ref", "refs/remotes/origin/main", "HEAD"], Some(&repo)).await.unwrap();
                         repos.git(&["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"], Some(&repo)).await.unwrap();
@@ -2593,7 +2566,7 @@ mod tests {
                 _ => {}
             }
             let removed = repos.cleanup_deleted_child_worktree(&path, "child", || case != "shared").await.unwrap();
-            let expected = matches!(case, "clean" | "default-merged");
+            let expected = matches!(case, "clean" | "unknown-origin" | "default-merged");
             assert_eq!(removed, expected, "{case}");
             assert_eq!(path.exists(), !expected, "{case}");
             if expected { assert!(!repos.branch_exists(&repo, &wt.branch).await); }
