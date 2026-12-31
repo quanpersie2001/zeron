@@ -1277,11 +1277,16 @@ impl Repos {
     pub(crate) async fn allocate_worktree(
         &self, repo_path: &Path, branch: &str,
     ) -> Result<(Worktree, Option<EngineError>), EngineError> {
-        let expected = crate::workspace_host::git_common_dir(repo_path)
-            .ok_or_else(|| EngineError::Other("Repository metadata is not a verified checkout or bare repository (a bare root must not contain .git)".into()))?;
-        let actual = self.git(&["rev-parse", "--git-common-dir"], Some(repo_path)).await?;
-        if !crate::host_paths::same_path_identity(&expected, &repo_path.join(actual.trim())) {
-            return Err(EngineError::Other("Git selected different repository metadata; refusing worktree creation".into()));
+        let bare = repo_path.join("HEAD").is_file() && repo_path.join("objects").is_dir()
+            && repo_path.join("refs").is_dir();
+        if bare && std::fs::symlink_metadata(repo_path.join(".git")).is_ok() {
+            return Err(EngineError::Other("A bare repository root must not contain .git".into()));
+        }
+        if let Some(expected) = crate::workspace_host::git_common_dir(repo_path) {
+            let actual = self.git(&["rev-parse", "--git-common-dir"], Some(repo_path)).await?;
+            if !crate::host_paths::same_path_identity(&expected, &repo_path.join(actual.trim())) {
+                return Err(EngineError::Other("Git selected different repository metadata; refusing worktree creation".into()));
+            }
         }
         let full_branch = if branch.starts_with("refs/") { branch.to_owned() } else { format!("refs/heads/{branch}") };
         let resolved = self.git(&["show-ref", "--verify", "--hash", &full_branch], Some(repo_path))
@@ -2513,6 +2518,32 @@ mod tests {
     }
 
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ordinary_worktree_creation_trusts_git_when_metadata_is_unreadable() {
+        for case in ["separate", "symlink"] {
+            let dir = tempfile::tempdir().unwrap();
+            let repo = dir.path().join("repo");
+            let meta = dir.path().join("meta");
+            let repos = Repos::new(&dir.path().join("data"), "test");
+            repos.set_worktree_settings(zeron_proto::WorktreeSettings {
+                use_custom_directory: true,
+                custom_directory: Some(dir.path().join("worktrees").to_string_lossy().into_owned()),
+            }).await.unwrap();
+            repos.git(&["init", "-q", "-b", "main", repo.to_str().unwrap()], Some(dir.path())).await.unwrap();
+            std::fs::rename(repo.join(".git"), &meta).unwrap();
+            if case == "symlink" {
+                std::os::unix::fs::symlink(&meta, repo.join(".git")).unwrap();
+            } else {
+                std::fs::write(repo.join(".git"), format!("gitdir: {}", meta.display())).unwrap();
+            }
+            repos.git(&["-c", "user.name=Test", "-c", "user.email=t@example.test", "commit", "--allow-empty", "-qm", "base"], Some(&repo)).await.unwrap();
+            assert!(crate::workspace_host::git_common_dir(&repo).is_none());
+            let worktree = repos.create_worktree(&repo, "main").await.unwrap();
+            assert!(Path::new(&worktree.path).join(".git").is_file(), "{case}");
+        }
+    }
 
     #[tokio::test]
     async fn deleted_child_cleanup_requires_every_safety_condition() {
