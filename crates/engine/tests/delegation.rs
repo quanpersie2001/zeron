@@ -1140,7 +1140,7 @@ async fn unmarked_child_keeps_its_registered_checkout_on_any_branch() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn deletion_cleans_a_safe_child_checkout_but_archiving_keeps_it() {
-    for case in ["clean", "shared", "remote", "parent", "home-relative", "alias"] {
+    for case in ["clean", "shared", "remote", "parent", "home-relative", "alias", "elsewhere", "gone"] {
     let dir = tempfile::tempdir().unwrap();
     if case == "home-relative" && cfg!(windows) { continue; }
     let home = std::fs::canonicalize(std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap()).unwrap();
@@ -1156,20 +1156,22 @@ async fn deletion_cleans_a_safe_child_checkout_but_archiving_keeps_it() {
     rig.core.workspace.set_chat_archived("kid", true).unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(Path::new(&cwd).is_dir());
-    if matches!(case, "shared" | "parent" | "home-relative" | "alias") {
+    if !matches!(case, "clean" | "remote") {
         let other = match case {
             "parent" => work.path().to_string_lossy().into_owned(),
+            "gone" => work.path().join("gone").to_string_lossy().into_owned(),
             "home-relative" => format!("~/{}", Path::new(&cwd).strip_prefix(&home).unwrap().display()),
             "alias" if cfg!(target_os = "macos") => format!("/System/Volumes/Data{cwd}"),
             _ => cwd.clone(),
         };
-        rig.core.workspace.create_chat_hosted("other", None, Some(&rig.core.device_id), None,
+        let device = if case == "elsewhere" { "other-device" } else { &rig.core.device_id };
+        rig.core.workspace.create_chat_hosted("other", None, Some(device), None,
             None, Some(other), None, None).unwrap();
     } else if case == "remote" {
         rig.core.workspace.set_chat_host("kid", "other-device").unwrap();
     }
     assert!(rig.core.workspace.delete_chat("kid").unwrap());
-    if case == "clean" {
+    if matches!(case, "clean" | "parent" | "elsewhere" | "gone") {
         rig.until("deleted child's clean checkout removed", |_| !Path::new(&cwd).exists()).await;
     } else {
         tokio::time::sleep(Duration::from_millis(500)).await;
@@ -1196,7 +1198,7 @@ async fn a_remote_parent_does_not_grant_its_cwd_to_a_raw_local_run() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn retry_publishes_its_pending_attempt_before_ending_the_old_one() {
+async fn a_retry_never_shows_two_live_attempts_of_one_message() {
     let dir = tempfile::tempdir().unwrap();
     let rig = Rig::new(dir.path(), true);
     rig.child("kid", HarnessId::Codex, "other-device");
@@ -1216,8 +1218,8 @@ async fn retry_publishes_its_pending_attempt_before_ending_the_old_one() {
     let snapshots = seen.lock().unwrap();
     assert!(!snapshots.is_empty());
     for commands in snapshots.iter() {
-        assert!(commands.iter().any(|command| command.status == zeron_doc::SessionCommandStatus::Pending),
-            "a peer could observe a terminal send with no replacement: {commands:?}");
+        assert!(commands.iter().filter(|command| command.status == zeron_doc::SessionCommandStatus::Pending).count() <= 1,
+            "a peer could run the message twice: {commands:?}");
     }
     drop(snapshots);
     assert_eq!(handle.doc().read_commands().unwrap().len(), 2);

@@ -373,13 +373,6 @@ impl EngineCore {
         );
         let terminals = Terminals::new();
         sessions.track_terminal_activity(terminals.clone(), workspace.clone());
-        delegation::Supervisor {
-            tasks: sessions.delegations(),
-            sessions: sessions.clone(),
-            doc_host: doc_host.clone(),
-            workspace: workspace.clone(),
-        }
-        .spawn();
         let commands = commands::Commands::default();
         commands.follow_chats(workspace.watch_chats());
         let project_actions = ProjectActionsStore::open(profile.store_root())?;
@@ -476,6 +469,15 @@ impl EngineCore {
         }));
         let spaces_sync = SpacesSync::start(repos.clone(), workspace.clone(), &device_id);
         plugins.start();
+        // It opens the children it recovers, which can start their waiting sends:
+        // everything a run needs is wired by now.
+        delegation::Supervisor {
+            tasks: sessions.delegations(),
+            sessions: sessions.clone(),
+            doc_host: doc_host.clone(),
+            workspace: workspace.clone(),
+        }
+        .spawn();
         Ok(Self {
             sessions,
             doc_host,

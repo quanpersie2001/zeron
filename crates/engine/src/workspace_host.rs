@@ -1381,8 +1381,9 @@ impl WorkspaceHost {
                 let result = tokio::time::timeout(std::time::Duration::from_secs(20),
                     repos.cleanup_deleted_child_worktree(&path, &id, || {
                         workspace.chat_deleted(&id) && workspace.read_chats().is_ok_and(|chats| {
-                            !chats.iter().filter_map(|chat| chat.cwd.as_deref())
-                                .any(|cwd| checkout_cwd_overlaps(cwd, &path, &repos.scratch_root()))
+                            !chats.iter().filter(|chat| chat.device_id == workspace.device_id())
+                                .filter_map(|chat| chat.cwd.as_deref())
+                                .any(|cwd| cwd_inside_checkout(cwd, &path))
                         })
                     })).await;
                 match result {
@@ -1944,12 +1945,19 @@ pub(crate) fn linked_worktree_root(path: &std::path::Path) -> Option<String> {
     Some(root.to_string_lossy().into_owned())
 }
 
-fn checkout_cwd_overlaps(cwd: &str, checkout: &Path, scratch_root: &Path) -> bool {
-    crate::repos::resolve_chat_cwd(cwd, scratch_root).ok()
-        .and_then(|cwd| std::fs::canonicalize(cwd).ok())
-        .zip(std::fs::canonicalize(checkout).ok())
-        .is_none_or(|(cwd, checkout)| crate::host_paths::path_within(&cwd, &checkout)
-            || crate::host_paths::path_within(&checkout, &cwd))
+/// Whether a chat works in `checkout`. A folder that is gone holds no work; one
+/// that can't be read counts as inside, so the checkout stays.
+fn cwd_inside_checkout(cwd: &str, checkout: &Path) -> bool {
+    if projectless::is_scratch_cwd(cwd) {
+        return false;
+    }
+    let Ok(cwd) = crate::repos::expand_home(cwd) else {
+        return true;
+    };
+    match std::fs::canonicalize(cwd) {
+        Ok(cwd) => crate::host_paths::path_within(&cwd, checkout),
+        Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+    }
 }
 
 fn same_filesystem_path(left: &std::path::Path, right: &std::path::Path) -> bool {

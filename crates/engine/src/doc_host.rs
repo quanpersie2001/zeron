@@ -6276,6 +6276,14 @@ impl DocHost {
             }
         }
         for old in latest_dead.values() {
+            if old.status == SessionCommandStatus::Pending {
+                let why = if ending(old) {
+                    "its time ran out while it waited — superseded by retry"
+                } else {
+                    "interrupted before completion — superseded by retry"
+                };
+                self.resolve_command(&handle, &old.id, SessionCommandStatus::Rejected, Some(why));
+            }
             let now = now_ms();
             let mut payload = old.payload.clone();
             if let SessionCommandPayload::Run { request, .. } = &mut payload {
@@ -6297,19 +6305,11 @@ impl DocHost {
             tracing::info!(chat = %chat_id, old = %old.id, new = %reissue.id,
                 "retry re-issues a dead send attempt");
             let transfers = command_transfers(&reissue);
-            let held = self.hold_reissue(chat_id, &reissue, &transfers)?;
-            // An upload holds the message locally; otherwise publish its new
-            // attempt before ending the old one.
-            if !held { handle.doc.queue_command(&reissue)?; }
-            if old.status == SessionCommandStatus::Pending {
-                let why = if ending(old) {
-                    "its time ran out while it waited — superseded by retry"
-                } else {
-                    "interrupted before completion — superseded by retry"
-                };
-                self.resolve_command(&handle, &old.id, SessionCommandStatus::Rejected, Some(why));
+            if self.hold_reissue(chat_id, &reissue, &transfers)? {
+                continue;
             }
-            if !held { self.spawn_command_delivery(chat_id, reissue, transfers); }
+            handle.doc.queue_command(&reissue)?;
+            self.spawn_command_delivery(chat_id, reissue, transfers);
         }
         if tokio::runtime::Handle::try_current().is_ok() {
             let host = self.clone();
@@ -7080,7 +7080,7 @@ impl DocHost {
                         tracing::error!(chat = %handle.chat_id, error = %err,
                             "processed-ledger write failed; halting drain");
                         lock(&self.inner.executing).remove(&entry.id);
-        self.inner.command_changes.send_modify(|v| *v = v.wrapping_add(1));
+                        self.inner.command_changes.send_modify(|v| *v = v.wrapping_add(1));
                         return;
                     }
                     tracing::warn!(chat = %handle.chat_id, command = %entry.id,
@@ -7093,7 +7093,7 @@ impl DocHost {
                         Some("attachments never arrived"),
                     );
                     lock(&self.inner.executing).remove(&entry.id);
-        self.inner.command_changes.send_modify(|v| *v = v.wrapping_add(1));
+                    self.inner.command_changes.send_modify(|v| *v = v.wrapping_add(1));
                     continue;
                 }
             }
@@ -7104,7 +7104,7 @@ impl DocHost {
             if let Err(err) = self.inner.store.mark_processed(&entry.id) {
                 tracing::error!(chat = %handle.chat_id, error = %err, "processed-ledger write failed; halting drain");
                 lock(&self.inner.executing).remove(&entry.id);
-        self.inner.command_changes.send_modify(|v| *v = v.wrapping_add(1));
+                self.inner.command_changes.send_modify(|v| *v = v.wrapping_add(1));
                 return;
             }
             match disposition {
@@ -7134,7 +7134,7 @@ impl DocHost {
                 }
             }
             lock(&self.inner.executing).remove(&entry.id);
-        self.inner.command_changes.send_modify(|v| *v = v.wrapping_add(1));
+            self.inner.command_changes.send_modify(|v| *v = v.wrapping_add(1));
         }
     }
 
@@ -7826,8 +7826,9 @@ impl DocHost {
             .ok_or_else(|| EngineError::Other("repos engine not wired".into()))?;
         let (worktree, preparation_error) = repos
             .allocate_worktree(std::path::Path::new(&repo_path), &spec.base)
-            .await.map_err(|error| {
-                tracing::warn!(chat = %chat_id, error = %zeron_harness::agent_launch::redact(&error.to_string()), "isolated checkout preparation failed");
+            .await.map_err(|_| {
+                // Git's own words can carry signed URLs, so they stay out of the log.
+                tracing::warn!(chat = %chat_id, "isolated checkout preparation failed");
                 EngineError::RunRefused(ISOLATED_CHECKOUT_PREPARATION_FAILED.into())
             })?;
         // A cloud side chat can inherit another chat's linked checkout. The
