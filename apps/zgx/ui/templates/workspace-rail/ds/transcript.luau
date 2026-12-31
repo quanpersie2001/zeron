@@ -2277,16 +2277,28 @@ local function Transcript(props: Props): Node
 	end
 	local function settle()
 		local s = read()
-		local at = if s then place(s) else nil
-		if at then
-			local q = quote_of(s)
-			if not string.find(q.text, "%S") then
-				at = nil
-			else
-				at.q, at.selection, at.offset = q, s, offset:peek()
-			end
+		if not s then spot:set(nil); return end
+		local first = if s.top then row_at(s.top.y + s.top.h / 2) else nil
+		local final = if s.bottom then row_at(s.bottom.y + s.bottom.h / 2) else first
+		local ids = {}
+		local a = if first then messages:index_of("id", first.m.id) else nil
+		local b = if final then messages:index_of("id", final.m.id) else a
+		if a and b then
+			for i = math.min(a, b), math.max(a, b) do table.insert(ids, messages:at(i).id) end
 		end
-		spot:set(at)
+		local remapped = inline.select(ids)
+		local function show()
+			local at = place(s)
+			if at then
+				local q = quote_of(s)
+				if not string.find(q.text, "%S") then at = nil
+				else at.q, at.selection, at.offset, at.remapped = q, s, offset:peek(), remapped end
+			end
+			spot:set(at)
+		end
+		-- Preserve the native selection before mounting maps; replacing a text
+		-- node must not discard its exact UTF-8 endpoints, including mid-stream.
+		if remapped then ui.after(0, show) else show() end
 	end
 	local function take(act: ((q: Quote.Quote) -> ())?, q: Quote.Quote?)
 		spot:set(nil)
@@ -2347,6 +2359,8 @@ local function Transcript(props: Props): Node
 	local Action = ui.component(function(): Node
 		local pill = ui.ref()
 		ui.every(WATCH, function()
+			local at = spot:peek()
+			if at and at.remapped then return false end
 			if read() == nil then
 				spot:set(nil)
 				return false
@@ -2711,9 +2725,10 @@ local function Transcript(props: Props): Node
 			end,
 			relative = true,
 			min_h = need,
-			ui.column {
+			ui.presence(function(): boolean return inline.active(m.id) end, function(annotated: boolean): Node
+			return ui.column {
 				ref = inner,
-				provide = { inline_quotes = inline, message = m.id },
+				provide = { inline_quotes = if annotated then inline else nil, message = m.id },
 				on_resize = if mine
 					then function(size: { w: number, h: number })
 						if index:peek() >= count:peek() - 1 then
@@ -2775,7 +2790,7 @@ local function Transcript(props: Props): Node
 						waiting_line(state, props.on_retry, props.turn_state),
 					}
 					else reply(m, state, props.draft, hovered, props.compact, { on_branch = props.on_branch, branch_locked = props.branch_locked, branch_offered = props.branch_offered, on_add_to_chat = props.on_add_to_chat, can_add_to_chat = props.can_add_to_chat, turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = own.open, owner = own.web_owner, link_menu = own.link_menu, link_chip = own.link_chip, file_link = own.file_link, file_cards = own.file_cards, code = own.code, busy = own.busy, open_path = own.open_path, path_menu = own.path_menu, path_tip = own.path_tip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for }),
-			},
+			} end, { w_full = true, min_w = 0 }),
 		}
 	end
 

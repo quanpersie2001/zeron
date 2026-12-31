@@ -1040,6 +1040,20 @@ local function quote_key(ctx: Ctx?, id: string?): string
 	return `{if ctx then (ctx :: any).quote_scope or "" else ""}:{id or ""}`
 end
 
+local function quote_ink(quotes: any, marks: { any }, from: number, to: number): any
+	local ids = {}
+	for _, mark in marks do
+		if mark[1] <= to and mark[2] >= from then table.insert(ids, { id = mark.id }) end
+	end
+	if #ids == 0 then return nil end
+	return function(): string
+		for _, mark in ids do
+			if quotes.lit(mark.id) then return "$zeron.editor.selection" end
+		end
+		return "#00000000"
+	end
+end
+
 local function runs_render(list: { MarkdownRun }, style: { [string]: any }?, ctx: Ctx?, veil_id: string?, quotes: any?, quote_node: any?): Node
 	list = attached_runs(autolinked(list), ctx)
 	local size, line = size_of(ctx)
@@ -1121,9 +1135,7 @@ local function runs_render(list: { MarkdownRun }, style: { [string]: any }?, ctx
 				local a, b = from + consumed, from + hi - 1
 				local piece = table.clone(span)
 				piece[1] = string.sub(text, consumed + 1, hi)
-				for _, m in quote_marks do
-					if m.lit and m[1] <= b and m[2] >= a then piece.bg = "$zeron.editor.selection" end
-				end
+				piece.bg = quote_ink(quotes, quote_marks, a, b)
 				for i, m in marks do
 					if m[1] <= b and m[2] >= a then
 						piece.bg = if base + i == cur then "$zeron.editor.match_current" else "$zeron.editor.match"
@@ -1143,9 +1155,7 @@ local function runs_render(list: { MarkdownRun }, style: { [string]: any }?, ctx
 			return
 		end
 		if span.icon or span[1] ~= text then
-			for _, m in quote_marks do
-				if m.lit and m[1] <= to and m[2] >= from then span.bg = "$zeron.editor.selection" end
-			end
+			span.bg = quote_ink(quotes, quote_marks, from, to)
 			for i, m in marks do
 				if m[1] <= to and m[2] >= from then
 					span.bg = if base + i == cur then "$zeron.editor.match_current" else "$zeron.editor.match"
@@ -1808,10 +1818,7 @@ local function code_render(text: string, lang: string, wrap: boolean?, find: Cod
 				local hi = utf8_ceil(t, math.clamp(edge - from, 0, #t))
 				if hi <= consumed then continue end
 				local a, b = from + consumed, from + hi - 1
-				local bg = nil
-				for _, m in quote_marks do
-					if m.lit and m[1] <= b and m[2] >= a then bg = "$zeron.editor.selection" end
-				end
+				local bg = quote_ink(quotes, quote_marks, a, b)
 				for i, m in marks do
 					if m[1] <= b and m[2] >= a then
 						bg = if base + i == cur then "$zeron.editor.match_current" else "$zeron.editor.match"

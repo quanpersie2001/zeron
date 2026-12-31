@@ -44,6 +44,7 @@ local Attribution = ui.component(function(): Node
 	local make = Inline.new
 	Inline.new = function(...)
 		local own = make(...)
+		own.select({ "attribution-user", "attribution-assistant" })
 		local register = own.register
 		own.register = function(...)
 			local node = register(...)

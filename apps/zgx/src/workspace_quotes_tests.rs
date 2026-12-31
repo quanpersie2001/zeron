@@ -858,3 +858,62 @@ fn workspace_rail_large_images_are_files_in_both_attachment_paths() {
     assert!(text.contains("large.png") && text.contains("small.png"), "{text}");
     assert_eq!(text.matches("Str(\"image\")").count(), 1, "{text}");
 }
+
+#[test]
+fn workspace_rail_plain_stream_mounts_annotation_maps_only_after_native_selection() {
+    let root = tempfile::tempdir().unwrap();
+    let ui = composed(root.path());
+    std::fs::write(ui.join("lazy_quotes_fixture.luau"), r#"
+        require("@ds/tokens").setup()
+        require("./cloud_stub")
+        local Inline = require("@ds/inline_quotes")
+        local registered = ui.state("registered", 0)
+        local new = Inline.new
+        Inline.new = function(...)
+            local own = new(...)
+            local register = own.register
+            own.register = function(...)
+                registered:add(1)
+                return register(...)
+            end
+            return own
+        end
+        local Shared = require("@app/screens/chat/shared")
+        local messages = ui.state("lazy_messages", {{id = "stream", role = "assistant", text = "streaming café passage", streaming = true}})
+        ui.command {id = "append", title = "append", run = function()
+            messages:set({{id = "stream", role = "assistant", text = "streaming café passage with a suffix", streaming = true}})
+        end}
+        return ui.component(function() return require("@ds/transcript").Transcript {
+            messages = messages, quote_key = "lazy", name = "lazy",
+            on_attach = function(q) Shared.attach_quote(q, "lazy") end,
+        } end) {}
+    "#).unwrap();
+    let mut app = TestApp::new(|runtime| ScriptHost::new(runtime, ui.join("lazy_quotes_fixture.luau")));
+    let selection = app.host.shared("selection", Value::Nil);
+    let weak = app.ui.downgrade();
+    app.host.action("read_selection", move |_| {
+        if let Some(ui) = weak.upgrade() { selection.set(crate::selected(&ui)); }
+    });
+    let weak = app.ui.downgrade();
+    app.host.action("clear_selection", move |_| {
+        if let Some(ui) = weak.upgrade() { ui.clear_text_selection(); }
+    });
+    app.ui.scene.borrow_mut().resize(900., 700.);
+    app.frames(20);
+    let registered = || app.host.states().into_iter().find(|(n, _)| n == "registered").unwrap().1;
+    assert_eq!(registered(), Value::Num(0.));
+    app.double_click("\"streaming café passage\"");
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    app.frames(12);
+    assert_eq!(app.error(), None);
+    assert!(app.find("role:button \"Add to chat\"").is_some(), "{}", app.tree());
+    app.click("role:button \"Add to chat\"");
+    app.frames(10);
+    assert!(app.find("role:textbox \"Optional comment\"").is_some(), "{}", app.tree());
+    app.click("role:button \"Add to chat\"");
+    app.frames(10);
+    assert!(app.host.run_command("append"));
+    app.frames(15);
+    assert_eq!(app.error(), None);
+    assert!(app.find("role:button \"Comment 1\"").is_some(), "{} cargo: {:?}", app.tree(), app.host.shared("chat.composer.drafts", Value::Nil).with_untracked(Clone::clone));
+}

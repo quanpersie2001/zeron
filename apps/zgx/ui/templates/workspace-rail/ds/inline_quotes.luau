@@ -9,6 +9,7 @@ function M.new(key: () -> string?, edit: (any, any, Ref) -> (), message_at: ((y:
 	local retired: { any } = {}
 	local pending = ui.use_state(nil :: any)
 	local hovered = ui.use_state(nil :: string?)
+	local selected = ui.use_state({} :: { [string]: boolean })
 	local serial = 0
 	local mounted = ui.use_state(0)
 	local function cargo(): { any }
@@ -53,6 +54,36 @@ function M.new(key: () -> string?, edit: (any, any, Ref) -> (), message_at: ((y:
 	end
 	ui.effect(prune)
 	local own: any = { pending = pending }
+	local by_message = ui.computed(function(): { [string]: { any } }
+		local out = {}
+		for _, item in cargo() do
+			if item.kind ~= "annotation" or not item.quote then continue end
+			local q = Quote.of_chip(item)
+			local ids = {}
+			if q.msg_id then ids[q.msg_id] = true end
+			for _, segment in q.segments or (if q.byte_range then { q.byte_range } else {}) do
+				if segment.msg_id then ids[segment.msg_id] = true end
+			end
+			for id in ids do
+				out[id] = out[id] or {}
+				table.insert(out[id], { q = q, id = item.id })
+			end
+		end
+		return out
+	end)
+	function own.active(message: string): boolean
+		return by_message:get()[message] ~= nil or selected:get()[message] == true
+	end
+	function own.select(messages: { string }): boolean
+		local next = table.clone(selected:peek())
+		local changed = false
+		for _, message in messages do
+			if not own.active(message) then changed = true end
+			next[message] = true
+		end
+		if changed then selected:set(next) end
+		return changed
+	end
 	function own.register(message: string, text: string, ref: Ref, key: string): any
 		serial += 1
 		local node = { message = message, text = text, ref = ref, key = key, order = serial }
@@ -363,10 +394,8 @@ function M.new(key: () -> string?, edit: (any, any, Ref) -> (), message_at: ((y:
 	end
 	function own.marks(node: any): { any }
 		local out = {}
-		local hover_id = hovered:get()
 		local function add(q: any, id: string?)
 			local segments = q.segments or (if q.byte_range then { q.byte_range } else {})
-			local lit = (id ~= nil and hover_id == id) or (if is_lit then is_lit(id) else (id == nil))
 			for i, segment in segments do
 				if matches(node, segment, q) then
 					local a, b = segment.start_byte, segment.end_byte
@@ -376,7 +405,7 @@ function M.new(key: () -> string?, edit: (any, any, Ref) -> (), message_at: ((y:
 							b,
 							q = q,
 							id = id,
-							lit = lit,
+
 							badge = i == #segments,
 							pin = if segment.end_x ~= nil and segment.end_y ~= nil then { x = segment.end_x, y = segment.end_y, w = segment.end_w } else nil,
 						})
@@ -384,9 +413,7 @@ function M.new(key: () -> string?, edit: (any, any, Ref) -> (), message_at: ((y:
 				end
 			end
 		end
-		for _, item in cargo() do
-			if item.kind == "annotation" and item.quote then add(Quote.of_chip(item), item.id) end
-		end
+		for _, item in by_message:get()[node.message] or {} do add(item.q, item.id) end
 		local p = pending:get()
 		if p then
 			local q = table.clone(p)
@@ -394,6 +421,9 @@ function M.new(key: () -> string?, edit: (any, any, Ref) -> (), message_at: ((y:
 			add(q, nil)
 		end
 		return out
+	end
+	function own.lit(id: string?): boolean
+		return (id ~= nil and hovered:get() == id) or (if is_lit then is_lit(id) else id == nil)
 	end
 	function own.hover(id: string?, leaving: string?)
 		if id ~= nil then
@@ -409,7 +439,7 @@ function M.new(key: () -> string?, edit: (any, any, Ref) -> (), message_at: ((y:
 		end
 		local bits = {}
 		for _, mark in own.marks(node) do
-			table.insert(bits, `{mark[1]}:{mark[2]}:{mark.q.index}:{mark.id or "pending"}:{if mark.lit then "1" else "0"}:{mark.q.note or ""}`)
+			table.insert(bits, `{mark[1]}:{mark[2]}:{mark.q.index}:{mark.id or "pending"}`)
 		end
 		return table.concat(bits, "|")
 	end
@@ -429,9 +459,7 @@ function M.new(key: () -> string?, edit: (any, any, Ref) -> (), message_at: ((y:
 				end
 			end
 		end
-		for _, item in cargo() do
-			if item.kind == "annotation" and item.quote then add(Quote.of_chip(item), item.id) end
-		end
+		for _, item in by_message:get()[node.message] or {} do add(item.q, item.id) end
 		local p = pending:get()
 		if p then
 			local q = table.clone(p)
@@ -441,6 +469,9 @@ function M.new(key: () -> string?, edit: (any, any, Ref) -> (), message_at: ((y:
 		return table.concat(bits, "|")
 	end
 	function own.edit(mark: any, ref: Ref)
+		for _, item in cargo() do
+			if item.id == mark.id then edit(Quote.of_chip(item), mark.id, ref); return end
+		end
 		edit(mark.q, mark.id, ref)
 	end
 	function own.save(id: string, note: string)
