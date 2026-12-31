@@ -239,13 +239,22 @@ function M.session_of(id: string): any
 	return nil
 end
 
+local closed_slots: { [string]: boolean } = {}
+
 function M.watch(slot: string, id: string?, frozen: boolean?, chat: string?)
+	if id and closed_slots[slot] then return end
 	ui.invoke("chat.open_lane", {
 		slot = slot,
 		id = if id then id else ui.null,
 		frozen = frozen == true,
 		chat = if chat then chat else ui.null,
 	})
+end
+
+function M.close(slot: string)
+	if closed_slots[slot] then return end
+	closed_slots[slot] = true
+	M.watch(slot, nil)
 end
 
 function M.new_id(): string
@@ -476,8 +485,16 @@ function M.send_first(id: string, text: string, picks: { [string]: any }?, place
 			settle(false, { message = "history_conflict", phase = "create" })
 			return
 		end
-		-- Bind the new lane before chat.send selects its Rust pending owner.
-		if slot then M.watch(slot, id) end
+		-- A submitted send survives closing its tab, but its delayed create
+		-- must not reopen the closed slot and leave its watches subscribed.
+		if slot and not closed_slots[slot] then
+			local panels = require("@app/screens/panel/state").sessions:peek()
+			for _, panel in panels do
+				for _, tab in panel.tabs do
+					if tab.id == slot and tab.chat == id then M.watch(slot, id) end
+				end
+			end
+		end
 		-- The create call validates the synced destination before resolving.
 		-- Keep its chosen setup through dispatch and revalidate it on retries.
 		local req: { [string]: any } = if picks then table.clone(picks) else {}

@@ -134,7 +134,6 @@ struct WorkspaceHostInner {
     chats_tx: watch::Sender<Vec<Chat>>,
     // Detect chat changes coalesced before the first publication as well.
     initial_chat_version: u64,
-    deleted_chats: Mutex<std::collections::HashSet<String>>,
     devices_tx: watch::Sender<Vec<Device>>,
     sessions_tx: watch::Sender<Vec<Session>>,
     spaces_tx: watch::Sender<Vec<Space>>,
@@ -327,7 +326,6 @@ impl WorkspaceHost {
                 reg: Arc::new(Mutex::new(doc)),
                 chats_tx,
                 initial_chat_version,
-                deleted_chats: Mutex::default(),
                 devices_tx,
                 sessions_tx,
                 spaces_tx,
@@ -737,8 +735,8 @@ impl WorkspaceHost {
         self.read(|doc| doc.chat_deleted(chat_id))
     }
 
-    pub(crate) fn deleted_chat_candidates(&self) -> Vec<String> {
-        lock(&self.inner.deleted_chats).iter().cloned().collect()
+    pub(crate) fn take_deleted_chat_candidates(&self) -> Vec<String> {
+        lock(&self.inner.reg).take_deleted_chat_ids()
     }
 
     pub(crate) fn chat_id_used(&self, chat_id: &str) -> bool {
@@ -1148,11 +1146,7 @@ impl WorkspaceHost {
     }
 
     pub fn delete_space(&self, space_id: &str) -> Result<DeletedSpace, EngineError> {
-        Ok(self.mutate(|doc| {
-            let deleted = doc.delete_space(space_id)?;
-            lock(&self.inner.deleted_chats).extend(deleted.chat_ids.iter().cloned());
-            Ok::<_, zeron_doc::DocError>(deleted)
-        })?)
+        Ok(self.mutate(|doc| doc.delete_space(space_id))?)
     }
 
     pub fn set_chat_sleep(
@@ -1356,11 +1350,7 @@ impl WorkspaceHost {
     pub fn delete_chat(&self, chat_id: &str) -> Result<bool, EngineError> {
         let changing = self.history_create_lock(chat_id);
         let _changing = lock(&changing);
-        Ok(self.mutate(|doc| {
-            let existed = doc.delete_chat(chat_id)?;
-            lock(&self.inner.deleted_chats).insert(chat_id.to_owned());
-            Ok::<_, zeron_doc::DocError>(existed)
-        })?)
+        Ok(self.mutate(|doc| doc.delete_chat(chat_id))?)
     }
 
     pub fn rename_device(&self, device_id: &str, name: &str) -> Result<bool, EngineError> {

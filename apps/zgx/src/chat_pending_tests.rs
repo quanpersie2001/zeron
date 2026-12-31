@@ -643,3 +643,180 @@ fn forgetting_pending_prompt_also_clears_its_optimistic_switch() {
     CHATS.with(|c| assert!(!c.pending_switches.borrow().contains_key("switch-chat-3")));
 }
 
+
+#[test]
+fn a_root_retry_keeps_the_original_until_the_host_acknowledges_safe_configuration() {
+    use std::task::Poll;
+    let (_app, view, sending) = pending_chat();
+    drop(sending);
+    let configuration = json!({
+        "op": "setChatConfig", "chatId": "new-chat", "targetDeviceId": "remote-host",
+        "config": { "harness": "codex", "access": "supervised" },
+    });
+    let run = json!({
+        "kind": "run", "messageId": "first-message",
+        "request": { "prompt": "Find the startup bug", "attachments": ["store://startup"] },
+        "_configuration": configuration,
+    });
+    let transfers = vec![json!({ "reference": "store://startup" })];
+    view.pending.borrow_mut().get_mut("new-chat").unwrap()[0].transfers = transfers.clone();
+    view.reject_send("new-chat", "first-message", Some(run.clone()), false);
+    let original = messages(&view);
+    let args = || json_value(json!({ "id": "new-chat", "message": "first-message" }));
+    let mut cx = Context::from_waker(Waker::noop());
+    let sends = Cell::new(0);
+    let mut refused = Box::pin(view.retry_with_calls(args(), |_| async { panic!("local retry") }, |params| {
+        assert_eq!(params, configuration);
+        std::future::ready(Err("offline"))
+    }, |_, _, _| {
+        sends.set(sends.get() + 1);
+        std::future::ready(Ok(()))
+    }));
+    assert_eq!(refused.as_mut().poll(&mut cx), Poll::Ready(Err("offline")));
+    drop(refused);
+    assert_eq!(sends.get(), 0, "Run must wait for the authoritative host");
+    assert_eq!(messages(&view), original, "failed ack preserves text and attachments");
+    assert_eq!(view.pending.borrow()["new-chat"][0].retry, Some(run.clone()));
+    assert_eq!(view.pending.borrow()["new-chat"][0].transfers, transfers);
+
+    // A pending acknowledgement also owns the attempt: repeated clicks do nothing.
+    let mut waiting = Box::pin(view.retry_with_calls(args(), |_| async { panic!("local retry") }, |_| {
+        std::future::pending::<Result<(), Outcome>>()
+    }, |_, _, _| async { panic!("unacknowledged Run") }));
+    assert!(waiting.as_mut().poll(&mut cx).is_pending());
+    let mut duplicate = Box::pin(view.retry_with_calls(args(), |_| async { panic!("duplicate delivery") }, |_| async {
+        panic!("duplicate configuration")
+    }, |_, _, _| async { panic!("duplicate Run") }));
+    assert_eq!(duplicate.as_mut().poll(&mut cx), Poll::Ready(Ok(())));
+    drop(duplicate);
+    drop(waiting);
+    view.mark_failed("new-chat", "first-message", Some(run.clone()));
+
+    let acknowledged = Cell::new(false);
+    let mut accepted = Box::pin(view.retry_with_calls(args(), |_| async { panic!("local retry") }, |params| {
+        assert_eq!(params, configuration);
+        acknowledged.set(true);
+        std::future::ready(Ok(()))
+    }, |id, command, files| {
+        assert!(acknowledged.get());
+        assert_eq!(id, "new-chat");
+        assert_eq!(command["messageId"], "first-message");
+        assert!(command.get("_configuration").is_none(), "local retry metadata stays local");
+        assert_eq!(command["request"], run["request"]);
+        assert_eq!(files, transfers);
+        sends.set(sends.get() + 1);
+        std::future::ready(Ok(()))
+    }));
+    assert_eq!(accepted.as_mut().poll(&mut cx), Poll::Ready(Ok(())));
+    drop(accepted);
+    assert_eq!(sends.get(), 1);
+    assert_eq!(messages(&view).as_array().unwrap().len(), 1);
+    view.heard_frame(json!({ "reset": [{
+        "id": "first-message", "role": "user", "createdAt": now_seconds() * 1000,
+        "parts": [{ "id": "text", "kind": "text", "text": "Find the startup bug" }]
+    }] }));
+    view.publish_messages();
+    assert_eq!(messages(&view).as_array().unwrap().len(), 1);
+    assert!(!view.pending.borrow().contains_key("new-chat"));
+}
+
+#[test]
+fn retrying_an_old_failure_without_a_payload_preserves_its_only_copy() {
+    let (_app, view, sending) = pending_chat();
+    drop(sending);
+    view.mark_failed("new-chat", "first-message", None);
+    let original = messages(&view);
+    let mut retry = Box::pin(view.retry_with(
+        json_value(json!({ "id": "new-chat", "message": "first-message" })),
+        |_| async { panic!("no engine delivery") },
+    ));
+    assert_eq!(retry.as_mut().poll(&mut Context::from_waker(Waker::noop())), std::task::Poll::Ready(Err("failed")));
+    assert_eq!(messages(&view), original);
+    assert!(view.pending.borrow().contains_key("new-chat"));
+}
+
+#[test]
+fn a_root_failure_before_run_preparation_retries_the_whole_request_with_one_message_id() {
+    let (_app, view, sending) = pending_chat();
+    drop(sending);
+    view.forget_pending("new-chat", "first-message");
+    CHATS.with(|chats| chats.chats.borrow_mut().get_mut("new-chat").unwrap()["config"] = json!({}));
+    let mut send = Box::pin(view.send(json_value(json!({
+        "session": "new-chat", "fresh": true, "text": "Keep the original",
+        "attachments": [{ "path": "/tmp/original.txt", "on_host": true }],
+    }))));
+    let mut cx = Context::from_waker(Waker::noop());
+    assert_eq!(send.as_mut().poll(&mut cx), std::task::Poll::Ready(Err("missing")));
+    drop(send);
+    let original = messages(&view);
+    assert_eq!(original.as_array().unwrap().len(), 1);
+    let id = original[0]["id"].as_str().unwrap();
+    let request = view.pending.borrow()["new-chat"][0].retry.clone().unwrap();
+    assert_eq!(request["_request"]["message_id"], id);
+    assert_eq!(request["_request"]["attachments"][0]["path"], "/tmp/original.txt");
+    let mut retry = Box::pin(view.retry(json_value(json!({ "id": "new-chat", "message": id }))));
+    assert_eq!(retry.as_mut().poll(&mut cx), std::task::Poll::Ready(Err("missing")));
+    assert_eq!(messages(&view), original, "even pre-Run failures retain one owner and all attachments");
+}
+
+#[test]
+fn root_retry_cannot_restore_access_after_a_later_downgrade() {
+    for access in ["supervised", "auto-accept-edits", "auto"] {
+        for (needs_configuration, legacy_auto) in [(false, false), (true, false), (false, true), (true, true)] {
+            let (_app, view, sending) = pending_chat();
+            drop(sending);
+            let mut run = json!({
+                "kind": "run", "messageId": "first-message",
+                "request": { "prompt": "Find the startup bug", "harness": "codex", "access": if legacy_auto { "supervised" } else { "full-access" }, "autoApprove": legacy_auto },
+            });
+            if needs_configuration {
+                run["_configuration"] = json!({
+                    "op": "setChatConfig", "chatId": "new-chat", "targetDeviceId": "remote-host",
+                    "config": { "harness": "codex", "access": "full-access" },
+                });
+            }
+            view.mark_failed("new-chat", "first-message", Some(run));
+            CHATS.with(|chats| chats.chats.borrow_mut().get_mut("new-chat").unwrap()["config"]["access"] = json!(access));
+            let configurations = Cell::new(0);
+            let sends = Cell::new(0);
+            let mut retry = Box::pin(view.retry_with_calls(
+                json_value(json!({ "id": "new-chat", "message": "first-message" })),
+                |_| async { panic!("local retry") },
+                |params| {
+                    configurations.set(configurations.get() + 1);
+                    assert_eq!(params["config"]["access"], access);
+                    assert_eq!(params["targetDeviceId"], "remote-host");
+                    std::future::ready(Ok(()))
+                },
+                |_, command, _| {
+                    sends.set(sends.get() + 1);
+                    assert_eq!(command["request"]["access"], access);
+                    assert_eq!(command["request"]["autoApprove"], false);
+                    assert_eq!(command["request"]["prompt"], "Find the startup bug");
+                    assert_eq!(command["request"]["harness"], "codex");
+                    std::future::ready(Ok(()))
+                },
+            ));
+            assert_eq!(retry.as_mut().poll(&mut Context::from_waker(Waker::noop())), std::task::Poll::Ready(Ok(())));
+            drop(retry);
+            assert_eq!(sends.get(), 1);
+            assert_eq!(configurations.get(), usize::from(needs_configuration));
+        }
+    }
+}
+
+#[test]
+fn pre_run_root_retry_keeps_a_later_permission_downgrade() {
+    let (_app, view, sending) = pending_chat();
+    drop(sending);
+    CHATS.with(|chats| chats.chats.borrow_mut().get_mut("new-chat").unwrap()["config"] = json!({ "access": "supervised" }));
+    view.mark_failed("new-chat", "first-message", Some(json!({ "_request": {
+        "session": "new-chat", "message_id": "first-message", "fresh": true,
+        "text": "Find the startup bug", "access": "full",
+    } })));
+    let mut retry = Box::pin(view.retry(json_value(json!({ "id": "new-chat", "message": "first-message" }))));
+    assert_eq!(retry.as_mut().poll(&mut Context::from_waker(Waker::noop())), std::task::Poll::Ready(Err("missing")));
+    drop(retry);
+    assert_eq!(view.pending.borrow()["new-chat"][0].retry.as_ref().unwrap()["_request"]["access"], "supervised");
+    assert_eq!(messages(&view).as_array().unwrap().len(), 1);
+}

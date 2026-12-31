@@ -256,3 +256,50 @@ async fn an_equal_list_deletion_terminates_a_live_unlisted_writer_before_discard
     wait_for(|| !core.sessions.has_run("live") && !opener.exists()).await;
     core.shutdown().await;
 }
+
+#[tokio::test]
+async fn deletion_evidence_is_bounded_and_drained_with_unsynced_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = host(dir.path());
+    workspace.mutate(|doc| doc.set_local_only(false));
+    for n in 0..256 {
+        workspace.create_chat(&format!("chat-{n}"), None, Some("deletion-device"), None, None).unwrap();
+    }
+    // Establish the follower's initial view while all creates remain unsynced.
+    assert!(workspace.take_deleted_chat_candidates().is_empty());
+    assert!(lock(&workspace.inner.reg).pending_ops_len() >= 256);
+    for n in 0..16 {
+        workspace.delete_chat(&format!("chat-{n}")).unwrap();
+    }
+    let mut deleted = workspace.take_deleted_chat_candidates();
+    deleted.sort();
+    let mut expected: Vec<_> = (0..16).map(|n| format!("chat-{n}")).collect();
+    expected.sort();
+    assert_eq!(deleted, expected);
+    for n in 0..32 {
+        workspace.rename_chat("chat-255", &format!("update-{n}")).unwrap();
+        workspace.inner.publish();
+        assert!(workspace.take_deleted_chat_candidates().is_empty(),
+            "ordinary changes must not schedule historical tombstones again");
+    }
+    assert!(lock(&workspace.inner.reg).pending_ops_len() >= 256);
+    // Remote tombstones still supply evidence without a local deletion hint.
+    apply_tombstone(&workspace, "unlisted-remote");
+    assert_eq!(workspace.take_deleted_chat_candidates(), ["unlisted-remote"]);
+    assert!(workspace.take_deleted_chat_candidates().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_persisted_tombstone_cleans_a_boot_journal_without_a_list_change() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let core = core(dir.path());
+        core.workspace.create_chat("boot-deleted", None, Some(&core.device_id), None, None).unwrap();
+        core.workspace.delete_chat("boot-deleted").unwrap();
+        core.shutdown().await;
+    }
+    let artifact = seed_completed(dir.path(), "boot-deleted");
+    let core = core(dir.path());
+    wait_for(|| !artifact.exists()).await;
+    core.shutdown().await;
+}

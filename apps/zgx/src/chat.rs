@@ -1502,6 +1502,12 @@ impl Chats {
         self.views.borrow().iter().filter_map(Weak::upgrade).collect()
     }
 
+    fn pending_owner(&self, id: &str, message: &str) -> Option<Rc<View>> {
+        self.views().into_iter().find(|view| {
+            view.pending.borrow().get(id).is_some_and(|prompts| prompts.iter().any(|p| p.id == message))
+        }).or_else(|| self.views().into_iter().find(|view| view.open_id().as_deref() == Some(id)))
+    }
+
     fn keep_let_go(self: &Rc<Self>, old: Option<Open>) {
         let Some(old) = old else { return };
         let mut kept = self.let_go.borrow_mut();
@@ -3390,6 +3396,25 @@ fn mark(id: &str) -> String {
 
 impl View {
     fn open_chat(self: &Rc<Self>, id: Option<String>) {
+        if let Some(id) = id.as_deref() {
+            // A submitted send outlives its tab. Its rows follow the chat when
+            // it reopens, including when the panel assigns it a new slot.
+            for other in CHATS.with(Rc::clone).views() {
+                if Rc::ptr_eq(self, &other) {
+                    continue;
+                }
+                let prompts = other.pending.borrow_mut().remove(id);
+                if let Some(prompts) = prompts {
+                    let mut pending = self.pending.borrow_mut();
+                    let here = pending.entry(id.to_owned()).or_default();
+                    for prompt in prompts {
+                        if !here.iter().any(|p| p.id == prompt.id) {
+                            here.push(prompt);
+                        }
+                    }
+                }
+            }
+        }
         let same = self.open.borrow().as_ref().map(|o| o.id.clone()) == id;
         if same {
             return;
@@ -4058,12 +4083,17 @@ impl View {
                     paths.push(at)
                 }
                 Err(why) => {
+                    let owner = chats.pending_owner(&id, &message_id).unwrap_or_else(|| self.clone());
                     if fresh {
                         chats.starting.borrow_mut().remove(&id);
                         chats.publish_views();
                     }
-                    self.forget_pending(&id, &message_id);
-                    self.publish_messages();
+                    if fresh && !chat["parentChatId"].is_string() {
+                        owner.mark_failed(&id, &message_id, Some(send_retry_request(&req, &id, &message_id)));
+                    } else {
+                        owner.forget_pending(&id, &message_id);
+                        owner.publish_messages();
+                    }
                     return Err(why);
                 }
             }
@@ -4089,9 +4119,10 @@ impl View {
         let words = crate::appshots::with_appshots(&words, &shots);
         let prompt = with_attachments(&words, &paths, images);
         let config = merged_config(&chat["config"], &req);
+        let owner = chats.pending_owner(&id, &message_id).unwrap_or_else(|| self.clone());
         if !fresh && chats.running(&id) {
-            self.forget_pending(&id, &message_id);
-            self.publish_messages();
+            owner.forget_pending(&id, &message_id);
+            owner.publish_messages();
             let mut params = json!({ "chatId": id, "text": words, "holdForTurnEnd": true });
             if !paths.is_empty() {
                 params["attachments"] = json!(paths);
@@ -4114,7 +4145,7 @@ impl View {
         }
         if fresh && config["harness"].is_null() {
             eprintln!("zeron-zgx: chat: {id}: no agent to send with (the chat isn't known here yet)");
-            self.mark_failed(&id, &message_id, None);
+            owner.mark_failed(&id, &message_id, Some(send_retry_request(&req, &id, &message_id)));
             return Err("missing");
         }
         let side = chat["parentChatId"].is_string();
@@ -4135,6 +4166,12 @@ impl View {
             });
         }
         let run = json!({ "kind": "run", "messageId": message_id, "request": request });
+        // Keep the configuration with a locally owned retry. A failed host
+        // acknowledgement must never turn Retry into an unconfigured Run.
+        let mut retry_run = run.clone();
+        if configure_first && let Some(params) = &set_config {
+            retry_run["_configuration"] = params.clone();
+        }
         let sent = match set_config {
             Some(params) => {
                 let configure = async {
@@ -4151,28 +4188,35 @@ impl View {
                         eprintln!("zeron-zgx: chat: {id}: a new chat's agent wasn't set: {e}");
                         chats.starting.borrow_mut().remove(&id);
                         chats.publish_views();
-                        self.reject_send(&id, &message_id, None, fresh && side);
+                        let owner = chats.pending_owner(&id, &message_id).unwrap_or_else(|| self.clone());
+                        if let Some(prompts) = owner.pending.borrow_mut().get_mut(&id)
+                            && let Some(p) = prompts.iter_mut().find(|p| p.id == message_id)
+                        {
+                            p.transfers = transfers;
+                        }
+                        owner.reject_send(&id, &message_id, Some(retry_run), fresh && side);
                         return Err(engine::outcome(&e));
                     }
                 }
             }
             None => command_with(&id, run.clone(), &transfers).await,
         };
+        let owner = chats.pending_owner(&id, &message_id).unwrap_or_else(|| self.clone());
         // A watch may have observed engine ownership before the RPC reply.
         // Don't restore a fresh side draft or install a local retry in that case.
-        let accepted = self.pending.borrow().get(&id).is_some_and(|prompts| {
+        let accepted = owner.pending.borrow().get(&id).is_some_and(|prompts| {
             prompts.iter().any(|p| p.id == message_id && (p.held || p.command.is_some()))
-        }) || self.open.borrow().as_ref().is_some_and(|o| {
+        }) || owner.open.borrow().as_ref().is_some_and(|o| {
             o.id == id && o.entries.iter().any(|e| &*e.id == message_id)
         });
         let sent = if accepted { Ok(()) } else { sent };
         if sent.is_err() {
-            if let Some(pending) = self.pending.borrow_mut().get_mut(&id)
+            if let Some(pending) = owner.pending.borrow_mut().get_mut(&id)
                 && let Some(p) = pending.iter_mut().find(|p| p.id == message_id)
             {
                 p.transfers = transfers;
             }
-            self.reject_send(&id, &message_id, Some(run), fresh && side);
+            owner.reject_send(&id, &message_id, Some(retry_run), fresh && side);
         } else if !fresh && runs_otherwise(&chat["config"], &config) {
             if let Some(c) = chats.chats.borrow_mut().get_mut(&id) {
                 c["config"] = config.clone();
@@ -4186,7 +4230,7 @@ impl View {
                 eprintln!("zeron-zgx: chat: a sent pick didn't reach the chat's config: {e}");
             }
         }
-        self.publish_messages();
+        owner.publish_messages();
         sent
     }
 
@@ -4309,6 +4353,12 @@ impl View {
     }
 
     fn reject_send(&self, id: &str, message_id: &str, retry: Option<Json>, restore_draft: bool) {
+        if let Some(owner) = CHATS.with(Rc::clone).pending_owner(id, message_id)
+            && !std::ptr::eq(&*owner, self)
+        {
+            owner.reject_send(id, message_id, retry, restore_draft);
+            return;
+        }
         // Fresh side sends restore their draft in Luau. Keeping another retry here
         // would leave a stale row when that draft is sent with a new message id.
         // An accepted held delivery still belongs to the engine's outbox.
@@ -4368,8 +4418,24 @@ impl View {
     }
 
     async fn retry_with<F: Future<Output = Result<(), Outcome>>>(
-        &self, args: Value, retry_delivery: impl FnOnce(Json) -> F,
+        self: &Rc<Self>, args: Value, retry_delivery: impl FnOnce(Json) -> F,
     ) -> Result<(), Outcome> {
+        self.retry_with_calls(args, retry_delivery, |params| async move {
+            engine::get().call("Mutate", params).await.map(|_| ()).map_err(|e| engine::outcome(&e))
+        }, |id, run, transfers| async move {
+            command_with(&id, run, &transfers).await
+        }).await
+    }
+
+    async fn retry_with_calls<D, C, S>(
+        self: &Rc<Self>, args: Value, retry_delivery: impl FnOnce(Json) -> D,
+        configure: impl FnOnce(Json) -> C, send: impl FnOnce(String, Json, Vec<Json>) -> S,
+    ) -> Result<(), Outcome>
+    where
+        D: Future<Output = Result<(), Outcome>>,
+        C: Future<Output = Result<(), Outcome>>,
+        S: Future<Output = Result<(), Outcome>>,
+    {
         let id = args.field("id").map(text).unwrap_or_default();
         let message_id = args.field("message").map(text).unwrap_or_default();
         if self.open_id().as_deref() != Some(&id) {
@@ -4394,32 +4460,74 @@ impl View {
                 params["messageId"] = json!(message_id);
             }
             let sent = retry_delivery(params).await;
+            let owner = CHATS.with(Rc::clone).pending_owner(&id, &message_id).unwrap_or_else(|| self.clone());
             if sent.is_err() {
-                if let Some(prompts) = self.pending.borrow_mut().get_mut(&id)
+                if let Some(prompts) = owner.pending.borrow_mut().get_mut(&id)
                     && let Some(p) = prompts.iter_mut().find(|p| p.id == message_id)
                     && (p.held, &p.held_id, &p.failure) == (held, &held_id, &failure)
                     && (held || p.command == command)
                 {
                     p.waiting = "failed";
                 }
-                self.publish_messages();
+                owner.publish_messages();
             }
             return sent;
         }
         let Some(run) = run else {
-            self.forget_pending(&id, &message_id);
-            self.publish_messages();
+            // Preserve the only copy even if an older failure has no payload.
+            self.mark_failed(&id, &message_id, None);
             return Err("failed");
         };
-        let sent = command_with(&id, run.clone(), &transfers).await;
+        if let Some(request) = run.get("_request") {
+            let mut request = request.clone();
+            if let Some(chat) = CHATS.with(Rc::clone).chat(&id) {
+                let config = merged_config(&chat["config"], &json_value(request.clone()));
+                if access_downgrade(&config, &chat["config"]) {
+                    request["access"] = json!(match config_access(&chat["config"]) {
+                        zeron_proto::AccessMode::Supervised => "supervised",
+                        zeron_proto::AccessMode::AutoAcceptEdits => "edits",
+                        zeron_proto::AccessMode::Auto => "auto",
+                        zeron_proto::AccessMode::FullAccess => "full",
+                    });
+                }
+            }
+            return self.send(json_value(request)).await;
+        }
+        let mut command = run.clone();
+        let mut configuration = command.as_object_mut().and_then(|run| run.remove("_configuration"));
+        // Retry preserves the original prompt and agent, but cannot restore
+        // broader permissions after the person changes the chat's access.
+        if let Some(chat) = CHATS.with(Rc::clone).chat(&id) {
+            for config in std::iter::once(&mut command["request"])
+                .chain(configuration.as_mut().map(|params| &mut params["config"]))
+            {
+                if access_downgrade(config, &chat["config"])
+                    || (config["autoApprove"] == true
+                        && config_access(&chat["config"]) != zeron_proto::AccessMode::FullAccess)
+                {
+                    config["access"] = json!(config_access(&chat["config"]));
+                    if config.get("autoApprove").is_some() {
+                        config["autoApprove"] = json!(false);
+                    }
+                }
+            }
+        }
+        let sent = match configuration {
+            Some(params) => match configure(params).await {
+                Ok(()) => send(id.clone(), command, transfers).await,
+                Err(e) => Err(e),
+            },
+            None => send(id.clone(), command, transfers).await,
+        };
+        let owner = CHATS.with(Rc::clone).pending_owner(&id, &message_id).unwrap_or_else(|| self.clone());
         if sent.is_err()
-            && self.pending.borrow().get(&id).is_some_and(|prompts| {
+            && owner.pending.borrow().get(&id).is_some_and(|prompts| {
                 prompts.iter().any(|p| p.id == message_id && !p.held && p.command.is_none())
             })
         {
-            self.mark_failed(&id, &message_id, Some(run));
+            owner.mark_failed(&id, &message_id, Some(run));
         }
-        self.publish_messages();
+        owner.publish_messages();
         sent
     }
 
@@ -4952,6 +5060,13 @@ fn config_before_send(side: bool, current: &Json, next: &Json) -> bool {
     // Ordinary creation queues locally even while the host is provisioning.
     // Existing side settings, provider switches and access downgrades need a host acknowledgement.
     side || changes_agent(current, next) || access_downgrade(current, next)
+}
+
+fn send_retry_request(req: &Value, id: &str, message: &str) -> Json {
+    let mut request: Json = serde_json::from_str(&req.to_json()).unwrap_or(Json::Null);
+    request["session"] = json!(id);
+    request["message_id"] = json!(message);
+    json!({ "_request": request })
 }
 
 fn config_mutation(chat: &str, config: &Json, target: Option<&str>) -> Json {
@@ -8032,6 +8147,10 @@ mod pending_tests;
 #[cfg(test)]
 #[path = "chat_stream_tests.rs"]
 mod stream_tests;
+
+#[cfg(test)]
+#[path = "chat_lane_lifecycle_tests.rs"]
+mod lane_lifecycle_tests;
 
 #[cfg(test)]
 mod tests {

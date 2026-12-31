@@ -68,6 +68,24 @@ function M.question_atoms(raw: string, arg: string, atoms: { Atoms.AtomEntry }):
 	return kept
 end
 
+-- Drafted picks belong to the next send; the saved session can still name
+-- the previous model. Only carry permission/mode changes when they differ
+-- from a known source value, so a display fallback never becomes Full.
+function M.main_overrides(chat: string, settings: { [string]: State<any> }): { [string]: any }
+	local overrides = table.clone(Shared.picks:peek()[chat] or {})
+	local source = store.session:peek()
+	if source and source.id == chat and source.configured == true then
+		for _, key in { "model", "effort", "fast", "options", "access", "plan" } do
+			local before = (source :: any)[key]
+			if before == nil and (key == "fast" or key == "plan") then before = false end
+			if before == nil and key == "options" then before = {} end
+			local value = settings[key]:peek()
+			if before ~= nil and not same(value, before) then overrides[key] = value end
+		end
+	end
+	return overrides
+end
+
 function M.bind(lane: Lane)
 	local chat = lane.chat
 	local function open(arg: string?, submitted: boolean)

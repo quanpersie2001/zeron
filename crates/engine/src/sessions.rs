@@ -866,31 +866,34 @@ impl SessionsEngine {
 
     pub fn follow_chat_deletions(&self, mut chats: watch::Receiver<Vec<zeron_proto::Chat>>) {
         let weak = Arc::downgrade(&self.inner);
-        // Discover existing artifacts once on boot. Updates below only consult
-        // in-memory identities, including completed and idle runtimes.
-        let mut candidates: std::collections::HashSet<_> = match self.inner.journal.chat_ids() {
-            Ok(chats) => chats.into_iter().collect(),
-            Err(err) => {
-                tracing::warn!(error = %err, "deleted chat journal scan failed");
-                Default::default()
-            }
-        };
-        candidates.extend(chats.borrow_and_update().iter().map(|chat| chat.id.clone()));
+        chats.borrow_and_update();
         tokio::spawn(async move {
-            while chats.changed().await.is_ok() {
-                candidates.extend(chats.borrow_and_update().iter().map(|chat| chat.id.clone()));
+            let mut cleaned = std::collections::HashSet::new();
+            loop {
                 let Some(inner) = weak.upgrade() else { return };
                 let sessions = SessionsEngine { inner };
-                candidates.extend(lock(&sessions.inner.runs).keys().cloned());
-                candidates.extend(lock(&sessions.inner.statuses).keys().cloned());
-                if let Some(workspace) = sessions.inner.workspace() {
-                    // Local deletes can name chats whose entire lifetime was
-                    // coalesced out of the published list.
-                    candidates.extend(workspace.deleted_chat_candidates());
+                let Some(workspace) = sessions.inner.workspace() else {
+                    // Assembly attaches the document host after starting this
+                    // follower. Do not lose its initial tombstone scan if this
+                    // task starts on another executor thread first.
+                    drop(sessions);
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                    continue;
+                };
+                // Includes persisted and remote tombstones, even when a
+                // chat's whole lifetime was coalesced out of the list.
+                for chat_id in workspace.take_deleted_chat_candidates() {
+                    if cleaned.insert(chat_id.clone()) {
+                        sessions.cleanup_deleted_chat(&chat_id);
+                    }
                 }
-                for chat_id in &candidates {
-                    sessions.cleanup_deleted_chat(chat_id);
+                drop(workspace);
+                // Do not retain the engine while waiting for another update.
+                drop(sessions);
+                if chats.changed().await.is_err() {
+                    return;
                 }
+                chats.borrow_and_update();
             }
         });
     }

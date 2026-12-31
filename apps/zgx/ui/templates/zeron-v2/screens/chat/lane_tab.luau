@@ -279,10 +279,13 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			end
 			now.access = acc
 		end
+		-- Initial seeding must keep explicit handoff values, including false.
+		local handoff = lanes.handoff:get()[chat]
+		local overrides = if handoff then handoff.overrides or {} else {}
 		for key, st in { fast = fast, options = options, plan = plan } :: { [string]: any } do
 			local v = if made then made[key] else nil
 			local before = if was[key] ~= nil then was[key] elseif key == "options" then nil else false
-			if v ~= nil and (first or same(st:peek(), before)) and not same(st:peek(), v) then
+			if overrides[key] == nil and v ~= nil and (first or same(st:peek(), before)) and not same(st:peek(), v) then
 				st:set(v)
 			end
 			now[key] = v

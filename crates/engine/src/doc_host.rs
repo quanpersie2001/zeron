@@ -712,12 +712,17 @@ pub struct TranscriptSnapshot {
 
 #[derive(Default)]
 struct InferredTurns {
+    // Once a remote stream is observed, later complete segments can still be
+    // steers in that same turn. Only the previously settled prefix is safe to
+    // retain when it streams again, until durable turn marks remove ambiguity.
+    remote_settled: Option<std::collections::HashSet<String>>,
     entries: HashMap<String, (Arc<SessionMessageEntry>, Arc<SessionMessageEntry>)>,
 }
 
 fn inferred_turn_marks<'a, E: std::borrow::Borrow<SessionMessageEntry>>(
     entries: &'a [E],
     running: Option<&str>,
+    remote_settled: Option<&'a std::collections::HashSet<String>>,
 ) -> impl Iterator<Item = (String, TurnMark)> + 'a {
     let marked_start = zeron_doc::marked_turn_start(entries);
     // A remote viewer cannot distinguish completed segments from replies split by a steer.
@@ -727,11 +732,14 @@ fn inferred_turn_marks<'a, E: std::borrow::Borrow<SessionMessageEntry>>(
     let turns = match marked_start {
         Some(0) => Vec::new(),
         Some(at) => zeron_doc::turns(&entries[..=at], running),
-        None if unsettled_remote => Vec::new(),
         None => zeron_doc::turns(entries, running),
     };
     turns.into_iter().filter_map(move |turn| {
-        if marked_start.is_some_and(|at| turn.end >= at) || entries[turn.end].borrow().turn.is_some() {
+        if (marked_start.is_none() && unsettled_remote
+            && !remote_settled.is_some_and(|ids| ids.contains(&turn.last_id)))
+            || marked_start.is_some_and(|at| turn.end >= at)
+            || entries[turn.end].borrow().turn.is_some()
+        {
             return None;
         }
         turn.outcome.map(|outcome| (turn.last_id, TurnMark {
@@ -747,7 +755,15 @@ fn with_inferred_turns(
     running: Option<&str>,
     kept: &mut InferredTurns,
 ) -> Vec<Arc<SessionMessageEntry>> {
-    let mut marks: HashMap<_, _> = inferred_turn_marks(&raw, running)
+    if zeron_doc::marked_turn_start(&raw).is_some() {
+        kept.remote_settled = None;
+    } else if running.is_none() && raw.iter().rev()
+        .find(|entry| entry.role == MessageRole::Assistant)
+        .is_some_and(|entry| entry.status == Some(MessageStatus::Streaming))
+    {
+        kept.remote_settled.get_or_insert_with(|| kept.entries.keys().cloned().collect());
+    }
+    let mut marks: HashMap<_, _> = inferred_turn_marks(&raw, running, kept.remote_settled.as_ref())
         .map(|(id, mark)| (id, (mark, false)))
         .collect();
     let mut joined = zeron_doc::join_continuation_shared(raw);
@@ -1634,7 +1650,11 @@ impl ChatDocHandle {
         let roots: std::collections::HashSet<_> = tail.iter().filter(|entry| entry.continuation_of.is_none())
             .map(|entry| entry.id.clone()).collect();
         tail.retain(|entry| entry.continuation_of.as_ref().is_none_or(|root| roots.contains(root)));
-        let mut marks: HashMap<_, _> = inferred_turn_marks(&tail, running.as_deref()).collect();
+        let kept = lock(&self.inferred_turns);
+        let settled = kept.remote_settled.clone()
+            .unwrap_or_else(|| kept.entries.keys().cloned().collect());
+        let mut marks: HashMap<_, _> = inferred_turn_marks(&tail, running.as_deref(), Some(&settled)).collect();
+        drop(kept);
         for entry in &mut tail {
             if entry.turn.is_none() {
                 entry.turn = marks.remove(&entry.id);
@@ -5628,6 +5648,22 @@ impl DocHost {
         handle.publish_queue();
     }
 
+    // Run commands carry their own ceiling. Reconcile effective access (including
+    // legacy autoApprove) with the latest persisted limits on either device.
+    fn cap_run_to_chat(&self, chat_id: &str, request: &mut zeron_proto::RunRequest) {
+        if let Some(config) = self.workspace().and_then(|ws| ws.chat_config(chat_id)) {
+            let (sandbox, access, capped) = zeron_proto::cap_access(
+                (request.sandbox, request.effective_access()),
+                (config.sandbox, config.access),
+            );
+            request.sandbox = sandbox;
+            if capped {
+                request.auto_approve = false;
+                request.access = access;
+            }
+        }
+    }
+
     fn queued_config(&self, chat_id: &str, item: &QueuedMessage) -> Option<zeron_proto::ChatConfig> {
         let current = self.workspace().and_then(|ws| ws.chat_config(chat_id));
         let Some(mut cfg) = item.config.clone() else {
@@ -5653,6 +5689,11 @@ impl DocHost {
         chat_id: &str,
         item: &QueuedMessage,
     ) -> bool {
+        // Held Runs must dispatch their captured provider and restrictions rather
+        // than steer into whichever provider is currently live.
+        if self.open(chat_id).is_ok_and(|handle| lock(&handle.held_sends).contains_key(&item.id)) {
+            return false;
+        }
         let config = self.queued_config(chat_id, item);
         config.is_none_or(|cfg| {
             sessions.live_run_matches_config(chat_id, &cfg)
@@ -5694,14 +5735,16 @@ impl DocHost {
             ));
         }
         let mut attachments = item.attachments.clone();
-        let held = lock(&handle.held_sends).remove(&item.id);
-        let mut prompt = if held.is_some() {
+        let held = lock(&handle.held_sends).get(&item.id).cloned();
+        let held_run = held.is_some();
+        let mut prompt = if held_run {
             item.text.clone()
         } else {
             queued_message_prompt(&item.text, &attachments)
         };
         self.resolve_attachment_refs(&mut prompt, &mut attachments);
         if send == QueueSend::Steer
+            && !held_run
             && self.queued_config_matches_live(&sessions, chat_id, item)
         {
             match sessions
@@ -5752,11 +5795,30 @@ impl DocHost {
             request.model_options = cfg.model_options.clone();
             // A queued access pick replaces the legacy approval flag. Keep the
             // request's sandbox: a model/access pick doesn't widen that ceiling.
+            let access = if held_run && item.config_access_explicit != Some(true) {
+                zeron_proto::cap_access(
+                    (request.sandbox, request.effective_access()), (request.sandbox, cfg.access),
+                ).1
+            } else {
+                cfg.access
+            };
+            request.auto_approve = false;
+            request.access = access;
+        } else if !held_run && let Some(cfg) = &config {
             request.auto_approve = false;
             request.access = cfg.access;
-        } else if let Some(cfg) = &config {
+        }
+        // A held Run keeps its original restrictions. Only an explicit queued
+        // access pick may replace its access, and no picker widens its sandbox.
+        if let Some(cfg) = &config {
+            let max_sandbox = self.workspace().and_then(|ws| ws.chat_config(chat_id))
+                .map_or(request.sandbox, |current| current.sandbox);
+            let (sandbox, access, _) = zeron_proto::cap_access(
+                (request.sandbox, request.effective_access()), (max_sandbox, cfg.access),
+            );
+            request.sandbox = sandbox;
             request.auto_approve = false;
-            request.access = cfg.access;
+            request.access = access;
         }
         request.prompt = prompt;
         request.resume = None;
@@ -5764,6 +5826,7 @@ impl DocHost {
         let harness = self.harness_for_request(chat_id, &request);
         self.dispatch_with_source_context(&sessions, chat_id, harness, request, Some(message_id))
             .await?;
+        lock(&handle.held_sends).remove(&item.id);
         if item.config.is_some()
             && let Some(ws) = self.workspace()
             && let Some(cfg) = self.queued_config(chat_id, item)
@@ -6109,9 +6172,13 @@ impl DocHost {
                 self.resolve_command(&handle, &old.id, SessionCommandStatus::Rejected, Some(why));
             }
             let now = now_ms();
+            let mut payload = old.payload.clone();
+            if let SessionCommandPayload::Run { request, .. } = &mut payload {
+                self.cap_run_to_chat(chat_id, request);
+            }
             let reissue = SessionCommandEntry {
                 id: new_id(),
-                payload: old.payload.clone(),
+                payload,
                 issued_by: self.inner.config.device_id.clone(),
                 issued_at: now,
                 based_on: messages.last().map(|m| CommandBasedOn {
@@ -7161,6 +7228,7 @@ impl DocHost {
                 request.disable_native_subagents = false;
                 request.code_mode = false;
                 request.zeron_mcp_only = false;
+                self.cap_run_to_chat(chat_id, &mut request);
                 self.resolve_request_attachments(&mut request);
                 if let Some(ws) = self.workspace()
                     && zeron_proto::projectless::is_home_cwd(&request.cwd)
@@ -7215,6 +7283,9 @@ impl DocHost {
                 if let Some(config) = &chat_config {
                     request.inherit_chat_config(harness, config);
                 }
+                // Worktree preparation may have awaited while the user restricted
+                // the chat. Recheck before retaining or dispatching this Run.
+                self.cap_run_to_chat(chat_id, &mut request);
                 if let Some(ws) = self.workspace()
                     && chat_config.is_none()
                 {
@@ -7941,6 +8012,77 @@ mod inferred_turn_tests {
     }
 
     #[tokio::test]
+    async fn remote_legacy_stream_flips_only_send_the_ambiguous_tail() {
+        use zeron_doc::transcript_delta::{TranscriptFrame, diff_transcript_with};
+
+        fn assert_small_delta(frame: &TranscriptFrame) {
+            match frame {
+                TranscriptFrame::Delta { upsert, append, .. } => {
+                    assert!(upsert.len() <= 3, "only ambiguous tail rows may be replaced");
+                    assert!(append.len() <= 2);
+                }
+                TranscriptFrame::Reset { .. } => panic!("a stream flip must not reset settled history"),
+            }
+            assert!(serde_json::to_vec(frame).unwrap().len() < 16_000);
+        }
+
+        for segments in [1, 3] {
+            let (_dir, host) = host();
+            let handle = host.open("legacy-stream-flips").unwrap();
+            let big = |id: &str, role| {
+                let mut row = entry(id, role);
+                row.parts = vec![MessagePart::Text { id: "text".into(), text: "x".repeat(2000) }];
+                row
+            };
+            for turn in 0..200 {
+                handle.doc().push_message(&big(&format!("u{turn}"), MessageRole::User)).unwrap();
+                for segment in 0..segments {
+                    handle.doc().push_message(&big(&format!("a{turn}-{segment}"), MessageRole::Assistant)).unwrap();
+                }
+            }
+            let watch = handle.watch_messages();
+            let settled = watch.borrow().entries.clone();
+            assert_eq!(settled.iter().filter(|row| row.turn.is_some()).count(), 200);
+            let mut previous = settled.clone();
+
+            // Publish the opener before its first stream, as the production
+            // remote import path can do. Then repeat with steers between replies.
+            for segment in 0..3 {
+                let user = format!("live-user-{segment}");
+                handle.doc().push_message(&big(&user, MessageRole::User)).unwrap();
+                handle.publish_messages();
+                let pending = watch.borrow().entries.clone();
+                assert_small_delta(&diff_transcript_with(&previous, &pending, zeron_doc::DiffOptions { part_patches: true }));
+                previous = pending;
+                let id = format!("live-reply-{segment}");
+                let mut reply = big(&id, MessageRole::Assistant);
+                reply.status = Some(MessageStatus::Streaming);
+                handle.doc().push_message(&reply).unwrap();
+
+                for status in [MessageStatus::Streaming, MessageStatus::Complete] {
+                    handle.doc().set_message_status(&id, status).unwrap();
+                    handle.publish_messages();
+                    let current = watch.borrow().entries.clone();
+                    assert!(settled.iter().zip(current.iter()).all(|(a, b)| Arc::ptr_eq(a, b)));
+                    assert_small_delta(&diff_transcript_with(&previous, &current, zeron_doc::DiffOptions { part_patches: true }));
+                    let known: Vec<_> = previous.iter()
+                        .map(|row| (row.id.clone(), zeron_doc::entry_sum_of(&**row))).collect();
+                    assert_small_delta(&zeron_doc::delta_from_known(&known, current.as_slice()));
+                    let preview = handle.newest_entries_with_turns(12, 100).unwrap();
+                    for row in preview {
+                        assert_eq!(row.turn, current.iter().find(|entry| entry.id == row.id).unwrap().turn);
+                    }
+                    if status == MessageStatus::Streaming {
+                        assert!(current[settled.len()..].iter().all(|row| row.turn.is_none()));
+                    }
+                    previous = current;
+                }
+            }
+            assert!(handle.doc().read_entries().unwrap().iter().all(|row| row.turn.is_none()));
+        }
+    }
+
+    #[tokio::test]
     async fn a_remote_streaming_tail_does_not_publish_a_steered_segment_as_completed() {
         let (_dir, host) = host();
         let handle = host.open("remote").unwrap();
@@ -7958,6 +8100,16 @@ mod inferred_turn_tests {
         handle.publish_messages();
         assert_eq!(watch.borrow().entries[1].turn, mark("u1", TurnOutcome::Completed));
         assert_eq!(handle.newest_entries_with_turns(4, 100).unwrap()[1].turn, mark("u1", TurnOutcome::Completed));
+
+        // A completed segment does not establish a settled prefix for a later
+        // steer: the cold viewer still has no evidence of a turn boundary.
+        handle.doc().push_message(&entry("steer-again", MessageRole::User)).unwrap();
+        let mut streaming = entry("a3", MessageRole::Assistant);
+        streaming.status = Some(MessageStatus::Streaming);
+        handle.doc().push_message(&streaming).unwrap();
+        handle.publish_messages();
+        assert!(watch.borrow().entries.iter().all(|entry| entry.turn.is_none()));
+        assert!(handle.newest_entries_with_turns(6, 100).unwrap().iter().all(|entry| entry.turn.is_none()));
     }
 
     #[tokio::test]

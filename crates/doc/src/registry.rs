@@ -468,6 +468,8 @@ pub struct RegistryDoc {
     pending: Vec<PendingBatch>,
     local_only: bool,
     local_writes: bool,
+    // Single-consumer deletion evidence; None requests a full scan after load/reset.
+    deletion_changes: Option<HashSet<String>>,
     generation: u64,
     cache: std::sync::Mutex<row_cache::RowCache>,
     unsaved: Option<HashSet<(String, String)>>,
@@ -485,6 +487,7 @@ impl RegistryDoc {
             pending: Vec::new(),
             local_only: false,
             local_writes: false,
+            deletion_changes: None,
             generation: 0,
             cache: std::sync::Mutex::new(row_cache::RowCache::default()),
             unsaved: Some(HashSet::new()),
@@ -497,6 +500,7 @@ impl RegistryDoc {
     }
 
     fn touch_row(&mut self, kind: &str, id: &str) {
+        self.note_deletion_change(kind, id);
         self.cache_mut().touch(kind, id);
         if let Some(unsaved) = &mut self.unsaved {
             unsaved.insert((kind.to_owned(), id.to_owned()));
@@ -504,6 +508,7 @@ impl RegistryDoc {
     }
 
     fn touch_overlay(&mut self, kind: &str, id: &str) {
+        self.note_deletion_change(kind, id);
         self.cache_mut().touch(kind, id);
     }
 
@@ -515,7 +520,14 @@ impl RegistryDoc {
         }
     }
 
+    fn note_deletion_change(&mut self, kind: &str, id: &str) {
+        if kind == KIND_CHATS && let Some(changed) = &mut self.deletion_changes {
+            changed.insert(id.to_owned());
+        }
+    }
+
     fn touch_everything(&mut self) {
+        self.deletion_changes = None;
         self.cache_mut().touch_all();
         self.unsaved = None;
     }
@@ -1165,7 +1177,11 @@ impl RegistryDoc {
                 held,
             });
         }
-        self.touch_ops(&tail_ops);
+        // Coalescing preserves the overlay. Its conservative cache invalidation
+        // must not make all unsynced chats new deletion candidates again.
+        for op in &tail_ops {
+            self.cache_mut().touch(&op.kind, &op.id);
+        }
         self.generation += 1;
         folded
     }
@@ -1410,6 +1426,34 @@ impl RegistryDoc {
     pub fn chat_deleted(&self, chat_id: &str) -> bool {
         self.overlay_row_or_tombstone(KIND_CHATS, chat_id)
             .is_some_and(|r| r.deleted)
+    }
+
+    /// Drain deletion evidence for the workspace's cleanup follower. Replays
+    /// pending operations once for the changed IDs, including coalesced creates
+    /// and deletes. The first call also discovers persisted tombstones.
+    pub fn take_deleted_chat_ids(&mut self) -> Vec<String> {
+        let changed = self.deletion_changes.replace(HashSet::new());
+        if changed.as_ref().is_some_and(HashSet::is_empty) {
+            return Vec::new();
+        }
+        let full_scan = changed.is_none();
+        let authoritative = self.authoritative.get(KIND_CHATS);
+        let mut ids = changed.unwrap_or_else(|| {
+            authoritative.map(|rows| rows.keys().cloned().collect()).unwrap_or_default()
+        });
+        let mut ops: HashMap<&str, Vec<&RowOp>> = HashMap::new();
+        for op in self.pending_ops().filter(|op| op.kind == KIND_CHATS) {
+            if full_scan || ids.contains(&op.id) {
+                ops.entry(&op.id).or_default().push(op);
+            }
+        }
+        ids.extend(ops.keys().map(|id| (*id).to_owned()));
+        ids.into_iter().filter(|id| {
+            replay_row(
+                authoritative.and_then(|rows| rows.get(id)),
+                ops.get(id.as_str()).into_iter().flatten().copied(),
+            ).is_some_and(|row| row.deleted)
+        }).collect()
     }
 
     pub fn read_devices(&self) -> Result<Vec<Device>, DocError> {

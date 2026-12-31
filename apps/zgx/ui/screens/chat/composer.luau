@@ -785,7 +785,7 @@ local function Composer(): Node
 				local quotes = shared.quotes:peek()
 				local cargo, raw, atoms = shared.cargo:peek(), shared.text:peek(), ComposerAtoms.live(shared.atoms)
 				local kept = SideHandoff.question_atoms(raw, arg, atoms)
-				handoff = { text = arg, atoms = kept, quotes = quotes, cargo = cargo, send = true }
+				handoff = { text = arg, atoms = kept, quotes = quotes, cargo = cargo, send = true, overrides = SideHandoff.main_overrides(id, locals) }
 			end
 			if not lanes.new_side_chat(id, nil, { source = lanes.side_source(id), handoff = handoff }) then return end
 			if arg then
@@ -916,20 +916,24 @@ local function Composer(): Node
 		end
 		local plan = where.plan()
 		local failed = function(why: string?)
-			own_notice:set { tone = "danger", text = why, key = if why then nil else "chat.composer.didnt_start", dismissable = true }
-			if shared.text:peek() == "" then
-				ComposerAtoms.apply(shared.text, shared.atoms, if #raw_atoms > 0 then raw_draft else text_out, raw_atoms)
+			if session_id:peek() == nil then
+				own_notice:set { tone = "danger", text = why, key = if why then nil else "chat.composer.didnt_start", dismissable = true }
 			end
-			shared.restore_cargo_of("", carried)
+			-- Save the recovered draft under Home even after navigation. Batch
+			-- the draft switch so the active chat keeps its text, atoms and files.
+			ui.batch(function()
+				local showing = shared.showing()
+				shared.show("")
+				shared.lay { text = if #raw_atoms > 0 then raw_draft else text_out, atoms = raw_atoms, cargo = carried, quotes = {} }
+				shared.show(showing)
+			end)
 		end
 		local function first_send_failed(chat_id: string, e: any)
+			-- The host keeps the original prompt and files in its failed row.
+			-- Restoring another draft would give the same send two retry owners.
 			if session_id:peek() == chat_id then
 				own_notice:set { tone = "danger", key = send_error_key(e), dismissable = true }
-				if shared.text:peek() == "" then
-					ComposerAtoms.apply(shared.text, shared.atoms, if #raw_atoms > 0 then raw_draft else text_out, raw_atoms)
-				end
 			end
-			shared.restore_cargo_of(chat_id, carried)
 		end
 		if plan.cloud then
 			warm.stop()
@@ -967,6 +971,8 @@ local function Composer(): Node
 						ui.after(0, function()
 							failed(why)
 						end)
+					else
+						failed(why)
 					end
 				end)
 			return

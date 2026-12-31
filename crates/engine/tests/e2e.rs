@@ -4141,3 +4141,110 @@ async fn a_commands_whole_output_is_read_from_its_hosts_journal() {
     }
     core.shutdown().await;
 }
+
+#[tokio::test]
+async fn rejected_run_retry_honors_persisted_access_and_sandbox_downgrade() {
+    struct Discovery {
+        failure: tokio::sync::Notify,
+        recovered: std::sync::atomic::AtomicBool,
+        requests: std::sync::Mutex<Vec<RunRequest>>,
+    }
+    #[async_trait]
+    impl Harness for Discovery {
+        fn id(&self) -> HarnessId { HarnessId::Opencode }
+        fn display_name(&self) -> &str { "OpenCode discovery fixture" }
+        fn supports_steering(&self) -> bool { false }
+        fn steering_mode(&self) -> SteeringMode { SteeringMode::TurnBoundary }
+        fn reasoning_levels(&self) -> &[ReasoningLevel] { &[] }
+        async fn models(&self) -> Result<Vec<Model>, HarnessError> { Ok(vec![]) }
+        async fn commands_for(&self, _: &std::path::Path) -> Result<Vec<zeron_proto::SlashCommand>, HarnessError> {
+            if self.recovered.load(std::sync::atomic::Ordering::SeqCst) {
+                return Ok(vec![]);
+            }
+            self.failure.notified().await;
+            Err(HarnessError::Protocol("Could not load".into()))
+        }
+        async fn run(&self, request: RunRequest, _: RunControls)
+            -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+            self.requests.lock().unwrap().push(request);
+            let mut script = mock_script();
+            if let AgentEvent::SessionStarted { harness, .. } = &mut script[0] {
+                *harness = HarnessId::Opencode;
+            }
+            Ok(futures::stream::iter(script.into_iter().map(Ok)).boxed())
+        }
+    }
+    for legacy_auto in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let discovery = Arc::new(Discovery { failure: Default::default(), recovered: Default::default(), requests: Default::default() });
+        let core = assemble(dir.path(), discovery.clone());
+        let handle = core.doc_host.open(CHAT).unwrap();
+        handle.write_user_message("earlier", "The conversation before switching agents", 1).unwrap();
+        assert!(handle.write_provider_switch((HarnessId::Mock, "Mock"), (HarnessId::Opencode, "OpenCode"), 2, None).unwrap());
+        let client = zeron_rpc::memory_client(core.rpc_service());
+        client.call(zeron_rpc::methods::MUTATE, serde_json::json!({
+            "op": "createChat", "chatId": CHAT, "deviceId": core.device_id,
+        })).await.unwrap();
+        let full: zeron_proto::ChatConfig = serde_json::from_value(serde_json::json!({
+            "harness": "opencode", "model": null, "sandbox": "workspace-write",
+        })).unwrap();
+        assert_eq!(full.access, zeron_proto::AccessMode::FullAccess);
+        client.call(zeron_rpc::methods::MUTATE, serde_json::json!({
+            "op": "setChatConfig", "chatId": CHAT, "config": full,
+        })).await.unwrap();
+        let mut watch = client.subscribe(zeron_rpc::methods::WATCH_SEND_COMMANDS,
+            serde_json::json!({ "chatId": CHAT })).await.unwrap();
+        let _ = tokio::time::timeout(Duration::from_secs(5), watch.recv()).await.unwrap().unwrap();
+
+        let mut request = run_request("/not-built-in go");
+        request.harness = Some(HarnessId::Opencode);
+        request.auto_approve = legacy_auto;
+        request.access = zeron_proto::AccessMode::FullAccess;
+        let command = SessionCommandPayload::Run { request, message_id: "m-discovery".into() };
+        let ack = client.call(zeron_rpc::methods::QUEUE_COMMAND, serde_json::json!({
+            "chatId": CHAT, "command": command,
+        })).await.unwrap();
+        let _ = tokio::time::timeout(Duration::from_secs(5), watch.recv()).await.unwrap().unwrap();
+        discovery.failure.notify_one();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let items = tokio::time::timeout_at(deadline, watch.recv()).await.unwrap().unwrap();
+            if items[0]["status"] == "rejected" { break; }
+        }
+        assert!(discovery.requests.lock().unwrap().is_empty());
+
+        // The person downgrades the chat in the access picker (chat.configure -> Mutate setChatConfig).
+        let mut supervised = full.clone();
+        supervised.access = zeron_proto::AccessMode::Supervised;
+        supervised.sandbox = SandboxLevel::ReadOnly;
+        client.call(zeron_rpc::methods::MUTATE, serde_json::json!({
+            "op": "setChatConfig", "chatId": CHAT, "config": supervised,
+        })).await.unwrap();
+        assert_eq!(core.workspace.chat_config(CHAT).unwrap().access, zeron_proto::AccessMode::Supervised);
+
+        discovery.recovered.store(true, std::sync::atomic::Ordering::SeqCst);
+        client.call(zeron_rpc::methods::RETRY_DELIVERY,
+            serde_json::json!({ "chatId": CHAT, "messageId": "m-discovery" })).await.unwrap();
+        // A second click cannot dispatch a second retry of the same message.
+        client.call(zeron_rpc::methods::RETRY_DELIVERY,
+            serde_json::json!({ "chatId": CHAT, "messageId": "m-discovery" })).await.unwrap();
+        wait_for(|| !discovery.requests.lock().unwrap().is_empty(), "retried run").await;
+        let got = discovery.requests.lock().unwrap()[0].clone();
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let after = core.workspace.chat_config(CHAT).unwrap();
+        let commands = handle.doc().read_commands().unwrap();
+        assert_eq!(got.effective_access(), zeron_proto::AccessMode::Supervised);
+        assert!(!got.auto_approve);
+        assert_eq!(got.sandbox, SandboxLevel::ReadOnly);
+        assert_eq!(after.access, zeron_proto::AccessMode::Supervised);
+        assert_eq!(discovery.requests.lock().unwrap().len(), 1);
+        assert_eq!(commands.len(), 2);
+        let retried = commands.iter().find(|c| c.id != ack["commandId"].as_str().unwrap()).unwrap();
+        let SessionCommandPayload::Run { request, .. } = &retried.payload else { panic!("expected retry Run") };
+        assert_eq!(request.effective_access(), zeron_proto::AccessMode::Supervised,
+            "the outbound retry must carry the restriction to a remote host");
+        assert!(!request.auto_approve);
+        assert_eq!(request.sandbox, SandboxLevel::ReadOnly);
+        core.shutdown().await;
+    }
+}

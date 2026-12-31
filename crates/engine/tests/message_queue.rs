@@ -2530,3 +2530,103 @@ async fn steer_queued_now_with_provider_switch_never_steers_into_old_provider() 
     let _ = ag.finish.send(());
     core.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn held_cross_provider_run_preserves_original_and_current_access_limits() {
+    for delivery in 0..3 {
+        for variant in ["original-supervised", "synced-provider", "later-downgrade", "legacy-auto"] {
+            let (core, codex, _codex_prompts, ag, ag_prompts) = setup_two_providers().await;
+            core.workspace.set_chat_config(CHAT, &antigravity_config()).unwrap();
+            core.doc_host.queue_message(CHAT, "opening on ag", Vec::new()).unwrap();
+            wait_for(|| ag_prompts.lock().unwrap().len() == 1, "opening on ag").await;
+            assert_eq!(ag.requests.lock().unwrap()[0].effective_access(), zeron_proto::AccessMode::FullAccess);
+            let request: RunRequest = serde_json::from_value(serde_json::json!({
+                "prompt": "mobile run", "harness": "codex", "model": "gpt-5.4",
+                "reasoning": "medium", "cwd": "", "sandbox": "read-only",
+                "autoApprove": variant == "legacy-auto",
+                "access": if matches!(variant, "legacy-auto" | "later-downgrade") { "full-access" } else { "supervised" },
+            })).unwrap();
+            core.doc_host.queue_command(CHAT, SessionCommandPayload::Run {
+                message_id: "m-mobile".into(), request,
+            }).unwrap();
+            wait_for(|| queue_texts(&core) == ["mobile run"], "held Run").await;
+            if variant != "original-supervised" {
+                let mut current = core.workspace.chat_config(CHAT).unwrap();
+                if variant == "synced-provider" {
+                    current.harness = HarnessId::Codex;
+                    current.model = Some("gpt-5.4".into());
+                    current.reasoning = Some(ReasoningLevel::Medium);
+                }
+                current.access = zeron_proto::AccessMode::Supervised;
+                core.workspace.set_chat_config(CHAT, &current).unwrap();
+            }
+            match delivery {
+                1 => assert!(core.doc_host.send_queued_now(CHAT, "m-mobile").await.unwrap()),
+                2 => {
+                    assert!(core.doc_host.steer_queued_now(CHAT, "m-mobile").await.unwrap());
+                    assert!(codex.requests.lock().unwrap().is_empty());
+                    assert_eq!(ag_prompts.lock().unwrap().len(), 1);
+                    ag.finish.send(()).unwrap();
+                }
+                _ => { ag.finish.send(()).unwrap(); }
+            }
+            wait_for(|| codex.requests.lock().unwrap().len() == 1, "held Run on Codex").await;
+            let got = codex.requests.lock().unwrap()[0].clone();
+            assert_eq!(got.harness, Some(HarnessId::Codex));
+            assert_eq!(got.model.as_deref(), Some("gpt-5.4"));
+            assert_eq!(got.sandbox, zeron_proto::SandboxLevel::ReadOnly);
+            assert!(!got.auto_approve);
+            assert_eq!(got.effective_access(), zeron_proto::AccessMode::Supervised,
+                "delivery={delivery}, variant={variant}");
+            wait_for(|| queue_texts(&core).is_empty(), "held row removed").await;
+            core.doc_host.retry_delivery(CHAT).unwrap();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert_eq!(codex.requests.lock().unwrap().len(), 1, "no duplicate dispatch");
+            assert_eq!(ag_prompts.lock().unwrap().len(), 1);
+            let _ = ag.finish.send(());
+            let _ = codex.finish.send(());
+            core.shutdown().await;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn relayed_run_caps_legacy_auto_approval_at_the_executing_host() {
+    for legacy_auto in [false, true] {
+        let (core, harness, _) = setup(SteeringMode::TurnBoundary).await;
+        let config: zeron_proto::ChatConfig = serde_json::from_value(serde_json::json!({
+            "harness": "mock", "sandbox": "read-only", "access": "supervised",
+        })).unwrap();
+        core.workspace.set_chat_config(CHAT, &config).unwrap();
+        let request: RunRequest = serde_json::from_value(serde_json::json!({
+            "prompt": "remote full run", "harness": "mock", "cwd": "",
+            "sandbox": "danger-full-access", "access": "full-access", "autoApprove": legacy_auto,
+        })).unwrap();
+        let now = chrono::Utc::now().timestamp_millis();
+        let entry = zeron_doc::SessionCommandEntry {
+            id: "remote-command".into(),
+            payload: SessionCommandPayload::Run { request, message_id: "remote-message".into() },
+            issued_by: "remote-device".into(),
+            issued_at: now,
+            based_on: None,
+            expires_at: Some(now + 60_000),
+            status: zeron_doc::SessionCommandStatus::Pending,
+            resolution: None,
+        };
+        let client = zeron_rpc::memory_client(core.rpc_service());
+        for _ in 0..2 {
+            client.call(zeron_rpc::methods::RELAY_COMMAND, serde_json::json!({
+                "chatId": CHAT, "entry": entry,
+            })).await.unwrap();
+        }
+        wait_for(|| harness.requests.lock().unwrap().len() == 1, "relayed Run").await;
+        let requests = harness.requests.lock().unwrap().clone();
+        assert_eq!(requests[0].effective_access(), zeron_proto::AccessMode::Supervised);
+        assert!(!requests[0].auto_approve);
+        assert_eq!(requests[0].sandbox, zeron_proto::SandboxLevel::ReadOnly);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(harness.requests.lock().unwrap().len(), 1, "relay replay must not dispatch twice");
+        let _ = harness.finish.send(());
+        core.shutdown().await;
+    }
+}

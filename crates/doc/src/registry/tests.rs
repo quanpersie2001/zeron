@@ -3606,3 +3606,39 @@ fn a_cloud_agent_choice_made_elsewhere_keeps_the_others() {
     assert_eq!(choices.zeron_mcp_only, Some(true));
     assert_eq!(choices.code_mode, Some(false));
 }
+
+#[test]
+fn deletion_evidence_only_replays_changed_chat_ids_with_unsynced_work() {
+    let mut doc = RegistryDoc::new("dev-a");
+    for n in 0..256 {
+        doc.upsert_chat(&chat(&format!("chat-{n}"), "dev-a")).unwrap();
+    }
+    assert!(doc.take_deleted_chat_ids().is_empty());
+    doc.delete_chat("chat-0").unwrap();
+    assert_eq!(doc.deletion_changes.as_ref().unwrap().len(), 1);
+    assert_eq!(doc.take_deleted_chat_ids(), ["chat-0"]);
+    for n in 0..32 {
+        doc.rename_chat("chat-255", &format!("update-{n}")).unwrap();
+        assert_eq!(doc.deletion_changes.as_ref().unwrap().len(), 1);
+        assert!(doc.take_deleted_chat_ids().is_empty());
+        assert!(doc.deletion_changes.as_ref().unwrap().is_empty());
+    }
+    assert!(doc.pending_ops_len() >= 256);
+    assert!(doc.take_deleted_chat_ids().is_empty());
+}
+
+#[test]
+fn initial_deletion_evidence_combines_authoritative_and_pending_tombstones() {
+    let mut doc = RegistryDoc::new("dev-a");
+    doc.set_local_only(true);
+    doc.upsert_chat(&chat("stored", "dev-a")).unwrap();
+    doc.delete_chat("stored").unwrap();
+    doc.set_local_only(false);
+    doc.upsert_chat(&chat("pending", "dev-a")).unwrap();
+    doc.delete_chat("pending").unwrap();
+    let mut loaded = RegistryDoc::from_bytes(&doc.to_bytes().unwrap(), "dev-a").unwrap();
+    let mut deleted = loaded.take_deleted_chat_ids();
+    deleted.sort();
+    assert_eq!(deleted, ["pending", "stored"]);
+    assert!(loaded.take_deleted_chat_ids().is_empty());
+}

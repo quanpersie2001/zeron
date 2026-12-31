@@ -779,7 +779,7 @@ local function Composer(): Node
 				local quotes = shared.quotes:peek()
 				local cargo, raw, atoms = shared.cargo:peek(), shared.text:peek(), ComposerAtoms.live(shared.atoms)
 				local kept = SideHandoff.question_atoms(raw, arg, atoms)
-				handoff = { text = arg, atoms = kept, quotes = quotes, cargo = cargo, send = true }
+				handoff = { text = arg, atoms = kept, quotes = quotes, cargo = cargo, send = true, overrides = SideHandoff.main_overrides(id, locals) }
 			end
 			if not lanes.new_side_chat(id, nil, { source = lanes.side_source(id), handoff = handoff }) then return end
 			if arg then
@@ -907,8 +907,24 @@ local function Composer(): Node
 		end
 		local plan = where.plan()
 		local failed = function(why: string?)
-			own_notice:set { tone = "danger", text = why, key = if why then nil else "chat.composer.didnt_start", dismissable = true }
-			shared.restore_draft_of("", raw_draft, raw_atoms, carried)
+			if session_id:peek() == nil then
+				own_notice:set { tone = "danger", text = why, key = if why then nil else "chat.composer.didnt_start", dismissable = true }
+			end
+			-- Save the recovered draft under Home even after navigation. Batch
+			-- the draft switch so the active chat keeps its text, atoms and files.
+			ui.batch(function()
+				local showing = shared.showing()
+				shared.show("")
+				shared.lay { text = if #raw_atoms > 0 then raw_draft else text_out, atoms = raw_atoms, cargo = carried, quotes = {} }
+				shared.show(showing)
+			end)
+		end
+		local function first_send_failed(chat_id: string, e: any)
+			-- The host keeps the original prompt and files in its failed row.
+			-- Restoring another draft would give the same send two retry owners.
+			if session_id:peek() == chat_id then
+				own_notice:set { tone = "danger", key = send_error_key(e), dismissable = true }
+			end
 		end
 		if plan.cloud then
 			warm.stop()
@@ -933,7 +949,9 @@ local function Composer(): Node
 					req.cwd = if type(cwd) == "string" and cwd ~= "" then cwd else nil
 					reach:set(nil)
 					store.created(chat_id)
-					store.send(req):after(function() end, function(_e: any) end)
+					store.send(req):after(function() end, function(e: any)
+						first_send_failed(chat_id, e)
+					end)
 				end, function(e: any)
 					local why = if type(e) == "table" and type(e.message) == "string" and string.find(e.message, " ", 1, true)
 						then e.message
@@ -944,6 +962,8 @@ local function Composer(): Node
 						ui.after(0, function()
 							failed(why)
 						end)
+					else
+						failed(why)
 					end
 				end)
 			return
@@ -984,7 +1004,9 @@ local function Composer(): Node
 				store.open(id)
 				slide_to = id
 				route.open_session(id)
-				store.send(req):after(function() end, function(_e: any) end)
+				store.send(req):after(function() end, function(e: any)
+					first_send_failed(id, e)
+				end)
 			end, function(e: any)
 				if warmed then
 					store.unwarm(warmed)

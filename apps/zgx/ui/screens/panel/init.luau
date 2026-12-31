@@ -707,7 +707,7 @@ M.Panel = ui.component(function(props: Props): Node
 		elseif tab.kind == "browser" and Browser then
 			Browser.close(tab)
 		elseif (tab.kind == "side_chat" or tab.kind == "subagent") and lanes_card then
-			lanes_card.watch(tab.id, nil)
+			lanes_card.close(tab.id)
 		elseif tab.kind == "files" then
 			Files.close_tab(tab.id)
 		elseif tab.kind == "file" then
@@ -766,6 +766,9 @@ M.Panel = ui.component(function(props: Props): Node
 		-- Accepting close cancels dispatch before the last tab's exit animation.
 		if tab.kind == "side_chat" and tab.chat and lanes_card then
 			lanes_card.handoff:set_key(tab.chat, nil)
+		end
+		if (tab.kind == "side_chat" or tab.kind == "subagent") and lanes_card then
+			lanes_card.close(tab.id)
 		end
 		local close_with_last = require("@app/screens/settings/prefs").close_panel_with_last_tab:peek() == true
 		local list = state.of(k).tabs

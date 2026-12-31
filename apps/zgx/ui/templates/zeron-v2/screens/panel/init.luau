@@ -642,7 +642,7 @@ M.Panel = ui.component(function(props: Props): Node
 		elseif tab and tab.kind == "browser" and Browser then
 			Browser.close(tab)
 		elseif tab and (tab.kind == "side_chat" or tab.kind == "subagent") and lanes_card then
-			lanes_card.watch(tab.id, nil)
+			lanes_card.close(tab.id)
 		elseif tab and tab.kind == "files" then
 			Files.close_tab(id)
 		elseif tab and tab.kind == "file" then
