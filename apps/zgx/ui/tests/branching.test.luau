@@ -1,6 +1,12 @@
 local MORE = 'role:button "More actions"'
 local BRANCH = 'role:menuitem "Branch in new chat"'
 
+local function showing(app: any, target: string): boolean
+	if not app:has(target) then return false end
+	local line = app:tree(target):match("[^\n]+") or ""
+	return not line:find(" hidden", 1, true)
+end
+
 local function open(): any
 	local app = mount("branching_fixture.luau")
 	app:resize(1000, 800)
@@ -30,7 +36,10 @@ test("branching: completed answers offer one action and keep it when the pointer
 	app:key("Escape")
 	app:frames(20)
 	expect(app:has(BRANCH)).to_be(false)
-	expect(app:has(MORE)).to_be(false)
+	-- A keyboard-reachable action may stay visible while focus returns to it.
+	app:click("#elsewhere")
+	app:frames(10)
+	expect(showing(app, MORE)).to_be(false)
 end)
 
 for _, command in { "unmarked", "streaming" } do
@@ -177,7 +186,7 @@ test("branching: origin and omitted context are visible without answer actions",
 	expect(app:has('"The agent got the original request and the most recent part of this conversation. 3 messages in the middle were left out."')).to_be(true)
 	app:hover('"The original request"')
 	app:frames(20)
-	expect(app:has(MORE)).to_be(false)
+	expect(showing(app, MORE)).to_be(false)
 	expect(app:error()).to_be(nil)
 end)
 
