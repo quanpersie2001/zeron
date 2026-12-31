@@ -146,19 +146,17 @@ impl TitleGenerator {
     ) -> Result<(), EngineError> {
         let workspace = &self.inner.workspace;
         if expected.device_id != workspace.device_id() { return Ok(()); }
-        // Host/cwd reassignment does not take the checkout lock. Hold the registry
-        // guard through git and the row update so it cannot move between checks.
-        workspace.with_chat_checkout(&expected.id, expected, |doc, chat| {
-            if chat.branch != expected.branch || !doc.chat_needs_title(&chat.id)
-                || checkout_shared_with(&doc.read_chats()?, &chat)
-            {
-                return Ok(());
-            }
-            let Some(cwd) = chat.cwd.as_deref() else { return Ok(()) };
-            let renamed = Repos::apply_worktree_rename(
-                std::path::Path::new(cwd), current, target,
-            )?;
-            if Some(renamed.as_str()) != chat.branch.as_deref() {
+        let checkout = workspace.checkout_lock(expected.cwd.as_deref().unwrap_or_default());
+        let _guard = checkout.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let eligible = workspace.with_current_chat(&expected.id, expected, |doc, chat| {
+            Ok(chat.branch == expected.branch && doc.chat_needs_title(&chat.id)
+                && !checkout_shared_with(&doc.read_chats()?, &chat))
+        })?;
+        if !eligible { return Ok(()); }
+        let Some(cwd) = expected.cwd.as_deref() else { return Ok(()) };
+        let renamed = Repos::apply_worktree_rename(std::path::Path::new(cwd), current, target)?;
+        workspace.with_current_chat(&expected.id, expected, |doc, chat| {
+            if chat.branch == expected.branch && Some(renamed.as_str()) != chat.branch.as_deref() {
                 doc.set_chat_branch(&chat.id, &renamed)?;
             }
             Ok(())
