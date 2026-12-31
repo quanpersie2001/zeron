@@ -769,15 +769,10 @@ fn inferred_turn_marks<'a, E: std::borrow::Borrow<SessionMessageEntry>>(
     let unsettled_remote = running.is_none() && entries.iter().rev()
         .find(|entry| entry.borrow().role == MessageRole::Assistant)
         .is_some_and(|entry| entry.borrow().status == Some(MessageStatus::Streaming));
-    let turns = match marked_start {
-        Some(0) => Vec::new(),
-        Some(at) => zeron_doc::turns(&entries[..=at], running),
-        None => zeron_doc::turns(entries, running),
-    };
+    let turns = zeron_doc::turns(entries, running);
     turns.into_iter().filter_map(move |turn| {
         if (marked_start.is_none() && unsettled_remote
             && !remote_settled.is_some_and(|ids| ids.contains(&turn.last_id)))
-            || marked_start.is_some_and(|at| turn.end >= at)
             || entries[turn.end].borrow().turn.is_some()
         {
             return None;
@@ -8388,6 +8383,19 @@ mod inferred_turn_tests {
         let again = with_inferred_turns(raw.clone(), None, &mut kept);
         assert!(Arc::ptr_eq(&published[1], &again[1]));
         assert!(again[2..].iter().zip(&raw[2..]).all(|(a, b)| Arc::ptr_eq(a, b)));
+    }
+
+    #[test]
+    fn exporting_mixed_build_turns_marks_the_proven_gap() {
+        let raw = vec![
+            Arc::new(entry("u1", MessageRole::User)),
+            Arc::new(SessionMessageEntry { turn: mark("u1", TurnOutcome::Completed), ..entry("a1", MessageRole::Assistant) }),
+            Arc::new(entry("u2", MessageRole::User)), Arc::new(entry("a2", MessageRole::Assistant)),
+            Arc::new(entry("u3", MessageRole::User)),
+            Arc::new(SessionMessageEntry { turn: mark("u3", TurnOutcome::Completed), ..entry("a3", MessageRole::Assistant) }),
+        ];
+        let published = with_inferred_turns(raw, None, &mut InferredTurns::default());
+        assert_eq!(published[3].turn, mark("u2", TurnOutcome::Completed));
     }
 
     #[test]
