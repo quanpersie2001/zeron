@@ -68,7 +68,7 @@ end)
 
 local Fixture = ui.component(function(): Node
 	local function fake(y: number, x: number?): any
-		return { peek = function() return { y = y, x = x or 0, height = 24 } end }
+		return { peek = function() return { y = y, x = x or 0, width = 40, height = 24 } end }
 	end
 	local unit = Inline.new(function() return "quotes-unit" end, function() end, function(y)
 		return if y >= 400 then "table" else if y >= 300 then "b" else "a"
