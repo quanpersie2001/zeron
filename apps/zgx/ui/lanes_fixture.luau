@@ -552,7 +552,9 @@ ui.command { id = "lane_localhost", title = "A localhost link on a remote side c
 end }
 ui.command { id = "closed_lane_lookup", title = "A closed lane is not a live session", run = function()
 	lanes.close(link_slot:peek())
-	assert(lanes.session_of("side-a") == nil, "closed views must be let go")
+	-- A late completion may still need the shared handles, but not a cache entry.
+	lanes.view(link_slot:peek()).session:set({ id = "side-a", state = "ready" })
+	assert(lanes.session_of("side-a") == nil, "closed views must not be cached again")
 end }
 ui.command { id = "lane_cd", title = "A lane's reply after a cd", run = function()
 	local reply = "Now [moved](src/moved.rs:5)."
