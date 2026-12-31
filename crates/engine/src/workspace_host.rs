@@ -1814,7 +1814,7 @@ fn verified_gitfile_target(checkout: &std::path::Path) -> Option<std::path::Path
     }
     let registered = String::from_utf8(output.stdout).ok()?;
     let registered = target.join(registered.trim());
-    same_file::is_same_file(registered, checkout).unwrap_or(false).then_some(target)
+    crate::host_paths::same_path_identity(&registered, checkout).then_some(target)
 }
 
 fn common_git_dir(git_dir: &std::path::Path) -> Option<std::path::PathBuf> {
@@ -1908,7 +1908,8 @@ pub(crate) fn linked_worktree_root(path: &std::path::Path) -> Option<String> {
     if worktrees.file_name()? != "worktrees" || canonicalized(worktrees.parent()?.to_path_buf()) != common {
         return None;
     }
-    let root = if common.file_name()? == ".git" { common.parent()? } else { &common };
+    let raw_common = worktrees.parent()?;
+    let root = if raw_common.file_name()? == ".git" { raw_common.parent()? } else { raw_common };
     Some(root.to_string_lossy().into_owned())
 }
 

@@ -138,6 +138,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let core = crate::EngineCore::assemble(dir.path(), Default::default(), HarnessId::Codex, None).unwrap();
         let rpc = core.rpc_service();
+        rpc.handle(methods::MUTATE, json!({"op":"createChat", "chatId":"chat-1", "deviceId":core.device_id,
+            "config":{"harness":"codex", "sandbox":"workspace-write", "access":"full-access"}}))
+            .await.unwrap();
         let agent = zeron_rpc::agent_service(rpc.clone(), "chat-1".into());
         let request = |change: Value| json!({"provider": "codex", "change": change});
         let folder = dir.path().join("missing/config");

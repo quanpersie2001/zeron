@@ -34,7 +34,7 @@ impl HostPathPolicy {
             user_roots: user_roots
                 .into_iter()
                 .map(|root| canonicalize_lenient(&root))
-                .filter(|root| path_within(root, &data_dir) && !same_file::is_same_file(root, &data_dir).unwrap_or(*root == data_dir))
+                .filter(|root| path_within(root, &data_dir) && !same_path_identity(root, &data_dir))
                 .collect(),
             data_dir,
         }
@@ -516,9 +516,29 @@ fn windows_device_kind(path: &Path) -> Option<HostPathRejection> {
 
 // macOS firmlinks may keep distinct canonical spellings of the same folder.
 // Compare ancestor identities too, including the existing prefix of a new path.
+pub(crate) fn same_path_identity(left: &Path, right: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        match (std::fs::metadata(left), std::fs::metadata(right)) {
+            (Ok(left), Ok(right)) => left.dev() == right.dev() && left.ino() == right.ino(),
+            _ => false,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        // Windows canonicalization resolves junctions and case without opening
+        // a file for reading (which could block on a device or named pipe).
+        match (std::fs::canonicalize(left), std::fs::canonicalize(right)) {
+            (Ok(left), Ok(right)) => left == right,
+            _ => false,
+        }
+    }
+}
+
 pub(crate) fn path_within(path: &Path, root: &Path) -> bool {
     path.starts_with(root) || path.ancestors().any(|ancestor| {
-        same_file::is_same_file(ancestor, root).unwrap_or(false)
+        same_path_identity(ancestor, root)
     })
 }
 
@@ -566,6 +586,22 @@ mod tests {
         assert!(path_within(&alias, &root));
         let reverse = HostPathPolicy::new(alias.parent().unwrap(), []);
         assert_eq!(reverse.resolve(file.to_str().unwrap()), Err(HostPathRejection::Internal));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolving_an_outside_fifo_does_not_open_it() {
+        use std::os::unix::ffi::OsStrExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data");
+        std::fs::create_dir(&data).unwrap();
+        let fifo = tmp.path().join("fifo");
+        let name = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let policy = HostPathPolicy::new(&data, []);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || { tx.send(policy.resolve(fifo.to_str().unwrap())).unwrap(); });
+        assert!(rx.recv_timeout(std::time::Duration::from_secs(1)).unwrap().is_ok());
     }
 
     fn data_dir() -> tempfile::TempDir {

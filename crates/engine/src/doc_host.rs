@@ -7711,7 +7711,7 @@ impl DocHost {
             && let Some(cwd) = chat.cwd
             && crate::workspace_host::linked_worktree_root(std::path::Path::new(&cwd))
                 .is_some_and(|root| {
-                    same_file::is_same_file(&root, &repo_path).unwrap_or(false)
+                    crate::host_paths::same_path_identity(Path::new(&root), Path::new(&repo_path))
                 })
             && let Ok(head) = repos.git_head_path(std::path::Path::new(&cwd)).await
             && std::fs::read_to_string(head.with_file_name("zeron-chat"))
@@ -7725,7 +7725,7 @@ impl DocHost {
             && chat.branch.as_deref().is_some_and(|branch| branch.starts_with("zeron/"))
             && let Some(cwd) = chat.cwd
             && crate::workspace_host::linked_worktree_root(Path::new(&cwd))
-                .is_some_and(|root| same_file::is_same_file(&root, &repo_path).unwrap_or(false))
+                .is_some_and(|root| crate::host_paths::same_path_identity(Path::new(&root), Path::new(&repo_path)))
             && repos.current_branch(Path::new(&cwd)).await.ok() == chat.branch
         {
             // A recorded allocation without our ownership proof must not be
