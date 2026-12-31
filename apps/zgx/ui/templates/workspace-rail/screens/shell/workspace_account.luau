@@ -104,6 +104,9 @@ local local_enabled: { [string]: boolean } = {}
 -- list (agents.now, this device's when it isn't targeting another) carries the session and week resets.
 local function resets_of(now: any, id: string, account: any): { [string]: number }
 	local out: { [string]: number } = {}
+	for _, w in account.windows or {} do
+		if type(w.resets) == "number" then out[w.label] = w.resets end
+	end
 	if now.target ~= nil and now.target ~= "" then
 		return out
 	end
@@ -113,10 +116,10 @@ local function resets_of(now: any, id: string, account: any): { [string]: number
 				if acc.id == account.id then
 					local u: any = { windows = account.windows }
 					local session, week = pair(u)
-					if session and acc.session_resets then
+					if session and out[session.label] == nil and acc.session_resets then
 						out[session.label] = acc.session_resets
 					end
-					if week and acc.week_resets then
+					if week and out[week.label] == nil and acc.week_resets then
 						out[week.label] = acc.week_resets
 					end
 				end

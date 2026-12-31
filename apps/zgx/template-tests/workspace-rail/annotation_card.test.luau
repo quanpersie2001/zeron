@@ -22,7 +22,10 @@ test("workspace rail annotations: a sent message's card has what was said, then 
 	before(tree, "The passage picked out", "And this?")
 	before(tree, "And this?", "A second passage")
 	before(tree, "A second passage", "One with nothing said of it")
+	expect(tree).to_contain('"2"')
 	expect(tree).to_contain('"3"')
+	expect(tree).to_contain('"7"')
+	expect(tree).never.to_contain('"1"')
 	expect(tree).never.to_contain("Annotation")
 	local height = tonumber(string.match(tree, "^[^\n]- [%d.]+x([%d.]+)")) :: number
 	expect(height < 260).to_be(true)

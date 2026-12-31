@@ -276,10 +276,7 @@ local function prompt_source(m: any): string
 			images = false
 		end
 	end
-	if #shown == 1 then
-		return if images then "Attached image" else "Attached file"
-	end
-	return if images then `{#shown} attached images` else `{#shown} attached files`
+	return locale.s(if images then "workspace.message_rail.images" else "workspace.message_rail.files", { n = #shown })
 end
 
 local function trim_head(text: string): string?

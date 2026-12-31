@@ -4612,7 +4612,8 @@
       "optional": "可选评论",
       "placeholder": "添加可选评论…",
       "delete": "删除批注",
-      "count": "{n} 条批注"
+      "count": "{n} 条批注",
+      "title": "批注 {n}"
     },
     "usage": {
       "title": "账户用量",
@@ -4664,6 +4665,10 @@
       "model_note": "模型已从 {from} 切换到 {to}。",
       "provider_note": "提供方已从 {from_agent} 切换到 {to_agent}。"
     },
-    "cloud_group": "云端 · {name}"
+    "cloud_group": "云端 · {name}",
+    "message_rail": {
+      "images": "{n} 张附加图片",
+      "files": "{n} 个附加文件"
+    }
   }
 }

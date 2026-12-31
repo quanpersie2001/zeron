@@ -534,7 +534,7 @@ local function row_chip(item: Item, row: State<Item>, props: Props): Node
 			if note ~= "" then
 				return note
 			end
-			return if now.index then `Annotation {now.index}` else (now.name or "")
+			return if now.index then locale.s("workspace.annotation.title", { n = now.index }) else (now.name or "")
 		end
 		if pick then
 			return page_of(now.annotation and now.annotation.url) or now.page or now.name or ""

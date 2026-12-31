@@ -6,25 +6,26 @@ local files = require("@app/screens/files/api")
 
 local MAX_CELLS = 512
 local cells: { [string]: State<FileCard.File | false | nil> } = {}
-local cell_keys: { string } = {}
-local cell_head = 1
 local cell_seq = 0
+local readers: { [string]: number } = {}
 local function cell_of(key: string): State<FileCard.File | false | nil>
 	local cell = cells[key]
 	if not cell then
-		if cell_seq < MAX_CELLS then
+		if cell_seq >= MAX_CELLS then
+			for old, candidate in cells do
+				if (readers[old] or 0) == 0 then
+					cell, cells[old] = candidate, nil
+					break
+				end
+			end
+		end
+		-- A live reader owns its state. Grow only when every cached cell is
+		-- in use; after those readers leave, the same slots can be recycled.
+		if not cell then
 			cell_seq += 1
 			cell = ui.state(`file_card_cell_{cell_seq}`, nil :: FileCard.File | false | nil)
-			cell:set(nil)
-			cell_keys[cell_seq] = key
-		else
-			local old_key = cell_keys[cell_head]
-			cell = cells[old_key]
-			cells[old_key] = nil
-			cell:set(nil)
-			cell_keys[cell_head] = key
-			cell_head = (cell_head % MAX_CELLS) + 1
 		end
+		cell:set(nil)
 		cells[key] = cell
 	end
 	return cell
@@ -48,6 +49,7 @@ local function base_name(path: string): string
 end
 
 local function write_cell(key: string, f: FileCard.File | false)
+	if cells[key] == nil then return end
 	if f == false then
 		missed[key] = ui.now()
 	else
@@ -182,7 +184,13 @@ local function make(session: () -> any?, shows: ((chat: string, path: string) ->
 				return false
 			end
 			local key = `{scope}\0{path}`
-			local f = cell_of(key):get()
+			local cell = cell_of(key)
+			readers[key] = (readers[key] or 0) + 1
+			ui.on_cleanup(function()
+				local n = (readers[key] or 1) - 1
+				readers[key] = if n > 0 then n else nil
+			end)
+			local f = cell:get()
 			if f == nil or (f == false and ui.now() - (missed[key] or 0) > STALE_MS) then
 				look(where, scope, path, outside)
 			end

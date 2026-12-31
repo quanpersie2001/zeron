@@ -1,3 +1,10 @@
+local function geometry(app: any, target: string): any
+	local x, y, w, h = app:tree(target):match(" ([%-%d%.]+),([%-%d%.]+) ([%d%.]+)x([%d%.]+)")
+	return { x = tonumber(x), y = tonumber(y), w = tonumber(w), h = tonumber(h) }
+end
+local function prepare(app: any)
+	app:set_state("workspace_selection_geometry", geometry(app, '"repeat café repeat"'))
+end
 local COMMENT = 'role:textbox "Optional comment"'
 local function fixture(): any
 	local app = mount("workspace_selection_fixture.luau")
@@ -13,6 +20,7 @@ local function inspect(app: any): any
 	return app:state("workspace_selection_report")
 end
 local function select(app: any, legacy: boolean?)
+	prepare(app)
 	app:command(if legacy then "selection.legacy" else "selection.new")
 	-- Dragging real descendant text must reach the Transcript release handler.
 	app:drag('"repeat café repeat"', "#transcript")
@@ -70,7 +78,7 @@ test("workspace quotes: Transcript comment is included in cargo, outgoing contex
 	expect(saved.sent).to_be("Question\n\nSelected from this conversation:\n- [1] Fixture Agent, Today: repeat\n  Comment: check café")
 	app:click('role:button "Comment 1"')
 	app:frames(12)
-	expect(app:has('role:button "Delete annotation"')).to_be(true)
+	assert(app:has('role:button "Delete annotation"'), app:tree())
 	expect(app:has('role:button "Cancel"')).to_be(true)
 	expect(app:has('role:button "Save"')).to_be(true)
 	app:fill(COMMENT, "edited comment")
@@ -130,6 +138,7 @@ end)
 
 test("workspace quotes: Transcript Ask pill sends selection to side chat without source cargo", function()
 	local app = fixture()
+	prepare(app)
 	app:command("selection.new")
 	app:drag('"repeat café repeat"', "#transcript")
 	app:frames(12)

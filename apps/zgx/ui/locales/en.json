@@ -4612,7 +4612,8 @@
       "optional": "Optional comment",
       "placeholder": "Add an optional comment...",
       "delete": "Delete annotation",
-      "count": "{n, plural, one {# annotation} other {# annotations}}"
+      "count": "{n, plural, one {# annotation} other {# annotations}}",
+      "title": "Annotation {n}"
     },
     "usage": {
       "title": "Account usage",
@@ -4664,6 +4665,10 @@
       "model_note": "Model changed from {from} to {to}.",
       "provider_note": "Provider changed from {from_agent} to {to_agent}."
     },
-    "cloud_group": "Cloud · {name}"
+    "cloud_group": "Cloud · {name}",
+    "message_rail": {
+      "images": "{n, plural, one {Attached image} other {# attached images}}",
+      "files": "{n, plural, one {Attached file} other {# attached files}}"
+    }
   }
 }

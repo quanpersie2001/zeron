@@ -148,7 +148,7 @@ local function annotations_pill(quotes: { Attachment }, room: () -> number): Nod
 			return comment
 		end, function(): string
 			return selected
-		end, if count > 1 then i else nil))
+		end, tonumber(string.match(a.name or "", "^%[(%d+)%]")) or (if count > 1 then i else nil)))
 	end
 	local card = HoverCard.Card {
 		id = "annotations-card",

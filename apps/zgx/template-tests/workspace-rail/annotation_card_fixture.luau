@@ -17,9 +17,9 @@ return ui.column {
 		id = "m1",
 		text = "Look at these",
 		attachments = {
-			{ kind = "file", name = "Quote", quote = string.rep(NOTED, 8), comment = "Why this one?" },
-			{ kind = "file", name = "Quote", quote = "A second passage", comment = "And this?" },
-			{ kind = "file", name = "Quote", quote = "One with nothing said of it" },
+			{ kind = "file", name = "[2] Fixture Agent", quote = string.rep(NOTED, 8), comment = "Why this one?" },
+			{ kind = "file", name = "[3] Fixture Agent", quote = "A second passage", comment = "And this?" },
+			{ kind = "file", name = "[7] Fixture Agent", quote = "One with nothing said of it" },
 		},
 	},
 	Cargo.Strip { items = items, on_remove = function() end },

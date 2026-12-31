@@ -44,7 +44,6 @@ local Attribution = ui.component(function(): Node
 	local make = Inline.new
 	Inline.new = function(...)
 		local own = make(...)
-		own.select({ "attribution-user", "attribution-assistant" })
 		local register = own.register
 		own.register = function(...)
 			local node = register(...)
@@ -53,18 +52,12 @@ local Attribution = ui.component(function(): Node
 		end
 		return own
 	end
+	local geometry = ui.state("workspace_attribution_geometry", {} :: any)
 	local function payload(user_only: boolean)
-		local user, assistant
-		for _, node in collected do
-			if node.message == "attribution-user" then user = node end
-			if node.message == "attribution-assistant" then assistant = node end
-		end
-		user, assistant = assert(user), assert(assistant)
-		local function rect(node: any)
-			local el = assert(node.ref:peek())
-			return { x = el.x, y = el.y, w = el.width, h = el.height }
-		end
-		local shown, offscreen = rect(assistant), rect(user)
+		local user = { text = "offscreen user words" }
+		local assistant = { text = "painted assistant words" }
+		local boxes = geometry:peek()
+		local shown, offscreen = assert(boxes.assistant), assert(boxes.user)
 		assert(offscreen.y + offscreen.h <= assert(viewport:peek()).y, "user glyphs are offscreen but their node remains mounted")
 		local segments = {{ node_text = user.text, start_byte = 0, end_byte = #user.text, rects = {}, bounds = offscreen }}
 		if not user_only then table.insert(segments, { node_text = assistant.text, start_byte = 0, end_byte = #assistant.text, rects = { shown }, bounds = shown }) end

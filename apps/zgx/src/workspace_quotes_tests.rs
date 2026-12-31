@@ -848,7 +848,7 @@ fn workspace_rail_large_images_are_files_in_both_attachment_paths() {
     "#).unwrap();
     let mut app = TestApp::new(|runtime| {
         let host = ScriptHost::new(runtime, ui.join("large_image_fixture.luau"));
-        host.function("chat.image_previewable", |_| Value::Bool(false));
+        host.function("chat.image_previewable", |path| Value::Bool(path == Value::from("/large.png")));
         host
     });
     app.frames(5);
@@ -858,7 +858,7 @@ fn workspace_rail_large_images_are_files_in_both_attachment_paths() {
     let drafts = app.host.states().into_iter().find(|(n, _)| n == "chat.composer.drafts");
     assert!(drafts.is_some(), "{:?}", app.host.states());
     let text = format!("{:?}", drafts.unwrap().1);
-    assert!(text.contains("large.png") && text.contains("small.png"), "{text}");
+    assert!(text.contains("large.png") && text.contains("small.png") && text.contains("remote.png"), "{text}");
     assert_eq!(text.matches("Str(\"image\")").count(), 1, "{text}");
 }
 
@@ -881,6 +881,7 @@ fn workspace_rail_plain_stream_preserves_native_selection_until_annotation() {
             end
             return own
         end
+        ui.command { id = "copy", title = "Copy", shortcut = "cmd+c", run = function() ui.invoke("copy_selection", nil) end }
         local Shared = require("@app/screens/chat/shared")
         local messages = ui.state("lazy_messages", {{id = "stream", role = "assistant", text = "streaming café passage", streaming = true}})
         ui.command {id = "append", title = "append", run = function()
@@ -891,7 +892,12 @@ fn workspace_rail_plain_stream_preserves_native_selection_until_annotation() {
             on_attach = function(q) Shared.attach_quote(q, "lazy") end,
         } end) {}
     "#).unwrap();
-    let mut app = TestApp::new(|runtime| ScriptHost::new(runtime, ui.join("lazy_quotes_fixture.luau")));
+    let mut app = TestApp::with_desktop(|runtime| ScriptHost::new(runtime, ui.join("lazy_quotes_fixture.luau")));
+    let weak = app.ui.downgrade();
+    let desktop = app.desktop.clone().unwrap();
+    app.host.action("copy_selection", move |_| {
+        if let Some(ui) = weak.upgrade() { desktop.copy(ui.selected_text()); }
+    });
     let selection = app.host.shared("selection", Value::Nil);
     let weak = app.ui.downgrade();
     app.host.action("read_selection", move |_| {
@@ -920,13 +926,15 @@ fn workspace_rail_plain_stream_preserves_native_selection_until_annotation() {
     assert_eq!(app.error(), None);
     assert!(app.find("role:button \"Add to chat\"").is_some(), "{}", app.tree());
     assert_eq!(app.ui.selected_text(), copied, "release must preserve copyable text");
+    assert!(app.host.run_command("copy"));
+    assert_eq!(app.desktop.as_ref().unwrap().clipboard(), copied);
     assert_eq!(registered(&app), Value::Num(0.), "selection alone must not mount maps");
     app.click("role:button \"Add to chat\"");
     app.frames(10);
     assert!(app.find("role:textbox \"Optional comment\"").is_some(), "{}", app.tree());
-    app.click("role:button \"Add to chat\"");
-    app.frames(10);
     assert!(app.host.run_command("append"));
+    app.frames(10);
+    app.click("role:button \"Add to chat\"");
     app.frames(15);
     assert_eq!(app.error(), None);
     assert!(app.find("role:button \"Comment 1\"").is_some(), "{} cargo: {:?}", app.tree(), app.host.shared("chat.composer.drafts", Value::Nil).with_untracked(Clone::clone));
@@ -1058,6 +1066,13 @@ fn workspace_rail_message_navigation_opens_by_keyboard_without_hover_focus_theft
     app.hover("#message-rail-list");
     app.frames(10);
     assert_eq!(app.ui.input.focused(), Some(trigger), "hover must not move keyboard focus");
+    app.ui.dispatch(zgx::input::InputEvent::PointerMove { x: 0., y: 0. });
+    app.key(zgx::input::Key::Enter);
+    app.frames(10);
+    app.key(zgx::input::Key::Tab);
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    app.frames(10);
+    assert!(app.find("#message-rail-list").is_none(), "{}", app.tree());
     assert_eq!(app.error(), None);
 }
 
@@ -1090,7 +1105,11 @@ fn workspace_rail_message_actions_can_be_opened_without_hovering() {
     app.ui.scene.borrow_mut().resize(1000., 800.);
     app.frames(30);
     let more = app.target(".message-actions >> role:button \"More actions\"").unwrap();
-    assert!(app.ui.input.focus(&app.ui.scene, Some(more)));
+    for _ in 0..100 {
+        if app.ui.input.focused() == Some(more) { break; }
+        app.key(zgx::input::Key::Tab);
+    }
+    assert_eq!(app.ui.input.focused(), Some(more), "actions must be reachable by Tab");
     app.frames(10);
     app.key(zgx::input::Key::Enter);
     app.frames(15);
@@ -1148,4 +1167,188 @@ fn workspace_rail_cold_account_controls_seed_a_complete_catalog() {
     let app = TestApp::new(|runtime| ScriptHost::new(runtime, ui.join("cold_catalog_fixture.luau")));
     app.frames(5);
     assert_eq!(app.error(), None);
+}
+
+#[test]
+fn workspace_rail_metadata_budget_does_not_cycle_after_512_paths() {
+    let root = tempfile::tempdir().unwrap();
+    let ui = composed(root.path());
+    std::fs::write(ui.join("metadata_budget_fixture.luau"), r#"
+        local cards = require("@app/screens/chat/file_cards")(function()
+            return { id = "budget", cwd = "/root" }
+        end)
+        return ui.component(function()
+            ui.effect(function()
+                for i = 1, 513 do cards.find(`/root/{i}.txt`) end
+            end)
+            return ui.div {}
+        end) {}
+    "#).unwrap();
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = calls.clone();
+    let app = TestApp::new(|runtime| {
+        let host = ScriptHost::new(runtime, ui.join("metadata_budget_fixture.luau"));
+        host.async_action("files.metadata", move |arg| {
+            seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let entries = arg.field("paths").unwrap().list().iter().map(|_| Value::record([
+                ("kind", Value::from("file")), ("size", Value::Num(1.)),
+            ])).collect::<Vec<_>>();
+            async move { Ok(Value::List(entries.into())) }
+        });
+        host
+    });
+    app.frames(20);
+    let before = calls.load(std::sync::atomic::Ordering::Relaxed);
+    app.frames(30);
+    assert_eq!(app.error(), None);
+    assert!(before > 0);
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), before);
+}
+
+#[test]
+fn workspace_rail_csv_header_remeasures_when_same_column_count_changes() {
+    let root = tempfile::tempdir().unwrap();
+    let ui = composed(root.path());
+    std::fs::write(ui.join("csv_reflow_fixture.luau"), r#"
+        require("@ds/tokens").setup()
+        local text = ui.state("csv_text", "A,B\n1,2")
+        ui.command { id = "long", title = "long", run = function()
+            text:set("A,A very long descriptive header with many wide WWW words repeated many times so that it wraps across several lines\n1,2")
+        end }
+        return ui.component(function() return require("@ds/csv_table") {
+            text = function() return text:get() end, on_bad = function() error("valid csv") end,
+        } end) {}
+    "#).unwrap();
+    let mut app = TestApp::new(|runtime| ScriptHost::new(runtime, ui.join("csv_reflow_fixture.luau")));
+    app.ui.scene.borrow_mut().resize(400., 300.);
+    app.frames(10);
+    let before = app.bounds(".data-table-head").height;
+    app.host.run_command("long");
+    app.frames(12);
+    assert_eq!(app.error(), None);
+    assert!(app.bounds(".data-table-head").height > before, "{}", app.tree());
+}
+
+
+#[test]
+fn workspace_rail_file_preview_shrinks_before_unmounting() {
+    let root = tempfile::tempdir().unwrap();
+    let ui = composed(root.path());
+    std::fs::write(ui.join("file_close_fixture.luau"), r#"
+        require("@ds").setup()
+        local body = string.rep("A line of the file.\n", 12)
+        local files = {
+            find = function(t) return {path = t, name = "a.txt", size = #body} end,
+            check = function() end, here = function() return true end,
+            read = function() return {after = function(_, ok) ok({text = body, size = #body}) end} end,
+        }
+        return ui.column { id = "card", w = 600,
+            require("@ds/file_card").Row {items = {{target = "/tmp/a.txt", words = "a.txt"}}, files = files},
+        }
+    "#).unwrap();
+    let mut app = TestApp::new(|runtime| ScriptHost::new(runtime, ui.join("file_close_fixture.luau")));
+    app.ui.scene.borrow_mut().resize(700., 600.);
+    app.frames(12);
+    let closed = app.bounds("#card").height;
+    app.click("role:button \"a.txt\"");
+    app.frames(5);
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    app.frames(10);
+    let opened = app.bounds("#card").height;
+    assert!(opened > closed + 30.);
+    app.click("role:button \"a.txt\"");
+    app.frames(2);
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    app.frames(2);
+    let closing = app.bounds("#card").height;
+    assert!(closing > closed + 5., "preview must remain in flow during closing: {closed} -> {opened} -> {closing}");
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    app.frames(10);
+    assert!((app.bounds("#card").height - closed).abs() < 1.);
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn workspace_rail_quote_pin_uses_rewrapped_byte_range_not_text_fraction() {
+    let root = tempfile::tempdir().unwrap();
+    let ui = composed(root.path());
+    std::fs::write(ui.join("pin_reflow_fixture.luau"), r#"
+        require("@ds").setup()
+        local Inline = require("@ds/inline_quotes")
+        local Shared = require("@app/screens/chat/shared")
+        local prefix = string.rep("short line\n", 10)
+        local text = prefix .. string.rep("a long final line of words ", 80)
+        return ui.component(function()
+            local quotes = Inline.new(function() return "pin-reflow" end, function() end)
+            quotes.select({"m"})
+            local register = quotes.register
+            quotes.register = function(...)
+                local node = register(...)
+                ui.after(0, function()
+                    Shared.attach_quote({text = prefix, who = "Agent", msg_id = "m", byte_range = {
+                        msg_id = "m", node_text = node.text, start_byte = 0, end_byte = #prefix - 1,
+                        end_x = 70, end_y = 216, end_w = 600,
+                    }}, "pin-reflow")
+                end)
+                return node
+            end
+            return ui.column { w_full = true, provide = {inline_quotes = quotes, message = "m"},
+                require("@ds/markdown") {text = text, breaks = true},
+            }
+        end) {}
+    "#).unwrap();
+    let mut app = TestApp::new(|runtime| ScriptHost::new(runtime, ui.join("pin_reflow_fixture.luau")));
+    let weak = app.ui.downgrade();
+    app.host.function("text_range_end", move |request| {
+        weak.upgrade().map_or(Value::Nil, |ui| crate::text_range_end(&ui, &request))
+    });
+    app.ui.scene.borrow_mut().resize(600., 1600.);
+    app.frames(15);
+    assert_eq!(app.error(), None);
+    let y = app.bounds("role:button \"Comment 1\"").y;
+    app.ui.scene.borrow_mut().resize(300., 1600.);
+    app.frames(15);
+    let after = app.bounds("role:button \"Comment 1\"").y;
+    assert!((after - y).abs() < 5., "short lines do not rewrap: pin {y} -> {after}");
+}
+
+
+#[test]
+fn workspace_rail_chips_and_unlit_annotated_code_keep_their_own_wash() {
+    let root = tempfile::tempdir().unwrap();
+    let ui = composed(root.path());
+    std::fs::write(ui.join("quote_wash_fixture.luau"), r#"
+        require("@ds").setup()
+        local text = "Keep inline code and src/a.rs"
+        local Shared = require("@app/screens/chat/shared")
+        Shared.attach_quote({text = "inline code", who = "Agent", msg_id = "m", byte_range = {
+            msg_id = "m", node_text = text, start_byte = 5, end_byte = 16,
+        }}, "wash")
+        return ui.component(function()
+            local quotes = require("@ds/inline_quotes").new(function() return "wash" end, function() end, nil, function() return false end)
+            return ui.column { w_full = true, provide = {inline_quotes = quotes, message = "m"},
+                require("@ds/markdown") {text = "Keep `inline code` and [src/a.rs](zeron-file:src/a.rs)"},
+            }
+        end) {}
+    "#).unwrap();
+    let app = TestApp::new(|runtime| ScriptHost::new(runtime, ui.join("quote_wash_fixture.luau")));
+    app.ui.scene.borrow_mut().resize(800., 600.);
+    app.frames(15);
+    assert_eq!(app.error(), None);
+    let scene = app.ui.scene.borrow();
+    let mut checked_code = false;
+    let mut checked_chip = false;
+    for (node, _) in app.ui.semantics.borrow().iter() {
+        if let zgx::scene::NodeKind::RichText { text } = scene.kind(node) {
+            for run in text.runs() {
+                let shown = &text.text()[run.range.clone()];
+                if shown.contains("inline code") || shown.contains("src/a.rs") {
+                    assert!(run.background.is_some_and(|color| color.3 > 0), "{shown}: {:?}", run.background);
+                    checked_code |= shown.contains("inline code");
+                    checked_chip |= shown.contains("src/a.rs");
+                }
+            }
+        }
+    }
+    assert!(checked_code && checked_chip);
 }

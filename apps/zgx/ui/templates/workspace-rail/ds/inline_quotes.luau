@@ -314,7 +314,7 @@ function M.new(key: () -> string?, edit: (any, any, Ref) -> (), message_at: ((y:
 				end
 				local tail_rect = (if source.rects and #source.rects > 0 and source.rects[#source.rects].x ~= nil then source.rects[#source.rects] else nil) or selection.bottom or rect
 				local end_x = if el and tail_rect and tail_rect.x and el.x then (tail_rect.x + (tail_rect.w or 0)) - el.x else nil
-				local end_y = if el and tail_rect and tail_rect.y and el.y then math.max(0, tail_rect.y - el.y) else nil
+				local end_y = if el and tail_rect and tail_rect.y and el.y then math.clamp(tail_rect.y - el.y, 0, math.max(0, (el.height or 0) - (tail_rect.h or 24))) else nil
 				local end_w = if el then el.width else nil
 				table.insert(located, { msg_id = msg, node_text = best.text, start_byte = start, end_byte = finish, text = string.sub(best.text, start + 1, finish), line_y = if el then math.max(0, y - el.y) else 0, line_x = if el and rect and rect.x and el.x then rect.x - el.x else 0, end_x = end_x, end_y = end_y, end_w = end_w, node_key = best.key, key_occurrence = if best.ref then table.find(keyed, best) or 1 else best.key_occurrence, occurrence = if best.ref then table.find(peers, best) or 1 else best.occurrence })
 			end

@@ -138,9 +138,16 @@ return ui.component(function(props: Props): Node
 		local out: ContainerProps = {
 			w_full = true,
 			h = if head then function(): number
-				local lines = 1
-				for c = 1, n do lines = math.max(lines, math.ceil(chars(shown((rows[1] or {})[c])) / MOST_CHARS)) end
-				return lines * 20 + pad * 2
+				version:get()
+				local height = 20
+				for c = 1, n do
+					local measured = ui.measure_text(shown((rows[1] or {})[c]), {
+						size = size, weight = ui.theme.get("font.weight.medium"),
+						line_height = 20, max_w = math.max(1, (widths[c] or width_of(2)) - pad * 2),
+					})
+					height = math.max(height, measured.h)
+				end
+				return height + pad * 2
 			end else ROW,
 			shrink = 0,
 			relative = true,

@@ -1,3 +1,10 @@
+local function geometry(app: any, target: string): any
+	local x, y, w, h = app:tree(target):match(" ([%-%d%.]+),([%-%d%.]+) ([%d%.]+)x([%d%.]+)")
+	return { x = tonumber(x), y = tonumber(y), w = tonumber(w), h = tonumber(h) }
+end
+local function prepare(app: any)
+	app:set_state("workspace_selection_geometry", geometry(app, '"repeat café repeat"'))
+end
 -- The runner applies workspace-rail over ui before mounting this fixture.
 local function fixture(): any
 	local app = mount("workspace_quotes_fixture.luau")
@@ -93,6 +100,7 @@ end)
 test("workspace quotes: reselecting badge-bearing prose and syntax code omits only inserted text", function()
 	for _, case in { { "rich", "Renamed café tail" }, { "code", "local café = 1\nprint(café)" } } do
 		local app = fixture()
+		app:set_state("workspace_attribution_geometry", { user = geometry(app, '"offscreen user words"'), assistant = geometry(app, '"painted assistant words"') })
 		app:command(`quotes.{case[1]}`)
 		app:frames(3)
 		app:command("quotes.sanitize")
@@ -123,6 +131,7 @@ test("workspace quotes: pending Transcript note survives scroll reflow and tempo
 	local app = mount("workspace_selection_fixture.luau")
 	app:resize(760, 600)
 	app:frames(15)
+	prepare(app)
 	app:command("selection.new")
 	app:drag('"repeat café repeat"', "#transcript")
 	app:frames(12)
@@ -159,6 +168,7 @@ end)
 test("workspace quotes: legacy selection spanning a real badge maps copied display back to plain text", function()
 	for _, case in { { "middle", "repeat café repeat" }, { "code", "local café = 1\nprint(café)" } } do
 		local app = fixture()
+		app:set_state("workspace_attribution_geometry", { user = geometry(app, '"offscreen user words"'), assistant = geometry(app, '"painted assistant words"') })
 		app:command(`quotes.{case[1]}`)
 		app:frames(3)
 		app:command("quotes.legacy")
@@ -229,6 +239,7 @@ end)
 test("workspace quotes: mapped offscreen segment endpoints determine speaker timestamp and message", function()
 	for _, case in { { "attribution", "You and Fixture Agent", nil, 2 }, { "attribution-user", "You", "Yesterday", 1 } } do
 		local app = fixture()
+		app:set_state("workspace_attribution_geometry", { user = geometry(app, '"offscreen user words"'), assistant = geometry(app, '"painted assistant words"') })
 		app:command(`quotes.{case[1]}`)
 		app:drag('"painted assistant words"', "#transcript")
 		app:frames(12)
@@ -253,7 +264,8 @@ test("workspace quotes: reselecting a saved quote opens its note and empty Enter
 	app:frames(15)
 	local comment = 'role:textbox "Optional comment"'
 	for pass = 1, 2 do
-		app:command("selection.new")
+		prepare(app)
+	app:command("selection.new")
 		app:drag('#transcript >> ~"repeat café repeat"', "#transcript")
 		app:frames(12)
 		app:click('role:button "Add to chat"')

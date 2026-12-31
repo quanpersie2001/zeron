@@ -812,17 +812,22 @@ local function pin_pos(mark: any, node: any, line_h: number, box_w: number, min_
 	if pin and pin.x ~= nil and pin.y ~= nil and (w == 0 or pin.w == nil or math.abs(w - pin.w) <= 4) then
 		ax, ay = pin.x, pin.y
 	else
-		local total = math.max(1, #(if node then node.text else ""))
-		local frac = math.clamp((mark[2] or 0) / total, 0, 1)
-		local lines = math.max(1, math.floor((h + 2) / math.max(1, line_h) + 0.5))
-		local pos = frac * lines
-		local row = math.min(lines - 1, math.floor(pos))
-		local col = pos - row
-		if frac >= 0.99 and col < 0.05 then
-			col = 1
+		local start_byte, end_byte = math.max(0, (mark[1] or 1) - 1), mark[2] or 0
+		-- Canonical bytes may have native chip padding in the displayed text.
+		local function displayed(byte: number): number
+			for _, piece in node.display_map or {} do
+				if byte >= piece[3] and byte <= piece[4] and piece[3] ~= piece[4] then
+					return piece[1] + byte - piece[3]
+				end
+			end
+			return byte
 		end
-		ax = col * (if w > 0 then w else 200)
-		ay = row * line_h
+		local ok, point = pcall(ui.call_sync, "text_range_end", {
+			text = node.display_text or node.text, x = if el then el.x else 0, y = if el then el.y else 0,
+			start_byte = displayed(start_byte), end_byte = displayed(end_byte),
+		})
+		ax = if ok and point then point.x else (if pin then pin.x else 0)
+		ay = if ok and point then point.y else (if pin then pin.y else 0)
 	end
 	local left = ax - 3
 	local bound = math.max(box_w, w)

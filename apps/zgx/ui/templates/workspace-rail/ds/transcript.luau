@@ -2329,6 +2329,18 @@ local function Transcript(props: Props): Node
 		end
 	end
 	local function comment(q: any, s: any)
+		-- Preserve source ownership before maps add headroom or reflow a row.
+		s = table.clone(s)
+		if s.segments then
+			s.segments = table.clone(s.segments)
+			for i, source in s.segments do
+				local copy = table.clone(source)
+				local r = source.bounds or (source.rects and source.rects[1])
+				local row = if r then row_at(r.y + (r.h or r.height or 0) / 2) else nil
+				copy.msg_id = if row then row.m.id else source.msg_id
+				s.segments[i] = copy
+			end
+		end
 		inline.select(selection_ids(s))
 		ui.after(0, function()
 		q = quote_of(s)
@@ -2381,12 +2393,23 @@ local function Transcript(props: Props): Node
 			cancel_comment()
 		end
 	end)
+	local function same_selection(a: any, b: any): boolean
+		if a.text ~= b.text or a.start_byte ~= b.start_byte or a.end_byte ~= b.end_byte then return false end
+		local first, last = a.segments or {}, b.segments or {}
+		if #first ~= #last then return false end
+		for i, segment in first do
+			local other = last[i]
+			if segment.node ~= other.node or segment.node_text ~= other.node_text
+				or segment.start_byte ~= other.start_byte or segment.end_byte ~= other.end_byte then return false end
+		end
+		return true
+	end
 	local Action = ui.component(function(): Node
 		local pill = ui.ref()
 		ui.every(WATCH, function()
 			local at = spot:peek()
 			local s = read()
-			if not s or (at and (s.text ~= at.selection.text or s.start_byte ~= at.selection.start_byte or s.end_byte ~= at.selection.end_byte)) then
+			if not s or (at and not same_selection(s, at.selection)) then
 				spot:set(nil)
 				return false
 			end
