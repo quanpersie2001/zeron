@@ -7279,6 +7279,19 @@ impl DocHost {
                 {
                     request.cwd = cwd;
                 }
+                // The command log is durable across builds and sync. Preserve an
+                // isolated child's intent even when a later send omits its spec.
+                if request.worktree.is_none()
+                    && self.workspace().and_then(|ws| ws.chat(chat_id).ok().flatten())
+                        .is_some_and(|chat| chat.child_kind == Some(zeron_proto::ChildKind::Subagent))
+                {
+                    request.worktree = handle.doc.read_commands()?.iter().rev().find_map(|command| {
+                        match &command.payload {
+                            SessionCommandPayload::Run { request, .. } => request.worktree.clone(),
+                            _ => None,
+                        }
+                    });
+                }
                 self.validate_delegated_run(chat_id, &request)?;
                 let worktree_spec = request.worktree.take();
                 let fresh_worktree = match &worktree_spec {
@@ -7709,13 +7722,38 @@ impl DocHost {
             tracing::info!(chat = %chat_id, cwd = %cwd, "worktree spec: reusing the chat's existing worktree");
             return Ok((cwd, None));
         }
+        if let Some(ws) = self.workspace()
+            && let Ok(Some(chat)) = ws.chat(chat_id)
+            && chat.branch.as_deref().is_some_and(|branch| branch.starts_with("zeron/"))
+            && let Some(cwd) = chat.cwd
+            && crate::workspace_host::linked_worktree_root(Path::new(&cwd))
+                .is_some_and(|root| same_file::is_same_file(&root, &repo_path).unwrap_or(false))
+            && repos.current_branch(Path::new(&cwd)).await.ok() == chat.branch
+        {
+            // A recorded allocation without our ownership proof must not be
+            // deleted or replaced with another checkout on every retry.
+            tracing::warn!(chat = %chat_id, path = %cwd, "worktree kept: ownership cannot be verified");
+            return Err(EngineError::Other(format!("Worktree kept at {cwd}; its ownership stamp cannot be verified. Repair it before retrying")));
+        }
         let worktree = repos
             .create_worktree(std::path::Path::new(&repo_path), &spec.base)
             .await?;
         // A cloud side chat can inherit another chat's linked checkout. The
         // registry cwd alone is not evidence that this chat allocated it.
-        let head = repos.git_head_path(std::path::Path::new(&worktree.path)).await?;
-        std::fs::write(head.with_file_name("zeron-chat"), chat_id)?;
+        // Record the allocation before any further probe or file write can fail.
+        if let Some(ws) = self.workspace() {
+            ws.set_chat_cwd(chat_id, &worktree.path)?;
+            ws.set_chat_branch(chat_id, &worktree.branch)?;
+        }
+        let stamp = async {
+            let head = repos.git_head_path(std::path::Path::new(&worktree.path)).await?;
+            std::fs::write(head.with_file_name("zeron-chat"), chat_id)?;
+            Ok::<_, EngineError>(())
+        }.await;
+        if let Err(error) = stamp {
+            tracing::warn!(chat = %chat_id, path = %worktree.path, %error, "allocated worktree kept; ownership stamp needs repair");
+            return Err(EngineError::Other(format!("Worktree kept at {} but its ownership stamp could not be saved; repair it before retrying", worktree.path)));
+        }
         tracing::info!(
             chat = %chat_id,
             path = %worktree.path,

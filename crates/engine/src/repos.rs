@@ -1316,13 +1316,14 @@ impl Repos {
             Some(repo_path),
         )
         .await?;
-        let checkout = self.checkout_identity(&path).await?;
+        // Identity is optional; a failed probe must not hide a newly allocated checkout.
+        let checkout = self.checkout_identity(&path).await.ok();
         Ok(Worktree {
             repo_path: repo_path.to_string_lossy().to_string(),
             path: path.to_string_lossy().to_string(),
             branch: branch_name,
             name,
-            checkout_id: Some(checkout.id),
+            checkout_id: checkout.map(|checkout| checkout.id),
         })
     }
 

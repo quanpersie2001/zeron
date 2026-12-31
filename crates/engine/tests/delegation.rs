@@ -930,5 +930,15 @@ async fn audit_failed_worktree_leaves_parent_waiting() {
     let commands = rig.core.doc_host.open("kid").unwrap().doc().read_commands().unwrap();
     assert_eq!(commands[0].status, zeron_doc::SessionCommandStatus::Rejected);
     assert_eq!(rig.wakes()[0].0.tasks[0].status, DelegatedStatus::Failed);
+    let mut follow_up = run_request(HarnessId::Codex, "try again");
+    follow_up.cwd = repo.display().to_string();
+    let retry = rig.core.doc_host.queue_command("kid", SessionCommandPayload::Run {
+        request: follow_up, message_id: "follow-up".into(),
+    }).unwrap();
+    rig.until("the follow-up also refuses the shared checkout", |r| {
+        r.core.doc_host.open("kid").unwrap().doc().read_commands().unwrap().iter()
+            .any(|c| c.id == retry && c.status == zeron_doc::SessionCommandStatus::Rejected)
+    }).await;
+    assert!(rig.core.sessions.session_status("kid").is_none());
     rig.core.shutdown().await;
 }

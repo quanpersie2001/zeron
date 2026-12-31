@@ -1159,3 +1159,35 @@ async fn worktree_location_rejects_unlaunchable_windows_destinations() {
             .all(|branch| !branch.starts_with("zeron/"))
     );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_ownership_stamp_keeps_and_reports_the_allocated_checkout() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let repo = root.join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-b", "main"]);
+    git(&repo, &["-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "--allow-empty", "-m", "base"]);
+    let hook = repo.join(".git/hooks/post-checkout");
+    std::fs::write(&hook, "#!/bin/sh\nmkdir \"$(git rev-parse --git-path zeron-chat)\"\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let cwds = Arc::new(Mutex::new(Vec::new()));
+    let registry = HarnessRegistry::new();
+    registry.register(Arc::new(RecordingHarness { cwds: cwds.clone() }));
+    let core = EngineCore::assemble(&root.join("data"), Arc::new(registry), HarnessId::Mock, None).unwrap();
+    core.workspace.create_space("space", &core.device_id, &repo.to_string_lossy(), None, true).unwrap();
+    core.workspace.create_chat_hosted(CHAT, Some("space"), Some(&core.device_id), None, None, None, None, None).unwrap();
+    for message in ["first", "retry"] {
+        let command = core.doc_host.queue_command(CHAT, run_payload(message, &repo.to_string_lossy(), Some("space"))).unwrap();
+        wait_for(|| command_state(&core, CHAT, &command).is_some_and(|(s, _)| s == SessionCommandStatus::Rejected), "ownership refusal").await;
+    }
+    let chat = core.workspace.chat(CHAT).unwrap().unwrap();
+    let allocated = PathBuf::from(chat.cwd.unwrap());
+    assert_ne!(allocated, repo);
+    assert!(allocated.is_dir());
+    assert_eq!(std::fs::read_dir(allocated.parent().unwrap()).unwrap().count(), 1);
+    assert!(cwds.lock().unwrap().is_empty());
+    core.shutdown().await;
+}
