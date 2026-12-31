@@ -81,6 +81,7 @@ export type Props = {
 	open_link: ((target: string) -> ())?,
 	open_path: ((target: string) -> ())?,
 	path_menu: ((target: string) -> Markdown.LinkMenu?)?,
+	link_tip: ((target: string, label: string?) -> any)?,
 	path_tip: ((target: string) -> any?)?,
 	link_owner: (string | () -> string?)?,
 	chat_of: ((id: string) -> { title: string, mark: Mark.Name?, status: string?, detail: string? }?)?,
@@ -208,6 +209,9 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean, ad
 			set_copied(false)
 		end)
 	end
+	local focused = ui.use_state(0)
+	local function focus() focused:add(1) end
+	local function blur() focused:set(math.max(0, focused:peek() - 1)) end
 	return ui.row {
 		on_visible = function(visible: boolean)
 			if not visible then open:set(false) end
@@ -220,10 +224,11 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean, ad
 		selectable = false,
 		ui.presence(function(): string?
 			local now = row:get()
-			return if (hovered() or open:get()) and (now.at or now.copy or (now.branches and branch)) and not now.streaming then "shown" else nil
+			return if (now.at or now.copy or (now.branches and branch)) and not now.streaming then "shown" else nil
 		end, function(): Node
 			return ui.row {
 				class = "message-actions",
+				opacity = function(): number return if hovered() or open:get() or focused:get() > 0 then 1 else 0 end,
 				gap = "$space.2",
 				items = "center",
 				ui.text {
@@ -251,7 +256,7 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean, ad
 						color = "$text.secondary",
 						hover = { bg = "$zeron.secondary.bg" },
 						active = { bg = "$zeron.secondary.hover" },
-						focus = control.ring,
+						focus_on_press = false, focus = control.ring, on_focus = focus, on_blur = blur,
 						cursor = "pointer",
 						on_click = copy,
 						Icon {
@@ -265,23 +270,23 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean, ad
 				if add then ui.show(function(): boolean
 					local now = row:get()
 					return now.role == "assistant" and not now.streaming and now.copy ~= nil and (can_add == nil or can_add())
-				end, ui.button {
+				end, function(): Node return ui.button {
 					label = locale.t("ds.transcript.add_to_chat"),
 					tooltip = locale.s("ds.transcript.add_to_chat"),
 					w = 24, h = 24, p = 0,
 					items = "center", justify = "center",
 					rounded = "$radius.md", bg = "#00000000", color = "$text.secondary",
 					hover = { bg = "$zeron.secondary.bg" }, active = { bg = "$zeron.secondary.hover" },
-					focus = control.ring, cursor = "pointer",
+					focus_on_press = false, focus = control.ring, on_focus = focus, on_blur = blur, cursor = "pointer",
 					on_click = function()
 						local on_add = add
 						if on_add then on_add(row:peek()) end
 					end,
 					Icon { name = "chat-add", size = 14 },
-				}) else nil,
+				} end) else nil,
 				if branch then ui.show(function(): boolean
 					return row:get().branches == true and (offered == nil or offered())
-				end, ui.menu(Menu.panel {
+				end, function(): Node return ui.menu(Menu.panel {
 					open = open,
 					w = "$zeron.menu.width",
 					placement = { side = "bottom", align = "start", offset = 4 },
@@ -292,7 +297,7 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean, ad
 						items = "center", justify = "center",
 						rounded = "$radius.md", bg = "#00000000", color = "$text.secondary",
 						hover = { bg = "$zeron.secondary.bg" }, active = { bg = "$zeron.secondary.hover" },
-						focus = control.ring, cursor = "pointer",
+						focus_on_press = false, focus = control.ring, on_focus = focus, on_blur = blur, cursor = "pointer",
 						on_click = function() open:set(not open:peek()) end,
 						Icon { name = "more-horizontal", size = 14 },
 					},
@@ -316,7 +321,7 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean, ad
 							}
 						end),
 					},
-				})) else nil,
+				}) end) else nil,
 				ui.row { hook = "chat.message.actions", gap = "$space.2", items = "center" },
 			}
 		end, { enter = { opacity = { 0, 1 }, duration = 150 } }),
@@ -694,6 +699,7 @@ type View = {
 	busy: (() -> string)?,
 	open_path: ((target: string) -> ())?,
 	path_menu: ((target: string) -> Markdown.LinkMenu?)?,
+	link_tip: ((target: string, label: string?) -> any)?,
 	path_tip: ((target: string) -> any?)?,
 	open_subagent: ((sub: any) -> ())?,
 	chat_of: ((id: string) -> { title: string, mark: Mark.Name?, status: string?, detail: string? }?)?,
@@ -711,6 +717,7 @@ local function reply_links(props: Props, id: string): any
 		web_owner = props.link_owner,
 		link_menu = props.link_menu,
 		link_chip = props.link_chip,
+		link_tip = props.link_tip,
 		code = props.link_code,
 		busy = props.link_busy,
 		open_path = props.open_path,
@@ -929,6 +936,7 @@ local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, 
 			owner = if view then view.owner else nil,
 			link_menu = if view then view.link_menu else nil,
 			link_chip = if view then view.link_chip else nil,
+			link_tip = if view then view.link_tip else nil,
 			code = if view then view.code else nil,
 			settled = function(): boolean
 				return now().streaming ~= true
@@ -1313,6 +1321,7 @@ local function reply(
 			owner = if view then view.owner else nil,
 			link_menu = if view then view.link_menu else nil,
 			link_chip = if view then view.link_chip else nil,
+			link_tip = if view then view.link_tip else nil,
 			code = if view then view.code else nil,
 			settled = function(): boolean
 				return row:get().streaming ~= true
@@ -2400,6 +2409,7 @@ local function Transcript(props: Props): Node
 							owner = props.link_owner,
 							link_menu = props.link_menu,
 							link_chip = props.link_chip,
+							link_tip = props.link_tip,
 							pictures = props.sent_pictures,
 							find = if find_for then find_for(`{m.id}:u`) else nil,
 						},
@@ -2415,7 +2425,7 @@ local function Transcript(props: Props): Node
 						strip(m, state, hovered),
 						waiting_line(state, props.on_retry, props.turn_state),
 					}
-					else reply(m, state, props.draft, hovered, props.compact, { on_branch = props.on_branch, branch_locked = props.branch_locked, branch_offered = props.branch_offered, on_add_to_chat = props.on_add_to_chat, can_add_to_chat = props.can_add_to_chat, turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = own.open, owner = own.web_owner, link_menu = own.link_menu, link_chip = own.link_chip, code = own.code, busy = own.busy, open_path = own.open_path, path_menu = own.path_menu, path_tip = own.path_tip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for }),
+					else reply(m, state, props.draft, hovered, props.compact, { on_branch = props.on_branch, branch_locked = props.branch_locked, branch_offered = props.branch_offered, on_add_to_chat = props.on_add_to_chat, can_add_to_chat = props.can_add_to_chat, turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = own.open, owner = own.web_owner, link_menu = own.link_menu, link_chip = own.link_chip, link_tip = own.link_tip, code = own.code, busy = own.busy, open_path = own.open_path, path_menu = own.path_menu, path_tip = own.path_tip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for }),
 			},
 		}
 	end

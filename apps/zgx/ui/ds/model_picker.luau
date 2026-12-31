@@ -349,23 +349,21 @@ return ui.component(function(props: Props): Node
 		local out: { Dropdown.Item } = {}
 		local by_agent = agents:get()
 		for _, m in offered:get() do
-			if not collapsible(m) or older_open:get()[m.harness] then
-				local agent = by_agent[m.harness]
-				table.insert(out, {
-					value = m.value,
-					label = m.label,
-					mark = if agent then agent.mark else nil,
-					svg = if agent then agent.icon else nil,
-					svg_seed = m.harness,
-					hint = if m.provider then m.provider.name else nil,
-					hint_when_found = nil,
-					tag = if m.custom
-						then locale.s("ds.model_picker.custom")
-						elseif m.legacy then locale.s("ds.model_picker.older")
-						elseif m.badge == "new" then locale.s("ds.model_picker.new")
-						else nil,
-				})
-			end
+			local agent = by_agent[m.harness]
+			table.insert(out, {
+				value = m.value,
+				label = m.label,
+				mark = if agent then agent.mark else nil,
+				svg = if agent then agent.icon else nil,
+				svg_seed = m.harness,
+				hint = if m.provider then m.provider.name else nil,
+				hint_when_found = nil,
+				tag = if m.custom
+					then locale.s("ds.model_picker.custom")
+					elseif m.legacy then locale.s("ds.model_picker.older")
+					elseif m.badge == "new" then locale.s("ds.model_picker.new")
+					else nil,
+			})
 		end
 		return out
 	end)
@@ -855,9 +853,12 @@ return ui.component(function(props: Props): Node
 		Menu.look(row, true)
 		return ui.row(row)
 	end
+	local older_ref = ui.ref()
 	local function older_button(): Node
 		local row: ContainerProps = {
 			label = locale.t("ds.model_picker.older_models_label"),
+			ref = older_ref,
+			focus = control.ring,
 			on_click = function()
 				local agent = viewed()
 				local now = table.clone(older_open:peek())
@@ -883,7 +884,7 @@ return ui.component(function(props: Props): Node
 			},
 		}
 		Menu.look(row)
-		return ui.row(row)
+		return ui.button(row)
 	end
 	local lifecycle_foot = ui.show(has_lifecycle, ui.column {
 		w_full = true,
@@ -952,12 +953,13 @@ return ui.component(function(props: Props): Node
 			local agent = agents:get()[viewed()]
 			return if agent then locale.s("ds.model_picker.search_agent", { agent = agent.label }) else locale.s("ds.model_picker.search_all")
 		end,
-		filter = function(item: Dropdown.Item): boolean
+		extra_focus = older_ref,
+		filter = function(item: Dropdown.Item, query: string): boolean
 			if viewed() == STARRED then
 				return starred(item.value)
 			end
 			local m = by_id:get()[item.value]
-			return m ~= nil and m.harness == viewed()
+			return m ~= nil and m.harness == viewed() and (query ~= "" or not collapsible(m) or older_open:get()[m.harness] == true)
 		end,
 		trailing_item = star,
 		empty = function(q: string): Dropdown.Empty

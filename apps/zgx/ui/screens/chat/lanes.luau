@@ -254,6 +254,7 @@ end
 function M.close(slot: string)
 	if closed_slots[slot] then return end
 	closed_slots[slot] = true
+	views[slot] = nil
 	M.watch(slot, nil)
 end
 

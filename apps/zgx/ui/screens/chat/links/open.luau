@@ -63,7 +63,7 @@ local function panel_of(ctx: any): string
 end
 
 function M.web_owner(ctx: any): string?
-	return if ctx then panel_of(ctx) else nil
+	return if ctx then ctx.owner else nil
 end
 
 local function whole(ctx: any, path: string): string
@@ -154,7 +154,7 @@ function M.act(r: api.Resolution, ctx: any, mods: Mods?, raw: string?)
 		if string.match(r.url, "^zeron://") then
 			Links.route(r.url)
 		else
-			Links.open(r.url, M.web_owner(ctx), mods)
+			Links.open(r.url, ctx.owner, mods, panel_of(ctx))
 		end
 	elseif kind == "ambiguous" then
 		MenuAt.show_at_pointer(Menu.entries(r, ctx, raw or "", M.act, panel()))
@@ -189,6 +189,7 @@ function M.open(target: string, ctx: any, mods: Mods?, source: string?)
 		say(ui.t("chat.links.not_link"), "warning")
 		return
 	end
+	if Links.web(target) then M.act({ kind = "web", url = target }, ctx, mods, target); return end
 	local kept = stamp(ctx)
 	local settled = false
 	local stop_slow: (() -> ())?, stop_late: (() -> ())?

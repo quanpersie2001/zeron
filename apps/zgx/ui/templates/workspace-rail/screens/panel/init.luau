@@ -485,10 +485,7 @@ function M.open_host_file(owner: string, absolute: string, device: string?, at: 
 	if at ~= nil then
 		HostFile.show_line(shown :: string, at)
 	end
-	local set_files = (if shell_view then shell_view.set_files else nil) :: ((boolean) -> ())?
-	if set_files then
-		set_files(true)
-	end
+	open_if_shown(k)
 end
 
 local function files_tab(k: string): string

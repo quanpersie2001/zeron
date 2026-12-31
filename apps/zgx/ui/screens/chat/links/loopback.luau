@@ -132,7 +132,7 @@ local function elsewhere(url: string, device: string?)
 	}
 end
 
-function M.open(url: string, owner_in: string?, mods: Links.Mods?)
+function M.open(url: string, owner_in: string?, mods: Links.Mods?, panel: string?)
 	local owner = owner_of(owner_in)
 	if not owner then
 		Links.deliver(url, nil, mods)
@@ -141,11 +141,11 @@ function M.open(url: string, owner_in: string?, mods: Links.Mods?)
 	M.serving(owner, function(list: { any }?)
 		local d = M.decide(owner, url, list)
 		if d.kind == "preview" then
-			Links.deliver(d.url, owner, mods)
+			Links.deliver(d.url, panel or owner, mods)
 		elseif d.kind == "elsewhere" then
 			elsewhere(url, d.device)
 		else
-			Links.deliver(url, owner, mods)
+			Links.deliver(url, panel or owner, mods)
 		end
 	end)
 end

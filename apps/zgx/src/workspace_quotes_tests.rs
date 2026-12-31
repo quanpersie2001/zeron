@@ -1229,6 +1229,58 @@ fn workspace_rail_csv_header_remeasures_when_same_column_count_changes() {
     assert!(app.bounds(".data-table-head").height > before, "{}", app.tree());
 }
 
+#[test]
+fn shared_cd_lookup_is_bounded_on_a_long_chat() {
+    use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+    let root = tempfile::tempdir().unwrap();
+    let ui = composed(root.path());
+    if let Ok(source) = std::env::var("ROUND2_AGENT_SOURCE") {
+        std::fs::copy(source, ui.join("screens/chat/links/agent.luau")).unwrap();
+    }
+    std::fs::write(ui.join("cd_budget_fixture.luau"), r#"
+        local Agent = require("@app/screens/chat/links/agent")
+        local messages = {}
+        for i = 1, 1051 do
+            table.insert(messages, {id = tostring(i), role = "assistant", runs = {{sum = "stable"}}})
+        end
+        local output = ui.state("cd_output", {})
+        ui.command { id = "lookup", title = "lookup", run = function()
+            local first = Agent.cmds("long", messages, "1050")
+            local next = Agent.cmds("long", messages, "1051")
+            output:set({#first, #next, first[#first], next[#next]})
+        end }
+        return ui.div {}
+    "#).unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = calls.clone();
+    let app = TestApp::new(|runtime| {
+        let host = ScriptHost::new(runtime, ui.join("cd_budget_fixture.luau"));
+        host.function("chat.reply_blocks", move |id| {
+            seen.fetch_add(1, Ordering::Relaxed);
+            let Value::Str(id) = id else { return Value::Nil };
+            let tools = (0..30).map(|_| Value::record([
+                ("kind", Value::from("exec")), ("verb", Value::from("Ran")),
+                ("call", Value::from(format!("cd /root/{} && test", id.as_ref()).as_str())),
+            ])).collect::<Vec<_>>();
+            Value::List(vec![Value::record([("tools", Value::List(tools.into()))])].into())
+        });
+        host
+    });
+    app.frames(3);
+    let began = std::time::Instant::now();
+    assert!(app.host.run_command("lookup"));
+    let elapsed = began.elapsed().as_secs_f64() * 1000.;
+    app.frames(3);
+    assert_eq!(app.error(), None);
+    let count = calls.load(Ordering::Relaxed);
+    println!("cd lookup: 1051 replies, two adjacent lookups, {count} block fetches, {elapsed:.3} ms");
+    assert!(count <= 4, "{count} fetches");
+    let output = app.host.states().into_iter().find(|(n, _)| n == "cd_output").unwrap().1;
+    assert_eq!(output.list()[0], Value::Num(64.));
+    assert_eq!(output.list()[1], Value::Num(64.));
+    assert_eq!(output.list()[2], Value::from("cd /root/1050 && test"));
+    assert_eq!(output.list()[3], Value::from("cd /root/1051 && test"));
+}
 
 #[test]
 fn workspace_rail_file_preview_shrinks_before_unmounting() {
@@ -1312,6 +1364,25 @@ fn workspace_rail_quote_pin_uses_rewrapped_byte_range_not_text_fraction() {
     assert!((after - y).abs() < 5., "short lines do not rewrap: pin {y} -> {after}");
 }
 
+#[test]
+fn shared_late_host_file_never_reveals_the_new_chats_panel() {
+    for rail in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let ui = if rail { composed(root.path()) } else { PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui") };
+        // Keep module aliases rooted at the shipped UI, as an app's fixture is.
+        let fixture = ui.join("shell_fixture.luau");
+        let mut app = TestApp::new(|runtime| ScriptHost::new(runtime, fixture));
+        app.ui.scene.borrow_mut().resize(1200., 800.);
+        app.frames(25);
+        app.click("#sidebar >> role:button \"Write the docs\"");
+        app.frames(15);
+        app.click("#sidebar >> role:button \"Ship the release\"");
+        app.frames(15);
+        assert!(app.host.run_command("late_host_file"));
+        app.frames(10);
+        assert_eq!(app.error(), None);
+    }
+}
 
 #[test]
 fn workspace_rail_chips_and_unlit_annotated_code_keep_their_own_wash() {
@@ -1351,4 +1422,20 @@ fn workspace_rail_chips_and_unlit_annotated_code_keep_their_own_wash() {
         }
     }
     assert!(checked_code && checked_chip);
+}
+
+#[test]
+fn shared_unchanged_link_result_keeps_the_paragraph_node() {
+    let ui = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui");
+    let mut app = TestApp::new(|runtime| ScriptHost::new(runtime, ui.join("chat_fixture.luau")));
+    app.ui.scene.borrow_mut().resize(900., 760.);
+    for command in ["go_s2", "nav_turn", "nav_end"] {
+        assert!(app.host.run_command(command));
+        app.frames(30);
+    }
+    let before = app.target("#transcript >> role:link \"src/parse.rs:12\"").unwrap();
+    app.host.shared("files.events", Value::Nil).set(Value::record([("here:/work/atlas", Value::Num(10.))]));
+    app.frames(30);
+    assert_eq!(app.error(), None);
+    assert_eq!(app.target("#transcript >> role:link \"src/parse.rs:12\"").unwrap(), before);
 }

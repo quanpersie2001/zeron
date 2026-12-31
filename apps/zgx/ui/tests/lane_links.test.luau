@@ -271,3 +271,36 @@ test("a tool row's file in a lane has the file menu, resolved once for menu, too
 	expect(calls(app)).never.to_contain("resolve:href:file:///proj/.zeron/worktrees/feature/src/lexer.rs")
 	expect(app:error()).to_be(nil)
 end)
+
+
+test("localhost in side Markdown uses its source device and services, not its panel owner's", function()
+	local app = open_side()
+	app:command("lane_localhost")
+	app:frames(20)
+	app:set_state("previews", { chat = "chat-1", ready = true, services = {
+		{port = 3000, name = "parent", url = "http://parent.proj.localhost:7400"},
+	} })
+	app:click('.side-chat-tab >> role:link "the dev server"')
+	app:wait("#no-such-node", { timeout_ms = 700 })
+	app:frames(10)
+	expect(calls(app)).never.to_contain("parent.proj.localhost")
+	expect(calls(app)).never.to_contain("panel_for:chat-1:http://localhost")
+	expect(calls(app)).to_contain("localhost:3000 is on Box")
+	app:set_state("previews", {chat = "side-a", ready = true, services = {
+		{port = 3000, name = "side", url = "http://side.proj.localhost:7400"},
+	}})
+	app:click('.side-chat-tab >> role:link "the dev server"')
+	app:frames(10)
+	expect(calls(app)).to_contain("panel_for:chat-1:http://side.proj.localhost:7400/app")
+	app:hover('.side-chat-tab >> role:link "the dev server"')
+	app:wait('.hover-card-frame', { timeout_ms = 2000 })
+	expect(app:tree()).to_contain("preview side")
+	expect(app:error()).to_be(nil)
+end)
+
+test("closing a side slot removes it from live session lookup", function()
+	local app = open_side()
+	app:command("closed_lane_lookup")
+	app:frames(10)
+	expect(app:error()).to_be(nil)
+end)

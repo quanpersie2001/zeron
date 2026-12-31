@@ -17,10 +17,10 @@ return function(open: (target: string) -> (), session: () -> any?, ctx_of: (() -
 				open(target)
 			end)
 		end
-		if Links.web(target) then
-			return nil
-		end
 		local ctx = if ctx_of then ctx_of() else Context.build(session())
+		if Links.web(target) then
+			return Links.web_items(target, if ctx then ctx.owner else nil, nil, if ctx then ctx.panel else nil)
+		end
 		return Open.menu(target, ctx, source)
 	end
 end

@@ -18,6 +18,7 @@ local ChatChipLook = require("@self/chat_chip_look")
 local AttachmentMentions = require("@self/attachment_mentions")
 local locale = require("@self/locale")
 local look = require("@self/look")
+local Tooltip = require("@self/tooltip")
 local FileCard = require("@self/file_card")
 
 export type LinkEntry = Links.Entry
@@ -280,6 +281,7 @@ type Ctx = {
 	open: ((target: string, mods: Links.Mods?, source: string?) -> ())?,
 	owner: (string | () -> string?)?,
 	link_menu: ((target: string) -> Links.Menu?)?,
+	link_tip: ((target: string, label: string?) -> any)?,
 	link_chip: ((target: string, label: string?) -> LinkChip?)?,
 	file_link: ((target: string) -> boolean)?,
 	file_cards: FileCard.Files?,
@@ -1271,9 +1273,24 @@ local function runs_render(list: { MarkdownRun }, style: { [string]: any }?, ctx
 					mention_chip(span, r.a, r.x, chip)
 				end
 				local target = r.a
+				if ctx and ctx.link_tip then
+					local tip = ui.use_state(target)
+					local turn = 0
+					span.tooltip = Tooltip { function(): string return tip:get() end }
+					span.on_hover = function(inside: boolean)
+						turn += 1
+						local mine = turn
+						if not inside then return end
+						local function said(text: any)
+							if mine == turn and type(text) == "string" then tip:set(text) end
+						end
+						local got = ctx.link_tip(target, r.x)
+						if type(got) == "table" and got.after then got:after(said, function() end) else said(got) end
+					end
+				end
 				local open = if ctx then ctx.open else nil
 				local asked = if ctx then ctx.link_menu else nil
-				if opens(target) then
+				if opens(target) and not open then
 					span.href = target
 					span.on_click = function(e: ClickEvent): boolean
 						return Links.take(target, owner_of(ctx), Links.mods(e))
@@ -1427,6 +1444,9 @@ local function runs_chipful(list: { MarkdownRun }, style: { [string]: any }?, ct
 	if #targets == 0 and #texts == 0 and next(watch) == nil then
 		return runs_now(list, style, ctx, veil_id)
 	end
+	ui.effect(function()
+		if codes and #texts > 0 then codes_want(codes, texts) end
+	end)
 	return ui.presence(function(): string
 		local says: { string } = {}
 		for _, t in targets do
@@ -1436,7 +1456,7 @@ local function runs_chipful(list: { MarkdownRun }, style: { [string]: any }?, ct
 		if codes and #texts > 0 then
 			local found = codes.found:get()
 			local ready = codes_ready(codes)
-			local out = { if ready then "r" else "w", if codes.epoch then codes.epoch() else "" }
+			local out = { if ready then "r" else "w" }
 			for _, text in texts do
 				local yes = found[text]
 				table.insert(out, if yes == nil then "-" elseif yes then "1" else "0")

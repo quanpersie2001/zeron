@@ -1,3 +1,4 @@
+local control = require("@ds/control")
 local tree_line = require("@self/tree_line")
 local Icon = require("@self/icon")
 local Mark = require("@self/mark")
@@ -1373,7 +1374,11 @@ return ui.component(function(props: Props): Node
 				local function says(): string
 					return locale.s(if kids_open() then "ds.sidebar.fold_kids" else "ds.sidebar.unfold_kids")
 				end
+				local focused = ui.use_state(false)
 				return ui.button {
+					focus = control.ring,
+					on_focus = function() focused:set(true) end,
+					on_blur = function() focused:set(false) end,
 					label = says,
 					expanded = kids_open,
 					tooltip = Tooltip { says },
@@ -1381,7 +1386,7 @@ return ui.component(function(props: Props): Node
 					h = disclosure_w,
 					shrink = 0,
 					opacity = eased(function(): number
-						return if hovered:get() then 1 else 0
+						return if hovered:get() or focused:get() then 1 else 0
 					end, FADE),
 					items = "center",
 					justify = "center",
