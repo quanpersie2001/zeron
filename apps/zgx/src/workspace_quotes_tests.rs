@@ -1548,7 +1548,7 @@ fn shared_v2_child_disclosure_is_visible_on_keyboard_focus() {
     let mut app = TestApp::new(|runtime| ScriptHost::new(runtime, ui.join("shell_fixture.luau")));
     app.ui.scene.borrow_mut().resize(1200., 800.);
     app.frames(25);
-    assert!(app.host.run_command("side_chats"));
+    assert!(app.host.run_command("delegate_build"));
     app.frames(15);
     let chevron = app.target("role:button \"Fold child chats\"")
         .or_else(|_| app.target("role:button \"Unfold child chats\"")).unwrap();
