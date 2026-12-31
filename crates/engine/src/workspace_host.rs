@@ -1981,8 +1981,14 @@ pub(crate) fn delegated_child_cwd_allowed(
             || parent_cwd.is_some_and(|parent| {
                 !home_cwd(parent) && !projectless::is_scratch_cwd(parent)
                     && expanded_absolute_path(cwd).zip(expanded_absolute_path(parent))
-                        .is_some_and(|(cwd, parent)| !crate::repos::is_scratch_child_path(&parent, scratch_root)
-                            && same_filesystem_path(&cwd, &parent))
+                        .is_some_and(|(cwd, parent)| {
+                            let scratch_link = |path: &std::path::Path| {
+                                crate::repos::is_scratch_child_path(path, scratch_root)
+                                    && std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
+                            };
+                            !scratch_link(&cwd) && !scratch_link(&parent)
+                                && same_filesystem_path(&cwd, &parent)
+                        })
             }),
     }
 }
@@ -3245,6 +3251,7 @@ mod tests {
         std::fs::remove_file(scratch.join("assigned")).unwrap();
         std::fs::create_dir(scratch.join("assigned")).unwrap();
         assert!(super::delegated_child_cwd_allowed(&absolute, None, Some(&absolute), &scratch, Some(&absolute)));
+        assert!(super::delegated_child_cwd_allowed(&absolute, None, None, &scratch, Some(&absolute)), "a regular absolute parent scratch remains shareable");
     }
 
     #[test]

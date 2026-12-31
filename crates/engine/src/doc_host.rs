@@ -115,6 +115,8 @@ const DELEGATED_FOLDER_CWD: &str = concat!(
 );
 const DELEGATED_PROJECT_UNAVAILABLE: &str =
     "A delegated child's project is unavailable on this device";
+const ISOLATED_CHECKOUT_PREPARATION_FAILED: &str = "The isolated checkout could not be prepared. Check that the project has a commit and that the worktree location is writable, then retry.";
+const ISOLATED_CHECKOUT_RETAINED: &str = "The isolated checkout was kept in this chat's folder, but its ownership stamp could not be verified. Open the child to inspect its folder and repair the stamp before retrying.";
 
 // A command's resolution can contain arbitrary provider output (including
 // echoed prompts or credentials), and may have been written by an older peer.
@@ -129,6 +131,8 @@ fn public_command_resolution(resolution: &str) -> Option<&'static str> {
         DELEGATED_FOLDER_CWD,
         DELEGATED_PROJECT_UNAVAILABLE,
         crate::workspace_host::UNVERIFIED_PROJECT_GITFILE,
+        ISOLATED_CHECKOUT_PREPARATION_FAILED,
+        ISOLATED_CHECKOUT_RETAINED,
         "attachments never arrived",
         "interrupted before completion — retry to send again",
         "its time ran out while it waited — superseded by retry",
@@ -242,6 +246,8 @@ mod command_resolution_tests {
                 DELEGATED_FOLDER_CWD,
                 DELEGATED_PROJECT_UNAVAILABLE,
                 crate::workspace_host::UNVERIFIED_PROJECT_GITFILE,
+                ISOLATED_CHECKOUT_PREPARATION_FAILED,
+                ISOLATED_CHECKOUT_RETAINED,
             ] {
                 assert_eq!(
                     command_error_resolution(&entry, EngineError::RunRefused(reason.into()))
@@ -7736,11 +7742,15 @@ impl DocHost {
             // A recorded allocation without our ownership proof must not be
             // deleted or replaced with another checkout on every retry.
             tracing::warn!(chat = %chat_id, path = %cwd, "worktree kept: ownership cannot be verified");
-            return Err(EngineError::Other(format!("Worktree kept at {cwd}; its ownership stamp cannot be verified. Repair it before retrying")));
+            return Err(EngineError::RunRefused(ISOLATED_CHECKOUT_RETAINED.into()));
         }
         let worktree = repos
             .create_worktree(std::path::Path::new(&repo_path), &spec.base)
-            .await?;
+            .await.map_err(|error| {
+                let diagnostic = error.to_string();
+                tracing::warn!(chat = %chat_id, error = %zeron_harness::agent_launch::redact(&diagnostic), "isolated checkout preparation failed");
+                EngineError::RunRefused(ISOLATED_CHECKOUT_PREPARATION_FAILED.into())
+            })?;
         // A cloud side chat can inherit another chat's linked checkout. The
         // registry cwd alone is not evidence that this chat allocated it.
         // Record the allocation before any further probe or file write can fail.
@@ -7755,7 +7765,7 @@ impl DocHost {
         }.await;
         if let Err(error) = stamp {
             tracing::warn!(chat = %chat_id, path = %worktree.path, %error, "allocated worktree kept; ownership stamp needs repair");
-            return Err(EngineError::Other(format!("Worktree kept at {} but its ownership stamp could not be saved; repair it before retrying", worktree.path)));
+            return Err(EngineError::RunRefused(ISOLATED_CHECKOUT_RETAINED.into()));
         }
         tracing::info!(
             chat = %chat_id,

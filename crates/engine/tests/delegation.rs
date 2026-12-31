@@ -929,6 +929,7 @@ async fn audit_failed_worktree_leaves_parent_waiting() {
     rig.until("a rejected first run wakes its parent", |r| !r.wakes().is_empty()).await;
     let commands = rig.core.doc_host.open("kid").unwrap().doc().read_commands().unwrap();
     assert_eq!(commands[0].status, zeron_doc::SessionCommandStatus::Rejected);
+    assert!(commands[0].resolution.as_deref().is_some_and(|reason| reason.contains("isolated checkout")));
     assert_eq!(rig.wakes()[0].0.tasks[0].status, DelegatedStatus::Failed);
     let mut follow_up = run_request(HarnessId::Codex, "try again");
     follow_up.cwd = repo.display().to_string();
