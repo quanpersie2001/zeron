@@ -268,7 +268,7 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean, ad
 						color = "$text.secondary",
 						hover = { bg = "$zeron.secondary.bg" },
 						active = { bg = "$zeron.secondary.hover" },
-						focus = control.ring, on_focus = focus, on_blur = blur,
+						focus_on_press = false, focus = control.ring, on_focus = focus, on_blur = blur,
 						cursor = "pointer",
 						on_click = copy,
 						Icon {
@@ -289,7 +289,7 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean, ad
 					items = "center", justify = "center",
 					rounded = "$radius.md", bg = "#00000000", color = "$text.secondary",
 					hover = { bg = "$zeron.secondary.bg" }, active = { bg = "$zeron.secondary.hover" },
-					focus = control.ring, on_focus = focus, on_blur = blur, cursor = "pointer",
+					focus_on_press = false, focus = control.ring, on_focus = focus, on_blur = blur, cursor = "pointer",
 					on_click = function()
 						local on_add = add
 						if on_add then on_add(row:peek()) end
@@ -309,7 +309,7 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean, ad
 						items = "center", justify = "center",
 						rounded = "$radius.md", bg = "#00000000", color = "$text.secondary",
 						hover = { bg = "$zeron.secondary.bg" }, active = { bg = "$zeron.secondary.hover" },
-						focus = control.ring, on_focus = focus, on_blur = blur, cursor = "pointer",
+						focus_on_press = false, focus = control.ring, on_focus = focus, on_blur = blur, cursor = "pointer",
 						on_click = function() open:set(not open:peek()) end,
 						Icon { name = "more-horizontal", size = 14 },
 					},
@@ -2220,6 +2220,7 @@ local function Transcript(props: Props): Node
 	local function cancel_comment()
 		editor:set(nil)
 		inline.pending:set(nil)
+		inline.select({})
 	end
 	local read = SelectionMenu.read
 	local function who_of(first: Message?, final: Message?): string
@@ -2278,30 +2279,47 @@ local function Transcript(props: Props): Node
 		end
 		return q
 	end
+	local function selection_ids(s: any): { string }
+		local ids, seen = {}, {}
+		local function add(y: number)
+			local row = row_at(y)
+			if row and not seen[row.m.id] then
+				seen[row.m.id] = true
+				table.insert(ids, row.m.id)
+			end
+		end
+		for _, source in s.segments or {} do
+			local r = source.bounds or (source.rects and source.rects[1])
+			if r then add(r.y + (r.h or r.height or 0) / 2) end
+		end
+		if #ids == 0 then
+			if s.top then add(s.top.y + s.top.h / 2) end
+			if s.bottom then add(s.bottom.y + s.bottom.h / 2) end
+		end
+		if #ids > 1 then
+			local a, b = messages:index_of("id", ids[1]), messages:index_of("id", ids[#ids])
+			if a and b then
+				ids = {}
+				for i = math.min(a, b), math.max(a, b) do table.insert(ids, messages:at(i).id) end
+			end
+		end
+		return ids
+	end
 	local function settle()
 		local s = read()
 		if not s then spot:set(nil); return end
-		local first = if s.top then row_at(s.top.y + s.top.h / 2) else nil
-		local final = if s.bottom then row_at(s.bottom.y + s.bottom.h / 2) else first
-		local ids = {}
-		local a = if first then messages:index_of("id", first.m.id) else nil
-		local b = if final then messages:index_of("id", final.m.id) else a
-		if a and b then
-			for i = math.min(a, b), math.max(a, b) do table.insert(ids, messages:at(i).id) end
-		end
-		local remapped = inline.select(ids)
-		local function show()
-			local at = place(s)
-			if at then
-				local q = quote_of(s)
-				if not string.find(q.text, "%S") then at = nil
-				else at.q, at.selection, at.offset, at.remapped = q, s, offset:peek(), remapped end
+		local at = place(s)
+		if at then
+			local q = quote_of(s)
+			local ids = selection_ids(s)
+			if #ids > 0 and not q.segments then
+				q.msg_id = ids[1]
+				q.who = who_of(message_of(ids[1]), message_of(ids[#ids]))
 			end
-			spot:set(at)
+			if not string.find(q.text, "%S") then at = nil
+			else at.q, at.selection, at.offset = q, s, offset:peek() end
 		end
-		-- Preserve the native selection before mounting maps; replacing a text
-		-- node must not discard its exact UTF-8 endpoints, including mid-stream.
-		if remapped then ui.after(0, show) else show() end
+		spot:set(at)
 	end
 	local function take(act: ((q: Quote.Quote) -> ())?, q: Quote.Quote?)
 		spot:set(nil)
@@ -2311,6 +2329,9 @@ local function Transcript(props: Props): Node
 		end
 	end
 	local function comment(q: any, s: any)
+		inline.select(selection_ids(s))
+		ui.after(0, function()
+		q = quote_of(s)
 		local el = list:peek()
 		if not el or not s.top then return end
 		q = table.clone(q)
@@ -2322,6 +2343,7 @@ local function Transcript(props: Props): Node
 		comment_serial += 1
 		editor:set({ token = comment_serial, q = q, id = id, y = math.max(MARGIN, (s.bottom or s.top).y + ((s.bottom or s.top).h or 20) + CLEAR - (el.y or 0)), left = s.top.x - (el.x or 0), offset = offset:peek() })
 		SelectionMenu.clear()
+		end)
 	end
 	local function offers(s: any): { any }
 		spot:set(nil)
@@ -2363,8 +2385,8 @@ local function Transcript(props: Props): Node
 		local pill = ui.ref()
 		ui.every(WATCH, function()
 			local at = spot:peek()
-			if at and at.remapped then return false end
-			if read() == nil then
+			local s = read()
+			if not s or (at and (s.text ~= at.selection.text or s.start_byte ~= at.selection.start_byte or s.end_byte ~= at.selection.end_byte)) then
 				spot:set(nil)
 				return false
 			end

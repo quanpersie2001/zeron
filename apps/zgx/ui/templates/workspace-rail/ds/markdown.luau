@@ -971,17 +971,17 @@ local function quote_key(ctx: Ctx?, id: string?): string
 	return `{if ctx then (ctx :: any).quote_scope or "" else ""}:{id or ""}`
 end
 
-local function quote_ink(quotes: any, marks: { any }, from: number, to: number): any
+local function quote_ink(quotes: any, marks: { any }, from: number, to: number, background: any?): any
 	local ids = {}
 	for _, mark in marks do
 		if mark[1] <= to and mark[2] >= from then table.insert(ids, { id = mark.id }) end
 	end
-	if #ids == 0 then return nil end
+	if #ids == 0 then return background end
 	return function(): string
 		for _, mark in ids do
 			if quotes.lit(mark.id) then return "$zeron.editor.selection" end
 		end
-		return "#00000000"
+		return if type(background) == "function" then background() else background or "#00000000"
 	end
 end
 
@@ -1066,7 +1066,7 @@ local function runs_render(list: { MarkdownRun }, style: { [string]: any }?, ctx
 				local a, b = from + consumed, from + hi - 1
 				local piece = table.clone(span)
 				piece[1] = string.sub(text, consumed + 1, hi)
-				piece.bg = quote_ink(quotes, quote_marks, a, b)
+				piece.bg = quote_ink(quotes, quote_marks, a, b, span.bg)
 				for i, m in marks do
 					if m[1] <= b and m[2] >= a then
 						piece.bg = if base + i == cur then "$zeron.editor.match_current" else "$zeron.editor.match"
@@ -1086,7 +1086,7 @@ local function runs_render(list: { MarkdownRun }, style: { [string]: any }?, ctx
 			return
 		end
 		if span.icon or span[1] ~= text then
-			span.bg = quote_ink(quotes, quote_marks, from, to)
+			span.bg = quote_ink(quotes, quote_marks, from, to, span.bg)
 			for i, m in marks do
 				if m[1] <= to and m[2] >= from then
 					span.bg = if base + i == cur then "$zeron.editor.match_current" else "$zeron.editor.match"

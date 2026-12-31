@@ -1244,7 +1244,7 @@ M.Panel = ui.component(function(props: Props): Node
 		end,
 		width = function(_id: string): number
 			local ref = chip_refs[_id]
-			return if ref then ref.width or 100 else 100
+			return if ref then ref.width or 0 else 100
 		end,
 		content = strip_content,
 		offset = strip_offset,
@@ -2115,7 +2115,7 @@ M.TopStrip = ui.component(function(props: {
 		end,
 		width = function(_id: string): number
 			local ref = chip_refs[_id]
-			return if ref then ref.width or 100 else 100
+			return if ref then ref.width or 0 else 100
 		end,
 		content = strip_content,
 		offset = offset,

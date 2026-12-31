@@ -75,12 +75,11 @@ function M.new(key: () -> string?, edit: (any, any, Ref) -> (), message_at: ((y:
 		return by_message:get()[message] ~= nil or selected:get()[message] == true
 	end
 	function own.select(messages: { string }): boolean
-		local next = table.clone(selected:peek())
+		local next = {}
+		for _, message in messages do next[message] = true end
 		local changed = false
-		for _, message in messages do
-			if not own.active(message) then changed = true end
-			next[message] = true
-		end
+		for message in next do if not selected:peek()[message] then changed = true end end
+		for message in selected:peek() do if not next[message] then changed = true end end
 		if changed then selected:set(next) end
 		return changed
 	end

@@ -762,6 +762,7 @@ local function MessageRail(props: Props): Node
 			end,
 			on_blur = function()
 				keyed = false
+				settle_open()
 			end,
 			on_key = function(e: any): boolean
 				local count = n:peek()

@@ -773,9 +773,7 @@ M.Row = ui.component(function(props: RowProps): Node
 			table.insert(lines, ui.div { h = 1, bg = "$border", ml = ui.raw(38, "under the names, past the icons") })
 		end
 		table.insert(lines, line(item))
-		table.insert(lines, ui.show(function(): boolean return opened() == item.target end,
-			function(): Node return Panel(item) end,
-			{ w_full = true, exit = { opacity = 0, duration = motion.ms(motion.PANEL_MS), ease = motion.PANEL_EASE } }))
+		table.insert(lines, Panel(item))
 	end
 	local many = #props.items > 1
 	return ui.column {

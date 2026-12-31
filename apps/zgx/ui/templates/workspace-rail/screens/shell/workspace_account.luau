@@ -442,12 +442,24 @@ type Place = { at: number, from_bottom: number, n: number, deck: number, hidden:
 
 -- One account: its rings, its card on hover, Providers on click. Folded, it's a card of the deck, so the
 -- ones under it don't show through.
-local Cell = ui.component(function(props: { size: number, step: number, item: Usage, row: State<Usage>, place: () -> Place, on_pick: () -> (), keep: (key: string, inside: boolean) -> () }): Node
+local Cell = ui.component(function(props: { size: number, step: number, item: Usage, row: State<Usage>, place: () -> Place, on_pick: () -> (), keep: (key: string, inside: boolean) -> (), keyboard_open: State<number> }): Node
 	local size, item, row = props.size, props.item, props.row
 	local button_ref = ui.ref()
 	local over = ui.use_state(false)
 	local clicked = ui.use_state(false)
 	local folded = ui.use_state(if props.place().hidden then 1 else 0)
+	local last_open = props.keyboard_open:peek()
+	ui.effect(function()
+		local request = props.keyboard_open:get()
+		if request == last_open then return end
+		last_open = request
+		ui.after(0, function()
+			if props.place().at == 0 then
+				local el = button_ref:peek()
+				if el then el:focus { scroll = false } end
+			end
+		end)
+	end)
 	local was_hidden = props.place().hidden
 	ui.effect(function()
 		local p = props.place()
@@ -455,9 +467,6 @@ local Cell = ui.component(function(props: { size: number, step: number, item: Us
 			return
 		end
 		was_hidden = p.hidden
-		if not p.hidden and p.at == 0 then
-			ui.after(0, function() local el = button_ref:peek(); if el then el:focus { scroll = false } end end)
-		end
 		local target = if p.hidden then 1 else 0
 		if motion.reduced_now() then folded:set(target); return end
 		local params = motion.panel(target)
@@ -665,6 +674,7 @@ local Zone = ui.component(function(props: { size: number, rows: State<{ Usage }>
 		end
 	end
 
+	local keyboard_open = ui.use_state(0)
 	local positions = ui.computed(function(): { [string]: Place }
 		local list = shown:get()
 		local out = {}
@@ -703,6 +713,7 @@ local Zone = ui.component(function(props: { size: number, rows: State<{ Usage }>
 					row = row,
 					on_pick = fold,
 					keep = keep,
+					keyboard_open = keyboard_open,
 					place = function(): Place
 						return positions:get()[row:get().id]
 					end,
@@ -710,6 +721,7 @@ local Zone = ui.component(function(props: { size: number, rows: State<{ Usage }>
 			end, { key = function(item: Usage): string return item.id end }),
 			ui.show(hidden, function(): Node return ui.button {
 				id = "workspace-usage-deck",
+				focus_on_press = false,
 				ref = deck_ref,
 				expanded = opened,
 				p = 0,
@@ -731,6 +743,15 @@ local Zone = ui.component(function(props: { size: number, rows: State<{ Usage }>
 					if inside then
 						refresh()
 					end
+				end,
+				on_key = function(e: any): boolean?
+					if e.key == "Enter" or e.key == "Space" then
+						hold()
+						opened:set(true)
+						keyboard_open:add(1)
+						return true
+					end
+					return nil
 				end,
 				on_click = function()
 					hold()

@@ -863,7 +863,7 @@ fn workspace_rail_large_images_are_files_in_both_attachment_paths() {
 }
 
 #[test]
-fn workspace_rail_plain_stream_mounts_annotation_maps_only_after_native_selection() {
+fn workspace_rail_plain_stream_preserves_native_selection_until_annotation() {
     let root = tempfile::tempdir().unwrap();
     let ui = composed(root.path());
     std::fs::write(ui.join("lazy_quotes_fixture.luau"), r#"
@@ -903,13 +903,24 @@ fn workspace_rail_plain_stream_mounts_annotation_maps_only_after_native_selectio
     });
     app.ui.scene.borrow_mut().resize(900., 700.);
     app.frames(20);
-    let registered = || app.host.states().into_iter().find(|(n, _)| n == "registered").unwrap().1;
-    assert_eq!(registered(), Value::Num(0.));
-    app.double_click("\"streaming café passage\"");
+    let registered = |app: &TestApp| app.host.states().into_iter().find(|(n, _)| n == "registered").unwrap().1;
+    assert_eq!(registered(&app), Value::Num(0.));
+    let b = app.bounds("\"streaming café passage\"");
+    use zgx::input::{InputEvent, PointerButton};
+    let (x, y) = (b.x + 1., b.y + 8.);
+    app.ui.dispatch(InputEvent::PointerMove { x, y });
+    app.ui.dispatch(InputEvent::PointerDown { x, y, button: PointerButton::Primary });
+    app.ui.dispatch(InputEvent::PointerMove { x: x + 60., y });
+    app.frames(2);
+    let copied = app.ui.selected_text();
+    assert!(!copied.is_empty());
+    app.ui.dispatch(InputEvent::PointerUp { x: x + 60., y, button: PointerButton::Primary });
     std::thread::sleep(std::time::Duration::from_millis(200));
     app.frames(12);
     assert_eq!(app.error(), None);
     assert!(app.find("role:button \"Add to chat\"").is_some(), "{}", app.tree());
+    assert_eq!(app.ui.selected_text(), copied, "release must preserve copyable text");
+    assert_eq!(registered(&app), Value::Num(0.), "selection alone must not mount maps");
     app.click("role:button \"Add to chat\"");
     app.frames(10);
     assert!(app.find("role:textbox \"Optional comment\"").is_some(), "{}", app.tree());
@@ -994,6 +1005,34 @@ fn workspace_rail_folded_accounts_have_one_keyboard_trigger() {
     app.key(zgx::input::Key::Escape);
     app.frames(15);
     assert_eq!(app.ui.input.focused(), app.target("#workspace-usage-deck").ok(), "{}", app.tree());
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn workspace_rail_account_data_and_mouse_open_never_take_focus() {
+    let root = tempfile::tempdir().unwrap();
+    let ui = composed(root.path());
+    let fixture = std::fs::read_to_string(ui.join("usage_card_fixture.luau")).unwrap().replace(
+        "return ui.column { pt = 300,", r#"
+        local usage = {}
+        for i = 1, 5 do usage[`account-{i}`] = {{active = true, windows = {{label = "Session", used = i / 10}}}} end
+        agents.on_device:set({ [""] = usage })
+        ui.command { id = "fewer", title = "fewer", run = function()
+            usage["account-4"], usage["account-5"] = nil, nil
+            agents.on_device:set({ [""] = usage })
+        end }
+        return ui.column { pt = 300,"#);
+    std::fs::write(ui.join("usage_card_fixture.luau"), fixture).unwrap();
+    let mut app = TestApp::new(|runtime| ScriptHost::new(runtime, ui.join("usage_card_fixture.luau")));
+    app.ui.scene.borrow_mut().resize(900., 700.);
+    app.frames(25);
+    app.click("#workspace-usage-deck");
+    let focused = app.ui.input.focused();
+    app.frames(20);
+    assert_eq!(app.ui.input.focused(), focused, "mouse open must not focus a cell");
+    assert!(app.host.run_command("fewer"));
+    app.frames(20);
+    assert_eq!(app.ui.input.focused(), focused, "data must not focus a cell");
     assert_eq!(app.error(), None);
 }
 
