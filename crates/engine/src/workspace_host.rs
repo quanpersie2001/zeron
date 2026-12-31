@@ -1806,8 +1806,12 @@ fn verified_gitfile_target(checkout: &std::path::Path) -> Option<std::path::Path
         return Some(target);
     }
     // Submodules register their checkout with core.worktree in their own config.
+    let config = target.join("config");
+    if !std::fs::metadata(&config).is_ok_and(|meta| meta.is_file()) {
+        return None;
+    }
     let output = std::process::Command::new("git")
-        .args(["config", "--file"]).arg(target.join("config"))
+        .args(["config", "--file"]).arg(config)
         .args(["--get", "core.worktree"]).output().ok()?;
     if !output.status.success() {
         return None;
