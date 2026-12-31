@@ -1074,6 +1074,19 @@ fn workspace_rail_message_navigation_opens_by_keyboard_without_hover_focus_theft
     app.key(zgx::input::Key::Enter);
     app.frames(12);
     assert_eq!(app.ui.input.focused(), app.target("#message-rail-list").ok(), "{}", app.tree());
+    std::thread::sleep(std::time::Duration::from_millis(250));
+    app.frames(4);
+    assert_eq!(app.ui.input.focused(), app.target("#message-rail-list").ok());
+    app.key(zgx::input::Key::Tab);
+    for _ in 0..80 {
+        app.frames(2);
+        if app.find("#message-rail-list").is_none() { break; }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(app.find("#message-rail-list").is_none(), "Tab out closes a purely keyboard-open list");
+    assert!(app.ui.input.focus(&app.ui.scene, Some(trigger)));
+    app.key(zgx::input::Key::Enter);
+    app.frames(12);
     app.key(zgx::input::Key::Escape);
     app.frames(10);
     assert_eq!(app.ui.input.focused(), Some(trigger));
@@ -1082,16 +1095,6 @@ fn workspace_rail_message_navigation_opens_by_keyboard_without_hover_focus_theft
     app.hover("#message-rail-list");
     app.frames(10);
     assert_eq!(app.ui.input.focused(), Some(trigger), "hover must not move keyboard focus");
-    app.ui.dispatch(zgx::input::InputEvent::PointerMove { x: 0., y: 0. });
-    app.key(zgx::input::Key::Enter);
-    app.frames(10);
-    app.key(zgx::input::Key::Tab);
-    for _ in 0..80 {
-        app.frames(2);
-        if app.find("#message-rail-list").is_none() { break; }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    assert!(app.find("#message-rail-list").is_none(), "{}", app.tree());
     assert_eq!(app.error(), None);
 }
 
