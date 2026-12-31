@@ -195,6 +195,8 @@ async fn check_worktree_setup_and_reuse(use_project_symlink: bool, test_setup: b
     std::fs::write(repo_dir.join("README.md"), "hello\n").unwrap();
     git(&repo_dir, &["add", "."]);
     git(&repo_dir, &["commit", "-m", "init"]);
+    git(&repo_dir, &["tag", "main"]);
+    git(&repo_dir, &["-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "--allow-empty", "-m", "advance branch"]);
     std::fs::write(repo_dir.join("local-only.txt"), "keep my original checkout").unwrap();
     let repo_path = repo_dir.to_string_lossy().to_string();
     #[cfg(unix)]

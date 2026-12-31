@@ -995,7 +995,7 @@ async fn parent_worktree_spec(cwd: &str, space_id: Option<String>) -> anyhow::Re
             .await
             .context("the parent's checkout has no commit to base a worktree on")?
     } else {
-        branch
+        format!("refs/heads/{branch}")
     };
     Ok(WorktreeSpec { repo_path, base, space_id })
 }
@@ -3700,7 +3700,7 @@ mod tests {
         let spec = parent_worktree_spec(&linked.to_string_lossy(), None).await.unwrap();
         let expected = std::fs::canonicalize(&bare).unwrap().to_string_lossy().into_owned();
         assert_eq!(spec.repo_path, expected);
-        assert_eq!(spec.base, "feature/bare");
+        assert_eq!(spec.base, "refs/heads/feature/bare");
     }
 
     #[tokio::test]
@@ -3801,7 +3801,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("run for {prompt}"))
         };
         assert!(request("shared work").get("worktree").is_none());
-        assert_eq!(request("isolated work")["worktree"]["base"], "main");
+        assert_eq!(request("isolated work")["worktree"]["base"], "refs/heads/main");
     }
 
     #[tokio::test]

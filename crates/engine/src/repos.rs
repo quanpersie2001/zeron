@@ -1253,6 +1253,16 @@ impl Repos {
         repo_path: &Path,
         branch: &str,
     ) -> Result<Worktree, EngineError> {
+        // Resolve branch names as full refs so an identically named tag cannot
+        // change (or make ambiguous) the base selected by the person.
+        let full_branch = format!("refs/heads/{branch}");
+        let base_ref = if !branch.starts_with("refs/")
+            && self.git(&["show-ref", "--verify", &full_branch], Some(repo_path)).await.is_ok()
+        {
+            full_branch.as_str()
+        } else {
+            branch
+        };
         let repo_name = repo_path
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
@@ -1301,7 +1311,7 @@ impl Repos {
         std::fs::create_dir_all(&base)?;
         let branch_name = format!("zeron/{name}");
         #[cfg(windows)]
-        self.add_worktree_in_two_steps(repo_path, &path, &branch_name, branch)
+        self.add_worktree_in_two_steps(repo_path, &path, &branch_name, base_ref)
             .await?;
         #[cfg(not(windows))]
         self.git(
@@ -1311,7 +1321,7 @@ impl Repos {
                 "-b",
                 &branch_name,
                 &path.to_string_lossy(),
-                branch,
+                base_ref,
             ],
             Some(repo_path),
         )
