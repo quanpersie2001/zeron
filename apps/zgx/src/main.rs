@@ -173,6 +173,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::var_os("ZGX_CHECK").is_none() {
         unsafe { std::env::set_var("ZGX_CHECK", "0") };
     }
+    // Menus and cards are glass over the page they open on, blurred by the window itself. In windows of
+    // their own macOS puts its popover material behind them, which is all but opaque.
+    #[cfg(target_os = "macos")]
+    if std::env::var_os("ZGX_POPUP_WINDOWS").is_none() {
+        unsafe { std::env::set_var("ZGX_POPUP_WINDOWS", "0") };
+    }
     #[cfg(target_os = "linux")]
     if std::env::var_os("WEBKIT_DMABUF_RENDERER_FORCE_SHM").is_none() {
         unsafe { std::env::set_var("WEBKIT_DMABUF_RENDERER_FORCE_SHM", "1") };
