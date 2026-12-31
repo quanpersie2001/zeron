@@ -65,7 +65,7 @@ fn refused_child_cwd(space: Option<&zeron_proto::Space>) -> RpcError {
 }
 
 impl EngineRpc {
-    fn check_child_cwd(&self, params: &Value, parent: &Chat) -> Result<(), RpcError> {
+    fn check_child_cwd(&self, params: &mut Value, parent: &Chat) -> Result<(), RpcError> {
         if params["cloud"].as_bool().unwrap_or(false) {
             return Ok(());
         }
@@ -108,12 +108,17 @@ impl EngineRpc {
             // repeat it before execution, where synced rows and raw RPC land.
             return Ok(());
         }
+        if space.is_none() && crate::workspace_host::home_cwd(cwd) {
+            params.as_object_mut().unwrap().remove("cwd");
+            return Ok(());
+        }
         let assigned_scratch = projectless::is_scratch_cwd(cwd).then_some(cwd);
         if crate::workspace_host::delegated_child_cwd_allowed(
             cwd,
             space.as_ref(),
             assigned_scratch,
             &self.repos.scratch_root(),
+            parent.cwd.as_deref(),
         ) {
             Ok(())
         } else {
@@ -323,7 +328,7 @@ impl EngineRpc {
                         if parent.parent_chat_id.is_some() {
                             return Err(refused("That chat is itself a delegated chat: only top-level chats have child threads."));
                         }
-                        self.check_child_cwd(&params, &parent)?;
+                        self.check_child_cwd(&mut params, &parent)?;
                     }
                     let Some(config) = params.get_mut("config").filter(|c| c.is_object()) else {
                         return Err(refused("An agent's new chat names its config (harness, sandbox, access)"));

@@ -6874,6 +6874,8 @@ impl DocHost {
             space.as_ref(),
             chat.cwd.as_deref(),
             &self.scratch_root(),
+            chat.parent_chat_id.as_deref().and_then(|id| workspace.chat(id).ok().flatten())
+                .as_ref().and_then(|parent| parent.cwd.as_deref()),
         ) {
             return Err(self.delegated_run_refusal(space.as_ref(), false));
         }

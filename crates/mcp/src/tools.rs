@@ -2013,6 +2013,9 @@ impl Tools {
                 .map(str::to_owned)
                 .or_else(|| inherited.as_ref().and_then(|own| own.cwd.clone()))
         };
+        if space.is_none() && cwd.as_deref().is_some_and(zeron_proto::projectless::is_home_cwd) {
+            cwd = None;
+        }
         if space.is_none()
             && cwd.is_none()
             && !args.cloud

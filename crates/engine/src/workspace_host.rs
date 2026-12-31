@@ -960,6 +960,7 @@ impl WorkspaceHost {
             }
         };
         let created_at = Utc::now();
+        let cwd = cwd.filter(|cwd| !(host_device == self.device_id() && home_cwd(cwd)));
         let cwd = match &space {
             Some(space) => cwd.unwrap_or_else(|| space.path.clone()),
             None if projectless::is_projectless_cwd(cwd.as_deref()) => {
@@ -1859,6 +1860,12 @@ fn same_filesystem_path(left: &std::path::Path, right: &std::path::Path) -> bool
     canonicalized(left.to_path_buf()) == canonicalized(right.to_path_buf())
 }
 
+pub(crate) fn home_cwd(cwd: &str) -> bool {
+    projectless::is_home_cwd(cwd) || expanded_absolute_path(cwd)
+        .zip(crate::repos::session_home_dir().ok())
+        .is_some_and(|(cwd, home)| same_filesystem_path(&cwd, &home))
+}
+
 fn scratch_path(cwd: &str, scratch_root: &std::path::Path) -> Option<std::path::PathBuf> {
     if zeron_proto::projectless::is_scratch_cwd(cwd) {
         let name = cwd.trim().rsplit('/').next().unwrap_or_default();
@@ -1914,11 +1921,17 @@ pub(crate) fn delegated_child_cwd_allowed(
     space: Option<&Space>,
     assigned_scratch: Option<&str>,
     scratch_root: &std::path::Path,
+    parent_cwd: Option<&str>,
 ) -> bool {
     match space {
         Some(space) => space_cwd_allowed(cwd, &space.path),
         None => assigned_scratch
-            .is_some_and(|assigned| same_scratch_folder(cwd, assigned, scratch_root)),
+            .is_some_and(|assigned| same_scratch_folder(cwd, assigned, scratch_root))
+            || parent_cwd.is_some_and(|parent| {
+                !home_cwd(parent) && !projectless::is_scratch_cwd(parent)
+                    && expanded_absolute_path(cwd).zip(expanded_absolute_path(parent))
+                        .is_some_and(|(cwd, parent)| same_filesystem_path(&cwd, &parent))
+            }),
     }
 }
 
