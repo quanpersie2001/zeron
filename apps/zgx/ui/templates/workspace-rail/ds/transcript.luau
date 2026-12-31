@@ -222,6 +222,9 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean, ad
 			set_copied(false)
 		end)
 	end
+	local focused = ui.use_state(0)
+	local function focus() focused:add(1) end
+	local function blur() focused:set(math.max(0, focused:peek() - 1)) end
 	return ui.row {
 		on_visible = function(visible: boolean)
 			if not visible then open:set(false) end
@@ -234,10 +237,11 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean, ad
 		selectable = false,
 		ui.presence(function(): string?
 			local now = row:get()
-			return if (hovered() or open:get()) and (now.at or now.copy or (now.branches and branch)) and not now.streaming then "shown" else nil
+			return if (now.at or now.copy or (now.branches and branch)) and not now.streaming then "shown" else nil
 		end, function(): Node
 			return ui.row {
 				class = "message-actions",
+				opacity = function(): number return if hovered() or open:get() or focused:get() > 0 then 1 else 0 end,
 				gap = "$space.2",
 				items = "center",
 				ui.text {
@@ -265,7 +269,7 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean, ad
 						color = "$text.secondary",
 						hover = { bg = "$zeron.secondary.bg" },
 						active = { bg = "$zeron.secondary.hover" },
-						focus = control.ring,
+						focus = control.ring, on_focus = focus, on_blur = blur,
 						cursor = "pointer",
 						on_click = copy,
 						Icon {
@@ -286,7 +290,7 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean, ad
 					items = "center", justify = "center",
 					rounded = "$radius.md", bg = "#00000000", color = "$text.secondary",
 					hover = { bg = "$zeron.secondary.bg" }, active = { bg = "$zeron.secondary.hover" },
-					focus = control.ring, cursor = "pointer",
+					focus = control.ring, on_focus = focus, on_blur = blur, cursor = "pointer",
 					on_click = function()
 						local on_add = add
 						if on_add then on_add(row:peek()) end
@@ -306,7 +310,7 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean, ad
 						items = "center", justify = "center",
 						rounded = "$radius.md", bg = "#00000000", color = "$text.secondary",
 						hover = { bg = "$zeron.secondary.bg" }, active = { bg = "$zeron.secondary.hover" },
-						focus = control.ring, cursor = "pointer",
+						focus = control.ring, on_focus = focus, on_blur = blur, cursor = "pointer",
 						on_click = function() open:set(not open:peek()) end,
 						Icon { name = "more-horizontal", size = 14 },
 					},

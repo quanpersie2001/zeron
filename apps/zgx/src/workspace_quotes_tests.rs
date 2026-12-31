@@ -948,3 +948,52 @@ fn workspace_rail_command_click_and_command_shift_click_keep_the_open_chat() {
     for id in ["a1", "b1", "b2"] { assert_eq!(marks(&app).field(id), Some(&Value::Bool(true))); }
     assert_eq!(app.error(), None);
 }
+
+#[test]
+fn workspace_rail_plugin_pages_scroll_without_hiding_account_controls() {
+    let root = tempfile::tempdir().unwrap();
+    let ui = composed(root.path());
+    let mut app = TestApp::new(|runtime| ScriptHost::new(runtime, ui.join("shell_fixture.luau")));
+    app.ui.scene.borrow_mut().resize(760., 480.);
+    app.frames(25);
+    app.host.shared("plugins.pages", Value::Nil).set(Value::List((0..14).map(|i| Value::record([
+        ("plugin", Value::from("audit")), ("id", Value::from(format!("page-{i}"))),
+        ("title", Value::from(format!("Page {i}"))),
+    ])).collect::<Vec<_>>().into()));
+    app.frames(30);
+    for selector in ["#workspace-home", "#workspace-account", "#workspace-settings", "#workspace-usage-empty"] {
+        let b = app.bounds(selector);
+        assert!(b.y >= 0. && b.y + b.height <= 480., "{selector}: {b:?}");
+    }
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn workspace_rail_folded_accounts_have_one_keyboard_trigger() {
+    let root = tempfile::tempdir().unwrap();
+    let ui = composed(root.path());
+    let fixture = std::fs::read_to_string(ui.join("usage_card_fixture.luau")).unwrap().replace(
+        "return ui.column { pt = 300,", r#"
+        agents.on_device:set({ [""] = { ["claude-code"] = {
+            {id = "one", active = true, windows = {{label = "Session", used = 0.1}}},
+            {id = "two", windows = {{label = "Session", used = 0.2}}},
+            {id = "three", windows = {{label = "Session", used = 0.3}}},
+            {id = "four", windows = {{label = "Session", used = 0.4}}},
+            {id = "five", windows = {{label = "Session", used = 0.5}}},
+        } } })
+        return ui.column { pt = 300,"#);
+    std::fs::write(ui.join("usage_card_fixture.luau"), fixture).unwrap();
+    let mut app = TestApp::new(|runtime| ScriptHost::new(runtime, ui.join("usage_card_fixture.luau")));
+    app.ui.scene.borrow_mut().resize(900., 700.);
+    app.frames(25);
+    app.key(zgx::input::Key::Tab);
+    assert_eq!(app.ui.input.focused(), app.target("#workspace-usage-deck").ok(), "{}", app.tree());
+    app.key(zgx::input::Key::Enter);
+    app.frames(20);
+    assert!(app.find("#workspace-usage-deck").is_none(), "{}", app.tree());
+    app.key(zgx::input::Key::Tab);
+    app.key(zgx::input::Key::Escape);
+    app.frames(15);
+    assert_eq!(app.ui.input.focused(), app.target("#workspace-usage-deck").ok(), "{}", app.tree());
+    assert_eq!(app.error(), None);
+}

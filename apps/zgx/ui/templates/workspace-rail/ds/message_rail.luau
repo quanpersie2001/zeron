@@ -539,13 +539,16 @@ local function MessageRail(props: Props): Node
 	local over_rail, over_panel = false, false
 	local cancel_close: (() -> ())? = nil
 	local panel_ref = ui.ref()
+	local trigger_ref = ui.ref()
 	local keyed = false
 	local function close()
 		local had = keyed
 		keyed = false
 		open:set(false)
 		hover:set(0)
-		if had and props.refocus then
+		if had and trigger_ref:peek() then
+			trigger_ref:peek():focus { scroll = false }
+		elseif had and props.refocus then
 			props.refocus()
 		elseif had then
 			local el = panel_ref:peek()
@@ -637,7 +640,24 @@ local function MessageRail(props: Props): Node
 			pt = ui.raw((SLOT - SPACING) / 2, "rail.rs: half a slot over the first tick"),
 			pb = ui.raw((SLOT - SPACING) / 2, "rail.rs: half a slot under the last tick"),
 			cursor = "pointer",
-			focusable = false,
+			ref = trigger_ref,
+			focusable = true,
+			role = "button",
+			label = ui.t("ds.message_rail.open"),
+			expanded = open,
+			focus = require("@self/control").ring,
+			on_key = function(e: any): boolean?
+				if e.key == "Enter" or e.key == "Space" or e.key == "ArrowDown" then
+					open:set(true)
+					keyed = true
+					ui.after(0, function()
+						local el = panel_ref:peek()
+						if el then el:focus { scroll = false } end
+					end)
+					return true
+				end
+				return nil
+			end,
 			pointer_events = "auto",
 			on_pointer_move = function(e: any)
 				local ix = at_pointer(e.local_y)
@@ -742,10 +762,6 @@ local function MessageRail(props: Props): Node
 			on_hover = function(inside: boolean)
 				over_panel = inside
 				settle_open()
-				local el = panel_ref:peek()
-				if inside and not keyed and el and el:focus { scroll = false } then
-					keyed = true
-				end
 			end,
 			on_blur = function()
 				keyed = false

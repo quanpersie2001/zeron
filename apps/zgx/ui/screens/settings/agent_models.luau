@@ -794,7 +794,8 @@ local function model_row(id: string, c: Context, rows: any, m: any, now: State<a
 		value = shown,
 		label = ui.t("settings.providers.models.show_in_picker", { name = label_now }),
 		disabled = function(): boolean
-			return m.missing == true or disabled()
+			local v = view()
+			return m.missing == true or disabled() or is_default(m, v) or last_visible(m, v, counts)
 		end,
 		on_change = function(on: boolean)
 			local prefs_now = view()

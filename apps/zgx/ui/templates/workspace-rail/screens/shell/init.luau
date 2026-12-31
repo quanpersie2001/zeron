@@ -53,6 +53,9 @@ local function workspace_rail(): Node
 			end,
 			ui.svg { src = HOME_ICON, tint = "currentColor", w = 20, h = 20, aria_hidden = true },
 		},
+		ui.scroll {
+			grow = 1, min_h = 0, w_full = true,
+			ui.column { w_full = true, items = "center", gap = "$zeron.list.gap",
 		ui.each(pages, function(page: any, _: number, now: State<any>): Node
 			return ds.IconButton {
 				id = `workspace-{page.plugin}-{page.id}`,
@@ -75,7 +78,8 @@ local function workspace_rail(): Node
 				ds.Icon { name = function(): any return now:get().icon or "widget" end, size = 20 },
 			}
 		end, { key = function(page: any): string return `{page.plugin}/{page.id}` end, gap = "$zeron.list.gap" }),
-		ui.div { grow = 1, min_h = 0 },
+			},
+		},
 		WorkspaceAccount(RAIL_BUTTON),
 	}
 end

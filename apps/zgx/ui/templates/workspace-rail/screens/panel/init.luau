@@ -706,6 +706,24 @@ local full_focus = ui.shared("panel.full_focus", "side")
 export type Props = { project: any?, session: any?, page: any?, visible: (() -> boolean)?, render: (() -> boolean)?, strip_in_top: (() -> boolean)?, on_last_closed: (() -> ())?, content: { [any]: any }?, [any]: any }
 
 
+local function follow_active_tab(active: () -> string?, tabs: State<{ Tab }>, viewport: Ref, content: Ref, refs: { [string]: Ref }, offset: State<number>, strip: any)
+	ui.effect(function()
+		local id = active()
+		tabs:get()
+		local width = viewport.width or 0
+		local total = content.width or 0
+		local ref = if id then refs[id] else nil
+		local box = if ref then ref:get() else nil
+		local root = content:get()
+		if not box or not root or not box.x or not root.x or width <= 0 or strip.busy() then return end
+		local left, right = box.x - root.x, box.x - root.x + (box.width or 0)
+		local off = offset:peek()
+		local target = if left < off then left elseif right > off + width then right - width else off
+		target = math.clamp(target, 0, math.max(0, total - width))
+		if math.abs(target - off) >= 0.5 then offset:set(target) end
+	end)
+end
+
 M.Panel = ui.component(function(props: Props): Node
 	local project, session, page = props.project, props.session, props.page
 	if project == nil and session == nil then
@@ -1244,51 +1262,8 @@ M.Panel = ui.component(function(props: Props): Node
 		end
 		return out
 	end)
-	ui.effect(function()
-		if props.strip_in_top and props.strip_in_top() then
-			return
-		end
-		local a = active()
-		local list = tab_list:get()
-		local content_w = strip_content.width
-		local view = strip_ref.width or 0
-		if not a or view <= 0 then
-			return
-		end
-		if strip.busy() then
-			return
-		end
-		if strip_wanted then
-			local w = strip_wanted
-			strip_wanted = nil
-			if math.abs(w - strip_offset:peek()) >= 0.5 then
-				strip_offset:set(w)
-			end
-			return
-		end
-		local gap = (ui.theme.get("zeron.space.hair") :: number?) or 2
-		local total_w = if content_w and content_w > 0 then content_w else math.max(0, #list * (TAB_W + gap) - gap)
-		local max_off = math.max(0, total_w - view)
-		for i, t in list do
-			if t.id == a then
-				local left = (i - 1) * (TAB_W + gap)
-				local right = left + TAB_W
-				local off = strip_offset:peek()
-				local target: number? = nil
-				if left < off then
-					target = math.clamp(left, 0, max_off)
-				elseif i == #list then
-					target = max_off
-				elseif right > off + view then
-					target = math.clamp(right - view, 0, max_off)
-				end
-				if target ~= nil and math.abs(target - off) >= 0.5 then
-					strip_offset:set(target)
-				end
-				return
-			end
-		end
-	end)
+	follow_active_tab(active, tab_list, strip_ref, strip_content, chip_refs, strip_offset, strip)
+
 	local function new_tab_button(): Node
 		return IconButton {
 			label = ui.t("panel.strip.new_tab"),
@@ -2169,6 +2144,7 @@ M.TopStrip = ui.component(function(props: {
 		h = CHIP_H,
 		rounded = "$radius.lg",
 	}
+	follow_active_tab(active, tab_list, strip_ref, strip_content, chip_refs, offset, strip)
 	local shown_tabs = ui.computed(function(): { Tab }
 		local by: { [string]: Tab } = {}
 		for _, t in tab_list:get() do
@@ -2235,8 +2211,12 @@ M.TopStrip = ui.component(function(props: {
 			items = "center",
 			window_drag = true,
 			pointer_events = "auto",
-			ui.row {
+			ui.button {
 				id = "panel-top-parent",
+				label = parent_title,
+				selected = main_active,
+				focus = control.ring,
+				active = { bg = "$pressed" },
 				h = CHIP_H,
 				max_w = TAB_W,
 				shrink = 0,

@@ -492,6 +492,8 @@ local Cell = ui.component(function(props: { size: number, step: number, item: Us
 		end,
 		ui.button {
 			id = `workspace-usage-{item.id}`,
+			focusable = function(): boolean return not props.place().hidden end,
+			aria_hidden = function(): boolean return props.place().hidden end,
 			class = "workspace-usage",
 			relative = true,
 			w = size,
@@ -624,6 +626,7 @@ local Zone = ui.component(function(props: { size: number, rows: State<{ Usage }>
 		end
 		return false
 	end
+	local deck_ref = ui.ref()
 	local deck_over = ui.use_state(false)
 	local folding: (() -> ())? = nil
 	local function hold()
@@ -635,6 +638,10 @@ local Zone = ui.component(function(props: { size: number, rows: State<{ Usage }>
 	local function fold()
 		hold()
 		opened:set(false)
+		ui.after(0, function()
+			local el = deck_ref:peek()
+			if el then el:focus { scroll = false } end
+		end)
 	end
 	ui.on_cleanup(hold)
 	-- Where the pointer is that keeps the accounts open: the list itself, or one of their hover cards
@@ -657,6 +664,10 @@ local Zone = ui.component(function(props: { size: number, rows: State<{ Usage }>
 		id = "workspace-usage",
 		role = "group",
 		label = "Account usage",
+		on_key = function(e: any): boolean?
+			if e.key == "Escape" and opened:peek() then fold(); return true end
+			return nil
+		end,
 		shrink = 0,
 		items = "center",
 		ui.div {
@@ -696,8 +707,13 @@ local Zone = ui.component(function(props: { size: number, rows: State<{ Usage }>
 					end,
 				}
 			end, { key = function(item: Usage): string return item.id end }),
-			ui.show(hidden, ui.div {
+			ui.show(hidden, function(): Node return ui.button {
 				id = "workspace-usage-deck",
+				ref = deck_ref,
+				expanded = opened,
+				p = 0,
+				bg = "#00000000",
+				focus = require("@ds/control").ring,
 				absolute = true,
 				left = 0,
 				right = 0,
@@ -721,7 +737,7 @@ local Zone = ui.component(function(props: { size: number, rows: State<{ Usage }>
 					opened:set(true)
 				end,
 				wash(deck_over, "$radius.lg"),
-			}),
+			} end),
 			ui.show(function(): boolean
 				return hidden() and any_blocked()
 			end, Badge { id = "workspace-usage-deck-limit", top = 0, right = 0, z = 300 }),

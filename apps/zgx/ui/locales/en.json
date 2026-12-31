@@ -1192,6 +1192,9 @@
         "attachments": "No attachments match “{q}”"
       },
       "placeholder": "Search files, chats, attachments"
+    },
+    "message_rail": {
+      "open": "Open message navigation"
     }
   },
   "settings": {
