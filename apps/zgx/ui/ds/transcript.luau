@@ -209,10 +209,6 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean, ad
 			set_copied(false)
 		end)
 	end
-	local focused = ui.use_state(0)
-	local function focus() focused:add(1) end
-	local function blur() focused:set(math.max(0, focused:peek() - 1)) end
-	local function visible(): boolean return hovered() or open:get() or focused:get() > 0 end
 	return ui.row {
 		on_visible = function(visible: boolean)
 			if not visible then open:set(false) end
@@ -225,16 +221,15 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean, ad
 		selectable = false,
 		ui.presence(function(): string?
 			local now = row:get()
-			return if (now.at or now.copy or (now.branches and branch)) and not now.streaming then "shown" else nil
+			return if (hovered() or open:get()) and (now.at or now.copy or (now.branches and branch)) and not now.streaming then "shown" else nil
 		end, function(): Node
 			return ui.row {
 				class = "message-actions",
-				opacity = motion.tween(ui.computed(function(): number return if visible() then 1 else 0 end), motion.hover()),
 				gap = "$space.2",
 				items = "center",
 				ui.text {
 					function(): string
-						return if visible() then row:get().at or "" else ""
+						return row:get().at or ""
 					end,
 					text_size = "$font.size.sm",
 					color = "$text.secondary",
@@ -257,7 +252,7 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean, ad
 						color = "$text.secondary",
 						hover = { bg = "$zeron.secondary.bg" },
 						active = { bg = "$zeron.secondary.hover" },
-						focus_on_press = false, focus = control.ring, on_focus = focus, on_blur = blur,
+						focus = control.ring,
 						cursor = "pointer",
 						on_click = copy,
 						Icon {
@@ -271,23 +266,23 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean, ad
 				if add then ui.show(function(): boolean
 					local now = row:get()
 					return now.role == "assistant" and not now.streaming and now.copy ~= nil and (can_add == nil or can_add())
-				end, function(): Node return ui.button {
+				end, ui.button {
 					label = locale.t("ds.transcript.add_to_chat"),
 					tooltip = locale.s("ds.transcript.add_to_chat"),
 					w = 24, h = 24, p = 0,
 					items = "center", justify = "center",
 					rounded = "$radius.md", bg = "#00000000", color = "$text.secondary",
 					hover = { bg = "$zeron.secondary.bg" }, active = { bg = "$zeron.secondary.hover" },
-					focus_on_press = false, focus = control.ring, on_focus = focus, on_blur = blur, cursor = "pointer",
+					focus = control.ring, cursor = "pointer",
 					on_click = function()
 						local on_add = add
 						if on_add then on_add(row:peek()) end
 					end,
 					Icon { name = "chat-add", size = 14 },
-				} end) else nil,
+				}) else nil,
 				if branch then ui.show(function(): boolean
 					return row:get().branches == true and (offered == nil or offered())
-				end, function(): Node return ui.menu(Menu.panel {
+				end, ui.menu(Menu.panel {
 					open = open,
 					w = "$zeron.menu.width",
 					placement = { side = "bottom", align = "start", offset = 4 },
@@ -298,7 +293,7 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean, ad
 						items = "center", justify = "center",
 						rounded = "$radius.md", bg = "#00000000", color = "$text.secondary",
 						hover = { bg = "$zeron.secondary.bg" }, active = { bg = "$zeron.secondary.hover" },
-						focus_on_press = false, focus = control.ring, on_focus = focus, on_blur = blur, cursor = "pointer",
+						focus = control.ring, cursor = "pointer",
 						on_click = function() open:set(not open:peek()) end,
 						Icon { name = "more-horizontal", size = 14 },
 					},
@@ -322,7 +317,7 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean, ad
 							}
 						end),
 					},
-				}) end) else nil,
+				})) else nil,
 				ui.row { hook = "chat.message.actions", gap = "$space.2", items = "center" },
 			}
 		end, { enter = { opacity = { 0, 1 }, duration = 150 } }),

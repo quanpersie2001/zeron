@@ -1485,24 +1485,6 @@ fn shared_unchanged_link_result_keeps_the_paragraph_node() {
 }
 
 #[test]
-fn shared_default_message_actions_are_reachable_by_tab_without_hover() {
-    let ui = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui");
-    let mut app = TestApp::with_desktop(|runtime| ScriptHost::new(runtime, ui.join("branching_fixture.luau")));
-    app.ui.scene.borrow_mut().resize(1000., 800.);
-    app.frames(30);
-    let more = app.target(".message-actions >> role:button \"More actions\"").unwrap();
-    for _ in 0..100 {
-        if app.ui.input.focused() == Some(more) { break; }
-        app.key(zgx::input::Key::Tab);
-    }
-    assert_eq!(app.ui.input.focused(), Some(more));
-    app.key(zgx::input::Key::Enter);
-    app.frames(12);
-    assert!(app.find("role:menuitem \"Branch in new chat\"").is_some());
-    assert_eq!(app.error(), None);
-}
-
-#[test]
 fn workspace_rail_unmounted_tab_width_is_zero_in_both_strips() {
     let root = tempfile::tempdir().unwrap();
     let ui = composed(root.path());

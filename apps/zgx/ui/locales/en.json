@@ -4627,7 +4627,7 @@
     },
     "home": "Home",
     "file_card": {
-      "gone": "No longer on this machine",
+      "gone": "No longer on this device",
       "detail": "{kind} · {size}",
       "show_all": "Show all {n} lines",
       "show_fewer": "Show fewer lines",

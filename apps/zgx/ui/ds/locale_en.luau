@@ -1019,7 +1019,7 @@ return {
 	["workspace.csv.bad_line"] = "Line {n} isn't well-formed CSV, so this shows its source.",
 	["workspace.csv.table"] = "{name}, as a table",
 	["workspace.home"] = "Home",
-	["workspace.file_card.gone"] = "No longer on this machine",
+	["workspace.file_card.gone"] = "No longer on this device",
 	["workspace.file_card.detail"] = "{kind} · {size}",
 	["workspace.file_card.show_all"] = "Show all {n} lines",
 	["workspace.file_card.show_fewer"] = "Show fewer lines",

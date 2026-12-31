@@ -4627,7 +4627,7 @@
     },
     "home": "主页",
     "file_card": {
-      "gone": "此电脑上已不存在",
+      "gone": "此设备上已不存在",
       "detail": "{kind} · {size}",
       "show_all": "显示全部 {n} 行",
       "show_fewer": "收起行",
