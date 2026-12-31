@@ -4533,4 +4533,3 @@ async fn a_muse_folder_keeps_the_other_tools_settings() {
     assert_eq!(read(account.join("muse/settings.json")), "configured");
     assert!(!account.join("muse/auth.json").exists());
 }
-
