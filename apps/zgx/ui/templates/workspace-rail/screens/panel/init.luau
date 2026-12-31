@@ -1,3 +1,4 @@
+local locale = require("@ds/locale")
 -- The session page's right panel: tabs, as Zeron's right panel has them (crates/ui/src/shell.rs `render_right_tab_strip`, surface_chrome.rs), each tab a file view
 
 local ds = require("@ds")
@@ -415,7 +416,6 @@ function M.close_focused_tab(): boolean
 end
 
 local CHIP_H = 28
-local TAB_W = 192
 local LABEL_MAX = 160
 local SLOT = 20
 local CHIP_INSET = (CHIP_H - SLOT) / 2
@@ -485,10 +485,7 @@ function M.open_host_file(owner: string, absolute: string, device: string?, at: 
 	if at ~= nil then
 		HostFile.show_line(shown :: string, at)
 	end
-	local set_files = (if shell_view then shell_view.set_files else nil) :: ((boolean) -> ())?
-	if set_files then
-		set_files(true)
-	end
+	open_if_shown(k)
 end
 
 local function files_tab(k: string): string
@@ -705,6 +702,40 @@ local full_focus = ui.shared("panel.full_focus", "side")
 
 export type Props = { project: any?, session: any?, page: any?, visible: (() -> boolean)?, render: (() -> boolean)?, strip_in_top: (() -> boolean)?, on_last_closed: (() -> ())?, content: { [any]: any }?, [any]: any }
 
+
+local function strip_tabs(strip: any, viewport: Ref, content: Ref, offset: State<number>, tabs: State<{ Tab }>, chip: (Tab, number) -> Node, tail: Node, hook: Node?): Node
+	return strip.Frame(ui.scroll_x {
+		ref = viewport, offset = offset, grow = 1, min_w = 0, h = CHIP_H,
+		fade_x = { STRIP_FADE, STRIP_FADE }, fade_overflow = true,
+		ui.row {
+			ref = content, relative = true, gap = "$zeron.space.hair", items = "center",
+			strip.Highlight(),
+			ui.each(tabs, chip, {
+				key = function(t: Tab): string return t.id end,
+				direction = "row", gap = "$zeron.space.hair", animate = motion.tab_slide(),
+			}),
+			tail, hook,
+		},
+	})
+end
+
+local function follow_active_tab(active: () -> string?, tabs: State<{ Tab }>, viewport: Ref, content: Ref, ref_of: (string) -> Ref?, offset: State<number>, strip: any)
+	ui.effect(function()
+		local id = active()
+		tabs:get()
+		local width = viewport.width or 0
+		local total = content.width or 0
+		local ref = if id then ref_of(id) else nil
+		local box = if ref then ref:get() else nil
+		local root = content:get()
+		if not box or not root or not box.x or not root.x or width <= 0 or strip.busy() then return end
+		local left, right = box.x - root.x, box.x - root.x + (box.width or 0)
+		local off = offset:peek()
+		local target = if left < off then left elseif right > off + width then right - width else off
+		target = math.clamp(target, 0, math.max(0, total - width))
+		if math.abs(target - off) >= 0.5 then offset:set(target) end
+	end)
+end
 
 M.Panel = ui.component(function(props: Props): Node
 	local project, session, page = props.project, props.session, props.page
@@ -1035,7 +1066,6 @@ M.Panel = ui.component(function(props: Props): Node
 				role = "tab",
 				label = title,
 				selected = is_active,
-				w = TAB_W,
 				h = CHIP_H,
 				shrink = 0,
 				pl = ui.raw(CHIP_INSET, "as far in as the tile is from its top"),
@@ -1147,7 +1177,7 @@ M.Panel = ui.component(function(props: Props): Node
 							return IconButton {
 								label = ui.t("panel.tab.close"),
 								-- zgx-lint: allow(untracked-get)
-								tooltip = ui.t("panel.tab.close_tooltip", { key = ui.shortcut_text("cmd+w") }):get(),
+								tooltip = ui.t("panel.tab.close_tooltip", { key = ui.shortcut_text("cmd+w") }),
 								tooltip_side = "bottom",
 								size = "sm",
 								tone = "quiet",
@@ -1182,13 +1212,11 @@ M.Panel = ui.component(function(props: Props): Node
 
 	local strip_offset = strip_offset_now
 	local strip_for = key:peek()
-	local strip_wanted: number? = strip_offset:peek()
 	ui.effect(function()
 		local k = key:get()
 		if k ~= strip_for then
 			strip_for = k
-			strip_wanted = if k then strip_offsets:peek()[k] or 0 else 0
-			strip_offset:set(strip_wanted :: number)
+			strip_offset:set(if k then strip_offsets:peek()[k] or 0 else 0)
 		end
 	end)
 	ui.effect(function()
@@ -1210,7 +1238,8 @@ M.Panel = ui.component(function(props: Props): Node
 			return out
 		end,
 		width = function(_id: string): number
-			return TAB_W
+			local ref = chip_refs[_id]
+			return if ref then ref.width or 0 else 0
 		end,
 		content = strip_content,
 		offset = strip_offset,
@@ -1244,51 +1273,8 @@ M.Panel = ui.component(function(props: Props): Node
 		end
 		return out
 	end)
-	ui.effect(function()
-		if props.strip_in_top and props.strip_in_top() then
-			return
-		end
-		local a = active()
-		local list = tab_list:get()
-		local content_w = strip_content.width
-		local view = strip_ref.width or 0
-		if not a or view <= 0 then
-			return
-		end
-		if strip.busy() then
-			return
-		end
-		if strip_wanted then
-			local w = strip_wanted
-			strip_wanted = nil
-			if math.abs(w - strip_offset:peek()) >= 0.5 then
-				strip_offset:set(w)
-			end
-			return
-		end
-		local gap = (ui.theme.get("zeron.space.hair") :: number?) or 2
-		local total_w = if content_w and content_w > 0 then content_w else math.max(0, #list * (TAB_W + gap) - gap)
-		local max_off = math.max(0, total_w - view)
-		for i, t in list do
-			if t.id == a then
-				local left = (i - 1) * (TAB_W + gap)
-				local right = left + TAB_W
-				local off = strip_offset:peek()
-				local target: number? = nil
-				if left < off then
-					target = math.clamp(left, 0, max_off)
-				elseif i == #list then
-					target = max_off
-				elseif right > off + view then
-					target = math.clamp(right - view, 0, max_off)
-				end
-				if target ~= nil and math.abs(target - off) >= 0.5 then
-					strip_offset:set(target)
-				end
-				return
-			end
-		end
-	end)
+	follow_active_tab(active, tab_list, strip_ref, strip_content, chip_ref, strip_offset, strip)
+
 	local function new_tab_button(): Node
 		return IconButton {
 			label = ui.t("panel.strip.new_tab"),
@@ -1339,34 +1325,9 @@ M.Panel = ui.component(function(props: Props): Node
 		pr = STRIP_START,
 		items = "center",
 		window_drag = true,
-		strip.Frame(ui.scroll_x {
-			ref = strip_ref,
-			offset = strip_offset,
-			grow = 1,
-			min_w = 0,
-			h = CHIP_H,
-			fade_x = { STRIP_FADE, STRIP_FADE },
-			fade_overflow = true,
-			ui.row {
-				ref = strip_content,
-				relative = true,
-				gap = "$zeron.space.hair",
-				items = "center",
-				strip.Highlight(),
-				ui.each(shown_tabs, chip, {
-					key = function(t: Tab): string
-						return t.id
-					end,
-					direction = "row",
-					gap = "$zeron.space.hair",
-					animate = motion.tab_slide(),
-				}),
-				ui.show(function(): boolean
-					return #tabs() > 0 and not new_pinned:get()
-				end, new_tab_button()),
-				ui.row { hook = "panel.strip", items = "center", gap = "$space.1" },
-			},
-		}),
+		strip_tabs(strip, strip_ref, strip_content, strip_offset, shown_tabs, chip,
+			ui.show(function(): boolean return #tabs() > 0 and not new_pinned:get() end, new_tab_button),
+			ui.row { hook = "panel.strip", items = "center", gap = "$space.1" }),
 		ui.show(new_pinned, ui.div { shrink = 0, ml = "$space.1", new_tab_button() }),
 	})
 	end
@@ -1845,7 +1806,7 @@ M.TopStrip = ui.component(function(props: {
 		if type(p) == "table" and type(p.name) == "string" and p.name ~= "" then
 			return p.name
 		end
-		return "Chat"
+		return locale.s("workspace.chat")
 	end)
 	local function parent_title(): string
 		return parent_title_state:get()
@@ -1978,7 +1939,7 @@ M.TopStrip = ui.component(function(props: {
 			shrink = 0,
 			items = function(): { any }
 				local entries: { any } = {
-					{ label = "Restore split view", icon = "collapse-arrows", on_select = restore_split },
+					{ label = locale.s("workspace.restore_split"), icon = "collapse-arrows", on_select = restore_split },
 					{ label = ui.t("panel.tab.close"):get(), icon = "close-thin", shortcut = "cmd+w", on_select = function()
 						close_tab(id)
 					end },
@@ -2010,7 +1971,6 @@ M.TopStrip = ui.component(function(props: {
 				role = "tab",
 				label = title,
 				selected = is_active,
-				w = TAB_W,
 				h = CHIP_H,
 				shrink = 0,
 				pl = ui.raw(CHIP_INSET, "as far in as the tile is from its top"),
@@ -2103,7 +2063,7 @@ M.TopStrip = ui.component(function(props: {
 						elseif which == "close" then
 							return IconButton {
 								label = ui.t("panel.tab.close"),
-								tooltip = ui.t("panel.tab.close_tooltip", { key = ui.shortcut_text("cmd+w") }):get(),
+								tooltip = ui.t("panel.tab.close_tooltip", { key = ui.shortcut_text("cmd+w") }),
 								tooltip_side = "bottom",
 								size = "sm",
 								tone = "quiet",
@@ -2149,7 +2109,8 @@ M.TopStrip = ui.component(function(props: {
 			return out
 		end,
 		width = function(_id: string): number
-			return TAB_W
+			local ref = chip_refs[_id]
+			return if ref then ref.width or 0 else 0
 		end,
 		content = strip_content,
 		offset = offset,
@@ -2169,6 +2130,7 @@ M.TopStrip = ui.component(function(props: {
 		h = CHIP_H,
 		rounded = "$radius.lg",
 	}
+	follow_active_tab(active, tab_list, strip_ref, strip_content, chip_ref, offset, strip)
 	local shown_tabs = ui.computed(function(): { Tab }
 		local by: { [string]: Tab } = {}
 		for _, t in tab_list:get() do
@@ -2235,12 +2197,16 @@ M.TopStrip = ui.component(function(props: {
 			items = "center",
 			window_drag = true,
 			pointer_events = "auto",
-			ui.row {
+			ui.button {
 				id = "panel-top-parent",
+				label = parent_title,
+				selected = main_active,
+				focus = control.ring,
+				active = { bg = "$pressed" },
 				h = CHIP_H,
-				max_w = TAB_W,
+				max_w = LABEL_MAX,
 				shrink = 0,
-				px = ui.raw(8, "parent breadcrumb inset"),
+				px = "$space.2",
 				gap = "$zeron.space.tight",
 				items = "center",
 				rounded = "$radius.lg",
@@ -2266,8 +2232,8 @@ M.TopStrip = ui.component(function(props: {
 			},
 			IconButton {
 				id = "panel-restore-split",
-				label = "Restore split view",
-				tooltip = "Restore split view",
+				label = locale.s("workspace.restore_split"),
+				tooltip = locale.s("workspace.restore_split"),
 				tooltip_side = "bottom",
 				size = "sm",
 				tone = "quiet",
@@ -2287,31 +2253,7 @@ M.TopStrip = ui.component(function(props: {
 				h_full = true,
 				items = "center",
 				window_drag = true,
-				strip.Frame(ui.scroll_x {
-					ref = strip_ref,
-					offset = offset,
-					grow = 1,
-					min_w = 0,
-					h = CHIP_H,
-					fade_x = { STRIP_FADE, STRIP_FADE },
-					fade_overflow = true,
-					ui.row {
-						ref = strip_content,
-						relative = true,
-						gap = "$zeron.space.hair",
-						items = "center",
-						strip.Highlight(),
-						ui.each(shown_tabs, chip, {
-							key = function(t: Tab): string
-								return t.id
-							end,
-							direction = "row",
-							gap = "$zeron.space.hair",
-							animate = motion.tab_slide(),
-						}),
-						new_tab_button(),
-					},
-				}),
+				strip_tabs(strip, strip_ref, strip_content, offset, shown_tabs, chip, new_tab_button()),
 			}),
 		},
 	}

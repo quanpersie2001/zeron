@@ -18,7 +18,7 @@ M.system = true
 
 export type Where = { preview: string?, elsewhere: string? }
 export type Gate = {
-	open: (url: string, owner: string?, mods: Mods?) -> (),
+	open: (url: string, owner: string?, mods: Mods?, panel: string?) -> (),
 	where: (url: string, owner: string?, done: (found: Where?) -> ()) -> (),
 }
 M.gate = nil :: Gate?
@@ -303,13 +303,13 @@ function M.mods(e: any): Mods?
 	return { cmd = cmd, alt = alt }
 end
 
-function M.take(url: string, owner: string?, mods: Mods?): boolean
+function M.take(url: string, owner: string?, mods: Mods?, panel: string?): boolean
 	local gate = M.gate
 	if gate and is_http(url) and M.loopback(url) then
-		gate.open(url, owner, mods)
+		gate.open(url, owner, mods, panel)
 		return true
 	end
-	return M.deliver(url, owner, mods)
+	return M.deliver(url, panel or owner, mods)
 end
 
 function M.deliver(url: string, owner: string?, mods: Mods?): boolean
@@ -348,8 +348,8 @@ function M.route(url: string)
 	pcall(ui.invoke, "open_url", url)
 end
 
-function M.open(url: string, owner: string?, mods: Mods?)
-	if not M.take(url, owner, mods) then
+function M.open(url: string, owner: string?, mods: Mods?, panel: string?)
+	if not M.take(url, owner, mods, panel) then
 		pcall(ui.invoke, "open_url", url)
 	end
 end
@@ -389,7 +389,7 @@ local function heading(url: string, label: string?, found: Where?): string?
 	return dest
 end
 
-local function web_entries(url: string, owner: string?, label: string?, found: Where?): { Entry }
+local function web_entries(url: string, owner: string?, label: string?, found: Where?, panel_owner: string?): { Entry }
 	local out: { Entry } = {}
 	local says = heading(url, label, found)
 	if says then
@@ -397,7 +397,7 @@ local function web_entries(url: string, owner: string?, label: string?, found: W
 	end
 	local own = M.gate ~= nil and is_http(url) and M.loopback(url) ~= nil
 	table.insert(out, item("ds.links.open", "arrow-up-right", function()
-		M.open(url, owner)
+		M.open(url, owner, nil, panel_owner)
 	end))
 	if string.match(url, "^mailto:") then
 		local address = string.match(url, "^mailto:([^?]*)") or url
@@ -406,7 +406,7 @@ local function web_entries(url: string, owner: string?, label: string?, found: W
 	end
 	if found and found.preview and M.system then
 		table.insert(out, item("ds.links.open_preview", "global", function()
-			M.open(url, owner, { alt = true })
+			M.open(url, owner, { alt = true }, panel_owner)
 		end))
 	end
 	local panel = M.panel
@@ -417,16 +417,16 @@ local function web_entries(url: string, owner: string?, label: string?, found: W
 		end
 		table.insert(out, item("ds.links.open_outside", "global", function()
 			if own then
-				M.open(url, owner, { cmd = true })
+				M.open(url, owner, { cmd = true }, panel_owner)
 			else
 				M.outside(url)
 			end
 		end))
-	elseif panel and (M.panel_ready == nil or M.panel_ready(owner)) then
+	elseif panel and (M.panel_ready == nil or M.panel_ready(panel_owner or owner)) then
 		table.insert(out, item("ds.links.open_in_panel", "split-columns", function()
 			if own then
-				M.open(url, owner, { alt = true })
-			elseif panel(url, owner) then
+				M.open(url, owner, { alt = true }, panel_owner)
+			elseif panel(url, panel_owner or owner) then
 				M.last:set(`app:{url}`)
 			else
 				M.outside(url)
@@ -437,18 +437,18 @@ local function web_entries(url: string, owner: string?, label: string?, found: W
 	return out
 end
 
-function M.web_items(url: string, owner: string?, label: string?): Menu
+function M.web_items(url: string, owner: string?, label: string?, panel_owner: string?): Menu
 	local gate = M.gate
 	if gate and is_http(url) and M.loopback(url) then
 		return {
 			wait = function(done: (entries: { Entry }?) -> ())
 				gate.where(url, owner, function(found: Where?)
-					done(web_entries(url, owner, label, found))
+					done(web_entries(url, owner, label, found, panel_owner))
 				end)
 			end,
 		}
 	end
-	return web_entries(url, owner, label, nil)
+	return web_entries(url, owner, label, nil, panel_owner)
 end
 
 function M.outside_items(url: string, open: (() -> ())?): { Entry }

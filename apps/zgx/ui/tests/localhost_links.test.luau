@@ -98,7 +98,7 @@ local function tip(app: any, target: string, label: string?): string
 	return app:state("tip_text") :: string
 end
 
-test("a web link's tooltip names where it goes, host first, always when its words aren't its address", function()
+test("web link destination hint data names the host and respects an address label", function()
 	local app = chat()
 	local says = tip(app, "https://evil.example/a", "docs")
 	local lines = string.split(says, "\n")
@@ -113,7 +113,7 @@ test("a web link's tooltip names where it goes, host first, always when its word
 	expect(app:error()).to_be(nil)
 end)
 
-test("a localhost link's tooltip says where it goes for its chat: its preview, or another machine", function()
+test("localhost link destination hint data uses its chat's preview or device", function()
 	local app = chat()
 	expect(tip(app, DEV, "the dev server")).to_be(`localhost:3000\n{DEV}`)
 	serving(app, "s2", { WEB })

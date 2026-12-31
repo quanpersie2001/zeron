@@ -1192,6 +1192,9 @@
         "attachments": "No attachments match “{q}”"
       },
       "placeholder": "Search files, chats, attachments"
+    },
+    "message_rail": {
+      "open": "Open message navigation"
     }
   },
   "settings": {
@@ -4596,6 +4599,71 @@
       "skipped": "Some of its themes didn't import: {names}",
       "imported_toast": "{count, plural, one {Theme imported} other {# themes imported}}",
       "imported_body": "It's under Yours."
+    }
+  },
+  "workspace": {
+    "annotation": {
+      "comment": "Comment {n}",
+      "optional": "Optional comment",
+      "placeholder": "Add an optional comment...",
+      "delete": "Delete annotation",
+      "count": "{n, plural, one {# annotation} other {# annotations}}",
+      "title": "Annotation {n}"
+    },
+    "usage": {
+      "title": "Account usage",
+      "left": "{percent} left",
+      "window_left": "{window}: {percent} left",
+      "limit": "Limit reached · {name} waits for this window to reset",
+      "show": "Show {n, plural, one {# account} other {# accounts}}",
+      "show_limited": "Show {n, plural, one {# account} other {# accounts}} · {held, plural, one {# at its limit} other {# at their limit}}"
+    },
+    "prompts": "{n, plural, one {# prompt} other {# prompts}}",
+    "restore_split": "Restore split view",
+    "chat": "Chat",
+    "csv": {
+      "bad_line": "Line {n} isn't well-formed CSV, so this shows its source.",
+      "table": "{name}, as a table"
+    },
+    "home": "Home",
+    "file_card": {
+      "gone": "No longer on this device",
+      "detail": "{kind} · {size}",
+      "show_all": "Show all {n} lines",
+      "show_fewer": "Show fewer lines",
+      "more_in_panel": "More in the Files panel",
+      "text": "Text",
+      "file": "File",
+      "open_in_pane": "Open in right pane",
+      "open_file_in_pane": "Open {name} in the right pane",
+      "quick_look": "Quick look",
+      "quick_look_file": "Quick look {name}",
+      "close_preview": "Close preview",
+      "count": "{n, plural, one {# file} other {# files}}",
+      "open_file_in_browser": "Open {name} in the browser",
+      "open_in_browser": "Open in browser",
+      "copy_contents": "Copy contents",
+      "copy_image": "Copy image",
+      "copy_file": "Copy the contents of {name}",
+      "copy_image_file": "Copy the image {name}",
+      "copy_failed": "Couldn't copy {name}"
+    },
+    "model_switch": {
+      "model_title": "Switch model?",
+      "provider_title": "Switch provider?",
+      "model_lead": "Your next response will be slower and use more tokens",
+      "provider_lead": "{to} starts from a text copy of this chat",
+      "model_body": "Switching to {to} means the full history gets re-read on your next message. Changing models mid-conversation may degrade performance.",
+      "codex_body": "Changing models mid-conversation will degrade performance. Context may automatically compact.",
+      "provider_body": "{to_agent} has never seen this chat. The {from_agent} session is closed; on your next message the conversation so far is handed to {to_agent} as plain text. Tool results, open files and {from_agent}'s cache are not carried over.",
+      "yes": "Yes, switch to {to}",
+      "model_note": "Model changed from {from} to {to}.",
+      "provider_note": "Provider changed from {from_agent} to {to_agent}."
+    },
+    "cloud_group": "Cloud · {name}",
+    "message_rail": {
+      "images": "{n, plural, one {Attached image} other {# attached images}}",
+      "files": "{n, plural, one {Attached file} other {# attached files}}"
     }
   }
 }

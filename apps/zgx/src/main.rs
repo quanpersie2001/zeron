@@ -173,6 +173,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::var_os("ZGX_CHECK").is_none() {
         unsafe { std::env::set_var("ZGX_CHECK", "0") };
     }
+    // Menus and cards are glass over the page they open on, blurred by the window itself. In windows of
+    // their own macOS puts its popover material behind them, which is all but opaque.
+    #[cfg(target_os = "macos")]
+    if std::env::var_os("ZGX_POPUP_WINDOWS").is_none() {
+        unsafe { std::env::set_var("ZGX_POPUP_WINDOWS", "0") };
+    }
     #[cfg(target_os = "linux")]
     if std::env::var_os("WEBKIT_DMABUF_RENDERER_FORCE_SHM").is_none() {
         unsafe { std::env::set_var("WEBKIT_DMABUF_RENDERER_FORCE_SHM", "1") };
@@ -648,6 +654,10 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
             links::UrlRoute::Refused => eprintln!("zeron-zgx: not opened, not a link: {url:?}"),
         }
     });
+    let ui = cx.ui.downgrade();
+    host.function("text_range_end", move |request| {
+        ui.upgrade().map_or(Value::Nil, |ui| text_range_end(&ui, &request))
+    });
     let selection = host.shared("selection", Value::Nil);
     let ui = cx.ui.downgrade();
     host.action("read_selection", move |_| {
@@ -739,6 +749,34 @@ fn selection_rects(rects: impl IntoIterator<Item = Rect>) -> Vec<Rect> {
         }
     }
     unique
+}
+
+// Resolve only a mounted text leaf at the caller's exact layout bounds. The
+// engine owns wrapping, rich-text shaping and UTF-8 range geometry.
+fn text_range_end(ui: &Ui, request: &Value) -> Value {
+    use zgx::scene::NodeKind;
+    let number = |key| request.field(key).and_then(Value::as_f64).unwrap_or(0.);
+    let Some(Value::Str(text)) = request.field("text") else { return Value::Nil };
+    let scene = ui.scene.borrow();
+    let semantics = ui.semantics.borrow();
+    for (node, _) in semantics.iter() {
+        let matches = match scene.kind(node) {
+            NodeKind::Text { text: shown, .. } => shown.as_ref() == text.as_ref(),
+            NodeKind::RichText { text: shown } => shown.text_arc().as_ref() == text.as_ref(),
+            _ => false,
+        };
+        let bounds = scene.bounds(node);
+        if bounds.width <= 0. || bounds.height <= 0. { continue; }
+        if !matches || (f64::from(bounds.x) - number("x")).abs() > 0.5 || (f64::from(bounds.y) - number("y")).abs() > 0.5 { continue; }
+        let end = number("end_byte") as usize;
+        if let Some(rect) = scene.text_range_rects(node, number("start_byte") as usize..end).last() {
+            return Value::record([
+                ("x", Value::Num((rect.x + rect.width - bounds.x) as f64)),
+                ("y", Value::Num((rect.y - bounds.y) as f64)),
+            ]);
+        }
+    }
+    Value::Nil
 }
 
 fn selected(ui: &Ui) -> Value {

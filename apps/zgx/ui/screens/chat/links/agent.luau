@@ -12,10 +12,10 @@ type Entry = { sig: string, cmds: { string }, key: string }
 type Own = { sig: string, cmds: { string } }
 type Chat = {
 	replies: { [string]: Entry },
-	count: number,
 	hint: { [string]: number },
 	own: { [string]: Own },
-	own_count: number,
+	own_order: { string },
+	reply_order: { string },
 }
 
 local kept: { [string]: Chat } = {}
@@ -92,11 +92,8 @@ local function of_message(held: Chat, m: any): { string }
 		from_blocks(m.blocks, cmds)
 	end
 	if not own then
-		held.own_count += 1
-		if held.own_count > KEEP_MESSAGES then
-			held.own = {}
-			held.own_count = 1
-		end
+		table.insert(held.own_order, m.id)
+		if #held.own_order > KEEP_MESSAGES then held.own[table.remove(held.own_order, 1) :: string] = nil end
 	end
 	held.own[m.id] = { sig = sig, cmds = cmds }
 	return cmds
@@ -125,7 +122,7 @@ local function chat_of(id: string): Chat
 	if #order >= KEEP_CHATS then
 		kept[table.remove(order, 1) :: string] = nil
 	end
-	c = { replies = {}, count = 0, hint = {}, own = {}, own_count = 0 }
+	c = { replies = {}, hint = {}, own = {}, own_order = {}, reply_order = {} }
 	kept[id] = c
 	table.insert(order, id)
 	return c
@@ -137,7 +134,8 @@ local function find(chat: Chat, messages: { any }, reply: string): number?
 	if at and at.id == reply then
 		return h
 	end
-	for i, m in messages do
+	for i = #messages, 1, -1 do
+		local m = messages[i]
 		if m.id == reply then
 			chat.hint[reply] = i
 			return i
@@ -158,25 +156,28 @@ function M.cmds(chat: string, messages: { any }, reply: string): ({ string }, st
 	if entry and entry.sig == sig then
 		return entry.cmds, entry.key
 	end
-	local cmds: { string } = {}
-	for n = 1, i do
-		for _, c in of_message(held, messages[n]) do
-			table.insert(cmds, c)
-		end
+	local chunks, count = {}, 0
+	for n = i, 1, -1 do
+		local message = messages[n]
+		local prior = if n < i then held.replies[message.id] else nil
+		local prefix = prior and not message.streaming and prior.sig == `{n}:{sig_of(message)}`
+		local commands = if prefix then prior.cmds else of_message(held, message)
+		table.insert(chunks, commands)
+		count += #commands
+		if prefix or count >= MOST then break end
 	end
-	if #cmds > MOST then
-		local newest: { string } = {}
-		for n = #cmds - MOST + 1, #cmds do
-			table.insert(newest, cmds[n])
+	local cmds: { string } = {}
+	local skip = math.max(0, count - MOST)
+	for n = #chunks, 1, -1 do
+		for _, command in chunks[n] do
+			if skip > 0 then skip -= 1 else table.insert(cmds, command) end
 		end
-		cmds = newest
 	end
 	if not entry then
-		held.count += 1
-		if held.count > KEEP_REPLIES then
-			held.replies = {}
-			held.hint = {}
-			held.count = 1
+		table.insert(held.reply_order, reply)
+		if #held.reply_order > KEEP_REPLIES then
+			local old = table.remove(held.reply_order, 1) :: string
+			held.replies[old], held.hint[old] = nil, nil
 		end
 	end
 	local key = key_of(cmds)

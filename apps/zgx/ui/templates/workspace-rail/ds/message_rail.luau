@@ -1,3 +1,4 @@
+local locale = require("@self/locale")
 local glass = require("@self/glass")
 local look = require("@self/look")
 local motion = require("@self/motion")
@@ -20,44 +21,37 @@ local HEAD_H, ROW_H = 24, 44
 local MAX_PANEL_H = 400
 local CLOSE_MS = 120
 
-local probe_rows: { [string]: { before: any?, after: any? } } = {}
-local probe_tick = ui.state("message_rail.probes", 0)
-local Probe = ui.component(function(props: { edge: string }): Node
-	local message: any = ui.use_context("message", nil)
+local M = {}
+local probe_rows: { [string]: { [string]: { before: any?, after: any? } } } = {}
+local function probe_tick(owner: string): State<number>
+	return ui.state(`message_rail.places{owner}`, 0)
+end
+
+M.Probe = ui.component(function(props: { edge: string, message: string, name: string? }): Node
+	local owner, message = props.name or "", props.message
+	local rows = probe_rows[owner] or {}
+	probe_rows[owner] = rows
+	local tick = probe_tick(owner)
 	local mine = {}
 	ui.on_cleanup(function()
-		if type(message) ~= "string" then
-			return
-		end
-		local row = probe_rows[message]
+		local row = rows[message]
 		local held = if row then row[props.edge] else nil
-		if held and held.token == mine then
-			row[props.edge] = nil
-		end
-		if row and row.before == nil and row.after == nil then
-			probe_rows[message] = nil
-		end
-		probe_tick:add(1)
+		if held and held.token == mine then row[props.edge] = nil end
+		if row and row.before == nil and row.after == nil then rows[message] = nil end
+		if next(rows) == nil then probe_rows[owner] = nil end
+		tick:add(1)
 	end)
 	return ui.div {
-		w = 0,
-		h = 0,
-		pointer_events = "none",
+		w = 0, h = 0, pointer_events = "none", aria_hidden = true,
 		on_mount = function(el: any)
-			if type(message) ~= "string" then
-				return
-			end
-			local row = probe_rows[message] or {}
-			probe_rows[message] = row
+			probe_rows[owner] = rows
+			local row = rows[message] or {}
+			rows[message] = row
 			row[props.edge] = { token = mine, el = el }
-			probe_tick:add(1)
+			tick:add(1)
 		end,
 	}
 end)
-ui.contribute { target = ".message-user >> role:article", before = Probe { edge = "before" } }
-ui.contribute { target = ".message-user >> role:article", after = Probe { edge = "after" } }
-
-local M = {}
 
 function M.visible(width: number): boolean
 	return width - GUTTER >= MIN_WIDTH
@@ -282,10 +276,7 @@ local function prompt_source(m: any): string
 			images = false
 		end
 	end
-	if #shown == 1 then
-		return if images then "Attached image" else "Attached file"
-	end
-	return if images then `{#shown} attached images` else `{#shown} attached files`
+	return locale.s(if images then "workspace.message_rail.images" else "workspace.message_rail.files", { n = #shown })
 end
 
 local function trim_head(text: string): string?
@@ -457,7 +448,7 @@ local function MessageRail(props: Props): Node
 		if list_el and list_y ~= nil then
 			local read_top = BAND_TOP + 0.5
 			local view_top, view_bottom = BAND_TOP, (list_el.height or 0) - foot()
-			for id, row in probe_rows do
+			for id, row in probe_rows[props.name or ""] or {} do
 				local prompt = tk.at[id]
 				if not prompt then
 					continue
@@ -510,16 +501,19 @@ local function MessageRail(props: Props): Node
 			end
 		end
 	end
+	local cancel_measure: (() -> ())? = nil
+	ui.on_cleanup(function() if cancel_measure then cancel_measure() end end)
 	ui.effect(function()
+		if cancel_measure then cancel_measure(); cancel_measure = nil end
 		if not shown:get() then
 			return
 		end
 		offset:get()
-		probe_tick:get()
+		probe_tick(props.name or ""):get()
 		ticks:get()
 		foot()
 		box_h:get()
-		ui.after(0, measure)
+		cancel_measure = ui.after(0, function() cancel_measure = nil; measure() end)
 	end)
 
 	local function at_pointer(y: number): number
@@ -539,13 +533,16 @@ local function MessageRail(props: Props): Node
 	local over_rail, over_panel = false, false
 	local cancel_close: (() -> ())? = nil
 	local panel_ref = ui.ref()
+	local trigger_ref = ui.ref()
 	local keyed = false
 	local function close()
 		local had = keyed
 		keyed = false
 		open:set(false)
 		hover:set(0)
-		if had and props.refocus then
+		if had and trigger_ref:peek() then
+			trigger_ref:peek():focus { scroll = false }
+		elseif had and props.refocus then
 			props.refocus()
 		elseif had then
 			local el = panel_ref:peek()
@@ -559,7 +556,7 @@ local function MessageRail(props: Props): Node
 			cancel_close()
 			cancel_close = nil
 		end
-		if over_rail or over_panel then
+		if over_rail or over_panel or keyed then
 			if not open:peek() then
 				open:set(true)
 			end
@@ -567,7 +564,7 @@ local function MessageRail(props: Props): Node
 		end
 		cancel_close = ui.after(CLOSE_MS, function()
 			cancel_close = nil
-			if not over_rail and not over_panel then
+			if not over_rail and not over_panel and not keyed then
 				close()
 			end
 		end)
@@ -637,7 +634,24 @@ local function MessageRail(props: Props): Node
 			pt = ui.raw((SLOT - SPACING) / 2, "rail.rs: half a slot over the first tick"),
 			pb = ui.raw((SLOT - SPACING) / 2, "rail.rs: half a slot under the last tick"),
 			cursor = "pointer",
-			focusable = false,
+			ref = trigger_ref,
+			focusable = true,
+			role = "button",
+			label = ui.t("ds.message_rail.open"),
+			expanded = open,
+			focus = require("@self/control").ring,
+			on_key = function(e: any): boolean?
+				if e.key == "Enter" or e.key == " " or e.key == "Space" or e.key == "ArrowDown" then
+					open:set(true)
+					keyed = true
+					ui.after(0, function()
+						local el = panel_ref:peek()
+						if el then el:focus { scroll = false } end
+					end)
+					return true
+				end
+				return nil
+			end,
 			pointer_events = "auto",
 			on_pointer_move = function(e: any)
 				local ix = at_pointer(e.local_y)
@@ -662,11 +676,11 @@ local function MessageRail(props: Props): Node
 				pressed = 0
 				go(ix)
 			end,
-			ui.each(ids, tick, {
-				key = function(id: string): string
-					return id
-				end,
-			}),
+			ui.list {
+				data = ids, key = function(id: string): string return id end,
+				height = SPACING, virtualize = "ancestor", w_full = true,
+				row = function(id: string): Node return tick(id) end,
+			},
 		}
 	end
 
@@ -694,7 +708,7 @@ local function MessageRail(props: Props): Node
 			gap = "$space.2",
 			items = "start",
 			pt = ui.raw(5, "the mockup's row inset"),
-			rounded = ui.raw(8, "the mockup's row corner"),
+			rounded = "$radius.lg",
 			cursor = "pointer",
 			focus_on_press = false,
 			bg = function(): string
@@ -742,13 +756,10 @@ local function MessageRail(props: Props): Node
 			on_hover = function(inside: boolean)
 				over_panel = inside
 				settle_open()
-				local el = panel_ref:peek()
-				if inside and not keyed and el and el:focus { scroll = false } then
-					keyed = true
-				end
 			end,
 			on_blur = function()
 				keyed = false
+				settle_open()
 			end,
 			on_key = function(e: any): boolean
 				local count = n:peek()
@@ -779,7 +790,7 @@ local function MessageRail(props: Props): Node
 			color = "$text.tertiary",
 			ui.text { function(): string
 				local count = n:get()
-				return if count == 1 then "1 prompt" else `{count} prompts`
+				return locale.s("workspace.prompts", { n = count })
 			end },
 		})
 		local placed = false

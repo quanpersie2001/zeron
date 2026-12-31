@@ -39,12 +39,12 @@ export type Props = {
 	image_size: ((src: string) -> (number?, number?))?,
 	open: ((target: string, mods: Links.Mods?, source: string?) -> ())?,
 	owner: (string | () -> string?)?,
+	web_panel: (string | () -> string?)?,
 	link_menu: ((target: string) -> Links.Menu?)?,
 	link_chip: ((target: string, label: string?) -> LinkChip?)?,
 	code: Code?,
 	settled: (() -> boolean)?,
 	busy: (() -> string)?,
-	link_tip: ((target: string, label: string?) -> any)?,
 	attached: { [string]: { kind: string, icon: string? } }?,
 	task: ((k: number, done: boolean) -> ())?,
 	window: { key: string, view: Ref, offset: State<number>, live: (() -> boolean)?, at_end: State<boolean>?, row: Ref? }?,
@@ -331,6 +331,7 @@ type Ctx = {
 	image_size: ((src: string) -> (number?, number?))?,
 	open: ((target: string, mods: Links.Mods?, source: string?) -> ())?,
 	owner: (string | () -> string?)?,
+	web_panel: (string | () -> string?)?,
 	link_menu: ((target: string) -> Links.Menu?)?,
 	link_chip: ((target: string, label: string?) -> LinkChip?)?,
 	codes: Codes?,
@@ -438,6 +439,11 @@ local function owner_of(ctx: Ctx?): string?
 		return (owner :: () -> string?)()
 	end
 	return owner :: string?
+end
+
+local function panel_of(ctx: Ctx?): string?
+	local panel = if ctx then ctx.web_panel else nil
+	return if type(panel) == "function" then panel() else panel
 end
 
 local CODE_PATH_EXT = {}
@@ -998,7 +1004,7 @@ local function runs_now(list: { MarkdownRun }, style: { [string]: any }?, ctx: C
 				if opens(target) then
 					span.href = target
 					span.on_click = function(e: ClickEvent): boolean
-						return Links.take(target, owner_of(ctx), Links.mods(e))
+						return Links.take(target, owner_of(ctx), Links.mods(e), panel_of(ctx))
 					end
 				elseif open then
 					drawn[target] = true
@@ -1014,7 +1020,7 @@ local function runs_now(list: { MarkdownRun }, style: { [string]: any }?, ctx: C
 						if own ~= nil then
 							return own
 						elseif opens(target) then
-							return Links.web_items(target, owner_of(ctx), says[index])
+							return Links.web_items(target, owner_of(ctx), says[index], panel_of(ctx))
 						end
 						return Links.other(target, if open
 							then function()
@@ -1083,6 +1089,9 @@ local function runs(list: { MarkdownRun }, style: { [string]: any }?, ctx: Ctx?,
 	if #targets == 0 and #texts == 0 and next(watch) == nil then
 		return runs_now(list, style, ctx, veil_id)
 	end
+	ui.effect(function()
+		if codes and #texts > 0 then codes_want(codes, texts) end
+	end)
 	return ui.presence(function(): string
 		local says: { string } = {}
 		for _, t in targets do
@@ -1092,7 +1101,7 @@ local function runs(list: { MarkdownRun }, style: { [string]: any }?, ctx: Ctx?,
 		if codes and #texts > 0 then
 			local found = codes.found:get()
 			local ready = codes_ready(codes)
-			local out = { if ready then "r" else "w", if codes.epoch then codes.epoch() else "" }
+			local out = { if ready then "r" else "w" }
 			for _, text in texts do
 				local yes = found[text]
 				table.insert(out, if yes == nil then "-" elseif yes then "1" else "0")
@@ -1983,8 +1992,8 @@ return function(props: Props): Node
 			epoch_seen = "",
 		}
 	end
-	local ctx: Ctx? = if props.image or props.open or props.owner or props.link_menu or props.link_chip or codes or props.busy or props.attached or props.task or props.pictures or props.small
-		then { image = props.image, image_size = props.image_size, open = props.open, owner = props.owner, link_menu = props.link_menu, link_chip = props.link_chip, codes = codes, busy = props.busy, attached = props.attached, task = props.task, tasks = {}, pictures = props.pictures, group = props.group, small = props.small }
+	local ctx: Ctx? = if props.image or props.open or props.owner or props.web_panel or props.link_menu or props.link_chip or codes or props.busy or props.attached or props.task or props.pictures or props.small
+		then { image = props.image, image_size = props.image_size, open = props.open, owner = props.owner, web_panel = props.web_panel, link_menu = props.link_menu, link_chip = props.link_chip, codes = codes, busy = props.busy, attached = props.attached, task = props.task, tasks = {}, pictures = props.pictures, group = props.group, small = props.small }
 		else nil
 	if type(text) == "function" then
 		ctx = ctx or { tasks = {} }

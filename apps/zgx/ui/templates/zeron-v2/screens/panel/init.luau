@@ -401,9 +401,9 @@ function M.open_host_file(owner: string, absolute: string, device: string?, at: 
 	if at ~= nil then
 		HostFile.show_line(shown :: string, at)
 	end
-	local set_files = (if shell_view then shell_view.set_files else nil) :: ((boolean) -> ())?
-	if set_files then
-		set_files(true)
+	-- A device's late answer never opens the panel of the chat moved to since.
+	if k == route_key() then
+		set_panel(true)
 	end
 end
 

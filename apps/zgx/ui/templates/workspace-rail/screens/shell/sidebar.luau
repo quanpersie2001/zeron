@@ -26,7 +26,7 @@ export type Props = {
 	limit: (() -> number)?,
 	direct: (() -> boolean)?,
 	island: boolean?,
-	top: number?,
+	top: (number | () -> number)?,
 	titlebar_offset: number?,
 	card: boolean?,
 }
@@ -1657,7 +1657,7 @@ M.Sidebar = ui.component(function(props: Props): Node
 			else nil,
 	}
 	if card then
-		table.insert(holder, ui.div { absolute = true, left = 0, top = 0, w = ui.raw(5, "the window's gap"), h = ui.raw(42, "the top bar"), window_drag = true })
+		table.insert(holder, ui.div { absolute = true, left = 0, top = 0, w = ui.raw(5, "the window's gap"), h = function(): number return ui.raw(ds.TitleBar.bar_height(), "the top bar") end, window_drag = true })
 	end
 	table.insert(holder, bar)
 	table.insert(holder, rename_dialog())

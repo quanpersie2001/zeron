@@ -40,13 +40,14 @@ local function tab(id: string): State<string>
 	return ui.state(`settings_agent_tab_{id}`, "general")
 end
 
+local agent_by_id = ui.computed(function(): { [string]: agents.Agent }
+	local out = {}
+	for _, agent in agents.now:get().list do out[agent.id] = agent end
+	return out
+end)
+
 local function find_agent(id: string): agents.Agent?
-	for _, a in agents.now:get().list do
-		if a.id == id then
-			return a
-		end
-	end
-	return nil
+	return agent_by_id:get()[id]
 end
 
 function M.visit(id: string, which: string?)

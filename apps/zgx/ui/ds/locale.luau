@@ -125,7 +125,7 @@ local function format(msg: string, args: { [string]: any }, count: number?): str
 end
 local function english_of(key: string, args: { [string]: any }?): string
 	if not english then
-		local ok, words = pcall(require, "@self/locale_en")
+		local ok, words = pcall(require, "@ds/locale_en")
 		english = if ok then words else {}
 	end
 	local msg = (english :: { [string]: string })[key]
@@ -163,7 +163,8 @@ end
 
 function M.s(key: string, args: { [string]: any }?): string
 	if catalog() then
-		return ui.t(key, args):get()
+		local text = ui.t(key, args):get()
+		return if text == key then english_of(key, args) else text
 	end
 	return english_of(key, args)
 end

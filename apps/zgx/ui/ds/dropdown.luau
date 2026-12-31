@@ -57,7 +57,8 @@ export type Props = {
 	trail: Node?,
 	roll_in_panel: boolean?,
 	search: (string | Message | boolean | () -> string)?,
-	filter: ((item: Item) -> boolean)?,
+	filter: ((item: Item, query: string) -> boolean)?,
+	extra_focus: Ref?,
 	on_open: (() -> ())?,
 	open_with: State<number>?,
 	showing: State<boolean>?,
@@ -428,7 +429,7 @@ return ui.component(function(props: Props): Node
 		for _, raw in items() do
 			if type(raw) == "table" then
 				local item = normalize_item(raw)
-				if keep == nil or keep(item) then
+				if keep == nil or keep(item, query:get()) then
 					local k = key_of(item)
 					if not seen[k] then
 						seen[k] = true
@@ -1027,6 +1028,8 @@ return ui.component(function(props: Props): Node
 				elseif e.key == "Escape" and props.on_escape and props.on_escape() then
 					return true
 				elseif e.key == "Tab" then
+					local extra = if props.extra_focus then props.extra_focus:peek() else nil
+					if extra and not e.shift then extra:focus(); return true end
 					open:set(false)
 					local el = trigger_ref:peek()
 					if el then

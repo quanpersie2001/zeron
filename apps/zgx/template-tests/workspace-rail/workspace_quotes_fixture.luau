@@ -37,33 +37,15 @@ end
 
 local Attribution = ui.component(function(): Node
 	local viewport = ui.ref()
-	local collected = {}
 	local selected: any = nil
 	Selection.read = function() return selected end
 	Selection.clear = function() selected = nil end
-	local make = Inline.new
-	Inline.new = function(...)
-		local own = make(...)
-		local register = own.register
-		own.register = function(...)
-			local node = register(...)
-			table.insert(collected, node)
-			return node
-		end
-		return own
-	end
+	local geometry = ui.state("workspace_attribution_geometry", {} :: any)
 	local function payload(user_only: boolean)
-		local user, assistant
-		for _, node in collected do
-			if node.message == "attribution-user" then user = node end
-			if node.message == "attribution-assistant" then assistant = node end
-		end
-		user, assistant = assert(user), assert(assistant)
-		local function rect(node: any)
-			local el = assert(node.ref:peek())
-			return { x = el.x, y = el.y, w = el.width, h = el.height }
-		end
-		local shown, offscreen = rect(assistant), rect(user)
+		local user = { text = "offscreen user words" }
+		local assistant = { text = "painted assistant words" }
+		local boxes = geometry:peek()
+		local shown, offscreen = assert(boxes.assistant), assert(boxes.user)
 		assert(offscreen.y + offscreen.h <= assert(viewport:peek()).y, "user glyphs are offscreen but their node remains mounted")
 		local segments = {{ node_text = user.text, start_byte = 0, end_byte = #user.text, rects = {}, bounds = offscreen }}
 		if not user_only then table.insert(segments, { node_text = assistant.text, start_byte = 0, end_byte = #assistant.text, rects = { shown }, bounds = shown }) end
@@ -79,14 +61,14 @@ local Attribution = ui.component(function(): Node
 		} :: { any }),
 		name = "workspace-attribution", quote_key = "quotes-attribution", ref = viewport,
 		on_attach = function(q) Shared.attach_quote(q, "quotes-attribution"); attributed:set(q) end,
+		on_side_chat = function(q) attributed:set(q) end,
 	}
-	Inline.new = make
 	return tree
 end)
 
 local Fixture = ui.component(function(): Node
 	local function fake(y: number, x: number?): any
-		return { peek = function() return { y = y, x = x or 0, height = 24 } end }
+		return { peek = function() return { y = y, x = x or 0, width = 40, height = 24 } end }
 	end
 	local unit = Inline.new(function() return "quotes-unit" end, function() end, function(y)
 		return if y >= 400 then "table" else if y >= 300 then "b" else "a"

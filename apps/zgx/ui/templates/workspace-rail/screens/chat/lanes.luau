@@ -217,14 +217,17 @@ function M.answer_task(session: string, ref: string, answer: string, failed: () 
 	end
 end
 
+local closed_slots: { [string]: boolean } = {}
 local views: { [string]: any } = {}
 function M.view(slot: string): any
 	if not views[slot] then
-		views[slot] = {
+		local view = {
 			session = ui.shared(`chat.lane.{slot}.session`, nil :: any),
 			messages = ui.shared(`chat.lane.{slot}.messages`, {} :: { any }),
 			draft = ui.shared(`chat.lane.{slot}.draft`, { id = "", text = "" } :: any),
 		}
+		if closed_slots[slot] then return view end
+		views[slot] = view
 	end
 	return views[slot]
 end
@@ -239,8 +242,6 @@ function M.session_of(id: string): any
 	return nil
 end
 
-local closed_slots: { [string]: boolean } = {}
-
 function M.watch(slot: string, id: string?, frozen: boolean?, chat: string?)
 	if id and closed_slots[slot] then return end
 	ui.invoke("chat.open_lane", {
@@ -254,6 +255,7 @@ end
 function M.close(slot: string)
 	if closed_slots[slot] then return end
 	closed_slots[slot] = true
+	views[slot] = nil
 	M.watch(slot, nil)
 end
 

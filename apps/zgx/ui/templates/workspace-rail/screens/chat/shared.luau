@@ -13,7 +13,6 @@ local route = require("@app/screens/shell/route")
 local Draft = require("@ds/draft_text")
 local ComposerAtoms = require("@ds/composer_atoms")
 local AttachmentMentions = require("@ds/attachment_mentions")
-local Carried = require("@app/screens/chat/carried")
 local M = {}
 
 M.text = ui.shared("chat.composer.text", "")
@@ -184,9 +183,24 @@ local FileLinks = require("@app/screens/chat/file_links")
 M.file_link = FileLinks.link
 M.file_of = FileLinks.path_of
 
+local MAX_IMAGE_PREVIEW_BYTES = 24 * 1024 * 1024
+
 local function is_image(name: string): boolean
 	local ext = string.match(string.lower(name), "%.(%a+)$")
 	return ext == "png" or ext == "jpg" or ext == "jpeg" or ext == "webp"
+end
+
+local function previewable_image(path: string?, size: number?): boolean
+	if type(size) == "number" and size > MAX_IMAGE_PREVIEW_BYTES then
+		return false
+	end
+	if type(path) == "string" and path ~= "" then
+		local ok, can = pcall(ui.call_sync, "chat.image_previewable", path)
+		if ok and can == false then
+			return false
+		end
+	end
+	return true
 end
 
 function M.showing(): string
@@ -567,34 +581,12 @@ function M.restore_draft_of(key: string, text: string, atoms: { ComposerAtoms.At
 	M.restore_cargo_of(key, list)
 end
 
-function M.insert_cargo_chips(items: { any }, target: { text: State<string>, atoms: State<{ ComposerAtoms.AtomEntry }> }?)
-	if #items == 0 then
-		return
-	end
-	local text_state = if target then target.text else M.text
-	local atoms_state = if target then target.atoms else M.atoms
-	local next_text = text_state:peek()
-	local next_atoms = ComposerAtoms.live(atoms_state)
-	local caret_byte = #next_text
-	local changed = false
-	for _, item in items do
-		local spec = Carried.chip_spec(item)
-		if spec then
-			next_text, next_atoms, caret_byte = ComposerAtoms.splice_insert(next_text, next_atoms, #next_text, #next_text, spec, true)
-			changed = true
-		end
-	end
-	if changed then
-		ComposerAtoms.apply(text_state, atoms_state, next_text, next_atoms, nil, caret_byte)
-	end
-end
-
 function M.attach_files(files: { any }, key: string?): { any }
 	local added: { any } = {}
 	for _, f in files do
 		local raw = f.name or f.path or "file"
 		local name = AttachmentMentions.friendly_name(raw)
-		local picture = is_image(name)
+		local picture = is_image(name) and previewable_image(f.path, f.size)
 		local item = {
 			id = chip_id("file"),
 			kind = if picture then "image" else "file",
@@ -609,13 +601,6 @@ function M.attach_files(files: { any }, key: string?): { any }
 		M.focus:add(1)
 	end
 	return added
-end
-
-function M.drop_files(files: { any }, key: string?, target: { text: State<string>, atoms: State<{ ComposerAtoms.AtomEntry }> }?)
-	local added = M.attach_files(files, key)
-	if target or key == nil then
-		M.insert_cargo_chips(added, target)
-	end
 end
 
 function M.attach_pasted_image(path: string, key: string?)
@@ -653,7 +638,7 @@ function M.add_to_chat(paths: { string }, root: string?, key: string?): { any }
 				table.insert(attached, existing)
 			else
 				local name = string.match(rel, "([^/]+)/?$") or rel
-				local picture = here and is_image(name)
+				local picture = here and is_image(name) and previewable_image(at, nil)
 				local item = {
 					id = chip_id("file"),
 					kind = if picture then "image" else "file",
@@ -870,13 +855,9 @@ local function workspace_paths(payload: any): { string }?
 	return nil
 end
 
-local function zone_props(
-	map: any,
-	zone: string,
-	key: string?,
-	landed: (() -> ())?,
-	target: { text: State<string>, atoms: State<{ ComposerAtoms.AtomEntry }> }?
-): { [string]: any }
+-- What's dropped shows once, as its card over the draft, as what's picked or pasted does; `@` names it
+-- among the words.
+local function zone_props(map: any, zone: string, key: string?, landed: (() -> ())?): { [string]: any }
 	local function land()
 		map:set({})
 		if landed then
@@ -888,7 +869,7 @@ local function zone_props(
 			over_in(map, zone, inside)
 		end,
 		on_file_drop = function(files: { any })
-			M.drop_files(files, key, target)
+			M.attach_files(files, key)
 			land()
 		end,
 		drop_when = function(payload: any): boolean
@@ -908,10 +889,7 @@ local function zone_props(
 		on_drop = function(payload: any)
 			local paths = workspace_paths(payload)
 			if paths then
-				local items = M.add_to_chat(paths, payload.root, key)
-				if target or key == nil then
-					M.insert_cargo_chips(items, target)
-				end
+				M.add_to_chat(paths, payload.root, key)
 			elseif type(payload) == "table" and type(payload.session) == "string" then
 				M.mention_chat(payload.session, key)
 			end
@@ -924,13 +902,8 @@ function M.drop_zone(zone: string): { [string]: any }
 	return zone_props(M.dropping, zone, nil)
 end
 
-function M.own_drop_zone(
-	zone: string,
-	key: string,
-	landed: () -> (),
-	target: { text: State<string>, atoms: State<{ ComposerAtoms.AtomEntry }> }?
-): ({ [string]: any }, () -> boolean, () -> boolean)
-	return zone_props(M.dropping_own, zone, key, landed, target),
+function M.own_drop_zone(zone: string, key: string, landed: () -> ()): ({ [string]: any }, () -> boolean, () -> boolean)
+	return zone_props(M.dropping_own, zone, key, landed),
 		function(): boolean
 			local what = M.dropping_own:get()[zone]
 			return what ~= nil and what ~= "session"

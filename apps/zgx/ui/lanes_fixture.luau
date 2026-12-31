@@ -542,6 +542,20 @@ ui.command { id = "lane_links", title = "A reply with links in a lane", run = fu
 		},
 	}
 end }
+ui.command { id = "lane_localhost", title = "A localhost link on a remote side chat", run = function()
+	side_says({ device = "box" })
+	for _, child in children do if child.id == "side-a" then child.device = "box" end end
+	publish()
+	lanes.view(link_slot:peek()).messages:push {
+		id = "lane-localhost", role = "assistant", text = "See [the dev server](http://localhost:3000/app).", copy = "localhost",
+	}
+end }
+ui.command { id = "closed_lane_lookup", title = "A closed lane is not a live session", run = function()
+	lanes.close(link_slot:peek())
+	-- A late completion may still need the shared handles, but not a cache entry.
+	lanes.view(link_slot:peek()).session:set({ id = "side-a", state = "ready" })
+	assert(lanes.session_of("side-a") == nil, "closed views must not be cached again")
+end }
 ui.command { id = "lane_cd", title = "A lane's reply after a cd", run = function()
 	local reply = "Now [moved](src/moved.rs:5)."
 	lanes.view(link_slot:peek()).messages:push {

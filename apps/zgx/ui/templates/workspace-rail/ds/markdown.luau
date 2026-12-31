@@ -41,6 +41,7 @@ export type Props = {
 	image_size: ((src: string) -> (number?, number?))?,
 	open: ((target: string, mods: Links.Mods?, source: string?) -> ())?,
 	owner: (string | () -> string?)?,
+	web_panel: (string | () -> string?)?,
 	link_menu: ((target: string) -> Links.Menu?)?,
 	link_chip: ((target: string, label: string?) -> LinkChip?)?,
 	file_link: ((target: string) -> boolean)?,
@@ -48,7 +49,6 @@ export type Props = {
 	code: Code?,
 	settled: (() -> boolean)?,
 	busy: (() -> string)?,
-	link_tip: ((target: string, label: string?) -> any)?,
 	attached: { [string]: { kind: string, icon: string? } }?,
 	task: ((k: number, done: boolean) -> ())?,
 	window: { key: string, file: boolean?, view: Ref, offset: State<number>, live: (() -> boolean)?, at_end: State<boolean>?, row: Ref? }?,
@@ -279,6 +279,7 @@ type Ctx = {
 	image_size: ((src: string) -> (number?, number?))?,
 	open: ((target: string, mods: Links.Mods?, source: string?) -> ())?,
 	owner: (string | () -> string?)?,
+	web_panel: (string | () -> string?)?,
 	link_menu: ((target: string) -> Links.Menu?)?,
 	link_chip: ((target: string, label: string?) -> LinkChip?)?,
 	file_link: ((target: string) -> boolean)?,
@@ -393,6 +394,11 @@ local function owner_of(ctx: Ctx?): string?
 		return (owner :: () -> string?)()
 	end
 	return owner :: string?
+end
+
+local function panel_of(ctx: Ctx?): string?
+	local panel = if ctx then ctx.web_panel else nil
+	return if type(panel) == "function" then panel() else panel
 end
 
 local CODE_PATH_EXT = {}
@@ -798,98 +804,29 @@ local function link_labels(list: { MarkdownRun }): { [number]: string }
 end
 
 local PIN_SIZE = 24
-local BADGE_DIGITS: { [string]: string } = {
-	["0"] = "M3.1 0.5C4.7 0.5 5.6 2.1 5.6 4.6C5.6 7.1 4.7 8.7 3.1 8.7C1.5 8.7 0.6 7.1 0.6 4.6C0.6 2.1 1.5 0.5 3.1 0.5Z",
-	["1"] = "M1.4 2.4L3.6 0.6L3.6 8.7",
-	["2"] = "M0.9 2.4C0.9 1.0 2.0 0.5 3.2 0.5C4.5 0.5 5.5 1.3 5.5 2.5C5.5 3.7 4.4 4.7 0.9 8.7L5.6 8.7",
-	["3"] = "M1.0 1.8C1.4 0.9 2.2 0.5 3.2 0.5C4.5 0.5 5.4 1.3 5.4 2.4C5.4 3.5 4.5 4.3 3.1 4.4C4.7 4.5 5.6 5.4 5.6 6.7C5.6 8.0 4.6 8.7 3.2 8.7C2.0 8.7 1.2 8.2 0.8 7.4",
-	["4"] = "M4.4 8.7L4.4 0.6L0.7 6.0L5.8 6.0",
-	["5"] = "M5.2 0.6L1.4 0.6L1.1 4.3C1.7 3.8 2.4 3.6 3.2 3.6C4.6 3.6 5.6 4.6 5.6 6.1C5.6 7.7 4.5 8.7 3.0 8.7C1.9 8.7 1.2 8.2 0.8 7.4",
-	["6"] = "M4.8 1.3C4.2 0.7 3.5 0.5 2.8 0.6C1.4 0.9 0.8 2.7 0.8 5.0C0.8 7.3 1.7 8.7 3.2 8.7C4.6 8.7 5.6 7.6 5.6 6.2C5.6 4.8 4.6 3.9 3.2 3.9C2.0 3.9 1.2 4.6 0.9 5.6",
-	["7"] = "M0.9 0.6L5.6 0.6L2.3 8.7",
-	["8"] = "M3.1 4.4C1.9 4.4 1.1 3.6 1.1 2.4C1.1 1.3 1.9 0.5 3.1 0.5C4.3 0.5 5.2 1.3 5.2 2.4C5.2 3.6 4.4 4.4 3.1 4.4ZM3.1 4.4C1.7 4.4 0.8 5.3 0.8 6.6C0.8 7.9 1.7 8.7 3.1 8.7C4.5 8.7 5.5 7.9 5.5 6.6C5.5 5.3 4.6 4.4 3.1 4.4Z",
-	["9"] = "M1.4 8.0C2.0 8.6 2.7 8.8 3.4 8.7C4.8 8.4 5.5 6.6 5.5 4.2C5.5 1.9 4.5 0.5 3.0 0.5C1.6 0.5 0.7 1.6 0.7 3.0C0.7 4.4 1.6 5.4 3.0 5.4C4.2 5.4 5.1 4.6 5.4 3.6",
-}
-local BADGE_SVG_CACHE: { [string]: string } = {}
-local BADGE_PIN = "M3.2 11.4A9.4 9.4 0 1 1 12.6 20.8L6.0 20.8Q3.2 20.8 3.2 18.0Z"
-
-local function svg_hex(token: string, fallback: string): string
-	local v = ui.theme.get(token)
-	if type(v) == "string" and string.sub(v, 1, 1) == "#" and #v >= 7 then
-		return string.sub(v, 1, 7)
-	end
-	return fallback
-end
-
-local function quote_badge_svg(index: any): string
-	ui.theme.current:get()
-	local label = tostring(index or "")
-	local fill = svg_hex("accent", "#3b82f6")
-	local ink = svg_hex("accent.text", "#ffffff")
-	local light = string.find(ui.theme.kind(), "dark", 1, true) == nil
-	local key = `{label}|{fill}|{ink}|{if light then "l" else "d"}`
-	local hit = BADGE_SVG_CACHE[key]
-	if hit then
-		return hit
-	end
-	local digits = {}
-	for i = 1, #label do
-		local d = BADGE_DIGITS[string.sub(label, i, i)]
-		if d then
-			table.insert(digits, d)
-		end
-	end
-	local count = #digits
-	local scale = if count <= 1 then 1.08 elseif count == 2 then 0.82 else 0.64
-	local step = if count <= 2 then 7.0 else 6.6
-	local total_w = if count > 0 then (count - 1) * step + 6.2 else 0
-	local ox = 12.5 - (total_w * scale) / 2
-	local oy = 11.4 - (9.2 * scale) / 2
-	local parts = {
-		'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">',
-		`<path d="{BADGE_PIN}" transform="translate(0,0.8)" fill="#000000" fill-opacity="{if light then "0.14" else "0.28"}" stroke="#000000" stroke-opacity="{if light then "0.16" else "0.24"}" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>`,
-		`<path d="{BADGE_PIN}" fill="{fill}" stroke="#ffffff" stroke-width="1.65" stroke-linejoin="round" stroke-linecap="round"/>`,
-	}
-	if count > 0 then
-		table.insert(parts, `<g fill="none" stroke="{ink}" stroke-width="2.05" stroke-linecap="round" stroke-linejoin="round">`)
-		for i, d in digits do
-			local dx = ox + (i - 1) * step * scale
-			table.insert(parts, `<path d="{d}" transform="translate({string.format("%.2f", dx)},{string.format("%.2f", oy)}) scale({scale})"/>`)
-		end
-		table.insert(parts, "</g>")
-	end
-	table.insert(parts, "</svg>")
-	local svg = table.concat(parts)
-	BADGE_SVG_CACHE[key] = svg
-	return svg
-end
-
 local PIN_HEADROOM = 16
 
-local function pin_pos(mark: any, node: any, line_h: number, box_w: number, min_top: number): (number, number)
+local function pin_pos(mark: any, node: any, line_h: number, box_w: number, min_top: number): (number?, number?)
 	local el = if node and node.ref then node.ref:peek() else nil
-	if el and el.width and el.width > 0 then
-		node._w, node._h = el.width, el.height
-	end
+	if not el or (el.width or 0) <= 0 or (el.height or 0) <= 0 then return nil, nil end
 	local w = if el and el.width and el.width > 0 then el.width elseif node and node._w and node._w > 0 then node._w else 0
-	local h = if el and el.height and el.height > 0 then el.height elseif node and node._h and node._h > 0 then node._h else line_h
 	local pin = mark.pin
-	local ax, ay
-	if pin and pin.x ~= nil and pin.y ~= nil and (w == 0 or pin.w == nil or math.abs(w - pin.w) <= 4) then
-		ax, ay = pin.x, pin.y
-	else
-		local total = math.max(1, #(if node then node.text else ""))
-		local frac = math.clamp((mark[2] or 0) / total, 0, 1)
-		local lines = math.max(1, math.floor((h + 2) / math.max(1, line_h) + 0.5))
-		local pos = frac * lines
-		local row = math.min(lines - 1, math.floor(pos))
-		local col = pos - row
-		if frac >= 0.99 and col < 0.05 then
-			col = 1
+	local start_byte, end_byte = math.max(0, (mark[1] or 1) - 1), mark[2] or 0
+	-- Canonical bytes may have native chip padding in the displayed text.
+	local function displayed(byte: number): number
+		for _, piece in node.display_map or {} do
+			if byte >= piece[3] and byte <= piece[4] and piece[3] ~= piece[4] then
+				return piece[1] + byte - piece[3]
+			end
 		end
-		ax = col * (if w > 0 then w else 200)
-		ay = row * line_h
+		return byte
 	end
+	local ok, point = pcall(ui.call_sync, "text_range_end", {
+		text = node.display_text or node.text, x = if el then el.x else 0, y = if el then el.y else 0,
+		start_byte = displayed(start_byte), end_byte = displayed(end_byte),
+	})
+	local ax = if ok and point then point.x else (if pin then pin.x else 0)
+	local ay = if ok and point then point.y else (if pin then pin.y else 0)
 	local left = ax - 3
 	local bound = math.max(box_w, w)
 	if bound > 0 then
@@ -902,15 +839,26 @@ local function pin_pos(mark: any, node: any, line_h: number, box_w: number, min_
 end
 
 local function floating_pin(quotes: any, node: any, mark: any, line_h: number, sized: State<number>, stack_dx: number, get_box_w: () -> number, min_top: number): Node
+	local position = ui.computed(function(): any
+		sized:get()
+		local x, y = pin_pos(mark, node, line_h, get_box_w(), min_top)
+		return if x and y then { x = x, y = y } else nil
+	end)
 	return ui.button {
-		label = `Comment {mark.q.index or ""}`,
+		opacity = function(): number return if position:get() then 1 else 0 end,
+		label = locale.s("workspace.annotation.comment", { n = mark.q.index or "" }),
 		absolute = true,
 		z = 5,
 		w = PIN_SIZE,
 		h = PIN_SIZE,
 		p = 0,
-		bg = ui.raw("#00000000", "transparent floating comment pin"),
-		border = 0,
+		bg = "$accent",
+		color = "$accent.text",
+		border = 1,
+		border_color = "$border.strong",
+		hover = { bg = "$accent.hover" },
+		active = { bg = "$zeron.accent.active" },
+		focus = require("@self/control").ring,
 		rounded = "$radius.full",
 		items = "center",
 		justify = "center",
@@ -918,14 +866,12 @@ local function floating_pin(quotes: any, node: any, mark: any, line_h: number, s
 		selectable = false,
 		pointer_events = "auto",
 		left = function(): number
-			sized:get()
-			local x = pin_pos(mark, node, line_h, get_box_w(), min_top)
-			return x + stack_dx
+			local p = position:get()
+			return if p then p.x + stack_dx else 0
 		end,
 		top = function(): number
-			sized:get()
-			local _, y = pin_pos(mark, node, line_h, get_box_w(), min_top)
-			return y + PIN_HEADROOM
+			local p = position:get()
+			return if p then p.y + PIN_HEADROOM else 0
 		end,
 		on_hover = function(inside: boolean)
 			if quotes.hover then
@@ -935,15 +881,7 @@ local function floating_pin(quotes: any, node: any, mark: any, line_h: number, s
 		on_click = function()
 			quotes.edit(mark, node.ref)
 		end,
-		ui.svg {
-			src = function(): string
-				return `code:{quote_badge_svg(mark.q.index)}`
-			end,
-			w = PIN_SIZE,
-			h = PIN_SIZE,
-			shrink = 0,
-			aria_hidden = true,
-		},
+		ui.text { tostring(mark.q.index or ""), literal = true, text_size = "$font.size.xs", weight = "$font.weight.medium", aria_hidden = true },
 	}
 end
 
@@ -968,22 +906,31 @@ local function with_floating_badges(
 		local sig = if quotes.badge_signature then quotes.badge_signature(node) else ""
 		return if sig ~= "" then sig else nil
 	end, function(): Node
-		ui.after(0, function()
-			sized:add(1)
+		local tries = 0
+		ui.every(16, function(): boolean
+			tries += 1
+			local el = node.ref:peek()
+			if el and (el.width or 0) > 0 and (el.height or 0) > 0 then sized:add(1); return false end
+			return tries < 32
 		end)
 		local marks = quotes.marks(node)
 		local placed: { { x: number, y: number } } = {}
 		local buttons: { Node } = {}
 		for _, mark in marks do
 			if not mark.badge then continue end
-			local bx, by = pin_pos(mark, node, line_h, box_w, top_floor)
+			local px, py = pin_pos(mark, node, line_h, box_w, top_floor)
+			-- Before the text is measured, where it was pinned tells the pins apart.
+			local bx = px or (if mark.pin then mark.pin.x else nil)
+			local by = py or (if mark.pin then mark.pin.y else nil)
 			local shift = 0
-			for _, prior in placed do
-				if math.abs((bx + shift) - prior.x) < 20 and math.abs(by - prior.y) < 16 then
-					shift += PIN_SIZE
+			if bx and by then
+				for _, prior in placed do
+					if math.abs((bx + shift) - prior.x) < 20 and math.abs(by - prior.y) < 16 then
+						shift += PIN_SIZE
+					end
 				end
+				table.insert(placed, { x = bx + shift, y = by })
 			end
-			table.insert(placed, { x = bx + shift, y = by })
 			table.insert(buttons, floating_pin(quotes, node, mark, line_h, sized, shift, get_box_w, top_floor))
 		end
 		if #buttons == 1 then
@@ -1038,6 +985,20 @@ end
 
 local function quote_key(ctx: Ctx?, id: string?): string
 	return `{if ctx then (ctx :: any).quote_scope or "" else ""}:{id or ""}`
+end
+
+local function quote_ink(quotes: any, marks: { any }, from: number, to: number, background: any?): any
+	local ids = {}
+	for _, mark in marks do
+		if mark[1] <= to and mark[2] >= from then table.insert(ids, { id = mark.id }) end
+	end
+	if #ids == 0 then return background end
+	return function(): string
+		for _, mark in ids do
+			if quotes.lit(mark.id) then return "$zeron.editor.selection" end
+		end
+		return if type(background) == "function" then background() else background or "#00000000"
+	end
 end
 
 local function runs_render(list: { MarkdownRun }, style: { [string]: any }?, ctx: Ctx?, veil_id: string?, quotes: any?, quote_node: any?): Node
@@ -1121,9 +1082,7 @@ local function runs_render(list: { MarkdownRun }, style: { [string]: any }?, ctx
 				local a, b = from + consumed, from + hi - 1
 				local piece = table.clone(span)
 				piece[1] = string.sub(text, consumed + 1, hi)
-				for _, m in quote_marks do
-					if m.lit and m[1] <= b and m[2] >= a then piece.bg = "$zeron.editor.selection" end
-				end
+				piece.bg = quote_ink(quotes, quote_marks, a, b, span.bg)
 				for i, m in marks do
 					if m[1] <= b and m[2] >= a then
 						piece.bg = if base + i == cur then "$zeron.editor.match_current" else "$zeron.editor.match"
@@ -1143,9 +1102,7 @@ local function runs_render(list: { MarkdownRun }, style: { [string]: any }?, ctx
 			return
 		end
 		if span.icon or span[1] ~= text then
-			for _, m in quote_marks do
-				if m.lit and m[1] <= to and m[2] >= from then span.bg = "$zeron.editor.selection" end
-			end
+			span.bg = quote_ink(quotes, quote_marks, from, to, span.bg)
 			for i, m in marks do
 				if m[1] <= to and m[2] >= from then
 					span.bg = if base + i == cur then "$zeron.editor.match_current" else "$zeron.editor.match"
@@ -1330,7 +1287,7 @@ local function runs_render(list: { MarkdownRun }, style: { [string]: any }?, ctx
 				if opens(target) then
 					span.href = target
 					span.on_click = function(e: ClickEvent): boolean
-						return Links.take(target, owner_of(ctx), Links.mods(e))
+						return Links.take(target, owner_of(ctx), Links.mods(e), panel_of(ctx))
 					end
 				elseif open then
 					drawn[target] = true
@@ -1346,7 +1303,7 @@ local function runs_render(list: { MarkdownRun }, style: { [string]: any }?, ctx
 						if own ~= nil then
 							return own
 						elseif opens(target) then
-							return Links.web_items(target, owner_of(ctx), says[index])
+							return Links.web_items(target, owner_of(ctx), says[index], panel_of(ctx))
 						end
 						return Links.other(target, if open
 							then function()
@@ -1481,6 +1438,9 @@ local function runs_chipful(list: { MarkdownRun }, style: { [string]: any }?, ct
 	if #targets == 0 and #texts == 0 and next(watch) == nil then
 		return runs_now(list, style, ctx, veil_id)
 	end
+	ui.effect(function()
+		if codes and #texts > 0 then codes_want(codes, texts) end
+	end)
 	return ui.presence(function(): string
 		local says: { string } = {}
 		for _, t in targets do
@@ -1490,7 +1450,7 @@ local function runs_chipful(list: { MarkdownRun }, style: { [string]: any }?, ct
 		if codes and #texts > 0 then
 			local found = codes.found:get()
 			local ready = codes_ready(codes)
-			local out = { if ready then "r" else "w", if codes.epoch then codes.epoch() else "" }
+			local out = { if ready then "r" else "w" }
 			for _, text in texts do
 				local yes = found[text]
 				table.insert(out, if yes == nil then "-" elseif yes then "1" else "0")
@@ -1808,10 +1768,7 @@ local function code_render(text: string, lang: string, wrap: boolean?, find: Cod
 				local hi = utf8_ceil(t, math.clamp(edge - from, 0, #t))
 				if hi <= consumed then continue end
 				local a, b = from + consumed, from + hi - 1
-				local bg = nil
-				for _, m in quote_marks do
-					if m.lit and m[1] <= b and m[2] >= a then bg = "$zeron.editor.selection" end
-				end
+				local bg = quote_ink(quotes, quote_marks, a, b)
 				for i, m in marks do
 					if m[1] <= b and m[2] >= a then
 						bg = if base + i == cur then "$zeron.editor.match_current" else "$zeron.editor.match"
@@ -2955,8 +2912,8 @@ return ui.component(function(props: Props): Node
 			epoch_seen = "",
 		}
 	end
-	local ctx: Ctx? = if props.image or props.open or props.owner or props.link_menu or props.link_chip or props.file_link or props.file_cards or codes or props.busy or props.attached or props.task or props.pictures or props.small
-		then { image = props.image, image_size = props.image_size, open = props.open, owner = props.owner, link_menu = props.link_menu, link_chip = props.link_chip, file_link = props.file_link, codes = codes, busy = props.busy, attached = props.attached, task = props.task, tasks = {}, pictures = props.pictures, group = props.group, small = props.small }
+	local ctx: Ctx? = if props.image or props.open or props.owner or props.web_panel or props.link_menu or props.link_chip or props.file_link or props.file_cards or codes or props.busy or props.attached or props.task or props.pictures or props.small
+		then { image = props.image, image_size = props.image_size, open = props.open, owner = props.owner, web_panel = props.web_panel, link_menu = props.link_menu, link_chip = props.link_chip, file_link = props.file_link, codes = codes, busy = props.busy, attached = props.attached, task = props.task, tasks = {}, pictures = props.pictures, group = props.group, small = props.small }
 		else nil
 	if ctx and props.file_cards then
 		ctx.file_cards = props.file_cards

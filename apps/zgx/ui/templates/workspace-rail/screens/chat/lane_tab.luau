@@ -49,7 +49,13 @@ local function row_of(chat: string?): any
 	if not chat then
 		return nil
 	end
-	for _, list in sessions.now:get().children or {} do
+	local now = sessions.now:get()
+	for _, list in { now.chats, now.archived or {} } do
+		for _, c in list do
+			if c.id == chat then return c end
+		end
+	end
+	for _, list in now.children or {} do
 		for _, c in list do
 			if c.id == chat then
 				return c
@@ -377,20 +383,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		if not parent then
 			return nil, nil
 		end
-		local row: any = nil
-		local now = sessions.now:get()
-		for _, list in { now.chats, now.archived or {} } do
-			for _, c in list do
-				if c.id == parent then row = c end
-			end
-		end
-		for _, list in now.children or {} do
-			for _, c in list do
-				if c.id == parent then row = c end
-			end
-		end
-		local open = lanes.session_of(parent)
-		return row, open
+		return row_of(parent), lanes.session_of(parent)
 	end
 	local function as_made(): (string?, string?, string?, string?)
 		local s = session:get()
@@ -1016,7 +1009,7 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 	if tab.kind == "side_chat" and data.split ~= true then
 		zone, carrying, carrying_session = Shared.own_drop_zone(`lane.{slot}`, chat, function()
 			focus:add(1)
-		end, { text = lane_draft, atoms = lane_atoms })
+		end)
 	end
 	local split = data.split == true
 	ui.effect(function()
@@ -1184,7 +1177,7 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 			local parent = lanes.side_owner(chat)
 			if parent == chat then return end
 			local row = row_of(chat)
-			Shared.attach_quote({ text = m.copy, who = (if row then row.harness_name else nil) or "Side chat", from = M.title(tab) }, parent)
+			Shared.attach_quote({ text = m.copy, who = (if row then row.harness_name else nil) or locale.s("chat.lane_tab.side_chat"), from = M.title(tab) }, parent)
 			ui.shared("panel.full_focus", "side"):set("main")
 			Shared.focus:add(1)
 		end else nil,
@@ -1215,7 +1208,8 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		open_path = links.open_path,
 		path_menu = links.path_menu,
 		path_tip = links.path_tip,
-		link_owner = links.web_owner,
+		link_owner = links.owner_of,
+		link_panel = links.web_owner,
 		chat_of = Shared.chat_of,
 		open_sender = function(chat: string, title: string)
 			local home = home_session()
@@ -1290,14 +1284,8 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 								local reason = lanes.blank_reason(chat, project, device)
 								if reason then return locale.s(`chat.lane_tab.blank_{reason}`) end
 								local source = lanes.side_source(chat)
-								local now = sessions.now:get()
-								local title = source
-								for _, list in { now.chats, now.archived or {} } do
-									for _, c in list do if c.id == source then title = c.title end end
-								end
-								for _, list in now.children or {} do
-									for _, c in list do if c.id == source then title = c.title end end
-								end
+								local row = row_of(source)
+								local title = if row then row.title else source
 								return locale.s("chat.lane_tab.knows", { title = title })
 							end,
 						}),

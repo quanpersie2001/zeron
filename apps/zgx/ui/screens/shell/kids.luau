@@ -117,7 +117,7 @@ end
 function M.label(g: Group, name_of: (device: string) -> string?): string
 	local name = g.branch or leaf(g.cwd) or "?"
 	if g.cloud then
-		return "Cloud · " .. name
+		return require("@ds/locale").s("workspace.cloud_group", { name = name })
 	end
 	if g.elsewhere then
 		return name .. " · " .. (name_of(g.device) or g.device)

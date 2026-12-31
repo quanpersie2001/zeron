@@ -2,7 +2,6 @@ local opened_at = 0
 local Icon = require("@self/icon")
 local Menu = require("@self/menu")
 local Button = require("@self/button")
-local EditorMenu = require("@self/editor_menu")
 local Markdown = require("@self/markdown")
 local UserMessage = require("@self/user_message")
 local Lightbox = require("@self/lightbox")
@@ -18,9 +17,9 @@ local glass = require("@self/glass")
 local control = require("@self/control")
 local Quote = require("@self/quote")
 local InlineQuotes = require("@self/inline_quotes")
+local MessageRail = require("@self/message_rail")
 local ComposerCargo = require("@self/composer_cargo")
 local Shared = require("@app/screens/chat/shared")
-local Dictation = require("@app/screens/chat/dictation")
 local SelectionMenu = require("@self/selection_menu")
 local Rail = require("@self/rail")
 local motion = require("@self/motion")
@@ -97,6 +96,7 @@ export type Props = {
 	file_link: ((target: string) -> boolean)?,
 	file_cards: Markdown.FileCards?,
 	link_owner: (string | () -> string?)?,
+	link_panel: (string | () -> string?)?,
 	chat_of: ((id: string) -> { title: string, mark: Mark.Name?, status: string?, detail: string? }?)?,
 	open_sender: ((chat: string, title: string) -> ())?,
 	link_menu: ((target: string) -> Markdown.LinkMenu?)?,
@@ -168,7 +168,7 @@ local ROW_ESTIMATE: any = {
 	},
 	default = { height = ESTIMATE },
 }
-local WORD, ACTION, CLEAR, MARGIN, FOOT = 26, 32, 6, 8, 46
+local ACTION, CLEAR, MARGIN, FOOT = 32, 6, 8, 46
 local WATCH = 200
 
 local TAIL = 32
@@ -222,6 +222,10 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean, ad
 			set_copied(false)
 		end)
 	end
+	local focused = ui.use_state(0)
+	local function focus() focused:add(1) end
+	local function blur() focused:set(math.max(0, focused:peek() - 1)) end
+	local function visible(): boolean return hovered() or open:get() or focused:get() > 0 end
 	return ui.row {
 		on_visible = function(visible: boolean)
 			if not visible then open:set(false) end
@@ -234,15 +238,16 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean, ad
 		selectable = false,
 		ui.presence(function(): string?
 			local now = row:get()
-			return if (hovered() or open:get()) and (now.at or now.copy or (now.branches and branch)) and not now.streaming then "shown" else nil
+			return if (now.at or now.copy or (now.branches and branch)) and not now.streaming then "shown" else nil
 		end, function(): Node
 			return ui.row {
 				class = "message-actions",
+				opacity = motion.tween(ui.computed(function(): number return if visible() then 1 else 0 end), motion.hover()),
 				gap = "$space.2",
 				items = "center",
 				ui.text {
 					function(): string
-						return row:get().at or ""
+						return if visible() then row:get().at or "" else ""
 					end,
 					text_size = "$font.size.sm",
 					color = "$text.secondary",
@@ -265,7 +270,7 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean, ad
 						color = "$text.secondary",
 						hover = { bg = "$zeron.secondary.bg" },
 						active = { bg = "$zeron.secondary.hover" },
-						focus = control.ring,
+						focus_on_press = false, focus = control.ring, on_focus = focus, on_blur = blur,
 						cursor = "pointer",
 						on_click = copy,
 						Icon {
@@ -279,23 +284,23 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean, ad
 				if add then ui.show(function(): boolean
 					local now = row:get()
 					return now.role == "assistant" and not now.streaming and now.copy ~= nil and (can_add == nil or can_add())
-				end, ui.button {
+				end, function(): Node return ui.button {
 					label = locale.t("ds.transcript.add_to_chat"),
 					tooltip = locale.s("ds.transcript.add_to_chat"),
 					w = 24, h = 24, p = 0,
 					items = "center", justify = "center",
 					rounded = "$radius.md", bg = "#00000000", color = "$text.secondary",
 					hover = { bg = "$zeron.secondary.bg" }, active = { bg = "$zeron.secondary.hover" },
-					focus = control.ring, cursor = "pointer",
+					focus_on_press = false, focus = control.ring, on_focus = focus, on_blur = blur, cursor = "pointer",
 					on_click = function()
 						local on_add = add
 						if on_add then on_add(row:peek()) end
 					end,
 					Icon { name = "chat-add", size = 14 },
-				}) else nil,
+				} end) else nil,
 				if branch then ui.show(function(): boolean
 					return row:get().branches == true and (offered == nil or offered())
-				end, ui.menu(Menu.panel {
+				end, function(): Node return ui.menu(Menu.panel {
 					open = open,
 					w = "$zeron.menu.width",
 					placement = { side = "bottom", align = "start", offset = 4 },
@@ -306,7 +311,7 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean, ad
 						items = "center", justify = "center",
 						rounded = "$radius.md", bg = "#00000000", color = "$text.secondary",
 						hover = { bg = "$zeron.secondary.bg" }, active = { bg = "$zeron.secondary.hover" },
-						focus = control.ring, cursor = "pointer",
+						focus_on_press = false, focus = control.ring, on_focus = focus, on_blur = blur, cursor = "pointer",
 						on_click = function() open:set(not open:peek()) end,
 						Icon { name = "more-horizontal", size = 14 },
 					},
@@ -330,7 +335,7 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean, ad
 							}
 						end),
 					},
-				})) else nil,
+				}) end) else nil,
 				ui.row { hook = "chat.message.actions", gap = "$space.2", items = "center" },
 			}
 		end, { enter = { opacity = { 0, 1 }, duration = 150 } }),
@@ -702,6 +707,7 @@ type View = {
 	shown_pictures: ReplyPicture.Pictures?,
 	open: ((target: string) -> ())?,
 	owner: (string | () -> string?)?,
+	web_panel: (string | () -> string?)?,
 	link_menu: ((target: string) -> Markdown.LinkMenu?)?,
 	link_chip: ((target: string, label: string?) -> Markdown.LinkChip?)?,
 	code: Markdown.Code?,
@@ -753,7 +759,8 @@ local function reply_links(props: Props, id: string): any
 	end
 	return {
 		open = props.open_link,
-		web_owner = props.link_owner,
+		owner_of = props.link_owner,
+		web_owner = props.link_panel,
 		link_menu = props.link_menu,
 		link_chip = props.link_chip,
 		file_link = link,
@@ -997,6 +1004,7 @@ local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, 
 			pictures = if view then view.pictures else nil,
 			open = if view then view.open else nil,
 			owner = if view then view.owner else nil,
+			web_panel = if view then view.web_panel else nil,
 			link_menu = if view then view.link_menu else nil,
 			link_chip = if view then view.link_chip else nil,
 			file_link = if view then view.file_link else nil,
@@ -1383,6 +1391,7 @@ local function reply(
 			pictures = if view then view.pictures else nil,
 			open = if view then view.open else nil,
 			owner = if view then view.owner else nil,
+			web_panel = if view then view.web_panel else nil,
 			link_menu = if view then view.link_menu else nil,
 			link_chip = if view then view.link_chip else nil,
 			file_link = if view then view.file_link else nil,
@@ -2215,8 +2224,10 @@ local function Transcript(props: Props): Node
 		end)
 	end)
 	local function cancel_comment()
+		comment_serial += 1
 		editor:set(nil)
 		inline.pending:set(nil)
+		inline.select({})
 	end
 	local read = SelectionMenu.read
 	local function who_of(first: Message?, final: Message?): string
@@ -2257,34 +2268,58 @@ local function Transcript(props: Props): Node
 		end
 		return { y = floor, right = b.x + b.w - el.x }
 	end
+	local function selection_ids(s: any): { string }
+		if s.message_ids then return s.message_ids end
+		local ids, seen = {}, {}
+		local function add(y: number)
+			local row = row_at(y)
+			if row and not seen[row.m.id] then
+				seen[row.m.id] = true
+				table.insert(ids, row.m.id)
+			end
+		end
+		for _, source in s.segments or {} do
+			local r = source.bounds or (source.rects and source.rects[1])
+			if r then add(r.y + (r.h or r.height or 0) / 2) end
+		end
+		if #ids == 0 then
+			if s.top then add(s.top.y + s.top.h / 2) end
+			if s.bottom then add(s.bottom.y + s.bottom.h / 2) end
+		end
+		if #ids > 1 then
+			local a, b = messages:index_of("id", ids[1]), messages:index_of("id", ids[#ids])
+			if a and b then
+				ids = {}
+				for i = math.min(a, b), math.max(a, b) do table.insert(ids, messages:at(i).id) end
+			end
+		end
+		return ids
+	end
 	local function quote_of(s: any): Quote.Quote
-		local first = if s.top then row_at(s.top.y + s.top.h / 2) else nil
-		local said: Message? = if first then first.state:peek() else nil
-		local final = if s.bottom then row_at(s.bottom.y + s.bottom.h / 2) else nil
-		local from = if said and first == final then said.at else nil
-		local q: any = inline.capture({ text = s.text, who = who_of(said, if final then final.state:peek() else nil), from = from, msg_id = if said then said.id else nil }, s)
+		local ids = selection_ids(s)
+		local first = if ids[1] then message_of(ids[1]) else nil
+		local final = if ids[#ids] then message_of(ids[#ids]) else nil
+		local from = if first and #ids == 1 then first.at else nil
+		local q: any = inline.capture({ text = s.text, who = who_of(first, final), from = from, msg_id = if first then first.id else nil }, s)
 		local segments = q.segments
 		if segments and #segments > 0 then
-			-- Painted endpoints can omit an offscreen mounted user/assistant row.
-			-- Attribution follows the actual mapped segment endpoints instead.
-			local first_id, last_id = segments[1].msg_id, segments[#segments].msg_id
-			local first_message, last_message = message_of(first_id), message_of(last_id)
-			q.msg_id = first_id
-			q.who = who_of(first_message, last_message)
-			q.from = if first_id == last_id and first_message then first_message.at else nil
+			-- A partial map supplements missing endpoints, never replaces known ones.
+			first = first or message_of(segments[1].msg_id)
+			final = final or message_of(segments[#segments].msg_id)
 		end
+		q.msg_id = if first then first.id else nil
+		q.who = who_of(first, final)
+		q.from = if first and final and first.id == final.id then first.at else nil
 		return q
 	end
 	local function settle()
 		local s = read()
-		local at = if s then place(s) else nil
+		if not s then spot:set(nil); return end
+		local at = place(s)
 		if at then
 			local q = quote_of(s)
-			if not string.find(q.text, "%S") then
-				at = nil
-			else
-				at.q, at.selection, at.offset = q, s, offset:peek()
-			end
+			if not string.find(q.text, "%S") then at = nil
+			else at.q, at.selection, at.offset = q, s, offset:peek() end
 		end
 		spot:set(at)
 	end
@@ -2296,6 +2331,29 @@ local function Transcript(props: Props): Node
 		end
 	end
 	local function comment(q: any, s: any)
+		-- Preserve source ownership before maps add headroom or reflow a row.
+		s = table.clone(s)
+		s.message_ids = selection_ids(s)
+		if s.segments then
+			s.segments = table.clone(s.segments)
+			for i, source in s.segments do
+				local copy = table.clone(source)
+				local r = source.bounds or (source.rects and source.rects[1])
+				local row = if r then row_at(r.y + (r.h or r.height or 0) / 2) else nil
+				copy.msg_id = if row then row.m.id else source.msg_id
+				s.segments[i] = copy
+			end
+		end
+		local ids = selection_ids(s)
+		inline.select(ids)
+		comment_serial += 1
+		local token, key = comment_serial, quote_key()
+		inline.ready(ids, function(): boolean
+			if token ~= comment_serial or key ~= quote_key() then return false end
+			for _, id in ids do if not message_of(id) then return false end end
+			return true
+		end, function()
+		q = quote_of(s)
 		local el = list:peek()
 		if not el or not s.top then return end
 		q = table.clone(q)
@@ -2307,6 +2365,7 @@ local function Transcript(props: Props): Node
 		comment_serial += 1
 		editor:set({ token = comment_serial, q = q, id = id, y = math.max(MARGIN, (s.bottom or s.top).y + ((s.bottom or s.top).h or 20) + CLEAR - (el.y or 0)), left = s.top.x - (el.x or 0), offset = offset:peek() })
 		SelectionMenu.clear()
+		end)
 	end
 	local function offers(s: any): { any }
 		spot:set(nil)
@@ -2344,30 +2403,40 @@ local function Transcript(props: Props): Node
 			cancel_comment()
 		end
 	end)
+	local function same_selection(a: any, b: any): boolean
+		if a.text ~= b.text or a.start_byte ~= b.start_byte or a.end_byte ~= b.end_byte then return false end
+		local first, last = a.segments or {}, b.segments or {}
+		if #first ~= #last then return false end
+		for i, segment in first do
+			local other = last[i]
+			-- Not the node: a paragraph being written is drawn anew as it grows.
+			if segment.start_byte ~= other.start_byte or segment.end_byte ~= other.end_byte then return false end
+		end
+		return true
+	end
 	local Action = ui.component(function(): Node
 		local pill = ui.ref()
+		-- As a paragraph is drawn anew its selection reads empty for a frame: look again before closing.
+		local function look(at: any, tries: number)
+			ui.after(16, function()
+				if spot:peek() ~= at or read() then return end
+				if tries > 1 then look(at, tries - 1) else spot:set(nil) end
+			end)
+		end
 		ui.every(WATCH, function()
-			if read() == nil then
+			local at, s = spot:peek(), read()
+			if not s then
+				look(at, 4)
+			elseif at and not same_selection(s, at.selection) then
 				spot:set(nil)
 				return false
 			end
 			return true
 		end)
 		local function word(text: Label, label: Label, act: ((q: Quote.Quote) -> ())?): Node
-			return ui.button {
+			return Button {
+				tone = "ghost", size = "sm", shape = "pill",
 				label = label,
-				h = WORD,
-				px = "$zeron.space.snug",
-				items = "center",
-				justify = "center",
-				rounded = "$radius.full",
-				bg = ui.raw("#00000000", "transparent selection action over menu glass"),
-				color = "$text.primary",
-				text_size = "$font.size.sm",
-				weight = "$font.weight.medium",
-				cursor = "pointer",
-				hover = { bg = "$hover" },
-				active = { bg = "$pressed" },
 				on_click = function()
 					local at = spot:peek()
 					take(act, if at then at.q else nil)
@@ -2418,15 +2487,8 @@ local function Transcript(props: Props): Node
 		local editing = at.id ~= nil
 		local draft = ui.use_state(at.q.note or "")
 		local pill = ui.ref()
-		local measure = ui.ref()
-		local spoken = Dictation.bind(draft, function(): string
-			return `{quote_key() or ""}|{at.id or "pending"}`
-		end, function(): boolean
-			local current = editor:get()
-			return current == nil or current.token ~= at.token
-		end, `inline-quote:{props.name or props.quote_key or "main"}`)
+		local submitter = { dictating = ui.use_state(false) } :: any
 		local function submit()
-			if spoken.before_send() then return end
 			local q = table.clone(at.q)
 			q.note = draft:peek()
 			if at.id then
@@ -2442,7 +2504,6 @@ local function Transcript(props: Props): Node
 			end
 			cancel_comment()
 		end
-		spoken.send = submit
 		local function anchor(): (any?, any?, any?)
 			-- These are geometry dependencies, not editor identity: scrolling,
 			-- reflow and virtual remounts must never recreate the draft.
@@ -2452,11 +2513,6 @@ local function Transcript(props: Props): Node
 			return if ref then ref:get() else nil, segment, list:get()
 		end
 		local COMMENT_W = 300
-		local COMMENT_LINE = 20
-		local field_h = ui.computed(function(): number
-			local h = measure.height or COMMENT_LINE
-			return math.clamp(h, COMMENT_LINE, COMMENT_LINE * 6)
-		end)
 		local card: any = {
 			ref = pill,
 			absolute = true,
@@ -2482,62 +2538,22 @@ local function Transcript(props: Props): Node
 			w = function(): number return math.min(COMMENT_W, math.max(0, (list.width or (COMMENT_W + MARGIN * 2)) - MARGIN * 2)) end,
 			px = "$space.3",
 			pt = "$space.3",
-			pb = "$space.2",
+			pb = "$space.3",
 			gap = "$space.2",
 			selectable = false,
-			ui.overlay {
-				w_full = true,
-				relative = true,
-				h = field_h,
-				overflow = "hidden",
-				ui.textarea(EditorMenu.on({
-					ref = spoken.editor,
-					value = draft,
-					w_full = true,
-					h_full = true,
-					px = 0,
-					py = 0,
-					border = 0,
-					rounded = 0,
-					wrap = true,
-					line_height = COMMENT_LINE,
-					bg = ui.raw("#00000000", "the comment editor shares its menu glass"),
-					focus = { border = 0, outline = 0 },
-					label = "Optional comment",
-					placeholder = "Add an optional comment...",
-					placeholder_color = "$text.tertiary",
-					color = "$text.primary",
-					caret_color = "$zeron.composer.caret",
-					text_size = "$font.size.sm",
-					on_mount = function(el) el:focus(); spoken.on_focus() end,
-					on_focus = spoken.on_focus,
-					on_blur = spoken.on_blur,
-					on_caret = spoken.on_caret,
-					on_change = spoken.on_change,
-					on_key_up = spoken.on_key_up,
-					on_key = function(e: any): boolean
-						if e.key == "Escape" then cancel_comment(); return true end
-						if spoken.on_key(e) then return true end
-						if e.key == "Enter" and not e.shift then submit(); return true end
-						return false
-					end,
-				})),
-				ui.text {
-					ref = measure,
-					absolute = true,
-					left = 0,
-					right = 0,
-					top = 0,
-					opacity = 0,
-					pointer_events = "none",
-					aria_hidden = true,
-					wrap = true,
-					text_size = "$font.size.sm",
-					line_height = COMMENT_LINE,
-					function(): string
-						return draft:get() .. "\u{200B}"
-					end,
-				},
+			require("@self/text_area") {
+				value = draft, label = locale.t("workspace.annotation.optional"),
+				placeholder = locale.t("workspace.annotation.placeholder"),
+				rows = 1, max_rows = 6, autofocus = true, w_full = true,
+				submitter = submitter, on_submit = submit,
+				on_key = function(e: any): boolean
+					if e.key == "Escape" then cancel_comment(); return true end
+					if e.key == "Enter" and not e.shift then
+						if submitter.send then submitter.send() else submit() end
+						return true
+					end
+					return false
+				end,
 			},
 			ui.row {
 				w_full = true,
@@ -2549,30 +2565,29 @@ local function Transcript(props: Props): Node
 					size = "sm",
 					icon = true,
 					shrink = 0,
-					label = "Delete annotation",
+					label = locale.t("workspace.annotation.delete"),
 					on_click = remove_comment,
 					Icon { name = "trash-bin-minimalistic", size = 15 },
 				} else nil,
 				ui.div { grow = 1 },
-				spoken.mic(),
 				if editing then Button {
 					tone = "secondary",
 					shape = "pill",
 					size = "sm",
 					shrink = 0,
-					label = "Cancel",
+					label = locale.t("common.cancel"),
 					on_click = cancel_comment,
-					"Cancel",
+					locale.t("common.cancel"),
 				} else nil,
 				if editing then Button {
 					tone = "primary",
 					shape = "pill",
 					size = "sm",
 					shrink = 0,
-					label = "Save",
-					on_press = spoken.on_send_press,
-					on_click = submit,
-					"Save",
+					label = locale.t("common.save"),
+					on_press = function() if submitter.press then submitter.press() end end,
+					on_click = function() if submitter.send then submitter.send() else submit() end end,
+					locale.t("common.save"),
 				} else Button {
 					tone = "primary",
 					shape = "pill",
@@ -2580,14 +2595,13 @@ local function Transcript(props: Props): Node
 					icon = true,
 					shrink = 0,
 					label = locale.s("ds.transcript.add_to_chat"),
-					on_press = spoken.on_send_press,
-					on_click = submit,
+					on_press = function() if submitter.press then submitter.press() end end,
+					on_click = function() if submitter.send then submitter.send() else submit() end end,
 					Icon { name = "arrow-up", size = 14 },
 				},
 			},
 		}
 		glass.style(card, "menu")
-		card.rounded = "$zeron.island.radius"
 		return ui.overlay {
 			absolute = true, left = 0, right = 0, top = 0, bottom = 0,
 			ui.div { absolute = true, left = 0, right = 0, top = 0, bottom = 0, on_click = cancel_comment },
@@ -2711,9 +2725,10 @@ local function Transcript(props: Props): Node
 			end,
 			relative = true,
 			min_h = need,
-			ui.column {
+			ui.presence(function(): boolean return inline.active(m.id) end, function(annotated: boolean): Node
+			return ui.column {
 				ref = inner,
-				provide = { inline_quotes = inline, message = m.id },
+				provide = { inline_quotes = if annotated then inline else nil, message = m.id },
 				on_resize = if mine
 					then function(size: { w: number, h: number })
 						if index:peek() >= count:peek() - 1 then
@@ -2748,6 +2763,7 @@ local function Transcript(props: Props): Node
 						provide = { message = m.id },
 						w_full = true,
 						if m.sender then sender_line(m, props) else nil,
+						MessageRail.Probe { edge = "before", message = m.id, name = props.name },
 						UserMessage {
 							id = m.id,
 							text = m.text,
@@ -2757,11 +2773,13 @@ local function Transcript(props: Props): Node
 							end,
 							open = props.open_link,
 							owner = props.link_owner,
+							web_panel = props.link_panel,
 							link_menu = props.link_menu,
 							link_chip = props.link_chip,
 							pictures = props.sent_pictures,
 							find = if find_for then find_for(`{m.id}:u`) else nil,
 						},
+						MessageRail.Probe { edge = "after", message = m.id, name = props.name },
 						ui.show(function(): boolean
 							return (state:get().omitted or 0) > 0
 						end, ui.text {
@@ -2774,8 +2792,8 @@ local function Transcript(props: Props): Node
 						strip(m, state, hovered),
 						waiting_line(state, props.on_retry, props.turn_state),
 					}
-					else reply(m, state, props.draft, hovered, props.compact, { on_branch = props.on_branch, branch_locked = props.branch_locked, branch_offered = props.branch_offered, on_add_to_chat = props.on_add_to_chat, can_add_to_chat = props.can_add_to_chat, turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = own.open, owner = own.web_owner, link_menu = own.link_menu, link_chip = own.link_chip, file_link = own.file_link, file_cards = own.file_cards, code = own.code, busy = own.busy, open_path = own.open_path, path_menu = own.path_menu, path_tip = own.path_tip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for }),
-			},
+					else reply(m, state, props.draft, hovered, props.compact, { on_branch = props.on_branch, branch_locked = props.branch_locked, branch_offered = props.branch_offered, on_add_to_chat = props.on_add_to_chat, can_add_to_chat = props.can_add_to_chat, turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = own.open, owner = own.owner_of, web_panel = own.web_owner, link_menu = own.link_menu, link_chip = own.link_chip, file_link = own.file_link, file_cards = own.file_cards, code = own.code, busy = own.busy, open_path = own.open_path, path_menu = own.path_menu, path_tip = own.path_tip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for }),
+			} end, { w_full = true, max_w = measure, min_w = 0 }),
 		}
 	end
 
@@ -2992,8 +3010,15 @@ local function Transcript(props: Props): Node
 			absolute = true,
 			left = 0,
 			right = 0,
-			bottom = foot,
-			pb = ui.raw(6, "Zeron's: the pill floats six above the composer"),
+			bottom = function(): number
+				local f = foot()
+				return if f > 0 then f + 2 else 0
+			end,
+			pt = ui.raw(36, "room above the floating pill for its drop shadow when clipped above the composer"),
+			pb = function(): number
+				return ui.raw(if foot() > 0 then 4 else 6, "Zeron's: the pill floats six above the composer")
+			end,
+			overflow = "hidden",
 			justify = "center",
 			pointer_events = "none",
 			x = motion.spring(ui.computed(function(): number
@@ -3058,6 +3083,7 @@ local KNOWN_HARNESSES: { [string]: { label: string, mark: Mark.Name } } = {
 	["devin"] = { label = "Devin", mark = "devin" },
 	["opencode"] = { label = "OpenCode", mark = "opencode" },
 	["pi"] = { label = "Pi", mark = "pi" },
+	["omp"] = { label = "Oh My Pi", mark = "omp" },
 	["hermes"] = { label = "Hermes", mark = "hermes" },
 	["antigravity"] = { label = "Antigravity", mark = "antigravity" },
 	["muse"] = { label = "Muse", mark = "muse" },

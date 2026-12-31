@@ -1192,6 +1192,9 @@
         "attachments": "没有与“{q}”匹配的附件"
       },
       "placeholder": "搜索文件、对话和附件"
+    },
+    "message_rail": {
+      "open": "打开消息导航"
     }
   },
   "settings": {
@@ -4596,6 +4599,71 @@
       "skipped": "部分主题未能导入：{names}",
       "imported_toast": "{count, plural, one {已导入主题} other {已导入 # 个主题}}",
       "imported_body": "它在“你的”中。"
+    }
+  },
+  "workspace": {
+    "annotation": {
+      "comment": "评论 {n}",
+      "optional": "可选评论",
+      "placeholder": "添加可选评论…",
+      "delete": "删除批注",
+      "count": "{n} 条批注",
+      "title": "批注 {n}"
+    },
+    "usage": {
+      "title": "账户用量",
+      "left": "剩余 {percent}",
+      "window_left": "{window}：剩余 {percent}",
+      "limit": "已达上限 · {name} 需等待此周期重置",
+      "show": "显示 {n} 个账户",
+      "show_limited": "显示 {n} 个账户 · {held} 个已达上限"
+    },
+    "prompts": "{n} 条提问",
+    "restore_split": "恢复分栏视图",
+    "chat": "聊天",
+    "csv": {
+      "bad_line": "第 {n} 行 CSV 格式有误，因此显示源文件。",
+      "table": "{name}，表格视图"
+    },
+    "home": "主页",
+    "file_card": {
+      "gone": "此设备上已不存在",
+      "detail": "{kind} · {size}",
+      "show_all": "显示全部 {n} 行",
+      "show_fewer": "收起行",
+      "more_in_panel": "在文件面板查看更多",
+      "text": "文本",
+      "file": "文件",
+      "open_in_pane": "在右侧面板打开",
+      "open_file_in_pane": "在右侧面板打开 {name}",
+      "quick_look": "快速查看",
+      "quick_look_file": "快速查看 {name}",
+      "close_preview": "关闭预览",
+      "count": "{n} 个文件",
+      "open_file_in_browser": "在浏览器打开 {name}",
+      "open_in_browser": "在浏览器打开",
+      "copy_contents": "复制内容",
+      "copy_image": "复制图片",
+      "copy_file": "复制 {name} 的内容",
+      "copy_image_file": "复制图片 {name}",
+      "copy_failed": "无法复制 {name}"
+    },
+    "model_switch": {
+      "model_title": "切换模型？",
+      "provider_title": "切换提供方？",
+      "model_lead": "下次回复会更慢，并使用更多 token",
+      "provider_lead": "{to} 将从此聊天的文本副本开始",
+      "model_body": "切换到 {to} 后，下次发送消息时将重新读取全部历史。聊天中途切换模型可能降低性能。",
+      "codex_body": "聊天中途切换模型会降低性能，上下文可能自动压缩。",
+      "provider_body": "{to_agent} 尚未读取此聊天。{from_agent} 的会话将关闭；下次发送消息时，现有对话将以纯文本交给 {to_agent}。工具结果、打开的文件和缓存不会转移。",
+      "yes": "是，切换到 {to}",
+      "model_note": "模型已从 {from} 切换到 {to}。",
+      "provider_note": "提供方已从 {from_agent} 切换到 {to_agent}。"
+    },
+    "cloud_group": "云端 · {name}",
+    "message_rail": {
+      "images": "{n} 张附加图片",
+      "files": "{n} 个附加文件"
     }
   }
 }

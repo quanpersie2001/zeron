@@ -9,6 +9,7 @@ function M.new(key: () -> string?, edit: (any, any, Ref) -> (), message_at: ((y:
 	local retired: { any } = {}
 	local pending = ui.use_state(nil :: any)
 	local hovered = ui.use_state(nil :: string?)
+	local selected = ui.use_state({} :: { [string]: boolean })
 	local serial = 0
 	local mounted = ui.use_state(0)
 	local function cargo(): { any }
@@ -53,6 +54,56 @@ function M.new(key: () -> string?, edit: (any, any, Ref) -> (), message_at: ((y:
 	end
 	ui.effect(prune)
 	local own: any = { pending = pending }
+	local by_message = ui.computed(function(): { [string]: { any } }
+		local out = {}
+		for _, item in cargo() do
+			if item.kind ~= "annotation" or not item.quote then continue end
+			local q = Quote.of_chip(item)
+			local ids = {}
+			if q.msg_id then ids[q.msg_id] = true end
+			for _, segment in q.segments or (if q.byte_range then { q.byte_range } else {}) do
+				if segment.msg_id then ids[segment.msg_id] = true end
+			end
+			for id in ids do
+				out[id] = out[id] or {}
+				table.insert(out[id], { q = q, id = item.id })
+			end
+		end
+		return out
+	end)
+	function own.active(message: string): boolean
+		return by_message:get()[message] ~= nil or selected:get()[message] == true
+	end
+	function own.select(messages: { string }): boolean
+		local next = {}
+		for _, message in messages do next[message] = true end
+		local changed = false
+		for message in next do if not selected:peek()[message] then changed = true end end
+		for message in selected:peek() do if not next[message] then changed = true end end
+		if changed then selected:set(next) end
+		return changed
+	end
+	-- Rebuilt text refs exist before layout. Never capture their zero bounds.
+	function own.ready(messages: { string }, valid: () -> boolean, run: () -> ())
+		local tries = 0
+		ui.every(16, function(): boolean
+			tries += 1
+			if not valid() then return false end
+			-- An empty cell never gets a size, and a message may hold no text at all.
+			local measured, found = true, false
+			for _, message in messages do
+				for _, node in nodes do
+					if node.message ~= message or node.text == "" then continue end
+					found = true
+					local el = node.ref:peek()
+					if not el or (el.width or 0) <= 0 or (el.height or 0) <= 0 then measured = false end
+				end
+			end
+			-- Out of time, the comment still opens; it only loses its pin.
+			if (measured and found) or tries >= 32 then run(); return false end
+			return true
+		end)
+	end
 	function own.register(message: string, text: string, ref: Ref, key: string): any
 		serial += 1
 		local node = { message = message, text = text, ref = ref, key = key, order = serial }
@@ -216,6 +267,7 @@ function M.new(key: () -> string?, edit: (any, any, Ref) -> (), message_at: ((y:
 					if used[node] or (rank and rank <= (last[msg] or 0)) then continue end
 					if not node.ref and best then continue end
 					local el = bounds(node)
+					if node.ref and (not el or (el.width or 0) <= 0 or (el.height or 0) <= 0) then continue end
 					if not el or el.y == nil then
 						if node.ref then continue end
 						el = { y = y }
@@ -235,7 +287,7 @@ function M.new(key: () -> string?, edit: (any, any, Ref) -> (), message_at: ((y:
 					end
 					local a, b = source.start_byte, source.end_byte
 					if a ~= nil and b ~= nil then
-						if source.node_text == node.display_text or (not node.ref and source.node_text and string.sub(node.display_text, 1, #source.node_text) == source.node_text) then a, b = plain_offset(node, a), plain_offset(node, b) end
+						if source.node_text == node.display_text or (source.node_text and node.display_text and string.sub(node.display_text, 1, b) == string.sub(source.node_text, 1, b)) then a, b = plain_offset(node, a), plain_offset(node, b) end
 						consider(a, b, 0)
 					else
 						-- Legacy text-only payload: approximate only the occurrence *within*
@@ -255,7 +307,20 @@ function M.new(key: () -> string?, edit: (any, any, Ref) -> (), message_at: ((y:
 					end
 				end
 			end
-			if msg then scan(ordered(msg, source.node_text)) end
+			if msg then
+				local exact, grown = {}, {}
+				for _, node in ordered(msg, nil) do
+					local shown = node.display_text or node.text
+					if source.node_text == nil or node.text == source.node_text or shown == source.node_text then
+						table.insert(exact, node)
+					elseif #shown > #source.node_text and string.sub(shown, 1, #source.node_text) == source.node_text then
+						-- Only a paragraph that grew after the native selection.
+						table.insert(grown, node)
+					end
+				end
+				scan(exact)
+				if not best then scan(grown) end
+			end
 			-- Geometry's valid live match is authoritative, even when another
 			-- message's retained display happens to share this native prefix.
 			if not best then
@@ -284,7 +349,7 @@ function M.new(key: () -> string?, edit: (any, any, Ref) -> (), message_at: ((y:
 				end
 				local tail_rect = (if source.rects and #source.rects > 0 and source.rects[#source.rects].x ~= nil then source.rects[#source.rects] else nil) or selection.bottom or rect
 				local end_x = if el and tail_rect and tail_rect.x and el.x then (tail_rect.x + (tail_rect.w or 0)) - el.x else nil
-				local end_y = if el and tail_rect and tail_rect.y and el.y then math.max(0, tail_rect.y - el.y) else nil
+				local end_y = if el and tail_rect and tail_rect.y and el.y then math.clamp(tail_rect.y - el.y, 0, math.max(0, (el.height or 0) - (tail_rect.h or 24))) else nil
 				local end_w = if el then el.width else nil
 				table.insert(located, { msg_id = msg, node_text = best.text, start_byte = start, end_byte = finish, text = string.sub(best.text, start + 1, finish), line_y = if el then math.max(0, y - el.y) else 0, line_x = if el and rect and rect.x and el.x then rect.x - el.x else 0, end_x = end_x, end_y = end_y, end_w = end_w, node_key = best.key, key_occurrence = if best.ref then table.find(keyed, best) or 1 else best.key_occurrence, occurrence = if best.ref then table.find(peers, best) or 1 else best.occurrence })
 			end
@@ -363,10 +428,8 @@ function M.new(key: () -> string?, edit: (any, any, Ref) -> (), message_at: ((y:
 	end
 	function own.marks(node: any): { any }
 		local out = {}
-		local hover_id = hovered:get()
 		local function add(q: any, id: string?)
 			local segments = q.segments or (if q.byte_range then { q.byte_range } else {})
-			local lit = (id ~= nil and hover_id == id) or (if is_lit then is_lit(id) else (id == nil))
 			for i, segment in segments do
 				if matches(node, segment, q) then
 					local a, b = segment.start_byte, segment.end_byte
@@ -376,7 +439,7 @@ function M.new(key: () -> string?, edit: (any, any, Ref) -> (), message_at: ((y:
 							b,
 							q = q,
 							id = id,
-							lit = lit,
+
 							badge = i == #segments,
 							pin = if segment.end_x ~= nil and segment.end_y ~= nil then { x = segment.end_x, y = segment.end_y, w = segment.end_w } else nil,
 						})
@@ -384,9 +447,7 @@ function M.new(key: () -> string?, edit: (any, any, Ref) -> (), message_at: ((y:
 				end
 			end
 		end
-		for _, item in cargo() do
-			if item.kind == "annotation" and item.quote then add(Quote.of_chip(item), item.id) end
-		end
+		for _, item in by_message:get()[node.message] or {} do add(item.q, item.id) end
 		local p = pending:get()
 		if p then
 			local q = table.clone(p)
@@ -394,6 +455,9 @@ function M.new(key: () -> string?, edit: (any, any, Ref) -> (), message_at: ((y:
 			add(q, nil)
 		end
 		return out
+	end
+	function own.lit(id: string?): boolean
+		return (id ~= nil and hovered:get() == id) or (if is_lit then is_lit(id) else id == nil)
 	end
 	function own.hover(id: string?, leaving: string?)
 		if id ~= nil then
@@ -409,7 +473,7 @@ function M.new(key: () -> string?, edit: (any, any, Ref) -> (), message_at: ((y:
 		end
 		local bits = {}
 		for _, mark in own.marks(node) do
-			table.insert(bits, `{mark[1]}:{mark[2]}:{mark.q.index}:{mark.id or "pending"}:{if mark.lit then "1" else "0"}:{mark.q.note or ""}`)
+			table.insert(bits, `{mark[1]}:{mark[2]}:{mark.q.index}:{mark.id or "pending"}`)
 		end
 		return table.concat(bits, "|")
 	end
@@ -429,9 +493,7 @@ function M.new(key: () -> string?, edit: (any, any, Ref) -> (), message_at: ((y:
 				end
 			end
 		end
-		for _, item in cargo() do
-			if item.kind == "annotation" and item.quote then add(Quote.of_chip(item), item.id) end
-		end
+		for _, item in by_message:get()[node.message] or {} do add(item.q, item.id) end
 		local p = pending:get()
 		if p then
 			local q = table.clone(p)
@@ -441,6 +503,9 @@ function M.new(key: () -> string?, edit: (any, any, Ref) -> (), message_at: ((y:
 		return table.concat(bits, "|")
 	end
 	function own.edit(mark: any, ref: Ref)
+		for _, item in cargo() do
+			if item.id == mark.id then edit(Quote.of_chip(item), mark.id, ref); return end
+		end
 		edit(mark.q, mark.id, ref)
 	end
 	function own.save(id: string, note: string)

@@ -1144,7 +1144,7 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 			local parent = lanes.side_owner(chat)
 			if parent == chat then return end
 			local row = row_of(chat)
-			Shared.attach_quote({ text = m.copy, who = (if row then row.harness_name else nil) or "Side chat", from = M.title(tab) }, parent)
+			Shared.attach_quote({ text = m.copy, who = (if row then row.harness_name else nil) or locale.s("chat.lane_tab.side_chat"), from = M.title(tab) }, parent)
 			Shared.focus:add(1)
 		end else nil,
 		on_attach = attach_quote,
@@ -1174,7 +1174,8 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		open_path = links.open_path,
 		path_menu = links.path_menu,
 		path_tip = links.path_tip,
-		link_owner = links.web_owner,
+		link_owner = links.owner_of,
+		link_panel = links.web_owner,
 		chat_of = Shared.chat_of,
 		open_sender = function(chat: string, title: string)
 			local home = home_session()

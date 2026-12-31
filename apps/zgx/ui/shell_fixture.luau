@@ -1572,5 +1572,11 @@ ui.effect(function()
 end)
 ui.command { id = "theme_light", title = "Light theme", run = function() ui.theme.follow_system(false); ui.theme.current:set("zeron-light") end }
 ui.command { id = "theme_dark", title = "Dark theme", run = function() ui.theme.follow_system(false); ui.theme.current:set("zeron-dark") end }
+ui.command { id = "late_host_file", title = "A former chat's file answer arrives", run = function()
+	local view = require("@app/screens/shell/view")
+	view.set_files(false)
+	require("@app/screens/panel").open_host_file("a2", "/tmp/late.txt")
+	assert(not view.files:peek(), "a late answer must not open the current chat's panel")
+end }
 local shell = require("@app/screens/shell")
 return shell()

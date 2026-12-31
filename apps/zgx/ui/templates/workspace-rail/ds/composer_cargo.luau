@@ -354,43 +354,68 @@ local function comment_card(c: any): Node?
 	}
 end
 
-local function quote_card(row: State<Item>): Node
-	return HoverCard.Card {
-		w = CARD_W,
-		p = "$space.3",
+M.ANNOTATION_W = CARD_W
+local PASSAGE_LINES = 3
+
+-- An annotation in a card: what was said, then the passage it is on, quieter and cut. One with nothing said
+-- is its passage alone. `n`: its number, where the card has several; the next is under a hairline.
+function M.annotation(note: () -> string?, quote: () -> string, n: number?): Node
+	local function said(): boolean
+		local words = note()
+		return type(words) == "string" and words ~= ""
+	end
+	local under = n ~= nil and n > 1
+	return ui.row {
+		w_full = true,
+		px = "$space.3",
+		py = "$space.2",
 		gap = "$space.2",
+		items = "start",
+		border_sides = if under then { 1, 0, 0, 0 } else nil,
+		border_color = if under then "$border.subtle" else nil,
+		if n
+			then ui.text { tostring(n), literal = true, shrink = 0, tabular = true, text_size = "$font.size.sm", line_height = "$font.line.sm", color = "$text.tertiary" }
+			else nil,
 		ui.column {
-			w_full = true,
+			grow = 1,
+			min_w = 0,
 			gap = "$zeron.space.hair",
-			ui.text { "Selected text:", text_size = "$font.size.xs", color = "$text.tertiary" },
-			ui.text {
+			ui.show(said, ui.text {
 				function(): string
-					return row:get().quote or ""
+					return note() or ""
 				end,
 				literal = true,
 				wrap = true,
 				text_size = "$font.size.sm",
+				line_height = "$font.line.sm",
+				weight = "$font.weight.semibold",
 				color = "$text.primary",
+			}),
+			ui.text {
+				quote,
+				literal = true,
+				wrap = true,
+				lines = PASSAGE_LINES,
+				truncate = true,
+				text_size = "$font.size.sm",
+				line_height = "$font.line.sm",
+				color = function(): string
+					return if said() then "$text.tertiary" else "$text.primary"
+				end,
 			},
 		},
-		ui.show(function(): boolean
-			local note = row:get().note
-			return type(note) == "string" and note ~= ""
-		end, function(): Node
-			return ui.column {
-				w_full = true,
-				gap = "$zeron.space.hair",
-				ui.text { "User comment:", text_size = "$font.size.xs", color = "$text.tertiary" },
-				ui.text {
-					function(): string
-						return row:get().note or ""
-					end,
-					literal = true,
-					wrap = true,
-					text_size = "$font.size.sm",
-					color = "$text.primary",
-				},
-			}
+	}
+end
+
+local function quote_card(row: State<Item>): Node
+	return HoverCard.Card {
+		w = CARD_W,
+		p = 0,
+		gap = 0,
+		M.annotation(function(): string?
+			return row:get().note
+		end, function(): string
+			return row:get().quote or ""
 		end),
 	}
 end
@@ -509,7 +534,7 @@ local function row_chip(item: Item, row: State<Item>, props: Props): Node
 			if note ~= "" then
 				return note
 			end
-			return if now.index then `Annotation {now.index}` else (now.name or "")
+			return if now.index then locale.s("workspace.annotation.title", { n = now.index }) else (now.name or "")
 		end
 		if pick then
 			return page_of(now.annotation and now.annotation.url) or now.page or now.name or ""

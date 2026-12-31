@@ -31,3 +31,16 @@ test("workspace rail usage: the card goes as its ring is clicked, and is back on
 	settle(app)
 	expect(shows(app)).to_be(true)
 end)
+
+
+test("workspace rail usage: each window keeps its reset while Providers targets another device", function()
+	local app = mount("usage_card_fixture.luau")
+	app:resize(900, 800)
+	app:frames(20)
+	app:set_state("agents", {state = "ready", target = "box", list = {}})
+	app:frames(10)
+	app:hover('role:button ~"Claude Code"')
+	expect(app:wait(".hover-card-frame", {timeout_ms = 3000})).to_be(true)
+	expect(app:tree(".hover-card-frame")).to_contain("resets")
+	expect(app:error()).to_be(nil)
+end)

@@ -154,7 +154,7 @@ function M.act(r: api.Resolution, ctx: any, mods: Mods?, raw: string?)
 		if string.match(r.url, "^zeron://") then
 			Links.route(r.url)
 		else
-			Links.open(r.url, M.web_owner(ctx), mods)
+			Links.open(r.url, ctx.owner, mods, panel_of(ctx))
 		end
 	elseif kind == "ambiguous" then
 		MenuAt.show_at_pointer(Menu.entries(r, ctx, raw or "", M.act, panel()))
@@ -189,6 +189,7 @@ function M.open(target: string, ctx: any, mods: Mods?, source: string?)
 		say(ui.t("chat.links.not_link"), "warning")
 		return
 	end
+	if Links.web(target) then M.act({ kind = "web", url = target }, ctx, mods, target); return end
 	local kept = stamp(ctx)
 	local settled = false
 	local stop_slow: (() -> ())?, stop_late: (() -> ())?
@@ -278,7 +279,7 @@ end
 function M.tip(target: string, ctx: any, source: string?, label: string?): any
 	target = string.match(target, "^%s*(.-)%s*$") or target
 	if Links.web(target) and string.find(target, "^%a[%w+.%-]*://") then
-		local extra = if Links.loopback(target) then Loopback.tip(target, M.web_owner(ctx)) else nil
+		local extra = if Links.loopback(target) then Loopback.tip(target, if ctx then ctx.owner else nil) else nil
 		local text = Tip.web(target, label, extra)
 		if not text then
 			return nil

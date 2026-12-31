@@ -787,14 +787,15 @@ local function model_row(id: string, c: Context, rows: any, m: any, now: State<a
 		return is_favorite(m, view())
 	end
 	local shown = ui.state(`settings_agent_model_shown_{value}`, not is_hidden(m, view()))
-	ui.effect(function()
-		shown:set(not is_hidden(m, view()))
-	end)
+	if not m.custom then
+		ui.effect(function() shown:set(not is_hidden(m, view())) end)
+	end
 	local switch = if m.custom then nil else ds.Switch {
 		value = shown,
 		label = ui.t("settings.providers.models.show_in_picker", { name = label_now }),
 		disabled = function(): boolean
-			return m.missing == true or disabled()
+			local v = view()
+			return m.missing == true or disabled() or is_default(m, v) or last_visible(m, v, counts)
 		end,
 		on_change = function(on: boolean)
 			local prefs_now = view()
@@ -1088,7 +1089,7 @@ local function footer(id: string, c: Context, rows: any): Node
 				if code then
 					problem:set(error_text(code, field))
 				else
-					query(id):set("")
+					query(id):set(if #rows:peek() > 40 then text else "")
 					cancel()
 				end
 			end)
@@ -1393,6 +1394,8 @@ function M.view(id: string, c: Context): Node
 			gap = "$space.4",
 			ds.Settings.Group { default_select(id, c, rows) },
 			search_card.SearchCard {
+				-- Inline custom editors grow their row; ancestor lists require fixed heights.
+				page_size = 40,
 				search = {
 					value = query(id),
 					placeholder = ui.t("settings.providers.models.search"),

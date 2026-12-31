@@ -78,10 +78,33 @@ export type SearchCardProps = {
 	key: (item: any) -> any,
 	none: (tab: string) -> Node,
 	footer: Node?,
+	page_size: number?,
 }
 
 function M.SearchCard(props: SearchCardProps, tab: State<string>?): Node
 	local query = props.search.value
+	local size = props.page_size
+	local shown = ui.use_state(size or 0)
+	local previous_query = query:peek()
+	local previous = {}
+	local visible = if size then ui.computed(function(): { any }
+		local rows = props.found:get()
+		local q = query:get()
+		local count = shown:get()
+		if q ~= previous_query then
+			previous_query, previous = q, {}
+			count = size :: number
+		end
+		-- Keep keyed rows mounted when a star, move or edit reorders them.
+		for i, row in rows do
+			if previous[props.key(row)] then count = math.max(count, i) end
+		end
+		if count ~= shown:peek() then shown:set(count) end
+		local out = table.move(rows, 1, math.min(#rows, count), 1, {})
+		previous = {}
+		for _, row in out do previous[props.key(row)] = true end
+		return out
+	end) else props.found
 	local function said(node: Node): Node
 		return ui.column { w_full = true, py = "$space.6", px = "$space.4", node }
 	end
@@ -117,7 +140,7 @@ function M.SearchCard(props: SearchCardProps, tab: State<string>?): Node
 		if empty then
 			return said(props.none(empty))
 		end
-		return M.each_row(props.found, props.row, { key = props.key, wash = true })
+		return M.each_row(visible, props.row, { key = props.key, wash = true })
 	end
 	local search = ui.row {
 		w_full = true,
@@ -158,6 +181,20 @@ function M.SearchCard(props: SearchCardProps, tab: State<string>?): Node
 			end
 			return if query:get() ~= "" then `nomatch:{which}` else `none:{which}`
 		end, inside, M.catalog_motion()),
+
+		if size then ui.show(function(): boolean return #props.found:get() > shown:get() end, function(): Node
+			local function label(): string
+				return locale.s("ds.session_lanes.show_more", { n = math.min(#props.found:get() - shown:get(), size :: number) })
+			end
+			return ui.column { w_full = true, M.Rule(), ui.button {
+				label = label, w_full = true, h = 28, px = "$space.2", items = "center",
+				rounded = ui.raw(control.nest("$radius.xl", 1, "$space.1"), "a row's corner, nested in the card's"),
+				bg = "#00000000", hover = { bg = "$hover" }, focus = control.ring,
+				on_click = function() shown:add(size :: number) end,
+				ui.text { label, text_size = "$font.size.sm", color = "$text.secondary" },
+			} }
+		end) else nil,
+
 		props.footer,
 	}
 end

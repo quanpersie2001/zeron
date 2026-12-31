@@ -83,6 +83,7 @@ export type Props = {
 	path_menu: ((target: string) -> Markdown.LinkMenu?)?,
 	path_tip: ((target: string) -> any?)?,
 	link_owner: (string | () -> string?)?,
+	link_panel: (string | () -> string?)?,
 	chat_of: ((id: string) -> { title: string, mark: Mark.Name?, status: string?, detail: string? }?)?,
 	open_sender: ((chat: string, title: string) -> ())?,
 	link_menu: ((target: string) -> Markdown.LinkMenu?)?,
@@ -688,6 +689,7 @@ type View = {
 	shown_pictures: ReplyPicture.Pictures?,
 	open: ((target: string) -> ())?,
 	owner: (string | () -> string?)?,
+	web_panel: (string | () -> string?)?,
 	link_menu: ((target: string) -> Markdown.LinkMenu?)?,
 	link_chip: ((target: string, label: string?) -> Markdown.LinkChip?)?,
 	code: Markdown.Code?,
@@ -708,7 +710,8 @@ local function reply_links(props: Props, id: string): any
 	end
 	return {
 		open = props.open_link,
-		web_owner = props.link_owner,
+		owner_of = props.link_owner,
+		web_owner = props.link_panel,
 		link_menu = props.link_menu,
 		link_chip = props.link_chip,
 		code = props.link_code,
@@ -927,6 +930,7 @@ local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, 
 			pictures = if view then view.pictures else nil,
 			open = if view then view.open else nil,
 			owner = if view then view.owner else nil,
+			web_panel = if view then view.web_panel else nil,
 			link_menu = if view then view.link_menu else nil,
 			link_chip = if view then view.link_chip else nil,
 			code = if view then view.code else nil,
@@ -1311,6 +1315,7 @@ local function reply(
 			pictures = if view then view.pictures else nil,
 			open = if view then view.open else nil,
 			owner = if view then view.owner else nil,
+			web_panel = if view then view.web_panel else nil,
 			link_menu = if view then view.link_menu else nil,
 			link_chip = if view then view.link_chip else nil,
 			code = if view then view.code else nil,
@@ -2398,6 +2403,7 @@ local function Transcript(props: Props): Node
 							end,
 							open = props.open_link,
 							owner = props.link_owner,
+							web_panel = props.link_panel,
 							link_menu = props.link_menu,
 							link_chip = props.link_chip,
 							pictures = props.sent_pictures,
@@ -2415,7 +2421,7 @@ local function Transcript(props: Props): Node
 						strip(m, state, hovered),
 						waiting_line(state, props.on_retry, props.turn_state),
 					}
-					else reply(m, state, props.draft, hovered, props.compact, { on_branch = props.on_branch, branch_locked = props.branch_locked, branch_offered = props.branch_offered, on_add_to_chat = props.on_add_to_chat, can_add_to_chat = props.can_add_to_chat, turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = own.open, owner = own.web_owner, link_menu = own.link_menu, link_chip = own.link_chip, code = own.code, busy = own.busy, open_path = own.open_path, path_menu = own.path_menu, path_tip = own.path_tip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for }),
+					else reply(m, state, props.draft, hovered, props.compact, { on_branch = props.on_branch, branch_locked = props.branch_locked, branch_offered = props.branch_offered, on_add_to_chat = props.on_add_to_chat, can_add_to_chat = props.can_add_to_chat, turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = own.open, owner = own.owner_of, web_panel = own.web_owner, link_menu = own.link_menu, link_chip = own.link_chip, code = own.code, busy = own.busy, open_path = own.open_path, path_menu = own.path_menu, path_tip = own.path_tip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for }),
 			},
 		}
 	end

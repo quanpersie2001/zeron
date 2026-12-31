@@ -57,20 +57,14 @@ local function inspect()
 	report:set({ cargo = cargo, marks = marks, pending = pending, sent = Quote.with_quotes("Question", quotes) })
 end
 command("inspect", inspect)
+local geometry = ui.state("workspace_selection_geometry", nil :: any)
 local function select(legacy: boolean)
-	for _, entry in mounted do
-		local node = entry.node
-		if node.text == TEXT then
-			local el = assert(node.ref:peek(), "mounted transcript text")
-			local rect = { x = el.x, y = el.y, w = el.width, h = math.min(el.height, 24) }
-			payload = { text = "repeat", top = rect, bottom = rect }
-			if not legacy then
-				payload.segments = {{ node_text = TEXT, start_byte = 13, end_byte = 19, rects = { rect } }}
-			end
-			return
-		end
+
+	local rect = assert(geometry:peek(), "mounted transcript text bounds supplied by test")
+	payload = { text = "repeat", top = rect, bottom = rect }
+	if not legacy then
+		payload.segments = {{ node_text = TEXT, start_byte = 13, end_byte = 19, bounds = rect, rects = { rect } }}
 	end
-	error("expected registered transcript text")
 end
 command("new", function() select(false) end)
 command("legacy", function() select(true) end)
