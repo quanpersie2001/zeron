@@ -1191,6 +1191,7 @@ async fn a_failed_ownership_stamp_keeps_and_reports_the_allocated_checkout() {
     }
     let chat = core.workspace.chat(CHAT).unwrap().unwrap();
     let allocated = PathBuf::from(chat.cwd.unwrap());
+    assert!(allocated.starts_with(root.join("worktrees")));
     assert_ne!(allocated, repo);
     assert!(allocated.is_dir());
     assert_eq!(std::fs::read_dir(allocated.parent().unwrap()).unwrap().count(), 1);
