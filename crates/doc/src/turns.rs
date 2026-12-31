@@ -33,7 +33,12 @@ pub fn turns<E: Borrow<SessionMessageEntry>>(entries: &[E], running: Option<&str
     let running_start = running.and_then(|id| {
         entries.iter().position(|entry| entry.id == id).map(|i| i.max(after_last_mark))
     });
-    let marked_start = marked_turn_start(&entries);
+    let openers: std::collections::HashMap<_, _> = entries.iter().enumerate()
+        .map(|(at, entry)| (entry.id.as_str(), at)).collect();
+    let marked_start = entries.iter().enumerate().filter_map(|(end, entry)| {
+        let mark = entry.turn.as_ref()?;
+        Some(openers.get(mark.opened_by.as_str()).copied().filter(|&at| at <= end).unwrap_or(end))
+    }).min();
     // After marking begins, even a complete segment may belong to an unsettled turn.
     let inferred_end = marked_start.unwrap_or(entries.len()).min(running_start.unwrap_or(entries.len()));
     let last_id = |end: usize| {
@@ -84,8 +89,7 @@ pub fn turns<E: Borrow<SessionMessageEntry>>(entries: &[E], running: Option<&str
     let marked: Vec<_> = entries.iter().enumerate().filter_map(|(end, entry)| {
         entry.turn.as_ref().map(|mark| (end, mark))
     }).collect();
-    let openers: std::collections::HashMap<_, _> = entries.iter().enumerate()
-        .map(|(at, entry)| (entry.id.as_str(), at)).collect();
+
     // Walk backwards so each opener points to its nearest later mark, rather
     // than a subsequent recovery using the same opener. A range-max tree lets
     // an empty queued turn wait for every older opener in O(log n) per mark.

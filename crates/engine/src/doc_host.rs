@@ -763,15 +763,15 @@ fn inferred_turn_marks<'a, E: std::borrow::Borrow<SessionMessageEntry>>(
     entries: &'a [E],
     running: Option<&str>,
     remote_settled: Option<&'a std::collections::HashSet<String>>,
+    has_marks: bool,
 ) -> impl Iterator<Item = (String, TurnMark)> + 'a {
-    let marked_start = zeron_doc::marked_turn_start(entries);
     // A remote viewer cannot distinguish completed segments from replies split by a steer.
     let unsettled_remote = running.is_none() && entries.iter().rev()
         .find(|entry| entry.borrow().role == MessageRole::Assistant)
         .is_some_and(|entry| entry.borrow().status == Some(MessageStatus::Streaming));
     let turns = zeron_doc::turns(entries, running);
     turns.into_iter().filter_map(move |turn| {
-        if (marked_start.is_none() && unsettled_remote
+        if (!has_marks && unsettled_remote
             && !remote_settled.is_some_and(|ids| ids.contains(&turn.last_id)))
             || entries[turn.end].borrow().turn.is_some()
         {
@@ -790,7 +790,8 @@ fn with_inferred_turns(
     running: Option<&str>,
     kept: &mut InferredTurns,
 ) -> Vec<Arc<SessionMessageEntry>> {
-    if zeron_doc::marked_turn_start(&raw).is_some() {
+    let has_marks = raw.iter().any(|entry| entry.turn.is_some());
+    if has_marks {
         kept.remote_settled = None;
     } else if running.is_none() && raw.iter().rev()
         .find(|entry| entry.role == MessageRole::Assistant)
@@ -798,7 +799,7 @@ fn with_inferred_turns(
     {
         kept.remote_settled.get_or_insert_with(|| kept.entries.keys().cloned().collect());
     }
-    let mut marks: HashMap<_, _> = inferred_turn_marks(&raw, running, kept.remote_settled.as_ref())
+    let mut marks: HashMap<_, _> = inferred_turn_marks(&raw, running, kept.remote_settled.as_ref(), has_marks)
         .map(|(id, mark)| (id, (mark, false)))
         .collect();
     let mut joined = zeron_doc::join_continuation_shared(raw);
@@ -1688,7 +1689,7 @@ impl ChatDocHandle {
         let kept = lock(&self.inferred_turns);
         let settled = kept.remote_settled.clone()
             .unwrap_or_else(|| kept.entries.keys().cloned().collect());
-        let mut marks: HashMap<_, _> = inferred_turn_marks(&tail, running.as_deref(), Some(&settled)).collect();
+        let mut marks: HashMap<_, _> = inferred_turn_marks(&tail, running.as_deref(), Some(&settled), tail.iter().any(|entry| entry.turn.is_some())).collect();
         drop(kept);
         for entry in &mut tail {
             if entry.turn.is_none() {
