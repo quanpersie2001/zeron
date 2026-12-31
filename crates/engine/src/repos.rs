@@ -1314,6 +1314,7 @@ impl Repos {
             .unwrap_or_default()
             .into_iter()
             .collect();
+        std::fs::create_dir_all(&base)?;
         let mut name = None;
         for attempt in 0..50u64 {
             let seed = std::time::SystemTime::now()
@@ -1326,18 +1327,21 @@ impl Repos {
                 ADJECTIVES[(seed % ADJECTIVES.len() as u64) as usize],
                 NOUNS[((seed / 31) % NOUNS.len() as u64) as usize]
             );
-            if !base.join(&candidate).exists() && !existing.contains(&format!("zeron/{candidate}"))
-            {
-                name = Some(candidate);
-                break;
+            if existing.contains(&format!("zeron/{candidate}")) { continue; }
+            match std::fs::create_dir(base.join(&candidate)) {
+                Ok(()) => { name = Some(candidate); break; }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error.into()),
             }
         }
         let name =
             name.ok_or_else(|| EngineError::Other("Could not allocate a worktree name".into()))?;
         let path = base.join(&name);
         #[cfg(windows)]
-        validate_windows_worktree_path(&path.to_string_lossy())?;
-        std::fs::create_dir_all(&base)?;
+        if let Err(error) = validate_windows_worktree_path(&path.to_string_lossy()) {
+            let _ = std::fs::remove_dir(&path);
+            return Err(error);
+        }
         let branch_name = format!("zeron/{name}");
         #[cfg(windows)]
         let added = self.add_worktree_in_two_steps(repo_path, &path, &branch_name, &base_ref).await;
@@ -1356,9 +1360,12 @@ impl Repos {
         let preparation_error = match added {
             Ok(_) => None,
             Err(error) => {
-                if !self.worktree_paths(repo_path).await?.iter().any(|registered| {
+                if !self.worktree_paths(repo_path).await.is_ok_and(|paths| paths.iter().any(|registered| {
                     crate::host_paths::same_path_identity(registered, &path)
-                }) {
+                })) {
+                    // Only our exclusive reservation is ours to remove; never
+                    // remove content left by Git or a hook after a failed add.
+                    let _ = std::fs::remove_dir(&path);
                     return Err(error);
                 }
                 tracing::warn!(path = %path.display(), "git reported failure after registering checkout; retaining it");
@@ -2499,6 +2506,35 @@ mod tests {
     }
 
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn worktree_allocation_reserves_its_path_before_git_and_releases_empty_failures() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        let root = dir.path().join("worktrees");
+        let repos = Repos::new(&dir.path().join("data"), "test");
+        repos.set_worktree_settings(zeron_proto::WorktreeSettings {
+            use_custom_directory: true, custom_directory: Some(root.to_string_lossy().into_owned()),
+        }).await.unwrap();
+        repos.git(&["init", "-q", "-b", "main", repo.to_str().unwrap()], Some(dir.path())).await.unwrap();
+        repos.git(&["-c", "user.name=Test", "-c", "user.email=t@example.test", "commit", "--allow-empty", "-qm", "base"], Some(&repo)).await.unwrap();
+        let hook = repo.join(".git/hooks/reference-transaction");
+        std::fs::write(&hook, format!(r#"#!/bin/sh
+[ "$1" = prepared ] || exit 0
+while read old new ref; do
+  case "$ref" in refs/heads/zeron/*) test -d '{}/repo/'"${{ref#refs/heads/zeron/}}" || exit 1;; esac
+done
+"#, root.display())).unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let first = repos.create_worktree(&repo, "main").await.unwrap();
+        let second = repos.create_worktree(&repo, "main").await.unwrap();
+        assert_ne!(first.path, second.path);
+        std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+        assert!(repos.create_worktree(&repo, "main").await.is_err());
+        assert_eq!(std::fs::read_dir(root.join("repo")).unwrap().count(), 2, "empty reservation must be removed");
+    }
 
     #[cfg(unix)]
     #[tokio::test]
