@@ -1031,7 +1031,7 @@ async fn rev_failing_post_checkout_hook_leaks_each_time() {
         let c = rig.core.doc_host.open("kid").unwrap().doc().read_commands().unwrap().into_iter().find(|c| c.id == id).unwrap();
         assert_eq!(made, 1);
         assert_ne!(rig.core.workspace.chat("kid").unwrap().unwrap().cwd.as_deref(), repo.to_str());
-        if n == 0 { assert_eq!(c.status, zeron_doc::SessionCommandStatus::Rejected); assert!(c.resolution.unwrap().contains("worktrees")); } else { assert_eq!(c.status, zeron_doc::SessionCommandStatus::Applied); }
+        if n == 0 { assert_eq!(c.status, zeron_doc::SessionCommandStatus::Rejected); assert_eq!(c.resolution.as_deref(), Some("The isolated checkout was kept. Sending again will use it.")); } else { assert_eq!(c.status, zeron_doc::SessionCommandStatus::Applied); }
     }
     rig.core.shutdown().await;
 }

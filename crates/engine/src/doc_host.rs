@@ -116,7 +116,7 @@ const DELEGATED_FOLDER_CWD: &str = concat!(
 const DELEGATED_PROJECT_UNAVAILABLE: &str =
     "A delegated child's project is unavailable on this device";
 const ISOLATED_CHECKOUT_PREPARATION_FAILED: &str = "The isolated checkout could not be prepared. Check that the project has a commit and that the worktree location is writable, then retry.";
-const ISOLATED_CHECKOUT_RETAINED: &str = "The isolated checkout was kept in this chat's folder, but its ownership stamp could not be verified. Open the child to inspect its folder and repair the stamp before retrying.";
+const ISOLATED_CHECKOUT_RETAINED: &str = "The isolated checkout was kept. Sending again will use it.";
 
 // A command's resolution can contain arbitrary provider output (including
 // echoed prompts or credentials), and may have been written by an older peer.
@@ -175,7 +175,7 @@ fn command_error_resolution(entry: &SessionCommandEntry, error: EngineError) -> 
     }
     match error {
         EngineError::CommandDiscovery(_) => Some(COMMAND_DISCOVERY_FAILURE.into()),
-        error @ EngineError::CheckoutRetained(_) => Some(error.to_string()),
+        EngineError::CheckoutRetained(_) => Some(ISOLATED_CHECKOUT_RETAINED.into()),
         EngineError::RunRefused(reason) => public_command_resolution(&reason).map(str::to_owned),
         _ => None,
     }
@@ -215,6 +215,18 @@ mod command_resolution_tests {
             retry.status = SessionCommandStatus::Pending;
             assert!(failed_delegated_send(&[entry.clone(), retry], "task").is_none());
         }
+    }
+
+    #[test]
+    fn a_retained_checkout_reports_the_retry_to_the_parent_without_its_private_path() {
+        let mut entry: SessionCommandEntry = serde_json::from_value(serde_json::json!({
+            "id":"first", "payload":{"kind":"run", "messageId":"task",
+                "request":{"prompt":"go", "cwd":"/tmp", "sandbox":"read-only"}},
+            "issuedBy":"device", "issuedAt":1, "status":"rejected"
+        })).unwrap();
+        entry.resolution = command_error_resolution(&entry, EngineError::CheckoutRetained("/private/path".into()));
+        assert_eq!(entry.resolution.as_deref(), Some(ISOLATED_CHECKOUT_RETAINED));
+        assert_eq!(failed_delegated_send(&[entry], "task"), Some(ISOLATED_CHECKOUT_RETAINED));
     }
 
     #[test]
