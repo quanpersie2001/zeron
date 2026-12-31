@@ -9,11 +9,9 @@ Selection.read = function() reads:add(1); return payload end
 Selection.clear = function() payload = nil end
 local Inline = require("@ds/inline_quotes")
 local mounted = {} :: { any }
-local quotes: any = nil
 local new = Inline.new
 Inline.new = function(...: any): any
 	local own = new(...)
-	quotes = own
 	local register = own.register
 	own.register = function(...: any): any
 		local node = register(...)

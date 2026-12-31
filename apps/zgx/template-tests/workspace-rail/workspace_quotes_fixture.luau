@@ -37,21 +37,9 @@ end
 
 local Attribution = ui.component(function(): Node
 	local viewport = ui.ref()
-	local collected = {}
 	local selected: any = nil
 	Selection.read = function() return selected end
 	Selection.clear = function() selected = nil end
-	local make = Inline.new
-	Inline.new = function(...)
-		local own = make(...)
-		local register = own.register
-		own.register = function(...)
-			local node = register(...)
-			table.insert(collected, node)
-			return node
-		end
-		return own
-	end
 	local geometry = ui.state("workspace_attribution_geometry", {} :: any)
 	local function payload(user_only: boolean)
 		local user = { text = "offscreen user words" }
@@ -75,7 +63,6 @@ local Attribution = ui.component(function(): Node
 		on_attach = function(q) Shared.attach_quote(q, "quotes-attribution"); attributed:set(q) end,
 		on_side_chat = function(q) attributed:set(q) end,
 	}
-	Inline.new = make
 	return tree
 end)
 
