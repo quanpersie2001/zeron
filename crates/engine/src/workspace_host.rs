@@ -1782,7 +1782,22 @@ fn verified_gitfile_target(checkout: &std::path::Path) -> Option<std::path::Path
     } else {
         target
     };
-    (target.is_dir() && gitdir_backlink_matches(checkout, &target)).then_some(target)
+    if !target.is_dir() {
+        return None;
+    }
+    if gitdir_backlink_matches(checkout, &target) {
+        return Some(target);
+    }
+    // Submodules register their checkout with core.worktree in their own config.
+    let output = std::process::Command::new("git")
+        .args(["config", "--file"]).arg(target.join("config"))
+        .args(["--get", "core.worktree"]).output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let registered = String::from_utf8(output.stdout).ok()?;
+    let registered = target.join(registered.trim());
+    same_file::is_same_file(registered, checkout).unwrap_or(false).then_some(target)
 }
 
 fn common_git_dir(git_dir: &std::path::Path) -> Option<std::path::PathBuf> {
@@ -1805,6 +1820,23 @@ fn common_git_dir(git_dir: &std::path::Path) -> Option<std::path::PathBuf> {
     common.is_dir().then_some(common)
 }
 
+// A project's own metadata is trusted, unlike a child-supplied .git file.
+// Separate git-dir checkouts have no backlink at all; only use that exception
+// at the explicitly selected project root.
+fn project_git_common_dir(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    if let Some(common) = git_common_dir(path) {
+        return Some(common);
+    }
+    let dot_git = path.join(".git");
+    let meta = std::fs::symlink_metadata(&dot_git).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return None;
+    }
+    let (target, _) = gitfile_target(path)?;
+    let target = std::fs::canonicalize(target).ok()?;
+    common_git_dir(&target)
+}
+
 // Repository identity is read from checkout metadata because the agent RPC
 // gate is synchronous; a linked checkout is trusted only when git's back-link
 // names the same `.git` file.
@@ -1813,6 +1845,9 @@ pub(crate) fn git_common_dir(cwd: &std::path::Path) -> Option<std::path::PathBuf
         return None;
     }
     let cwd = std::fs::canonicalize(cwd).ok()?;
+    if cwd.join("HEAD").is_file() && cwd.join("objects").is_dir() && cwd.join("refs").is_dir() {
+        return Some(cwd);
+    }
     for dir in cwd.ancestors() {
         let dot_git = dir.join(".git");
         let Ok(meta) = std::fs::symlink_metadata(&dot_git) else {
@@ -1832,6 +1867,9 @@ pub(crate) fn git_common_dir(cwd: &std::path::Path) -> Option<std::path::PathBuf
         }
         let git_dir = verified_gitfile_target(dir)?;
         let common = common_git_dir(&git_dir)?;
+        if git_dir == common && !gitdir_backlink_matches(dir, &git_dir) {
+            return Some(common); // verified core.worktree registration
+        }
         let worktrees = git_dir.parent()?;
         if canonicalized(worktrees.to_path_buf()) != canonicalized(common.join("worktrees")) {
             return None;
@@ -1849,11 +1887,12 @@ pub(crate) fn linked_worktree_root(path: &std::path::Path) -> Option<String> {
     }
     let target = verified_gitfile_target(path)?;
     let worktrees = target.parent()?;
-    let dot_git = worktrees.parent()?;
-    if worktrees.file_name()? != "worktrees" || dot_git.file_name()? != ".git" {
+    let common = common_git_dir(&target)?;
+    if worktrees.file_name()? != "worktrees" || canonicalized(worktrees.parent()?.to_path_buf()) != common {
         return None;
     }
-    Some(dot_git.parent()?.to_string_lossy().into_owned())
+    let root = if common.file_name()? == ".git" { common.parent()? } else { &common };
+    Some(root.to_string_lossy().into_owned())
 }
 
 fn same_filesystem_path(left: &std::path::Path, right: &std::path::Path) -> bool {
@@ -1907,7 +1946,7 @@ fn space_cwd_allowed(cwd: &str, space_path: &str) -> bool {
     if same_filesystem_path(&cwd, &space) {
         return true;
     }
-    let Some(space_common) = git_common_dir(&space) else {
+    let Some(space_common) = project_git_common_dir(&space) else {
         return false;
     };
     let Some(cwd_common) = git_common_dir(&cwd) else {
@@ -1945,10 +1984,13 @@ pub(crate) fn delegated_child_repo_allowed(repo_path: &str, space: Option<&Space
     let Some(space_path) = expanded_absolute_path(&space.path) else {
         return false;
     };
+    if same_filesystem_path(&repo_path, &space_path) {
+        return project_git_common_dir(&space_path).is_some();
+    }
     let Some(repo_common) = git_common_dir(&repo_path) else {
         return false;
     };
-    let Some(space_common) = git_common_dir(&space_path) else {
+    let Some(space_common) = project_git_common_dir(&space_path) else {
         return false;
     };
     repo_common == space_common
@@ -3106,6 +3148,42 @@ mod tests {
             super::git_common_dir(&wt),
             Some(std::fs::canonicalize(root.join(".git")).unwrap())
         );
+    }
+
+    #[test]
+    fn delegated_checkouts_support_separate_git_dirs_submodules_and_bare_worktrees() {
+        use super::*;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let git = |cwd: &std::path::Path, args: &[&str]| {
+            let out = std::process::Command::new("git").current_dir(cwd).args(args).output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        };
+        let separate = root.join("separate");
+        let metadata = root.join("metadata");
+        git(&root, &["init", "--separate-git-dir", metadata.to_str().unwrap(), separate.to_str().unwrap()]);
+        git(&separate, &["-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "--allow-empty", "-m", "base"]);
+        let linked = root.join("linked");
+        git(&separate, &["worktree", "add", "-b", "linked", linked.to_str().unwrap()]);
+        assert!(space_cwd_allowed(linked.to_str().unwrap(), separate.to_str().unwrap()));
+        let forged = root.join("forged");
+        std::fs::create_dir(&forged).unwrap();
+        std::fs::write(forged.join(".git"), format!("gitdir: {}", metadata.display())).unwrap();
+        assert!(!space_cwd_allowed(forged.to_str().unwrap(), separate.to_str().unwrap()));
+        let bare = root.join("bare.git");
+        git(&root, &["clone", "--bare", separate.to_str().unwrap(), bare.to_str().unwrap()]);
+        let bare_wt = root.join("bare-worktree");
+        git(&bare, &["worktree", "add", bare_wt.to_str().unwrap(), "HEAD"]);
+        assert!(space_cwd_allowed(bare_wt.to_str().unwrap(), bare.to_str().unwrap()));
+        assert_eq!(linked_worktree_root(&bare_wt).as_deref(), bare.to_str());
+        let parent = root.join("parent");
+        git(&root, &["init", parent.to_str().unwrap()]);
+        git(&parent, &["-c", "protocol.file.allow=always", "submodule", "add", separate.to_str().unwrap(), "sub"]);
+        let sub = parent.join("sub");
+        let sub_wt = root.join("sub-worktree");
+        git(&sub, &["worktree", "add", "-b", "sub-linked", sub_wt.to_str().unwrap()]);
+        assert!(space_cwd_allowed(sub_wt.to_str().unwrap(), sub.to_str().unwrap()));
+        assert!(git_common_dir(&sub).is_some());
     }
 
     #[test]
