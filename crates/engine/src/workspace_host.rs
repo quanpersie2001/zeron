@@ -792,6 +792,7 @@ impl WorkspaceHost {
     }
 
     fn space_for_path(&self, path: &str) -> Result<String, EngineError> {
+        refuse_metadata_project(Path::new(path))?;
         let device_id = &self.inner.config.device_id;
         let spaces = self.read(|doc| doc.read_spaces())?;
         if let Some(space) = spaces
@@ -802,7 +803,8 @@ impl WorkspaceHost {
         }
         // A common git directory can be bare or submodule metadata, not a checkout.
         let root = linked_worktree_root(std::path::Path::new(path))
-            .filter(|root| std::path::Path::new(root).join(".git").exists());
+            .filter(|root| std::path::Path::new(root).join(".git").exists()
+                && git_common_dir(Path::new(root)).is_some());
         if let Some(root) = root.as_deref()
             && let Some(space) = spaces.iter().find(|s| {
                 s.device_id == *device_id
@@ -1029,6 +1031,7 @@ impl WorkspaceHost {
         name: Option<String>,
         git_detected: bool,
     ) -> Result<(), EngineError> {
+        if device_id == self.device_id() { refuse_metadata_project(Path::new(path))?; }
         let spaces = self.read(|doc| doc.read_spaces())?;
         if spaces.iter().any(|s| {
             s.id == space_id || (s.device_id == device_id && same_spelling(&s.path, path))
@@ -1060,6 +1063,7 @@ impl WorkspaceHost {
         name: Option<String>,
         created_by_chat_id: Option<String>,
     ) -> Result<(Space, bool), EngineError> {
+        refuse_metadata_project(folder)?;
         let device_id = &self.inner.config.device_id;
         let path = folder.to_string_lossy().into_owned();
         let named = |s: &Space| s.device_id == *device_id && same_spelling(&s.path, &path);
@@ -1882,6 +1886,13 @@ fn common_git_dir(git_dir: &std::path::Path) -> Option<std::path::PathBuf> {
     };
     let common = canonicalized(common);
     common.is_dir().then_some(common)
+}
+
+fn refuse_metadata_project(path: &Path) -> Result<(), EngineError> {
+    if path.join("HEAD").is_file() && path.join("objects").is_dir() && path.join("refs").is_dir() {
+        return Err(EngineError::Other("Choose a repository checkout, not a bare repository or Git metadata folder".into()));
+    }
+    Ok(())
 }
 
 pub(crate) const UNVERIFIED_PROJECT_GITFILE: &str = "This project's .git file has no verifiable checkout registration (a gitdir backlink or core.worktree). Use the project's own folder, or ask the person to register this checkout before requesting another checkout.";

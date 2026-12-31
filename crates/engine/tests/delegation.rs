@@ -1106,6 +1106,9 @@ async fn rev_bare_layout_claim() {
     let c = rig.core.workspace.chat("c").unwrap().unwrap();
     let s = rig.core.workspace.space(c.space_id.as_deref().unwrap()).unwrap().unwrap();
     assert_eq!(Path::new(&s.path), root.join("proj/main"));
+    assert!(rig.core.workspace.create_space("bare-project", &rig.core.device_id,
+        root.join("proj/.bare").to_str().unwrap(), None, true).is_err());
+    assert!(rig.core.workspace.add_local_project(&root.join("proj/.bare"), None, None).is_err());
     rig.core.shutdown().await;
 }
 
