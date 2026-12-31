@@ -1224,42 +1224,45 @@ async fn retry_publishes_its_pending_attempt_before_ending_the_old_one() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn command_only_failures_are_recovered_once_on_restart_and_on_document_load() {
-    for restart in [true, false] {
-        let dir = tempfile::tempdir().unwrap();
-        let rig = Rig::new(dir.path(), true);
-        rig.child("a", HarnessId::Codex, "other-device");
-        rig.parent_working().await;
-        rig.rpc(methods::REGISTER_DELEGATED_TASK, json!({
-            "chatId":"parent", "childChatId":"a", "messageId":"first", "completionWake":"always",
-        })).await.unwrap();
-        rig.parent_parked().await;
-        let stage = rig.stage.clone();
-        let doc = zeron_doc::SessionDoc::from_doc(loro::LoroDoc::new());
-        let command: zeron_doc::SessionCommandEntry = serde_json::from_value(json!({
-            "id":"rejected", "payload":{"kind":"run", "messageId":"first", "request":run_request(HarnessId::Codex, "go")},
-            "issuedBy":"other-device", "issuedAt":1, "status":"rejected", "resolution":"private diagnostic",
-        })).unwrap();
-        doc.queue_command(&command).unwrap();
-        if restart {
-            rig.core.shutdown().await;
-            drop(rig);
-            let store = zeron_sync::DocsStore::open(dir.path().join("orgs/dev-org/dev-user")).unwrap();
-            store.save_snapshot("a", &doc.export_snapshot().unwrap()).unwrap();
-            drop(store);
-        } else {
-            rig.core.doc_host.store().save_snapshot("a", &doc.export_snapshot().unwrap()).unwrap();
-            rig.core.doc_host.open_local("a").unwrap();
-            rig.until("loaded rejection settles", |r| r.core.sessions.delegations().of_parent("parent")[0].status == DelegatedStatus::Failed).await;
-            rig.until("loaded rejection wakes", |r| r.wakes().len() == 1).await;
-            assert!(!rig.wakes()[0].1.contains("private diagnostic"));
-            rig.core.shutdown().await;
-            continue;
-        }
-        let rig = Rig::watch(assemble(dir.path(), &stage, true), stage);
-        rig.until("stored rejection settles", |r| r.core.sessions.delegations().of_parent("parent")[0].status == DelegatedStatus::Failed).await;
-        rig.until("stored rejection wakes", |r| r.wakes().len() == 1).await;
-        assert!(!rig.wakes()[0].1.contains("private diagnostic"));
+async fn command_only_failure_is_recovered_once_on_restart() {
+    check_command_only_failure(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn command_only_failure_is_noticed_when_its_document_loads() {
+    check_command_only_failure(false).await;
+}
+
+async fn check_command_only_failure(restart: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path(), true);
+    rig.child("a", HarnessId::Codex, "other-device");
+    rig.parent_working().await;
+    rig.rpc(methods::REGISTER_DELEGATED_TASK, json!({
+        "chatId":"parent", "childChatId":"a", "messageId":"first", "completionWake":"always",
+    })).await.unwrap();
+    rig.parent_parked().await;
+    let stage = rig.stage.clone();
+    let doc = zeron_doc::SessionDoc::from_doc(loro::LoroDoc::new());
+    let command: zeron_doc::SessionCommandEntry = serde_json::from_value(json!({
+        "id":"rejected", "payload":{"kind":"run", "messageId":"first", "request":run_request(HarnessId::Codex, "go")},
+        "issuedBy":"other-device", "issuedAt":1, "status":"rejected", "resolution":"private diagnostic",
+    })).unwrap();
+    doc.queue_command(&command).unwrap();
+    let rig = if restart {
         rig.core.shutdown().await;
-    }
+        drop(rig);
+        let store = zeron_sync::DocsStore::open(dir.path().join("orgs/dev-org/dev-user")).unwrap();
+        store.save_snapshot("a", &doc.export_snapshot().unwrap()).unwrap();
+        drop(store);
+        Rig::watch(assemble(dir.path(), &stage, true), stage)
+    } else {
+        rig.core.doc_host.store().save_snapshot("a", &doc.export_snapshot().unwrap()).unwrap();
+        rig.core.doc_host.open_local("a").unwrap();
+        rig
+    };
+    rig.until("command-only rejection settles", |r| r.core.sessions.delegations().of_parent("parent")[0].status == DelegatedStatus::Failed).await;
+    rig.until("command-only rejection wakes", |r| r.wakes().len() == 1).await;
+    assert!(!rig.wakes()[0].1.contains("private diagnostic"));
+    rig.core.shutdown().await;
 }

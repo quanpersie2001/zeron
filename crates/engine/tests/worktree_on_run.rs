@@ -1201,7 +1201,9 @@ async fn a_failed_ownership_stamp_keeps_and_reports_the_allocated_checkout() {
         custom_directory: Some(root.join("worktrees").to_string_lossy().into_owned()),
     }).await.unwrap();
     core.workspace.create_space("space", &core.device_id, &repo.to_string_lossy(), None, true).unwrap();
-    core.workspace.create_chat_hosted(CHAT, Some("space"), Some(&core.device_id), None, None, None, None, None).unwrap();
+    core.workspace.create_chat("parent", Some("space"), Some(&core.device_id), None, None).unwrap();
+    core.workspace.create_chat_hosted(CHAT, Some("space"), Some(&core.device_id), None, None, None,
+        Some("parent".into()), Some(zeron_proto::ChildKind::Subagent)).unwrap();
     for message in ["first", "retry"] {
         let command = core.doc_host.queue_command(CHAT, run_payload(message, &repo.to_string_lossy(), Some("space"))).unwrap();
         wait_for(|| command_state(&core, CHAT, &command).is_some_and(|(s, _)| s == SessionCommandStatus::Applied), "checkout runs despite a missing deletion mark").await;

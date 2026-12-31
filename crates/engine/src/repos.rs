@@ -2569,61 +2569,76 @@ done
     #[tokio::test]
     async fn deleted_child_cleanup_requires_every_safety_condition() {
         for case in ["clean", "missing-mark", "wrong-mark", "unregistered", "outside-root", "shared",
-            "changed", "staged", "untracked", "ignored", "assume-unchanged", "skip-worktree", "unreadable-index", "operation", "locked", "foreign-branch", "unmerged", "unknown-origin", "default-merged"] {
-            let dir = tempfile::tempdir().unwrap();
-            let repo = dir.path().join("repo");
-            std::fs::create_dir(&repo).unwrap();
-            let repos = Repos::new(&dir.path().join("data"), "test");
-            repos.set_worktree_settings(zeron_proto::WorktreeSettings {
-                use_custom_directory: true,
-                custom_directory: Some(dir.path().join("worktrees").to_string_lossy().into_owned()),
-            }).await.unwrap();
-            repos.git(&["init", "-q", "-b", "main"], Some(&repo)).await.unwrap();
-            std::fs::write(repo.join("tracked"), "base").unwrap();
-            std::fs::write(repo.join(".gitignore"), "ignored\n").unwrap();
-            repos.git(&["add", "."], Some(&repo)).await.unwrap();
-            repos.git(&["-c", "user.name=Test", "-c", "user.email=t@example.test", "commit", "-qm", "base"], Some(&repo)).await.unwrap();
-            let base = repos.git(&["rev-parse", "HEAD"], Some(&repo)).await.unwrap();
-            let wt = repos.create_worktree(&repo, &base).await.unwrap();
-            let mut path = PathBuf::from(&wt.path);
-            if case == "outside-root" {
-                let outside = dir.path().join("outside");
-                repos.git(&["worktree", "move", path.to_str().unwrap(), outside.to_str().unwrap()], Some(&repo)).await.unwrap();
-                path = outside;
-            }
-            let head = repos.git_head_path(&path).await.unwrap();
-            std::fs::write(head.with_file_name("zeron-chat"), if case == "wrong-mark" { "another" } else { "child" }).unwrap();
-            match case {
-                "missing-mark" => std::fs::remove_file(head.with_file_name("zeron-chat")).unwrap(),
-                "unregistered" => std::fs::remove_file(head.with_file_name("gitdir")).unwrap(),
-                "changed" => std::fs::write(path.join("tracked"), "changed").unwrap(),
-                "assume-unchanged" | "skip-worktree" => {
-                    let flag = if case == "assume-unchanged" { "--assume-unchanged" } else { "--skip-worktree" };
-                    repos.git(&["update-index", flag, "tracked"], Some(&path)).await.unwrap();
-                    std::fs::write(path.join("tracked"), "hidden work").unwrap();
-                }
-                "unreadable-index" => std::fs::write(head.with_file_name("index"), "broken").unwrap(),
-                "staged" => { std::fs::write(path.join("tracked"), "changed").unwrap(); repos.git(&["add", "tracked"], Some(&path)).await.unwrap(); }
-                "untracked" => std::fs::write(path.join("untracked"), "keep").unwrap(),
-                "ignored" => std::fs::write(path.join("ignored"), "keep").unwrap(),
-                "operation" => std::fs::write(head.with_file_name("CHERRY_PICK_HEAD"), "operation").unwrap(),
-                "locked" => std::fs::write(head.with_file_name("locked"), "keep").unwrap(),
-                "foreign-branch" => { repos.git(&["branch", "-m", "personal"], Some(&path)).await.unwrap(); }
-                "unmerged" => { repos.git(&["-c", "user.name=Test", "-c", "user.email=t@example.test", "commit", "--allow-empty", "-qm", "own work"], Some(&path)).await.unwrap(); }
-                "unknown-origin" | "default-merged" => {
-                    if case == "default-merged" {
-                        repos.git(&["update-ref", "refs/remotes/origin/main", "HEAD"], Some(&repo)).await.unwrap();
-                        repos.git(&["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"], Some(&repo)).await.unwrap();
-                    }
-                }
-                _ => {}
-            }
-            let removed = repos.cleanup_deleted_child_worktree(&path, "child", || case != "shared").await.unwrap();
-            let expected = matches!(case, "clean" | "unknown-origin" | "default-merged");
-            assert_eq!(removed, expected, "{case}");
-            assert_eq!(path.exists(), !expected, "{case}");
-            if expected { assert!(!repos.branch_exists(&repo, &wt.branch).await); }
+            "changed", "staged", "untracked", "ignored", "operation", "locked", "foreign-branch", "unmerged", "unknown-origin", "default-merged"] {
+            check_deleted_child_cleanup(case).await;
         }
+    }
+
+    #[tokio::test]
+    async fn deleted_child_cleanup_keeps_hidden_or_unreadable_index_entries() {
+        for case in ["assume-unchanged", "skip-worktree", "unreadable-index"] {
+            check_deleted_child_cleanup(case).await;
+        }
+    }
+
+    async fn check_deleted_child_cleanup(case: &str) {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        let repos = Repos::new(&dir.path().join("data"), "test");
+        repos.set_worktree_settings(zeron_proto::WorktreeSettings {
+            use_custom_directory: true,
+            custom_directory: Some(dir.path().join("worktrees").to_string_lossy().into_owned()),
+        }).await.unwrap();
+        repos.git(&["init", "-q", "-b", "main"], Some(&repo)).await.unwrap();
+        std::fs::write(repo.join("tracked"), "base").unwrap();
+        std::fs::write(repo.join(".gitignore"), "ignored\n").unwrap();
+        repos.git(&["add", "."], Some(&repo)).await.unwrap();
+        repos.git(&["-c", "user.name=Test", "-c", "user.email=t@example.test", "commit", "-qm", "base"], Some(&repo)).await.unwrap();
+        let base = repos.git(&["rev-parse", "HEAD"], Some(&repo)).await.unwrap();
+        let wt = repos.create_worktree(&repo, &base).await.unwrap();
+        let mut path = PathBuf::from(&wt.path);
+        if case == "outside-root" {
+            let outside = dir.path().join("outside");
+            repos.git(&["worktree", "move", path.to_str().unwrap(), outside.to_str().unwrap()], Some(&repo)).await.unwrap();
+            path = outside;
+        }
+        let head = repos.git_head_path(&path).await.unwrap();
+        std::fs::write(head.with_file_name("zeron-chat"), if case == "wrong-mark" { "another" } else { "child" }).unwrap();
+        if matches!(case, "assume-unchanged" | "skip-worktree" | "unreadable-index") {
+            repos.git(&["update-ref", "refs/remotes/origin/main", "HEAD"], Some(&repo)).await.unwrap();
+            repos.git(&["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"], Some(&repo)).await.unwrap();
+        }
+        match case {
+            "missing-mark" => std::fs::remove_file(head.with_file_name("zeron-chat")).unwrap(),
+            "unregistered" => std::fs::remove_file(head.with_file_name("gitdir")).unwrap(),
+            "changed" => std::fs::write(path.join("tracked"), "changed").unwrap(),
+            "assume-unchanged" | "skip-worktree" => {
+                let flag = if case == "assume-unchanged" { "--assume-unchanged" } else { "--skip-worktree" };
+                repos.git(&["update-index", flag, "tracked"], Some(&path)).await.unwrap();
+                std::fs::write(path.join("tracked"), "hidden work").unwrap();
+            }
+            "unreadable-index" => std::fs::write(head.with_file_name("index"), "broken").unwrap(),
+            "staged" => { std::fs::write(path.join("tracked"), "changed").unwrap(); repos.git(&["add", "tracked"], Some(&path)).await.unwrap(); }
+            "untracked" => std::fs::write(path.join("untracked"), "keep").unwrap(),
+            "ignored" => std::fs::write(path.join("ignored"), "keep").unwrap(),
+            "operation" => std::fs::write(head.with_file_name("CHERRY_PICK_HEAD"), "operation").unwrap(),
+            "locked" => std::fs::write(head.with_file_name("locked"), "keep").unwrap(),
+            "foreign-branch" => { repos.git(&["branch", "-m", "personal"], Some(&path)).await.unwrap(); }
+            "unmerged" => { repos.git(&["-c", "user.name=Test", "-c", "user.email=t@example.test", "commit", "--allow-empty", "-qm", "own work"], Some(&path)).await.unwrap(); }
+            "unknown-origin" | "default-merged" => {
+                if case == "default-merged" {
+                    repos.git(&["update-ref", "refs/remotes/origin/main", "HEAD"], Some(&repo)).await.unwrap();
+                    repos.git(&["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"], Some(&repo)).await.unwrap();
+                }
+            }
+            _ => {}
+        }
+        let removed = repos.cleanup_deleted_child_worktree(&path, "child", || case != "shared").await.unwrap();
+        let expected = matches!(case, "clean" | "unknown-origin" | "default-merged");
+        assert_eq!(removed, expected, "{case}");
+        assert_eq!(path.exists(), !expected, "{case}");
+        if expected { assert!(!repos.branch_exists(&repo, &wt.branch).await); }
     }
 
     #[tokio::test]
