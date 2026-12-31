@@ -427,7 +427,7 @@ return ui.component(function(props: Props): Node
 	end
 	local pickable: { string } = {}
 	local anchor: string? = nil
-	local function mark_through(id: string)
+	local function mark_through(id: string, additive: boolean?)
 		local to = table.find(pickable, id)
 		if not marked or not to then
 			return
@@ -435,7 +435,7 @@ return ui.component(function(props: Props): Node
 		local from = if next(marked:peek()) ~= nil then anchor else selected:peek()
 		local at = (if from then table.find(pickable, from) else nil) or to
 		anchor = pickable[at]
-		local through: { [string]: boolean } = {}
+		local through: { [string]: boolean } = if additive then table.clone(marked:peek()) else {}
 		for i = math.min(at, to), math.max(at, to) do
 			through[pickable[i]] = true
 		end
@@ -1520,7 +1520,18 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 					return
 				end
 				if markable() and e.shift then
-					mark_through(s.id)
+					mark_through(s.id, e.cmd)
+					return
+				end
+				if markable() and e.cmd and marked then
+					local picked = table.clone(marked:peek())
+					if next(picked) == nil then
+						local open = selected:peek()
+						if open then picked[open] = true end
+					end
+					picked[s.id] = if picked[s.id] then nil else true
+					anchor = s.id
+					marked:set(picked)
 					return
 				end
 				unmark_all()

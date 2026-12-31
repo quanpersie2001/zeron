@@ -889,6 +889,7 @@ local function component(props: Props): Node
 							items = "center",
 							FadeText {
 								name,
+								literal = true,
 								min_w = 0,
 								text_size = "$font.size.md",
 								weight = "$font.weight.medium",
@@ -946,6 +947,7 @@ local function component(props: Props): Node
 					ui.show(nested, folders(path, "$font.size.md", true, 8)),
 					ui.text {
 						name,
+						literal = true,
 						ref = words,
 						shrink = 0,
 						ml = function(): any

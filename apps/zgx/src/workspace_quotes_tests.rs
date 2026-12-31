@@ -806,3 +806,55 @@ fn workspace_rail_files_brought_in_show_once() {
     app.ui.dispatch(InputEvent::PointerUp { x: to_x, y: to_y, button });
     once(&mut app, "dragged from the files pane", "lib.rs");
 }
+
+#[test]
+fn workspace_rail_first_send_failure_keeps_the_notice() {
+    let root = tempfile::tempdir().unwrap();
+    let ui = composed(root.path());
+    let fixture = std::fs::read_to_string(ui.join("chat_fixture.luau")).unwrap()
+        .replace("err({ message = \"failed\" })", "ui.after(0, function() err({ message = \"too_large\" }) end)");
+    std::fs::write(ui.join("chat_fixture.luau"), fixture).unwrap();
+    let mut app = TestApp::new(|runtime| ScriptHost::new(runtime, ui.join("chat_fixture.luau")));
+    app.ui.scene.borrow_mut().resize(1200., 800.);
+    app.frames(30);
+    assert!(app.host.run_command("go_new_by_hand"));
+    app.frames(30);
+    let draft = app.host.shared("chat.composer.text", Value::Nil);
+    draft.set(Value::from("keep this first draft"));
+    app.frames(10);
+    assert!(app.host.run_command("send_fails"));
+    app.click("role:button \"Send message\"");
+    app.frames(40);
+    assert_eq!(app.error(), None);
+    let notice = app.host.states().into_iter().find(|(n, _)| n == "chat_own_notice" || n.ends_with("::chat_own_notice")).unwrap().1;
+    assert_eq!(notice.field("key"), Some(&Value::from("chat.composer.file_too_large")));
+}
+
+#[test]
+fn workspace_rail_large_images_are_files_in_both_attachment_paths() {
+    let root = tempfile::tempdir().unwrap();
+    let ui = composed(root.path());
+    std::fs::write(ui.join("large_image_fixture.luau"), r#"
+        local Shared = require("@app/screens/chat/shared")
+        ui.command { id = "attach", title = "attach", run = function()
+            Shared.attach_files({{name = "large.png", path = "/large.png", size = 25 * 1024 * 1024}}, "image-chat")
+            Shared.attach_files({{name = "small.png", size = 100}}, "image-chat")
+            Shared.add_to_chat({"/remote.png"}, nil, "image-chat")
+        end }
+        return ui.div {}
+    "#).unwrap();
+    let mut app = TestApp::new(|runtime| {
+        let host = ScriptHost::new(runtime, ui.join("large_image_fixture.luau"));
+        host.function("chat.image_previewable", |_| Value::Bool(false));
+        host
+    });
+    app.frames(5);
+    assert!(app.host.run_command("attach"));
+    app.frames(5);
+    assert_eq!(app.error(), None);
+    let drafts = app.host.states().into_iter().find(|(n, _)| n == "chat.composer.drafts");
+    assert!(drafts.is_some(), "{:?}", app.host.states());
+    let text = format!("{:?}", drafts.unwrap().1);
+    assert!(text.contains("large.png") && text.contains("small.png"), "{text}");
+    assert_eq!(text.matches("Str(\"image\")").count(), 1, "{text}");
+}

@@ -580,16 +580,23 @@ local function Composer(): Node
 		end
 		return out
 	end)
+	local function send_error_key(e: any): string
+		local word = if type(e) == "table" then e.message elseif type(e) == "string" then e else nil
+		if word == "too_large" then
+			return "chat.composer.file_too_large"
+		end
+		return "chat.composer.didnt_send"
+	end
 	local function release(chat: string, id: string)
 		local e = Held.remove(chat, id)
 		if not e then
 			return
 		end
-		store.send(e.req :: any):after(function() end, function()
+		store.send(e.req :: any):after(function() end, function(err: any)
 			local back = table.clone(e)
 			back.refused = true
 			Held.add(chat, back)
-			own_notice:set { tone = "danger", key = "chat.composer.didnt_send", dismissable = true }
+			own_notice:set { tone = "danger", key = send_error_key(err), dismissable = true }
 		end)
 	end
 	ui.effect(function()
@@ -838,7 +845,7 @@ local function Composer(): Node
 						end
 					end
 				end, function(e: any)
-					own_notice:set { tone = "danger", key = "chat.composer.didnt_send", dismissable = true }
+					own_notice:set { tone = "danger", key = send_error_key(e), dismissable = true }
 					shared.restore_draft_of(id, raw_draft, raw_atoms, carried)
 				end)
 			end
