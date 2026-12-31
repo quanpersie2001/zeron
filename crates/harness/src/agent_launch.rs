@@ -354,7 +354,7 @@ fn redact_values(text: &str, short_values: bool) -> Cow<'_, str> {
             // Output read line by line never holds a multi-line value whole.
             let lines = value
                 .lines()
-                .filter(|line| line.len() >= MIN_REDACTED_BYTES);
+                .filter(|line| line.len() >= MIN_REDACTED_BYTES && !line.trim().is_empty());
             std::iter::once(value).filter(move |value| short_values || value.len() >= MIN_REDACTED_BYTES).chain(lines)
         })
         .collect();

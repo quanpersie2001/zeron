@@ -7728,35 +7728,41 @@ impl DocHost {
         command_id: Option<&str>,
     ) -> Result<(), EngineError> {
         let chat = self.workspace().and_then(|ws| ws.chat(chat_id).ok().flatten());
-        if let Some(chat) = &chat
-            && chat.child_kind == Some(zeron_proto::ChildKind::Subagent)
-        {
-            if let Some(cwd) = &chat.cwd
-                && let Some(space) = chat.space_id.as_deref()
-                    .and_then(|id| self.workspace()?.space(id).ok().flatten())
-                && !crate::host_paths::same_path_identity(Path::new(cwd), Path::new(&space.path))
-                && crate::workspace_host::linked_worktree_root(Path::new(cwd)).is_some()
-                && crate::workspace_host::delegated_child_cwd_allowed(
-                    cwd, Some(&space), None, &self.scratch_root(), None)
-            {
-                request.cwd = cwd.clone();
-                request.worktree = None;
-                return self.validate_delegated_run(chat_id, request);
-            }
-            if request.worktree.is_none() {
-                request.worktree = self.open_local(chat_id)?.doc.read_commands()?.iter().rev()
-                    .find_map(|command| match &command.payload {
-                        SessionCommandPayload::Run { request, .. } => request.worktree.clone(),
-                        _ => None,
-                    });
-            }
+        let delegated = chat.as_ref().is_some_and(|chat| chat.child_kind == Some(zeron_proto::ChildKind::Subagent));
+        if delegated && request.worktree.is_none() {
+            request.worktree = self.open_local(chat_id)?.doc.read_commands()?.iter().rev()
+                .find_map(|command| match &command.payload {
+                    SessionCommandPayload::Run { request, .. } => request.worktree.clone(),
+                    _ => None,
+                });
         }
-        self.validate_delegated_run(chat_id, request)?;
-        if let Some(spec) = request.worktree.take() {
-            let (cwd, fresh) = self.materialize_worktree(chat_id, &spec).await?;
-            request.cwd = cwd;
-            if let Some(command_id) = command_id {
-                self.complete_worktree_setup_handoff(command_id, chat_id, &spec, fresh.as_ref());
+        let space = chat.as_ref().and_then(|chat| chat.space_id.as_deref())
+            .and_then(|id| self.workspace()?.space(id).ok().flatten());
+        let project = space.as_ref().map(|space| space.path.as_str())
+            .or_else(|| request.worktree.as_ref().map(|spec| spec.repo_path.as_str()));
+        let existing = chat.as_ref().and_then(|chat| chat.cwd.as_deref()).filter(|cwd| {
+            let Some(project) = project else { return false };
+            !crate::host_paths::same_path_identity(Path::new(cwd), Path::new(project))
+                && crate::workspace_host::linked_worktree_root(Path::new(cwd)).is_some()
+                && crate::workspace_host::git_common_dir(Path::new(cwd)).is_some_and(|common| {
+                    Some(common) == crate::workspace_host::git_common_dir(Path::new(project))
+                })
+        });
+        if let Some(cwd) = existing {
+            request.cwd = cwd.to_owned();
+            if let Some(spec) = request.worktree.take()
+                && let Some(command_id) = command_id
+            {
+                self.complete_worktree_setup_handoff(command_id, chat_id, &spec, None);
+            }
+        } else {
+            self.validate_delegated_run(chat_id, request)?;
+            if let Some(spec) = request.worktree.take() {
+                let (cwd, fresh) = self.materialize_worktree(chat_id, &spec).await?;
+                request.cwd = cwd;
+                if let Some(command_id) = command_id {
+                    self.complete_worktree_setup_handoff(command_id, chat_id, &spec, fresh.as_ref());
+                }
             }
         }
         self.validate_delegated_run(chat_id, request)
@@ -7775,17 +7781,6 @@ impl DocHost {
             .repos
             .get()
             .ok_or_else(|| EngineError::Other("repos engine not wired".into()))?;
-        if let Some(chat) = self.workspace().and_then(|ws| ws.chat(chat_id).ok().flatten())
-            && let Some(cwd) = chat.cwd
-            && crate::workspace_host::linked_worktree_root(Path::new(&cwd)).is_some()
-            && crate::workspace_host::git_common_dir(Path::new(&cwd))
-                == crate::workspace_host::git_common_dir(Path::new(&repo_path))
-            && !crate::host_paths::same_path_identity(Path::new(&cwd), Path::new(&repo_path))
-            && !chat.space_id.as_deref().and_then(|id| self.workspace()?.space(id).ok().flatten())
-                .is_some_and(|space| crate::host_paths::same_path_identity(Path::new(&cwd), Path::new(&space.path)))
-        {
-            return Ok((cwd, None));
-        }
         let (worktree, preparation_error) = repos
             .allocate_worktree(std::path::Path::new(&repo_path), &spec.base)
             .await.map_err(|error| {

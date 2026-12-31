@@ -101,6 +101,10 @@ pub(crate) fn import_env_files(launches: &AgentLaunches) {
         let Some(file) = reg::env_file(agent) else {
             continue;
         };
+        // Only regular bytes are migratable; following a symlink here is read-only.
+        if !std::fs::metadata(&file).is_ok_and(|meta| meta.is_file()) {
+            continue;
+        }
         let Ok(text) = std::fs::read_to_string(&file) else {
             continue;
         };

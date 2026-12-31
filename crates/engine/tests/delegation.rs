@@ -1135,6 +1135,7 @@ async fn unmarked_child_keeps_its_registered_checkout_on_any_branch() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn deletion_cleans_a_safe_child_checkout_but_archiving_keeps_it() {
+    for case in ["clean", "shared", "remote"] {
     let dir = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();
     let repo = work.path().join("repo");
@@ -1148,9 +1149,21 @@ async fn deletion_cleans_a_safe_child_checkout_but_archiving_keeps_it() {
     rig.core.workspace.set_chat_archived("kid", true).unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(Path::new(&cwd).is_dir());
+    if case == "shared" {
+        rig.core.workspace.create_chat_hosted("other", None, Some(&rig.core.device_id), None,
+            None, Some(cwd.clone()), None, None).unwrap();
+    } else if case == "remote" {
+        rig.core.workspace.set_chat_host("kid", "other-device").unwrap();
+    }
     assert!(rig.core.workspace.delete_chat("kid").unwrap());
-    rig.until("deleted child's clean checkout removed", |_| !Path::new(&cwd).exists()).await;
+    if case == "clean" {
+        rig.until("deleted child's clean checkout removed", |_| !Path::new(&cwd).exists()).await;
+    } else {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(Path::new(&cwd).exists(), "{case}");
+    }
     rig.core.shutdown().await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
