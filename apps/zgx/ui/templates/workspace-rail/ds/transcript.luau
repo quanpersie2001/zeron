@@ -2409,8 +2409,8 @@ local function Transcript(props: Props): Node
 		if #first ~= #last then return false end
 		for i, segment in first do
 			local other = last[i]
-			if segment.node ~= other.node
-				or segment.start_byte ~= other.start_byte or segment.end_byte ~= other.end_byte then return false end
+			-- Not the node: a paragraph being written is drawn anew as it grows.
+			if segment.start_byte ~= other.start_byte or segment.end_byte ~= other.end_byte then return false end
 		end
 		return true
 	end

@@ -89,19 +89,19 @@ function M.new(key: () -> string?, edit: (any, any, Ref) -> (), message_at: ((y:
 		ui.every(16, function(): boolean
 			tries += 1
 			if not valid() then return false end
-			local measured = true
+			-- An empty cell never gets a size, and a message may hold no text at all.
+			local measured, found = true, false
 			for _, message in messages do
-				local found = false
 				for _, node in nodes do
-					if node.message ~= message then continue end
+					if node.message ~= message or node.text == "" then continue end
 					found = true
 					local el = node.ref:peek()
 					if not el or (el.width or 0) <= 0 or (el.height or 0) <= 0 then measured = false end
 				end
-				if not found then measured = false end
 			end
-			if measured then run(); return false end
-			return tries < 32
+			-- Out of time, the comment still opens; it only loses its pin.
+			if (measured and found) or tries >= 32 then run(); return false end
+			return true
 		end)
 	end
 	function own.register(message: string, text: string, ref: Ref, key: string): any

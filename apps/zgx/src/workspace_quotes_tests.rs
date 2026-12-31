@@ -931,6 +931,10 @@ fn workspace_rail_plain_stream_preserves_native_selection_until_annotation() {
     assert!(app.host.run_command("copy"));
     assert_eq!(app.desktop.as_ref().unwrap().clipboard(), copied);
     assert_eq!(registered(&app), Value::Num(0.), "selection alone must not mount maps");
+    assert!(app.host.run_command("append"));
+    for _ in 0..3 { std::thread::sleep(std::time::Duration::from_millis(210)); app.frames(4); }
+    assert_eq!(app.ui.selected_text(), copied, "words written after it leave the selection alone");
+    assert!(app.find("role:button \"Add to chat\"").is_some(), "the action stays while the paragraph grows");
     app.click("role:button \"Add to chat\"");
     app.frames(10);
     assert!(app.find("role:textbox \"Optional comment\"").is_some(), "{}", app.tree());
@@ -1660,6 +1664,20 @@ mod round3 {
             if text.starts_with("```") { assert_eq!(q.field("segments").unwrap().list().len(), 2); }
         }
     }
+    #[test]
+    fn workspace_rail_a_comment_opens_beside_an_empty_table_cell() {
+        let root = tempfile::tempdir().unwrap();
+        let ui = composed(root.path());
+        let mut app = open(&ui, "Last paragraph here.\n\n| Name | Note |\n| --- | --- |\n| One |  |\n");
+        let at = texts(&app, "Last")[0];
+        drag(&mut app, (at.x+2., at.y+10.), (at.x+90., at.y+10.));
+        app.click("role:button \"Add to chat\""); wait(&mut app);
+        assert!(app.find("role:textbox \"Optional comment\"").is_some(), "{}", app.tree());
+        app.key(Key::Enter); wait(&mut app);
+        assert!(app.find("role:button \"Comment 1\"").is_some());
+        assert_eq!(app.error(), None);
+    }
+
     #[test]
     fn workspace_rail_partial_maps_keep_both_real_selection_endpoints() {
         for reverse in [false, true] {
