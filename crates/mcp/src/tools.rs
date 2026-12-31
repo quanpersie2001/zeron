@@ -3694,7 +3694,7 @@ mod tests {
         let spec = parent_worktree_spec(&linked.to_string_lossy(), None).await.unwrap();
         let expected = std::fs::canonicalize(&bare).unwrap().to_string_lossy().into_owned();
         assert_eq!(spec.repo_path, expected);
-        assert_eq!(spec.base, "refs/heads/feature/bare");
+        assert_eq!(spec.base, git(&linked, &["rev-parse", "HEAD^{commit}"]));
     }
 
     #[tokio::test]
