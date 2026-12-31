@@ -447,7 +447,7 @@ M.Row = ui.component(function(props: RowProps): Node
 		end
 		open_at:set(if opening then target else nil)
 	end
-	local function panel(item: Item): Node
+	local Panel = ui.component(function(item: Item): Node
 		local target = item.target
 		local laid = ui.use_state(false)
 		local measured = ui.use_state(0)
@@ -496,7 +496,7 @@ M.Row = ui.component(function(props: RowProps): Node
 				}
 			end, { w_full = true, min_w = 0 }),
 		}
-	end
+	end)
 	local function folder(target: string): string
 		local f = file_of(target)
 		local dir = if f then dir_of(f.path) else ""
@@ -773,7 +773,9 @@ M.Row = ui.component(function(props: RowProps): Node
 			table.insert(lines, ui.div { h = 1, bg = "$border", ml = ui.raw(38, "under the names, past the icons") })
 		end
 		table.insert(lines, line(item))
-		table.insert(lines, panel(item))
+		table.insert(lines, ui.show(function(): boolean return opened() == item.target end,
+			function(): Node return Panel(item) end,
+			{ w_full = true, exit = { opacity = 0, duration = motion.ms(motion.PANEL_MS), ease = motion.PANEL_EASE } }))
 	end
 	local many = #props.items > 1
 	return ui.column {

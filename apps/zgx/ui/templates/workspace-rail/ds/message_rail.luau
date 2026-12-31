@@ -21,44 +21,37 @@ local HEAD_H, ROW_H = 24, 44
 local MAX_PANEL_H = 400
 local CLOSE_MS = 120
 
-local probe_rows: { [string]: { before: any?, after: any? } } = {}
-local probe_tick = ui.state("message_rail.probes", 0)
-local Probe = ui.component(function(props: { edge: string }): Node
-	local message: any = ui.use_context("message", nil)
+local M = {}
+local probe_rows: { [string]: { [string]: { before: any?, after: any? } } } = {}
+local function probe_tick(owner: string): State<number>
+	return ui.state(`message_rail.probes{owner}`, 0)
+end
+
+M.Probe = ui.component(function(props: { edge: string, message: string, name: string? }): Node
+	local owner, message = props.name or "", props.message
+	local rows = probe_rows[owner] or {}
+	probe_rows[owner] = rows
+	local tick = probe_tick(owner)
 	local mine = {}
 	ui.on_cleanup(function()
-		if type(message) ~= "string" then
-			return
-		end
-		local row = probe_rows[message]
+		local row = rows[message]
 		local held = if row then row[props.edge] else nil
-		if held and held.token == mine then
-			row[props.edge] = nil
-		end
-		if row and row.before == nil and row.after == nil then
-			probe_rows[message] = nil
-		end
-		probe_tick:add(1)
+		if held and held.token == mine then row[props.edge] = nil end
+		if row and row.before == nil and row.after == nil then rows[message] = nil end
+		if next(rows) == nil then probe_rows[owner] = nil end
+		tick:add(1)
 	end)
 	return ui.div {
-		w = 0,
-		h = 0,
-		pointer_events = "none",
+		w = 0, h = 0, pointer_events = "none", aria_hidden = true,
 		on_mount = function(el: any)
-			if type(message) ~= "string" then
-				return
-			end
-			local row = probe_rows[message] or {}
-			probe_rows[message] = row
+			probe_rows[owner] = rows
+			local row = rows[message] or {}
+			rows[message] = row
 			row[props.edge] = { token = mine, el = el }
-			probe_tick:add(1)
+			tick:add(1)
 		end,
 	}
 end)
-ui.contribute { target = ".message-user >> role:article", before = Probe { edge = "before" } }
-ui.contribute { target = ".message-user >> role:article", after = Probe { edge = "after" } }
-
-local M = {}
 
 function M.visible(width: number): boolean
 	return width - GUTTER >= MIN_WIDTH
@@ -458,7 +451,7 @@ local function MessageRail(props: Props): Node
 		if list_el and list_y ~= nil then
 			local read_top = BAND_TOP + 0.5
 			local view_top, view_bottom = BAND_TOP, (list_el.height or 0) - foot()
-			for id, row in probe_rows do
+			for id, row in probe_rows[props.name or ""] or {} do
 				local prompt = tk.at[id]
 				if not prompt then
 					continue
@@ -511,16 +504,19 @@ local function MessageRail(props: Props): Node
 			end
 		end
 	end
+	local cancel_measure: (() -> ())? = nil
+	ui.on_cleanup(function() if cancel_measure then cancel_measure() end end)
 	ui.effect(function()
+		if cancel_measure then cancel_measure(); cancel_measure = nil end
 		if not shown:get() then
 			return
 		end
 		offset:get()
-		probe_tick:get()
+		probe_tick(props.name or ""):get()
 		ticks:get()
 		foot()
 		box_h:get()
-		ui.after(0, measure)
+		cancel_measure = ui.after(0, function() cancel_measure = nil; measure() end)
 	end)
 
 	local function at_pointer(y: number): number
@@ -648,7 +644,7 @@ local function MessageRail(props: Props): Node
 			expanded = open,
 			focus = require("@self/control").ring,
 			on_key = function(e: any): boolean?
-				if e.key == "Enter" or e.key == "Space" or e.key == "ArrowDown" then
+				if e.key == "Enter" or e.key == " " or e.key == "Space" or e.key == "ArrowDown" then
 					open:set(true)
 					keyed = true
 					ui.after(0, function()
@@ -683,11 +679,11 @@ local function MessageRail(props: Props): Node
 				pressed = 0
 				go(ix)
 			end,
-			ui.each(ids, tick, {
-				key = function(id: string): string
-					return id
-				end,
-			}),
+			ui.list {
+				data = ids, key = function(id: string): string return id end,
+				height = SPACING, virtualize = "ancestor", w_full = true,
+				row = function(id: string): Node return tick(id) end,
+			},
 		}
 	end
 

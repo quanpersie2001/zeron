@@ -407,24 +407,24 @@ local function usage_card(row: State<Usage>, item: Usage, acts: CardActs): Hover
 				},
 				ui.show(function(): boolean
 					return row:get().resets[w:get().label] ~= nil
-				end, ui.text {
+				end, function(): Node return ui.text {
 					function(): string
 						return provider_card.reset_words(row:get().resets[w:get().label]) or ""
 					end,
 					tabular = true,
 					text_size = "$font.size.xs",
 					color = "$text.tertiary",
-				}),
+				} end),
 				ui.show(function(): boolean
 					return w:get().used >= 1
-				end, ui.text {
+				end, function(): Node return ui.text {
 					function(): string
 						return locale.s("workspace.usage.limit", { name = row:get().label })
 					end,
 					wrap = true,
 					text_size = "$font.size.xs",
 					color = "$danger",
-				}),
+				} end),
 			}
 		end, { key = function(w: Window): string return w.label end }),
 	}
@@ -665,6 +665,14 @@ local Zone = ui.component(function(props: { size: number, rows: State<{ Usage }>
 		end
 	end
 
+	local positions = ui.computed(function(): { [string]: Place }
+		local list = shown:get()
+		local out = {}
+		local closed, count = hidden(), deck()
+		for i, item in list do out[item.id] = { at = i - 1, from_bottom = #list - i, n = #list, deck = count, hidden = closed } end
+		return out
+	end)
+
 	return ui.column {
 		id = "workspace-usage",
 		role = "group",
@@ -688,18 +696,6 @@ local Zone = ui.component(function(props: { size: number, rows: State<{ Usage }>
 				return open_h() + (deck_h() - open_h()) * f
 			end,
 			ui.each(shown, function(item: Usage, _: number, row: State<Usage>): Node
-				local cell_place = ui.computed(function(): Place
-					local list = shown:get()
-					local id = row:get().id
-					local at = 0
-					for i, u in list do
-						if u.id == id then
-							at = i - 1
-							break
-						end
-					end
-					return { at = at, from_bottom = #list - 1 - at, n = #list, deck = deck(), hidden = hidden() }
-				end)
 				return Cell {
 					size = size,
 					step = step,
@@ -708,7 +704,7 @@ local Zone = ui.component(function(props: { size: number, rows: State<{ Usage }>
 					on_pick = fold,
 					keep = keep,
 					place = function(): Place
-						return cell_place:get()
+						return positions:get()[row:get().id]
 					end,
 				}
 			end, { key = function(item: Usage): string return item.id end }),

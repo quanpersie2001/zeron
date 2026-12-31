@@ -836,10 +836,13 @@ fn workspace_rail_large_images_are_files_in_both_attachment_paths() {
     let ui = composed(root.path());
     std::fs::write(ui.join("large_image_fixture.luau"), r#"
         local Shared = require("@app/screens/chat/shared")
+        local sessions = require("@account/sessions")
+        sessions.now:set_key("here", "local")
+        sessions.now:set_key("projects", {{path = "/root", device = "local"}})
         ui.command { id = "attach", title = "attach", run = function()
             Shared.attach_files({{name = "large.png", path = "/large.png", size = 25 * 1024 * 1024}}, "image-chat")
             Shared.attach_files({{name = "small.png", size = 100}}, "image-chat")
-            Shared.add_to_chat({"/remote.png"}, nil, "image-chat")
+            Shared.add_to_chat({"remote.png"}, "/root", "image-chat")
         end }
         return ui.div {}
     "#).unwrap();
@@ -991,5 +994,103 @@ fn workspace_rail_folded_accounts_have_one_keyboard_trigger() {
     app.key(zgx::input::Key::Escape);
     app.frames(15);
     assert_eq!(app.ui.input.focused(), app.target("#workspace-usage-deck").ok(), "{}", app.tree());
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn workspace_rail_message_navigation_opens_by_keyboard_without_hover_focus_theft() {
+    let root = tempfile::tempdir().unwrap();
+    let ui = composed(root.path());
+    let mut app = TestApp::new(|runtime| ScriptHost::new(runtime, ui.join("chat_fixture.luau")));
+    app.ui.scene.borrow_mut().resize(1200., 800.);
+    app.frames(30);
+    assert!(app.host.run_command("go_s1"));
+    app.frames(30);
+    let trigger = app.target("#message-rail-ticks").unwrap();
+    assert!(app.ui.input.focus(&app.ui.scene, Some(trigger)));
+    app.key(zgx::input::Key::Enter);
+    app.frames(12);
+    assert_eq!(app.ui.input.focused(), app.target("#message-rail-list").ok(), "{}", app.tree());
+    app.key(zgx::input::Key::Escape);
+    app.frames(10);
+    assert_eq!(app.ui.input.focused(), Some(trigger));
+    app.hover("#message-rail-ticks");
+    app.frames(12);
+    app.hover("#message-rail-list");
+    app.frames(10);
+    assert_eq!(app.ui.input.focused(), Some(trigger), "hover must not move keyboard focus");
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn workspace_rail_csv_uses_shared_table_rows_and_keeps_both_scroll_axes() {
+    let root = tempfile::tempdir().unwrap();
+    let ui = composed(root.path());
+    std::fs::write(ui.join("csv_audit_fixture.luau"), r#"
+        require("@ds/tokens").setup()
+        local CsvTable = require("@ds/csv_table")
+        return ui.component(function() return CsvTable {
+            text = function() return "Name,A descriptive header that must wrap across several lines without truncating its words\nOne,First\nTwo,Second" end,
+            on_bad = function() error("valid csv") end,
+        } end) {}
+    "#).unwrap();
+    let mut app = TestApp::new(|runtime| ScriptHost::new(runtime, ui.join("csv_audit_fixture.luau")));
+    app.ui.scene.borrow_mut().resize(240., 180.);
+    app.frames(20);
+    assert_eq!(app.error(), None);
+    assert!(app.find(".data-table-head").is_some(), "{}", app.tree());
+    assert!(app.bounds("\"A descriptive header that must wrap across several lines without truncating its words\"").height > 28.);
+    assert!(app.find("\"One\"").is_some());
+}
+
+#[test]
+fn workspace_rail_message_actions_can_be_opened_without_hovering() {
+    let root = tempfile::tempdir().unwrap();
+    let ui = composed(root.path());
+    let mut app = TestApp::new(|runtime| ScriptHost::new(runtime, ui.join("branching_fixture.luau")));
+    app.ui.scene.borrow_mut().resize(1000., 800.);
+    app.frames(30);
+    let more = app.target(".message-actions >> role:button \"More actions\"").unwrap();
+    assert!(app.ui.input.focus(&app.ui.scene, Some(more)));
+    app.frames(10);
+    app.key(zgx::input::Key::Enter);
+    app.frames(15);
+    assert!(app.find("role:menuitem \"Branch in new chat\"").is_some(), "{}", app.tree());
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn workspace_rail_full_view_reveals_the_selected_tab_in_both_directions() {
+    let root = tempfile::tempdir().unwrap();
+    let ui = composed(root.path());
+    std::fs::write(ui.join("tab_scroll_audit_fixture.luau"), r#"
+        local root = require("./shell_fixture")
+        local panel = require("@app/screens/panel/state")
+        local view = require("@app/screens/shell/view")
+        local ids = {}
+        ui.command { id = "audit.tabs", title = "tabs", run = function()
+            local key = panel.key("a2", nil)
+            for i = 1, 20 do ids[i] = panel.open(key, "terminal", {title = `Terminal {i}`}) end
+            view.set_files(true)
+            view.toggle_expanded()
+        end }
+        ui.command { id = "audit.first", title = "first", run = function() panel.activate(panel.key("a2", nil), ids[1], false) end }
+        ui.command { id = "audit.last", title = "last", run = function() panel.activate(panel.key("a2", nil), ids[20], false) end }
+        return root
+    "#).unwrap();
+    let mut app = TestApp::new(|runtime| ScriptHost::new(runtime, ui.join("tab_scroll_audit_fixture.luau")));
+    app.ui.scene.borrow_mut().resize(1000., 800.);
+    app.frames(30);
+    app.click("#shell-sidebar >> role:button \"Write the docs\"");
+    app.frames(20);
+    assert!(app.host.run_command("audit.tabs"));
+    app.frames(60);
+    for (command, title) in [("audit.first", "Terminal 1"), ("audit.last", "Terminal 20")] {
+        assert!(app.host.run_command(command));
+        app.frames(30);
+        let strip = app.bounds("#panel-top-strip");
+        let tab = app.bounds(&format!("#panel-top-strip >> role:tab \"{title}\""));
+        assert!(tab.x >= strip.x - 1. && tab.x + tab.width <= strip.x + strip.width + 1., "{title}: {tab:?}, strip {strip:?}");
+    }
     assert_eq!(app.error(), None);
 }

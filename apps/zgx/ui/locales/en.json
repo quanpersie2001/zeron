@@ -1195,6 +1195,11 @@
     },
     "message_rail": {
       "open": "Open message navigation"
+    },
+    "search_card": {
+      "previous_page": "Previous page",
+      "next_page": "Next page",
+      "page": "{page} of {pages}"
     }
   },
   "settings": {
@@ -4661,6 +4666,7 @@
       "no_detail": "Keep {from} for this chat.",
       "model_note": "Model changed from {from} to {to}.",
       "provider_note": "Provider changed from {from_agent} to {to_agent}."
-    }
+    },
+    "cloud_group": "Cloud · {name}"
   }
 }

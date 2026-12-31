@@ -13,8 +13,10 @@ local M = {}
 function M.HeaderText(props: { [any]: any }): Node
 	local p = table.clone(props)
 	p.literal, p.wrap = true, true
-	p.text_size, p.line_height = "$zeron.visual.text.sm.size", "$zeron.visual.text.sm.line"
-	p.weight, p.color = "$font.weight.medium", "$text.secondary"
+	p.text_size = "$zeron.visual.text.sm.size"
+	p.line_height = "$zeron.visual.text.sm.line"
+	p.weight = "$font.weight.medium"
+	p.color = "$text.secondary"
 	return ui.text(p)
 end
 

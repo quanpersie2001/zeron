@@ -1180,7 +1180,7 @@ M.Panel = ui.component(function(props: Props): Node
 							return IconButton {
 								label = ui.t("panel.tab.close"),
 								-- zgx-lint: allow(untracked-get)
-								tooltip = ui.t("panel.tab.close_tooltip", { key = ui.shortcut_text("cmd+w") }):get(),
+								tooltip = ui.t("panel.tab.close_tooltip", { key = ui.shortcut_text("cmd+w") }),
 								tooltip_side = "bottom",
 								size = "sm",
 								tone = "quiet",
@@ -2068,7 +2068,7 @@ M.TopStrip = ui.component(function(props: {
 						elseif which == "close" then
 							return IconButton {
 								label = ui.t("panel.tab.close"),
-								tooltip = ui.t("panel.tab.close_tooltip", { key = ui.shortcut_text("cmd+w") }):get(),
+								tooltip = ui.t("panel.tab.close_tooltip", { key = ui.shortcut_text("cmd+w") }),
 								tooltip_side = "bottom",
 								size = "sm",
 								tone = "quiet",

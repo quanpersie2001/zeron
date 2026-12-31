@@ -1282,3 +1282,25 @@ test("models tab capability hints come only from listed metadata", function()
 	expect(app:error()).to_be(nil)
 	clear(app)
 end)
+
+test("models tab a large catalog pages its rows and searches the whole catalog", function()
+	local app = open(false)
+	local rows = {}
+	for i = 1, 300 do
+		table.insert(rows, { value = `claude-code/model-{i}`, label = `Model {i}`, harness = "claude-code" })
+	end
+	catalog(app, rows)
+	models_tab(app, "Claude Code")
+	local mounted = 0
+	for _ in app:tree(PAGE):gmatch('switch "Show Model ') do mounted += 1 end
+	expect(mounted > 0).to_be(true)
+	expect(mounted < 50).to_be(true)
+	app:click(`{PAGE} >> role:button "Next page"`)
+	app:frames(12)
+	expect(app:has(`{PAGE} >> role:switch "Show Model 41 in the model picker"`)).to_be(true)
+	app:fill(`{PAGE} >> role:textbox "Search models"`, "Model 300")
+	app:frames(20)
+	expect(app:has(`{PAGE} >> role:switch "Show Model 300 in the model picker"`)).to_be(true)
+	expect(app:error()).to_be(nil)
+	clear(app)
+end)

@@ -377,20 +377,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		if not parent then
 			return nil, nil
 		end
-		local row: any = nil
-		local now = sessions.now:get()
-		for _, list in { now.chats, now.archived or {} } do
-			for _, c in list do
-				if c.id == parent then row = c end
-			end
-		end
-		for _, list in now.children or {} do
-			for _, c in list do
-				if c.id == parent then row = c end
-			end
-		end
-		local open = lanes.session_of(parent)
-		return row, open
+		return row_of(parent), lanes.session_of(parent)
 	end
 	local function as_made(): (string?, string?, string?, string?)
 		local s = session:get()
@@ -1290,14 +1277,8 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 								local reason = lanes.blank_reason(chat, project, device)
 								if reason then return locale.s(`chat.lane_tab.blank_{reason}`) end
 								local source = lanes.side_source(chat)
-								local now = sessions.now:get()
-								local title = source
-								for _, list in { now.chats, now.archived or {} } do
-									for _, c in list do if c.id == source then title = c.title end end
-								end
-								for _, list in now.children or {} do
-									for _, c in list do if c.id == source then title = c.title end end
-								end
+								local row = row_of(source)
+								local title = if row then row.title else source
 								return locale.s("chat.lane_tab.knows", { title = title })
 							end,
 						}),

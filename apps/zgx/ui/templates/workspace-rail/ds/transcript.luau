@@ -18,6 +18,7 @@ local glass = require("@self/glass")
 local control = require("@self/control")
 local Quote = require("@self/quote")
 local InlineQuotes = require("@self/inline_quotes")
+local MessageRail = require("@self/message_rail")
 local ComposerCargo = require("@self/composer_cargo")
 local Shared = require("@app/screens/chat/shared")
 local Dictation = require("@app/screens/chat/dictation")
@@ -283,7 +284,7 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean, ad
 				if add then ui.show(function(): boolean
 					local now = row:get()
 					return now.role == "assistant" and not now.streaming and now.copy ~= nil and (can_add == nil or can_add())
-				end, ui.button {
+				end, function(): Node return ui.button {
 					label = locale.t("ds.transcript.add_to_chat"),
 					tooltip = locale.s("ds.transcript.add_to_chat"),
 					w = 24, h = 24, p = 0,
@@ -296,10 +297,10 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean, ad
 						if on_add then on_add(row:peek()) end
 					end,
 					Icon { name = "chat-add", size = 14 },
-				}) else nil,
+				} end) else nil,
 				if branch then ui.show(function(): boolean
 					return row:get().branches == true and (offered == nil or offered())
-				end, ui.menu(Menu.panel {
+				end, function(): Node return ui.menu(Menu.panel {
 					open = open,
 					w = "$zeron.menu.width",
 					placement = { side = "bottom", align = "start", offset = 4 },
@@ -334,7 +335,7 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean, ad
 							}
 						end),
 					},
-				})) else nil,
+				}) end) else nil,
 				ui.row { hook = "chat.message.actions", gap = "$space.2", items = "center" },
 			}
 		end, { enter = { opacity = { 0, 1 }, duration = 150 } }),
@@ -2698,6 +2699,7 @@ local function Transcript(props: Props): Node
 						provide = { message = m.id },
 						w_full = true,
 						if m.sender then sender_line(m, props) else nil,
+						MessageRail.Probe { edge = "before", message = m.id, name = props.name },
 						UserMessage {
 							id = m.id,
 							text = m.text,
@@ -2712,6 +2714,7 @@ local function Transcript(props: Props): Node
 							pictures = props.sent_pictures,
 							find = if find_for then find_for(`{m.id}:u`) else nil,
 						},
+						MessageRail.Probe { edge = "after", message = m.id, name = props.name },
 						ui.show(function(): boolean
 							return (state:get().omitted or 0) > 0
 						end, ui.text {

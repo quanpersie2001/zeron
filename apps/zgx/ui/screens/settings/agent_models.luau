@@ -787,9 +787,9 @@ local function model_row(id: string, c: Context, rows: any, m: any, now: State<a
 		return is_favorite(m, view())
 	end
 	local shown = ui.state(`settings_agent_model_shown_{value}`, not is_hidden(m, view()))
-	ui.effect(function()
-		shown:set(not is_hidden(m, view()))
-	end)
+	if not m.custom then
+		ui.effect(function() shown:set(not is_hidden(m, view())) end)
+	end
 	local switch = if m.custom then nil else ds.Switch {
 		value = shown,
 		label = ui.t("settings.providers.models.show_in_picker", { name = label_now }),
@@ -1394,6 +1394,7 @@ function M.view(id: string, c: Context): Node
 			gap = "$space.4",
 			ds.Settings.Group { default_select(id, c, rows) },
 			search_card.SearchCard {
+				page_size = 40,
 				search = {
 					value = query(id),
 					placeholder = ui.t("settings.providers.models.search"),

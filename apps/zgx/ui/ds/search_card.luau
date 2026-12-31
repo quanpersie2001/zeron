@@ -78,10 +78,28 @@ export type SearchCardProps = {
 	key: (item: any) -> any,
 	none: (tab: string) -> Node,
 	footer: Node?,
+	page_size: number?,
 }
 
 function M.SearchCard(props: SearchCardProps, tab: State<string>?): Node
 	local query = props.search.value
+	local page = ui.use_state(1)
+	local size = props.page_size
+	local pages = ui.computed(function(): number
+		return if size then math.max(1, math.ceil(#props.found:get() / size)) else 1
+	end)
+	local previous_query = query:peek()
+	ui.effect(function()
+		local q = query:get()
+		local count = pages:get()
+		if q ~= previous_query then page:set(1); previous_query = q
+		elseif page:peek() > count then page:set(count) end
+	end)
+	local visible = if size then ui.computed(function(): { any }
+		local rows = props.found:get()
+		local first = (page:get() - 1) * (size :: number) + 1
+		return table.move(rows, first, math.min(#rows, first + (size :: number) - 1), 1, {})
+	end) else props.found
 	local function said(node: Node): Node
 		return ui.column { w_full = true, py = "$space.6", px = "$space.4", node }
 	end
@@ -117,7 +135,7 @@ function M.SearchCard(props: SearchCardProps, tab: State<string>?): Node
 		if empty then
 			return said(props.none(empty))
 		end
-		return M.each_row(props.found, props.row, { key = props.key, wash = true })
+		return M.each_row(visible, props.row, { key = props.key, wash = true })
 	end
 	local search = ui.row {
 		w_full = true,
@@ -146,6 +164,20 @@ function M.SearchCard(props: SearchCardProps, tab: State<string>?): Node
 		overflow = "hidden",
 		search,
 		M.Rule(),
+		if size then ui.show(function(): boolean return pages:get() > 1 end, function(): Node
+			local Button = require("@self/button")
+			return ui.column { w_full = true, M.Rule(), ui.row {
+				w_full = true, p = "$space.2", gap = "$space.2", items = "center",
+				Button { size = "sm", tone = "ghost", label = locale.t("ds.search_card.previous_page"),
+					disabled = function(): boolean return page:get() <= 1 end,
+					on_click = function() page:add(-1) end, locale.t("ds.search_card.previous_page") },
+				ui.text { grow = 1, align = "center", text_size = "$font.size.sm", color = "$text.secondary",
+					locale.t("ds.search_card.page", { page = page, pages = pages }) },
+				Button { size = "sm", tone = "ghost", label = locale.t("ds.search_card.next_page"),
+					disabled = function(): boolean return page:get() >= pages:get() end,
+					on_click = function() page:add(1) end, locale.t("ds.search_card.next_page") },
+			} }
+		end) else nil,
 		ui.presence(function(): string
 			local s = props.status()
 			local count = #props.found:get()
@@ -158,6 +190,7 @@ function M.SearchCard(props: SearchCardProps, tab: State<string>?): Node
 			end
 			return if query:get() ~= "" then `nomatch:{which}` else `none:{which}`
 		end, inside, M.catalog_motion()),
+
 		props.footer,
 	}
 end

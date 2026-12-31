@@ -1195,6 +1195,11 @@
     },
     "message_rail": {
       "open": "打开消息导航"
+    },
+    "search_card": {
+      "previous_page": "上一页",
+      "next_page": "下一页",
+      "page": "第 {page} 页，共 {pages} 页"
     }
   },
   "settings": {
@@ -4661,6 +4666,7 @@
       "no_detail": "此聊天继续使用 {from}。",
       "model_note": "模型已从 {from} 切换到 {to}。",
       "provider_note": "提供方已从 {from_agent} 切换到 {to_agent}。"
-    }
+    },
+    "cloud_group": "云端 · {name}"
   }
 }

@@ -1,5 +1,5 @@
 local function chat(): any
-	local app = mount("chat_fixture.luau")
+	local app = mount("model_locale_fixture.luau")
 	app:resize(900, 700)
 	app:command("go_s2")
 	app:frames(30)
@@ -55,7 +55,7 @@ end)
 
 test("workspace rail: model confirmation uses the selected locale and Escape cancels", function()
 	local app = pick_opus()
-	app:set_state("settings_language", "zh-Hans")
+	app:command("model.locale.zh")
 	app:frames(12)
 	expect(app:has('role:dialog "切换模型？"')).to_be(true)
 	expect(app:has('role:button "是，切换到 Opus"')).to_be(true)
@@ -63,6 +63,6 @@ test("workspace rail: model confirmation uses the selected locale and Escape can
 	app:frames(20)
 	expect(app:state("chat_model_switch_open_page")).to_be(false)
 	expect(app:state("chat_model")).to_be("sonnet")
-	app:set_state("settings_language", "en")
+	app:command("model.locale.en")
 	expect(app:error()).to_be(nil)
 end)
