@@ -3609,7 +3609,7 @@ mod tests {
         let spec = &run["command"]["request"]["worktree"];
         let expected_repo = std::fs::canonicalize(&repo).unwrap().to_string_lossy().into_owned();
         assert_eq!(spec["repoPath"].as_str(), Some(expected_repo.as_str()));
-        assert_eq!(spec["base"], "feature/parent");
+        assert_eq!(spec["base"], "refs/heads/feature/parent");
         assert_eq!(spec["spaceId"], "space-1");
     }
 
