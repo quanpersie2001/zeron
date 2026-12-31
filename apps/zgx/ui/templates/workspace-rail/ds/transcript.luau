@@ -2416,10 +2416,18 @@ local function Transcript(props: Props): Node
 	end
 	local Action = ui.component(function(): Node
 		local pill = ui.ref()
+		-- As a paragraph is drawn anew its selection reads empty for a frame: look again before closing.
+		local function look(at: any, tries: number)
+			ui.after(16, function()
+				if spot:peek() ~= at or read() then return end
+				if tries > 1 then look(at, tries - 1) else spot:set(nil) end
+			end)
+		end
 		ui.every(WATCH, function()
-			local at = spot:peek()
-			local s = read()
-			if not s or (at and not same_selection(s, at.selection)) then
+			local at, s = spot:peek(), read()
+			if not s then
+				look(at, 4)
+			elseif at and not same_selection(s, at.selection) then
 				spot:set(nil)
 				return false
 			end
