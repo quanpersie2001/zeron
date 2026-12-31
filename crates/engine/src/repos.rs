@@ -1284,11 +1284,10 @@ impl Repos {
         if !crate::host_paths::same_path_identity(&expected, &repo_path.join(actual.trim())) {
             return Err(EngineError::Other("Git selected different repository metadata; refusing worktree creation".into()));
         }
-        let full_branch = format!("refs/heads/{branch}");
-        let base_ref = match self.git(&["show-ref", "--verify", "--hash", &full_branch], Some(repo_path)).await {
-            Ok(sha) => sha,
-            Err(_) => self.git(&["rev-parse", "--verify", &format!("{branch}^{{commit}}")], Some(repo_path)).await?,
-        };
+        let full_branch = if branch.starts_with("refs/") { branch.to_owned() } else { format!("refs/heads/{branch}") };
+        let resolved = self.git(&["show-ref", "--verify", "--hash", &full_branch], Some(repo_path))
+            .await.unwrap_or_else(|_| branch.to_owned());
+        let base_ref = self.git(&["rev-parse", "--verify", &format!("{resolved}^{{commit}}")], Some(repo_path)).await?;
         let repo_name = repo_path
             .file_name()
             .map(|n| n.to_string_lossy().to_string())

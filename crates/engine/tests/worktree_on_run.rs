@@ -290,8 +290,13 @@ async fn check_worktree_setup_and_reuse(use_project_symlink: bool, test_setup: b
         .expect("rename chat");
 
     let mut first_payload = run_payload("msg-wt-1", &repo_path, Some("space-worktree-run"));
-    if separate && let SessionCommandPayload::Run { request, .. } = &mut first_payload {
-        request.worktree.as_mut().unwrap().repo_path = tmp_path.join("metadata").to_string_lossy().into_owned();
+    if let SessionCommandPayload::Run { request, .. } = &mut first_payload {
+        if separate {
+            request.worktree.as_mut().unwrap().repo_path = tmp_path.join("metadata").to_string_lossy().into_owned();
+        } else {
+            // A command synced from round 1 carries a full ref, not a commit id.
+            request.worktree.as_mut().unwrap().base = "refs/heads/main".into();
+        }
     }
     let first_command = core
         .doc_host
