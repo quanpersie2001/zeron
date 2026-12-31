@@ -83,22 +83,27 @@ export type SearchCardProps = {
 
 function M.SearchCard(props: SearchCardProps, tab: State<string>?): Node
 	local query = props.search.value
-	local page = ui.use_state(1)
 	local size = props.page_size
-	local pages = ui.computed(function(): number
-		return if size then math.max(1, math.ceil(#props.found:get() / size)) else 1
-	end)
+	local shown = ui.use_state(size or 0)
 	local previous_query = query:peek()
-	ui.effect(function()
-		local q = query:get()
-		local count = pages:get()
-		if q ~= previous_query then page:set(1); previous_query = q
-		elseif page:peek() > count then page:set(count) end
-	end)
+	local previous = {}
 	local visible = if size then ui.computed(function(): { any }
 		local rows = props.found:get()
-		local first = (page:get() - 1) * (size :: number) + 1
-		return table.move(rows, first, math.min(#rows, first + (size :: number) - 1), 1, {})
+		local q = query:get()
+		local count = shown:get()
+		if q ~= previous_query then
+			previous_query, previous = q, {}
+			count = size :: number
+		end
+		-- Keep keyed rows mounted when a star, move or edit reorders them.
+		for i, row in rows do
+			if previous[props.key(row)] then count = math.max(count, i) end
+		end
+		if count ~= shown:peek() then shown:set(count) end
+		local out = table.move(rows, 1, math.min(#rows, count), 1, {})
+		previous = {}
+		for _, row in out do previous[props.key(row)] = true end
+		return out
 	end) else props.found
 	local function said(node: Node): Node
 		return ui.column { w_full = true, py = "$space.6", px = "$space.4", node }
@@ -164,20 +169,6 @@ function M.SearchCard(props: SearchCardProps, tab: State<string>?): Node
 		overflow = "hidden",
 		search,
 		M.Rule(),
-		if size then ui.show(function(): boolean return pages:get() > 1 end, function(): Node
-			local Button = require("@self/button")
-			return ui.column { w_full = true, M.Rule(), ui.row {
-				w_full = true, p = "$space.2", gap = "$space.2", items = "center",
-				Button { size = "sm", tone = "ghost", label = locale.t("ds.search_card.previous_page"),
-					disabled = function(): boolean return page:get() <= 1 end,
-					on_click = function() page:add(-1) end, locale.t("ds.search_card.previous_page") },
-				ui.text { grow = 1, align = "center", text_size = "$font.size.sm", color = "$text.secondary",
-					locale.t("ds.search_card.page", { page = page, pages = pages }) },
-				Button { size = "sm", tone = "ghost", label = locale.t("ds.search_card.next_page"),
-					disabled = function(): boolean return page:get() >= pages:get() end,
-					on_click = function() page:add(1) end, locale.t("ds.search_card.next_page") },
-			} }
-		end) else nil,
 		ui.presence(function(): string
 			local s = props.status()
 			local count = #props.found:get()
@@ -190,6 +181,18 @@ function M.SearchCard(props: SearchCardProps, tab: State<string>?): Node
 			end
 			return if query:get() ~= "" then `nomatch:{which}` else `none:{which}`
 		end, inside, M.catalog_motion()),
+
+		if size then ui.show(function(): boolean return #props.found:get() > shown:get() end, function(): Node
+			local function label(): string
+				return locale.s("ds.session_lanes.show_more", { n = math.min(#props.found:get() - shown:get(), size :: number) })
+			end
+			return ui.column { w_full = true, M.Rule(), ui.button {
+				label = label, w_full = true, h = 28, px = "$space.2", items = "center",
+				bg = "#00000000", hover = { bg = "$hover" }, focus = control.ring,
+				on_click = function() shown:add(size :: number) end,
+				ui.text { label, text_size = "$font.size.sm", color = "$text.secondary" },
+			} }
+		end) else nil,
 
 		props.footer,
 	}
