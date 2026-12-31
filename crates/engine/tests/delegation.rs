@@ -1010,6 +1010,7 @@ async fn rev_steer_and_queue_after_failed_isolation() {
     }
 }
 
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn rev_failing_post_checkout_hook_leaks_each_time() {
     use std::os::unix::fs::PermissionsExt;
@@ -1067,6 +1068,7 @@ async fn rev_crash_before_applied_settles_a_resuming_child() {
     rig.core.shutdown().await;
 }
 
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn rev_scratch_behind_a_symlinked_data_dir() {
     let tmp = tempfile::tempdir().unwrap();
