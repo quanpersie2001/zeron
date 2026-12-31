@@ -915,6 +915,10 @@ async fn audit_failed_worktree_leaves_parent_waiting() {
     // A project just `git init`ed: on a branch, no commit yet.
     assert!(std::process::Command::new("git").args(["init", "-q", "-b", "main"]).current_dir(&repo).status().unwrap().success());
     let rig = Rig::new(dir.path(), true);
+    rig.core.repos.set_worktree_settings(zeron_proto::WorktreeSettings {
+        use_custom_directory: true,
+        custom_directory: Some(work.path().join("worktrees").to_string_lossy().into_owned()),
+    }).await.unwrap();
     rig.core.workspace.create_space("space-unborn", &rig.core.device_id, &repo.display().to_string(), None, true).unwrap();
     rig.core.workspace.create_chat_hosted("kid", Some("space-unborn"), Some(&rig.core.device_id), None,
         Some(config(HarnessId::Codex)), None, Some("parent".into()), Some(ChildKind::Subagent)).unwrap();
