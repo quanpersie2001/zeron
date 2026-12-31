@@ -1325,3 +1325,23 @@ test("models tab a large catalog grows its rows and searches the whole catalog",
 	expect(app:error()).to_be(nil)
 	clear(app)
 end)
+
+
+test("models tab adding a custom model to a long catalog shows its row immediately", function()
+	local app = open(false)
+	local rows = {}
+	for i = 1, 300 do
+		table.insert(rows, { value = `claude-code/model-{i}`, label = `Model {i}`, harness = "claude-code" })
+	end
+	catalog(app, rows)
+	models_tab(app, "Claude Code")
+	app:fill(`{PAGE} >> role:textbox "Search models"`, "Model 300")
+	app:click(`{PAGE} >> #catalog-card >> role:button "Add custom model"`)
+	app:frames(15)
+	app:fill(`{PAGE} >> role:textbox "Model id"`, "gateway/next")
+	app:key("Enter")
+	app:frames(30)
+	expect(app:has(`{PAGE} >> role:button "Edit gateway/next"`)).to_be(true)
+	expect(app:error()).to_be(nil)
+	clear(app)
+end)

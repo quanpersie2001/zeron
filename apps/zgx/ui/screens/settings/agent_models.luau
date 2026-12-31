@@ -1089,7 +1089,7 @@ local function footer(id: string, c: Context, rows: any): Node
 				if code then
 					problem:set(error_text(code, field))
 				else
-					query(id):set("")
+					query(id):set(if #rows:peek() > 40 then text else "")
 					cancel()
 				end
 			end)
