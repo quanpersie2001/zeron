@@ -1400,18 +1400,22 @@ return ui.component(function(props: Props): Node
 			kid_chevron = ui.show(function(): boolean
 				return kid_set() ~= nil
 			end, function(): Node
+				local focused = ui.use_state(false)
 				local function says(): string
 					return locale.s(if kids_open() then "ds.sidebar.fold_kids" else "ds.sidebar.unfold_kids")
 				end
 				return ui.button {
 					label = says,
+					focus = require("@self/control").ring,
+					on_focus = function() focused:set(true) end,
+					on_blur = function() focused:set(false) end,
 					expanded = kids_open,
 					tooltip = Tooltip { says },
 					w = disclosure_w,
 					h = disclosure_w,
 					shrink = 0,
 					opacity = eased(function(): number
-						return if hovered:get() then 1 else 0
+						return if hovered:get() or focused:get() then 1 else 0
 					end, FADE),
 					items = "center",
 					justify = "center",

@@ -917,3 +917,34 @@ fn workspace_rail_plain_stream_mounts_annotation_maps_only_after_native_selectio
     assert_eq!(app.error(), None);
     assert!(app.find("role:button \"Comment 1\"").is_some(), "{} cargo: {:?}", app.tree(), app.host.shared("chat.composer.drafts", Value::Nil).with_untracked(Clone::clone));
 }
+
+#[test]
+fn workspace_rail_command_click_and_command_shift_click_keep_the_open_chat() {
+    use zgx::input::{InputEvent, Modifiers, PointerButton};
+    let root = tempfile::tempdir().unwrap();
+    let ui = composed(root.path());
+    let mut app = TestApp::new(|runtime| ScriptHost::new(runtime, ui.join("shell_fixture.luau")));
+    app.ui.scene.borrow_mut().resize(1200., 800.);
+    app.frames(30);
+    app.click("#sidebar >> role:button \"Ship the release\"");
+    app.frames(20);
+    let click = |app: &mut TestApp, label: &str, shift: bool| {
+        let held = if cfg!(target_os = "macos") { Modifiers { meta: true, shift, ..Modifiers::default() } }
+            else { Modifiers { control: true, shift, ..Modifiers::default() } };
+        let b = app.bounds(&format!("#sidebar >> role:button \"{label}\""));
+        let (x, y) = (b.x + b.width / 2., b.y + b.height / 2.);
+        app.ui.dispatch_with_modifiers(InputEvent::PointerMove { x, y }, held);
+        app.ui.dispatch_with_modifiers(InputEvent::PointerDown { x, y, button: PointerButton::Primary }, held);
+        app.ui.dispatch_with_modifiers(InputEvent::PointerUp { x, y, button: PointerButton::Primary }, held);
+        app.ui.input.forget_clicks();
+        app.frames(10);
+    };
+    let marks = |app: &TestApp| app.host.states().into_iter().find(|(n, _)| n.ends_with("::shell_sidebar_marked")).unwrap().1;
+    click(&mut app, "Fix the build", false);
+    assert_eq!(marks(&app).field("a1"), Some(&Value::Bool(true)));
+    assert_eq!(marks(&app).field("b1"), Some(&Value::Bool(true)));
+    click(&mut app, "Answer the review", false);
+    click(&mut app, "Ship the release", true);
+    for id in ["a1", "b1", "b2"] { assert_eq!(marks(&app).field(id), Some(&Value::Bool(true))); }
+    assert_eq!(app.error(), None);
+}
