@@ -29,4 +29,3 @@ async fn legacy_home_parent_can_delegate() {
         "config":{"harness":"codex","sandbox":"read-only","access":"supervised"}})).await.unwrap();
     core.shutdown().await;
 }
-
