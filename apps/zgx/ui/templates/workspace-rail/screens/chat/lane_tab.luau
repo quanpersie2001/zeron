@@ -49,7 +49,13 @@ local function row_of(chat: string?): any
 	if not chat then
 		return nil
 	end
-	for _, list in sessions.now:get().children or {} do
+	local now = sessions.now:get()
+	for _, list in { now.chats, now.archived or {} } do
+		for _, c in list do
+			if c.id == chat then return c end
+		end
+	end
+	for _, list in now.children or {} do
 		for _, c in list do
 			if c.id == chat then
 				return c
