@@ -125,7 +125,7 @@ local function format(msg: string, args: { [string]: any }, count: number?): str
 end
 local function english_of(key: string, args: { [string]: any }?): string
 	if not english then
-		local ok, words = pcall(require, "@self/locale_en")
+		local ok, words = pcall(require, "@ds/locale_en")
 		english = if ok then words else {}
 	end
 	local msg = (english :: { [string]: string })[key]
