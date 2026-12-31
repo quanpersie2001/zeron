@@ -296,7 +296,7 @@ fn secret_values(launch: &AgentLaunch) -> impl Iterator<Item = &str> {
         .iter()
         .filter_map(|name| launch.env.get(name))
         .map(String::as_str)
-        .filter(|value| value.len() >= MIN_REDACTED_BYTES && !value.trim().is_empty())
+        .filter(|value| !value.trim().is_empty())
 }
 
 impl Table {
@@ -343,7 +343,7 @@ pub fn redact(text: &str) -> Cow<'_, str> {
             // Output read line by line never holds a multi-line value whole.
             let lines = value
                 .lines()
-                .filter(|line| line.len() >= MIN_REDACTED_BYTES && !line.trim().is_empty());
+                .filter(|line| !line.trim().is_empty());
             std::iter::once(value).chain(lines)
         })
         .collect();
@@ -351,8 +351,24 @@ pub fn redact(text: &str) -> Cow<'_, str> {
     secrets.sort_by_key(|value| std::cmp::Reverse(value.len()));
     let mut redacted = Cow::Borrowed(text);
     for secret in secrets {
-        if redacted.contains(secret) {
-            redacted = Cow::Owned(redacted.replace(secret, "[redacted]"));
+        let word = |c: char| c.is_alphanumeric() || c == '_';
+        let mut next = String::new();
+        let mut copied = 0;
+        for (start, _) in redacted.match_indices(secret) {
+            let end = start + secret.len();
+            if secret.len() < MIN_REDACTED_BYTES
+                && (redacted[..start].chars().next_back().is_some_and(word)
+                    || redacted[end..].chars().next().is_some_and(word))
+            {
+                continue;
+            }
+            next.push_str(&redacted[copied..start]);
+            next.push_str("[redacted]");
+            copied = end;
+        }
+        if copied != 0 {
+            next.push_str(&redacted[copied..]);
+            redacted = Cow::Owned(next);
         }
     }
     redacted
@@ -411,8 +427,10 @@ mod tests {
         set(id, launch);
         assert_eq!(
             redact("a outer-secret-value-123 b secret-value 1234567 production"),
-            "a [redacted] b [redacted] 1234567 production"
+            "a [redacted] b [redacted] [redacted] production"
         );
+        assert_eq!(redact("error: '1234567'; x1234567 1234567x"),
+            "error: '[redacted]'; x1234567 1234567x");
         set(id, AgentLaunch::default());
     }
 
@@ -434,7 +452,7 @@ mod tests {
         );
         assert_eq!(
             redact("got second-line-88bb, short"),
-            "got [redacted], short"
+            "got [redacted], [redacted]"
         );
         set(id, AgentLaunch::default());
     }

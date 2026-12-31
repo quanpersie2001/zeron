@@ -8296,7 +8296,7 @@ mod tests {
     #[test]
     fn login_child_failure_redacts_configured_launch_values() {
         let _launch = crate::agent_launch::test_table();
-        let secret = "login-secret-83d1ac72";
+        let secret = "q7x2z9";
         zeron_harness::agent_launch::set(
             HarnessId::Codex,
             zeron_harness::agent_launch::AgentLaunch {
