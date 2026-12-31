@@ -1262,12 +1262,14 @@ async fn direct_worktree_rpc_reports_hook_failure_and_never_runs_setup() {
             icon: ProjectActionIcon::Configure, run_on_worktree_create: true,
         }
     })).await.unwrap();
-    let error = client.call(zeron_rpc::methods::CREATE_WORKTREE, serde_json::json!({
+    let result = client.call(zeron_rpc::methods::CREATE_WORKTREE, serde_json::json!({
         "repoPath": repo, "branch": "main", "spaceId": "space",
-    })).await.unwrap_err();
+    })).await;
     let path = std::fs::read_dir(tmp.path().join("worktrees/repo")).unwrap().next().unwrap().unwrap().path();
-    assert!(error.to_string().contains(path.to_str().unwrap()));
-    assert!(!core.terminals.any_open(), "setup must not start after a hook failure");
-    assert!(!path.join("setup-must-not-run").exists());
+    let setup_started = core.terminals.any_open();
     core.shutdown().await;
+    let error = result.unwrap_err();
+    assert!(error.to_string().contains(path.to_str().unwrap()));
+    assert!(!setup_started, "setup must not start after a hook failure");
+    assert!(!path.join("setup-must-not-run").exists());
 }
