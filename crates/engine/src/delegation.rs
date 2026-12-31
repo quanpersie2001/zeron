@@ -469,12 +469,13 @@ impl Supervisor {
         let mut commands = self.doc_host.watch_command_changes();
         let mut known: HashSet<String> = HashSet::new();
         self.redeliver().await;
+        let mut send_revision = None;
         loop {
             let sessions = rows.borrow_and_update().clone();
             let chat_rows = chats.borrow_and_update().clone();
-            changed.borrow_and_update();
-            commands.borrow_and_update();
-            let next = self.look(&sessions, &chat_rows).await;
+            let revision = (*changed.borrow_and_update(), *commands.borrow_and_update());
+            let inspect_sends = send_revision.replace(revision) != Some(revision);
+            let next = self.look(&sessions, &chat_rows, inspect_sends).await;
             let parents = self.tasks.parents();
             for parent in known.union(&parents) {
                 self.sessions.refresh_delegated(parent);
@@ -529,7 +530,7 @@ impl Supervisor {
         }
     }
 
-    async fn look(&self, sessions: &[Session], chats: &[Chat]) -> Option<Duration> {
+    async fn look(&self, sessions: &[Session], chats: &[Chat], inspect_sends: bool) -> Option<Duration> {
         let now = Utc::now();
         let mut next: Option<Duration> = None;
         for parent in self.tasks.parents() {
@@ -557,6 +558,9 @@ impl Supervisor {
                 continue;
             }
             let Some(status) = evidence(&task, row_of(sessions, &task), now) else {
+                // Heartbeats and row refreshes aren't command changes. A new
+                // task or a command/execution update is what merits this read.
+                if !inspect_sends { continue; }
                 let row = row_of(sessions, &task);
                 let resuming = row.is_some_and(|row| row.status == zeron_proto::SessionStatus::Working
                     || row.last_turn_outcome.as_ref().is_some_and(|outcome| outcome.resumes));
