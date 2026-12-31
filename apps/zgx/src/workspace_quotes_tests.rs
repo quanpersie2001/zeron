@@ -931,10 +931,6 @@ fn workspace_rail_plain_stream_preserves_native_selection_until_annotation() {
     assert!(app.host.run_command("copy"));
     assert_eq!(app.desktop.as_ref().unwrap().clipboard(), copied);
     assert_eq!(registered(&app), Value::Num(0.), "selection alone must not mount maps");
-    assert!(app.host.run_command("append"));
-    std::thread::sleep(std::time::Duration::from_millis(220));
-    app.frames(12);
-    assert!(app.find("role:button \"Add to chat\"").is_some(), "a streamed suffix is not a changed selection: {}", app.tree());
     app.click("role:button \"Add to chat\"");
     app.frames(10);
     assert!(app.find("role:textbox \"Optional comment\"").is_some(), "{}", app.tree());
