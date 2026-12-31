@@ -1382,8 +1382,7 @@ impl WorkspaceHost {
                     repos.cleanup_deleted_child_worktree(&path, &id, || {
                         workspace.chat_deleted(&id) && workspace.read_chats().is_ok_and(|chats| {
                             !chats.iter().filter_map(|chat| chat.cwd.as_deref())
-                                .any(|cwd| std::fs::canonicalize(cwd).ok().zip(std::fs::canonicalize(&path).ok())
-                                    .is_some_and(|(cwd, path)| cwd.starts_with(path)))
+                                .any(|cwd| checkout_cwd_overlaps(cwd, &path, &repos.scratch_root()))
                         })
                     })).await;
                 match result {
@@ -1943,6 +1942,14 @@ pub(crate) fn linked_worktree_root(path: &std::path::Path) -> Option<String> {
     let raw_common = worktrees.parent()?;
     let root = if raw_common.file_name()? == ".git" { raw_common.parent()? } else { raw_common };
     Some(root.to_string_lossy().into_owned())
+}
+
+fn checkout_cwd_overlaps(cwd: &str, checkout: &Path, scratch_root: &Path) -> bool {
+    crate::repos::resolve_chat_cwd(cwd, scratch_root).ok()
+        .and_then(|cwd| std::fs::canonicalize(cwd).ok())
+        .zip(std::fs::canonicalize(checkout).ok())
+        .is_none_or(|(cwd, checkout)| crate::host_paths::path_within(&cwd, &checkout)
+            || crate::host_paths::path_within(&checkout, &cwd))
 }
 
 fn same_filesystem_path(left: &std::path::Path, right: &std::path::Path) -> bool {

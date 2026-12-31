@@ -1138,9 +1138,10 @@ async fn unmarked_child_keeps_its_registered_checkout_on_any_branch() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn deletion_cleans_a_safe_child_checkout_but_archiving_keeps_it() {
-    for case in ["clean", "shared", "remote"] {
+    for case in ["clean", "shared", "remote", "parent", "home-relative", "alias"] {
     let dir = tempfile::tempdir().unwrap();
-    let work = tempfile::tempdir().unwrap();
+    let home = std::fs::canonicalize(std::env::var("HOME").unwrap()).unwrap();
+    let work = tempfile::tempdir_in(&home).unwrap();
     let repo = work.path().join("repo");
     std::fs::create_dir(&repo).unwrap();
     git(&repo, &["init", "-q", "-b", "main"]);
@@ -1152,9 +1153,15 @@ async fn deletion_cleans_a_safe_child_checkout_but_archiving_keeps_it() {
     rig.core.workspace.set_chat_archived("kid", true).unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(Path::new(&cwd).is_dir());
-    if case == "shared" {
+    if matches!(case, "shared" | "parent" | "home-relative" | "alias") {
+        let other = match case {
+            "parent" => work.path().to_string_lossy().into_owned(),
+            "home-relative" => format!("~/{}", Path::new(&cwd).strip_prefix(&home).unwrap().display()),
+            "alias" if cfg!(target_os = "macos") && cwd.starts_with("/Users") => format!("/System/Volumes/Data{cwd}"),
+            _ => cwd.clone(),
+        };
         rig.core.workspace.create_chat_hosted("other", None, Some(&rig.core.device_id), None,
-            None, Some(cwd.clone()), None, None).unwrap();
+            None, Some(other), None, None).unwrap();
     } else if case == "remote" {
         rig.core.workspace.set_chat_host("kid", "other-device").unwrap();
     }
