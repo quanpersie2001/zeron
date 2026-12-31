@@ -922,11 +922,13 @@ async fn captured_live_typed_forked_command_replays_into_its_chip() {
         .rposition(|e| matches!(e, AgentEvent::Done { .. }))
         .expect("the turn's Done");
     assert!(
-        matches!(&events[done - 2..=done], [
+        matches!(&events[done - 3..=done], [
             AgentEvent::Subagent { parent_tool_use_id, event },
             AgentEvent::ToolResult { id, is_error: false, .. },
+            AgentEvent::Checkpoint { id: checkpoint },
             AgentEvent::Done { status: DoneStatus::Completed, .. },
         ] if parent_tool_use_id == CHIP && id == CHIP
+            && checkpoint == "f1f0617b-93de-4a48-b42a-b1d72ae54d8d"
             && matches!(event.as_ref(), AgentEvent::Done { status: DoneStatus::Completed, .. })),
         "{events:?}"
     );
@@ -1615,6 +1617,42 @@ async fn a_stopped_turns_delayed_duplicate_result_is_dropped() {
 }
 
 #[tokio::test]
+async fn a_synthetic_stop_does_not_checkpoint_the_previous_assistant_on_the_next_turn() {
+    let (controls, steer, _token) = controls("A");
+    let turn = controls.turn.clone();
+    let mut stream = harness().run(request("scenario:stop-checkpoint"), controls).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if matches!(stream.next().await.unwrap().unwrap(), AgentEvent::TextDelta { text } if text == "working") {
+                break;
+            }
+        }
+        turn.stop_turn();
+        loop {
+            match stream.next().await.unwrap().unwrap() {
+                AgentEvent::Checkpoint { .. } => panic!("stopped turn emitted a checkpoint"),
+                AgentEvent::Done { status, .. } => {
+                    assert_eq!(status, DoneStatus::Interrupted);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        steer.send(steer_msg("Again.")).await.unwrap();
+        loop {
+            match stream.next().await.unwrap().unwrap() {
+                AgentEvent::Checkpoint { .. } => panic!("new turn reused the stopped assistant's checkpoint"),
+                AgentEvent::Done { status, .. } => {
+                    assert_eq!(status, DoneStatus::Completed);
+                    break;
+                }
+                _ => {}
+            }
+        }
+    }).await.unwrap();
+}
+
+#[tokio::test]
 async fn a_stop_the_cli_never_reports_settles_its_typed_fork() {
     use zeron_harness::TurnControl;
     let (mut controls, steer, _token) = controls("A");
@@ -2183,6 +2221,45 @@ async fn an_unrestorable_session_is_relaunched_fresh() {
             (DoneStatus::Completed, Some("resumed=none".into()), None),
             "{session}"
         );
+    }
+}
+
+#[tokio::test]
+async fn missing_resume_recovers_the_initial_prompt_and_keeps_its_image_and_uuid() {
+    let config = tempfile::tempdir().unwrap();
+    let project = config.path().join("projects").join("-tmp");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("stale-empty.jsonl"), "").unwrap();
+    let image = config.path().join("shot.png");
+    std::fs::write(&image, b"\x89PNG").unwrap();
+    for (session, launches) in [("stale-empty", 1), ("stale-1", 2), ("stderr-only-1", 2)] {
+        let log = WarmLog::new();
+        let mut req = resume_request(session, config.path());
+        req.reasoning = Some(zeron_proto::ReasoningLevel::Ultrathink);
+        req.attachments.push(image.display().to_string());
+        log.logged(&mut req);
+        let (controls, _steer, _) = controls("A");
+        let turn = controls.turn.clone();
+        let recovery = format!("Side chat history\n\n{}", req.prompt);
+        turn.set_recovery_prompt_with_omitted(Some((recovery.clone(), 3)));
+        let events = run_to_end(&harness(), req, controls).await;
+        assert_eq!(done(&events).1.as_deref(), Some("resumed=none"));
+        assert_eq!(turn.take_recovery_omitted(), Some(3));
+        assert!(turn.take_recovery_prompt().is_none());
+        let prompts: Vec<serde_json::Value> =
+            std::fs::read_to_string(format!("{}.first", log.path()))
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+        assert_eq!(prompts.len(), launches);
+        let fresh = prompts.last().unwrap();
+        assert_eq!(user_text(fresh), format!("Ultrathink:\n{recovery}"));
+        assert_eq!(fresh["message"]["content"][0]["source"]["data"], "iVBORw==");
+        assert_eq!(fresh["uuid"], prompts[0]["uuid"]);
+        if launches == 2 {
+            assert_eq!(user_text(&prompts[0]), "Ultrathink:\nscenario:resume-check");
+        }
     }
 }
 

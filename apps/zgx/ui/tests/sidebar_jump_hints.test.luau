@@ -77,7 +77,7 @@ test("a jump's keys take the corner's width, the pill beside it never under them
 	app:command("subagents_3")
 	app:frames(30)
 	local row = `{SIDE} >> role:button "Fix the build"`
-	local pill = `{row} >> "3 subagents running"`
+	local pill = `{row} >> "3 agents running"`
 	expect(app:has(pill)).to_be(true)
 	for _, width in { 0, 242 } do
 		if width > 0 then

@@ -6,7 +6,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Serialize};
 
-use zeron_proto::{AgentEvent, ToolCall};
+use zeron_proto::{AgentEvent, HarnessId, ToolCall};
 
 #[derive(Debug, thiserror::Error)]
 pub enum JournalError {
@@ -16,6 +16,16 @@ pub enum JournalError {
     Json(#[from] serde_json::Error),
     #[error("invalid journal chat id: {0:?}")]
     InvalidChatId(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnCheckpoint {
+    pub entry_id: String,
+    pub harness: HarnessId,
+    pub session_id: String,
+    pub cwd: String,
+    pub checkpoint: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -34,10 +44,31 @@ struct JournalLineRef<'a> {
     execution_key: Option<&'a str>,
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TurnOpenerRecord {
+    opened_by: String,
+    #[serde(flatten)]
+    position: TurnOpenerPosition,
+}
+
+pub(crate) type TurnOpener = (String, TurnOpenerPosition);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct TurnOpenerPosition {
+    pub(crate) after_seq: Option<u64>,
+    // A continuation can promote the same user before any new journal event.
+    publication: Option<uuid::Uuid>,
+}
+
 const FLUSH_AFTER: std::time::Duration = std::time::Duration::from_millis(100);
 const FLUSH_BYTES: usize = 64 * 1024;
 const IDLE_FLUSH: std::time::Duration = std::time::Duration::from_secs(1);
 const MAX_PENDING: usize = 8 * 1024 * 1024;
+const JOURNAL_EXTENSIONS: &[&str] = &[
+    "jsonl", "tool-policy", "resume", "shutdown", "stopped", "checkpoints", "turn-opener",
+];
 
 struct ChatJournal {
     file: File,
@@ -301,6 +332,78 @@ impl RunJournal {
         }
     }
 
+    pub fn note_turn_opener(&self, chat_id: &str, opened_by: &str) {
+        let Ok(path) = validated_journal_path(&self.dir, chat_id, "turn-opener") else {
+            tracing::warn!(chat = %chat_id, "refusing turn opener write for invalid chat id");
+            return;
+        };
+        let write = || -> Result<(), JournalError> {
+            // Order the marker against appends, including buffered events. The
+            // prefix must survive a restart before its sequence can be saved.
+            let mut files = self.lock();
+            let after_seq = if let Some(journal) = files.get_mut(chat_id) {
+                journal.write_pending(chat_id)?;
+                if !journal.pending.is_empty() {
+                    return Err(std::io::Error::other("journal prefix is not written").into());
+                }
+                journal.next_seq - 1
+            } else {
+                scan_tail(&self.path_for(chat_id)?)?.0 - 1
+            };
+            let record = TurnOpenerRecord {
+                opened_by: opened_by.to_owned(),
+                position: TurnOpenerPosition {
+                    after_seq: Some(after_seq),
+                    publication: Some(uuid::Uuid::new_v4()),
+                },
+            };
+            // A failed promotion must not truncate the previous evidence.
+            let mut temporary = tempfile::NamedTempFile::new_in(&self.dir)?;
+            temporary.write_all(&serde_json::to_vec(&record)?)?;
+            temporary.persist(&path).map_err(|err| err.error)?;
+            Ok(())
+        };
+        if let Err(err) = write() {
+            tracing::warn!(chat = %chat_id, error = %err, "turn opener write failed");
+        }
+    }
+
+    pub fn turn_opener(&self, chat_id: &str) -> Option<String> {
+        self.turn_opener_with_position(chat_id).map(|(id, _)| id)
+    }
+
+    pub(crate) fn turn_opener_with_position(&self, chat_id: &str) -> Option<TurnOpener> {
+        let path = validated_journal_path(&self.dir, chat_id, "turn-opener").ok()?;
+        let raw = std::fs::read_to_string(path).ok()?;
+        if let Ok(record) = serde_json::from_str::<TurnOpenerRecord>(&raw) {
+            return (!record.opened_by.is_empty() && record.position.after_seq.is_some())
+                .then_some((record.opened_by, record.position));
+        }
+        // Older versions wrote only the message id. A torn new record is not an id.
+        (!raw.is_empty() && !raw.starts_with('{')).then_some((raw, TurnOpenerPosition {
+            after_seq: None, publication: None,
+        }))
+    }
+
+    fn clear_turn_opener(&self, chat_id: &str) {
+        if let Ok(path) = validated_journal_path(&self.dir, chat_id, "turn-opener") {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    pub(crate) fn clear_turn_opener_if(
+        &self,
+        chat_id: &str,
+        expected: &TurnOpener,
+    ) {
+        // Promotion writes under this same lock. An older settlement must not
+        // remove a newer promotion while its snapshot is being written.
+        let _files = self.lock();
+        if self.turn_opener_with_position(chat_id).as_ref() == Some(expected) {
+            self.clear_turn_opener(chat_id);
+        }
+    }
+
     pub fn clear_resume_attempts(&self, chat_id: &str) {
         if let Ok(path) = self.attempts_path(chat_id) {
             let _ = std::fs::remove_file(path);
@@ -508,19 +611,42 @@ impl RunJournal {
         for entry in std::fs::read_dir(&self.dir)? {
             let entry = entry?;
             let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+            let ext = path.extension().and_then(|e| e.to_str());
+            if !matches!(ext, Some("jsonl" | "turn-opener")) {
                 continue;
             }
             let Some(chat_id) = path.file_stem().and_then(|s| s.to_str()) else {
                 continue;
             };
+            // Promotion is persisted before the next event. A previous Done
+            // cannot establish that this opener has already settled.
+            if ext == Some("turn-opener") {
+                stale.push(chat_id.to_string());
+                continue;
+            }
             match last_valid_line(&path)? {
                 Some((_, AgentEvent::Done { .. })) | None => {}
                 Some(_) => stale.push(chat_id.to_string()),
             }
         }
         stale.sort();
+        stale.dedup();
         Ok(stale)
+    }
+
+    pub(crate) fn chat_ids(&self) -> Result<Vec<String>, JournalError> {
+        let mut chats = std::collections::BTreeSet::new();
+        for entry in std::fs::read_dir(&self.dir)? {
+            let path = entry?.path();
+            if path.extension().and_then(|e| e.to_str())
+                .is_some_and(|ext| JOURNAL_EXTENSIONS.contains(&ext))
+                && let Some(chat_id) = path.file_stem().and_then(|s| s.to_str())
+                && self.path_for(chat_id).is_ok()
+            {
+                chats.insert(chat_id.to_owned());
+            }
+        }
+        Ok(chats.into_iter().collect())
     }
 
     fn tool_output_policy_path(&self, chat_id: &str) -> Result<PathBuf, JournalError> {
@@ -606,15 +732,76 @@ impl RunJournal {
         Ok(decision)
     }
 
-    pub fn discard(&self, chat_id: &str) -> Result<(), JournalError> {
-        let path = self.path_for(chat_id)?;
-        let policy = self.tool_output_policy_path(chat_id)?;
-        self.lock().remove(chat_id);
-        if path.exists() {
-            std::fs::remove_file(path)?;
+    pub fn note_checkpoint(
+        &self,
+        chat_id: &str,
+        checkpoint: &TurnCheckpoint,
+    ) -> Result<(), JournalError> {
+        let path = validated_journal_path(&self.dir, chat_id, "checkpoints")?;
+        let _guard = self
+            .tool_output_policy_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .append(true)
+            .open(path)?;
+        if file.metadata()?.len() > 0 {
+            file.seek(SeekFrom::End(-1))?;
+            let mut last = [0];
+            file.read_exact(&mut last)?;
+            if last[0] != b'\n' {
+                file.write_all(b"\n")?;
+            }
         }
-        if policy.exists() {
-            std::fs::remove_file(policy)?;
+        let mut line = serde_json::to_vec(checkpoint)?;
+        line.push(b'\n');
+        file.write_all(&line)?;
+        file.flush()?;
+        Ok(())
+    }
+
+    pub fn checkpoint(
+        &self,
+        chat_id: &str,
+        entry_id: &str,
+    ) -> Result<Option<TurnCheckpoint>, JournalError> {
+        let path = validated_journal_path(&self.dir, chat_id, "checkpoints")?;
+        let _guard = self
+            .tool_output_policy_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let file = match File::open(path) {
+            Ok(file) => file,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(err.into()),
+        };
+        let mut found = None;
+        for line in BufReader::new(file).split(b'\n') {
+            if let Ok(checkpoint) = serde_json::from_slice::<TurnCheckpoint>(&line?)
+                && checkpoint.entry_id == entry_id
+            {
+                found = Some(checkpoint);
+            }
+        }
+        Ok(found)
+    }
+
+    pub fn discard(&self, chat_id: &str) -> Result<(), JournalError> {
+        let _ = self.path_for(chat_id)?;
+        let _guard = self
+            .tool_output_policy_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.lock().remove(chat_id);
+        for ext in JOURNAL_EXTENSIONS {
+            let path = validated_journal_path(&self.dir, chat_id, ext)?;
+            match std::fs::remove_file(path) {
+                Ok(()) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(err.into()),
+            }
         }
         Ok(())
     }
@@ -844,6 +1031,112 @@ mod tests {
             error: None,
             session_id: None,
         }
+    }
+
+    #[test]
+    fn checkpoints_append_and_last_valid_record_wins() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = RunJournal::open(dir.path()).unwrap();
+        let mut checkpoint = TurnCheckpoint {
+            entry_id: "answer".into(), harness: HarnessId::Pi,
+            session_id: "session".into(), cwd: "/tmp".into(), checkpoint: "leaf-1".into(),
+        };
+        assert_eq!(journal.checkpoint("chat", "answer").unwrap(), None);
+        journal.note_checkpoint("chat", &checkpoint).unwrap();
+        assert_eq!(journal.checkpoint("chat", "answer").unwrap(), Some(checkpoint.clone()));
+        let path = dir.path().join("chat.checkpoints");
+        OpenOptions::new().append(true).open(&path).unwrap().write_all(b"broken\n{\"entryId\":").unwrap();
+        checkpoint.checkpoint = "leaf-2".into();
+        journal.note_checkpoint("chat", &checkpoint).unwrap();
+        OpenOptions::new().append(true).open(&path).unwrap().write_all(b"\xff").unwrap();
+        assert_eq!(journal.checkpoint("chat", "answer").unwrap(), Some(checkpoint));
+        assert_eq!(journal.checkpoint("chat", "missing").unwrap(), None);
+        assert!(journal.stale_sessions().unwrap().is_empty());
+        assert!(matches!(journal.checkpoint("../bad", "answer"), Err(JournalError::InvalidChatId(_))));
+    }
+
+    #[test]
+    fn turn_opener_can_be_replaced_and_cleared() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = RunJournal::open(dir.path()).unwrap();
+        assert_eq!(journal.turn_opener("chat"), None);
+        journal.note_turn_opener("chat", "u1");
+        assert_eq!(journal.turn_opener("chat").as_deref(), Some("u1"));
+        journal.note_turn_opener("chat", "u2");
+        assert_eq!(journal.turn_opener("chat").as_deref(), Some("u2"));
+        journal.clear_turn_opener("chat");
+        assert_eq!(journal.turn_opener("chat"), None);
+    }
+
+    #[test]
+    fn conditional_clear_spares_a_republished_opener_at_the_same_position() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = RunJournal::open(dir.path()).unwrap();
+        journal.note_turn_opener("chat", "u1");
+        let old = journal.turn_opener_with_position("chat").unwrap();
+        journal.note_turn_opener("chat", "u1");
+        let promoted = journal.turn_opener_with_position("chat").unwrap();
+        assert_eq!(old.0, promoted.0);
+        assert_eq!(old.1.after_seq, promoted.1.after_seq);
+        journal.clear_turn_opener_if("chat", &old);
+        assert_eq!(journal.turn_opener_with_position("chat").as_ref(), Some(&promoted));
+        journal.clear_turn_opener_if("chat", &promoted);
+        assert!(journal.turn_opener("chat").is_none());
+    }
+
+    fn opener_boundary(journal: &RunJournal) -> Option<(String, Option<u64>)> {
+        journal.turn_opener_with_position("chat").map(|(id, position)| (id, position.after_seq))
+    }
+
+    #[test]
+    fn turn_opener_position_orders_done_and_survives_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = RunJournal::open(dir.path()).unwrap();
+        journal.note_turn_opener("chat", "u1");
+        assert_eq!(opener_boundary(&journal), Some(("u1".into(), Some(0))));
+        journal.append("chat", &text("buffered")).unwrap();
+        journal.note_turn_opener("chat", "u2");
+        assert_eq!(on_disk(dir.path(), "chat"), vec![1], "the marker's prefix must be written");
+        assert_eq!(opener_boundary(&journal), Some(("u2".into(), Some(1))));
+        let done_seq = journal.append("chat", &done()).unwrap();
+        drop(journal);
+
+        let journal = RunJournal::open(dir.path()).unwrap();
+        assert!(done_seq > opener_boundary(&journal).unwrap().1.unwrap());
+        journal.note_turn_opener("chat", "u3");
+        assert_eq!(opener_boundary(&journal), Some(("u3".into(), Some(done_seq))));
+    }
+
+    #[test]
+    fn turn_opener_reads_legacy_ids_but_not_torn_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = RunJournal::open(dir.path()).unwrap();
+        let path = dir.path().join("chat.turn-opener");
+        std::fs::write(&path, "legacy-user").unwrap();
+        assert_eq!(opener_boundary(&journal), Some(("legacy-user".into(), None)));
+        assert_eq!(journal.turn_opener("chat").as_deref(), Some("legacy-user"));
+        std::fs::write(&path, br#"{"openedBy":"older-json","afterSeq":4}"#).unwrap();
+        assert_eq!(opener_boundary(&journal), Some(("older-json".into(), Some(4))));
+        std::fs::write(&path, br#"{"openedBy":"u1","afterSeq":"#).unwrap();
+        assert_eq!(journal.turn_opener("chat"), None);
+        journal.note_turn_opener("chat", "new-user");
+        assert_eq!(opener_boundary(&journal), Some(("new-user".into(), Some(0))));
+    }
+
+    #[test]
+    fn discard_removes_every_chat_sidecar_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = RunJournal::open(dir.path()).unwrap();
+        journal.append("chat", &text("hello")).unwrap();
+        for ext in ["tool-policy", "resume", "shutdown", "stopped", "checkpoints", "turn-opener"] {
+            std::fs::write(dir.path().join(format!("chat.{ext}")), b"record").unwrap();
+        }
+        std::fs::write(dir.path().join("other.checkpoints"), b"other").unwrap();
+        journal.discard("chat").unwrap();
+        journal.discard("chat").unwrap();
+        let files: Vec<_> = std::fs::read_dir(dir.path()).unwrap()
+            .map(|entry| entry.unwrap().file_name()).collect();
+        assert_eq!(files, vec![std::ffi::OsString::from("other.checkpoints")]);
     }
 
     #[test]

@@ -182,7 +182,7 @@ test("another device's session: its name, away when it can't be reached; no proj
 	expect(app:has("#panel-home-actions")).to_be(false)
 end)
 
-test("each row opens what it says: browser, file viewer, terminal, side chat, fork", function()
+test("each row opens what it says: browser, file viewer, terminal, side chat", function()
 	local app = home()
 	app:click("#panel-open-browser")
 	expect(eventually(app, function(): boolean
@@ -205,16 +205,13 @@ test("each row opens what it says: browser, file viewer, terminal, side chat, fo
 	end)).to_be(true)
 	expect(calls(app)).never.to_contain("create:")
 	back_home(app)
-	app:click("#panel-open-fork")
-	expect(eventually(app, function(): boolean
-		return home_kinds(app) == "browser,files,terminal,side_chat,side_chat" and calls(app):find("fork:chat-1:", 1, true) ~= nil
-	end)).to_be(true)
+	expect(app:has("#panel-open-fork")).to_be(false)
 end)
 
-test("the letters work from a button outside the panel, and S and K make a side chat and a fork", function()
+test("S opens an unsent side chat and K has no launcher", function()
 	local app = home()
 	expect(app:has('#panel-open-side-chat >> "S"')).to_be(true)
-	expect(app:has('#panel-open-fork >> "K"')).to_be(true)
+	expect(app:has('#panel-open-fork >> "K"')).to_be(false)
 	app:click("#outside")
 	app:key("s")
 	expect(eventually(app, function(): boolean
@@ -223,13 +220,12 @@ test("the letters work from a button outside the panel, and S and K make a side 
 	back_home(app)
 	app:click("#outside")
 	app:key("k")
-	expect(eventually(app, function(): boolean
-		return calls(app):find("fork:chat-1:", 1, true) ~= nil and home_kinds(app) == "side_chat,side_chat"
-	end)).to_be(true)
-	back_home(app)
+	app:frames(10)
+	expect(home_kinds(app)).to_be("side_chat")
+	expect(calls(app)).never.to_contain("history:")
 	app:type('role:textbox "Message"', "tfb")
 	app:frames(10)
-	expect(home_kinds(app)).to_be("side_chat,side_chat")
+	expect(home_kinds(app)).to_be("side_chat")
 end)
 
 test("a letter the home has no row for is passed on to plugins' rows; none from a text field", function()
@@ -427,7 +423,9 @@ test("hundreds of lanes: the first five and those needing you, then Show N more;
 	expect(moving > from and moving < pager_y()).to_be(true)
 	expect(app:has('#panel-home-side-list-pager >> "Show less"')).to_be(true)
 	local view = app:tree("#panel-empty"):match("^%s*@%d+[^\n]- [%-%d.]+,[%-%d.]+ [%d.]+x([%d.]+)")
-	local fits = math.ceil((tonumber(view) :: number) / 32) + 4
+	-- A viewport can cut both end rows: one more than ceil(height / row height),
+	-- plus the list's two overscan rows on each side.
+	local fits = math.ceil((tonumber(view) :: number) / 32) + 1 + 2 * 2
 	expect(built(app, 'button "Open side chat ') <= fits).to_be(true)
 	app:click("#panel-home-side-head")
 	app:frames(30)
@@ -681,9 +679,22 @@ local function groups(app: any, list: string): { string }
 	return out
 end
 
+local function children_in_project(app: any)
+	local now = table.clone(app:state("sessions"))
+	now.children = table.clone(now.children)
+	now.children["chat-1"] = table.clone(now.children["chat-1"])
+	for i, child in now.children["chat-1"] do
+		local c = table.clone(child)
+		c.project = "p1"
+		now.children["chat-1"][i] = c
+	end
+	app:set_state("sessions", now)
+end
+
 test("side chats are grouped as the sidebar's view groups sessions (by project, by device, or one list); subagents never are", function()
 	local app = home()
 	app:command("side_elsewhere")
+	children_in_project(app)
 	app:frames(10)
 	expect(#groups(app, "#panel-home-side-list")).to_be(0)
 	app:set_state("sidebar.view", { organize = "project" })
@@ -704,6 +715,7 @@ end)
 test("side chats on separate Cloud sandboxes group together under one Cloud device group", function()
 	local app = home()
 	app:command("side_cloud")
+	children_in_project(app)
 	app:frames(10)
 	app:set_state("sidebar.view", { organize = { "project", "device" } })
 	app:frames(30)
@@ -1130,6 +1142,7 @@ test("a side chats' group has the sidebar's \"+\" under the pointer: a new side 
 	local app = home()
 	app:command("box_project")
 	app:command("side_elsewhere")
+	children_in_project(app)
 	app:frames(10)
 	app:set_state("sidebar.view", { organize = "device" })
 	app:frames(30)
@@ -1158,6 +1171,7 @@ test("a side chats' group has the sidebar's \"+\" under the pointer: a new side 
 	back_home(app)
 	expect(app:has('role:button "Open side chat Try it on the devbox"')).to_be(true)
 
+	children_in_project(app)
 	app:set_state("sidebar.view", { organize = "project" })
 	app:frames(30)
 	app:hover('#panel-home-side-list >> role:button "comet-native"')
@@ -1175,3 +1189,76 @@ test("a side chats' group has the sidebar's \"+\" under the pointer: a new side 
 	app:frames(20)
 	expect(app:state(`chat_lane_project_{id2}`)).to_be("p1")
 end)
+
+test("panel home lists child threads separately from side chats", function()
+	local app = mount("lanes_fixture.luau")
+	app:resize(1200, 900)
+	app:frames(30)
+	app:command("child_thread")
+	app:command("panel_home")
+	app:frames(30)
+	expect(app:has('#panel-home-threads >> "Child threads"')).to_be(true)
+	expect(app:has('#panel-home-thread-list >> role:button "Open child thread Audit the parser"')).to_be(true)
+	expect(app:has('#panel-home-side-list >> role:button "Open side chat Audit the parser"')).to_be(false)
+	expect(app:has('#panel-home-side-list >> role:button "Open side chat New side chat"')).to_be(true)
+	app:click('#panel-home-thread-list >> role:button "Open child thread Audit the parser"')
+	app:frames(30)
+	expect(tostring(app:state("calls"))).to_contain("watch:side-a")
+	expect(app:error()).to_be(nil)
+end)
+
+for _, thread in { false, true } do
+	test(`panel children: busy {if thread then "threads" else "side chats"} hide archive until idle`, function()
+		local app = mount("lanes_fixture.luau")
+		app:resize(1200, 900)
+		app:frames(30)
+		if thread then app:command("child_thread") end
+		app:command("panel_home")
+		app:frames(30)
+		local title = if thread then "Audit the parser" else "Looking at the tests"
+		local kind = if thread then "child thread" else "side chat"
+		local list = if thread then "#panel-home-thread-list" else "#panel-home-side-list"
+		local row = `{list} >> role:button "Open {kind} {title}"`
+		for _, status in { "working", "waiting", "running", "idle", "working", "done" } do
+			local now = table.clone(app:state("sessions"))
+			now.children = table.clone(now.children)
+			now.children["chat-1"] = table.clone(now.children["chat-1"])
+			local child = table.clone(now.children["chat-1"][1])
+			child.status = status
+			now.children["chat-1"][1] = child
+			app:set_state("sessions", now)
+			app:frames(20)
+			app:hover("#panel-home-device")
+			app:hover(row)
+			app:frames(12)
+			expect(app:has(`{row} >> role:button "Archive"`)).to_be(status == "idle" or status == "done")
+		end
+		app:click(`{row} >> role:button "Archive"`)
+		app:frames(12)
+		expect(tostring(app:state("calls"))).to_contain("archive:side-a")
+		expect(app:error()).to_be(nil)
+	end)
+
+	test(`panel children: {if thread then "threads" else "side chats"} group by their own project including no project`, function()
+		local app = mount("lanes_fixture.luau")
+		app:resize(1200, 900)
+		app:frames(30)
+		app:command("panel_home")
+		local now = table.clone(app:state("sessions"))
+		now.children = { ["chat-1"] = {
+			{ id = "moved", parent = "chat-1", title = "Moved child", project = "p2", device = "d", child_kind = if thread then "subagent" else "side", updated = 20, created = 10 },
+			{ id = "projectless", parent = "chat-1", title = "Projectless child", device = "d", child_kind = if thread then "subagent" else "side", updated = 10, created = 10 },
+		} }
+		app:set_state("sessions", now)
+		app:set_state("sidebar.view", { organize = "project" })
+		app:frames(30)
+		local list = if thread then "#panel-home-thread-list" else "#panel-home-side-list"
+		local kind = if thread then "child thread" else "side chat"
+		expect(table.concat(groups(app, list), ",")).to_be("zephyr,Chats")
+		app:click(`{list} >> role:button "zephyr"`)
+		app:frames(20)
+		expect(app:has(`{list} >> role:button "Open {kind} Moved child"`)).to_be(false)
+		expect(app:has(`{list} >> role:button "Open {kind} Projectless child"`)).to_be(true)
+		expect(app:error()).to_be(nil)
+	end)
+end

@@ -145,6 +145,8 @@ impl Disk {
                 status: Some(MessageStatus::Complete),
                 continuation_of: None,
                 duration_ms: None,
+                turn: None,
+                context_omitted: None,
             })
             .unwrap();
         self
@@ -164,6 +166,8 @@ impl Disk {
                 status: Some(MessageStatus::Streaming),
                 continuation_of: None,
                 duration_ms: None,
+                turn: None,
+                context_omitted: None,
             })
             .unwrap();
         self

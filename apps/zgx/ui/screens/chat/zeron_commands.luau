@@ -4,23 +4,24 @@ local locale = require("@ds/locale")
 
 local M = {}
 
-export type Command = { name: string, detail: string, chat: boolean }
+export type Command = { name: string, detail: string, chat: boolean, takes_text: boolean? }
 
 M.CATALOG = {
 	{ name = "model", detail = "Zeron: choose agent, model, and reasoning", chat = false },
 	{ name = "new", detail = "Zeron: start a new conversation", chat = false },
 	{ name = "resume", detail = "Zeron: search and open conversations", chat = false },
 	{ name = "settings", detail = "Zeron: open settings", chat = false },
+	{ name = "side", detail = "Zeron: ask in a side chat", chat = true, takes_text = true },
 	{ name = "files", detail = "Zeron: open project files", chat = true },
 	{ name = "terminal", detail = "Zeron: open a terminal", chat = true },
 	{ name = "rename", detail = "Zeron: rename this conversation", chat = true },
 	{ name = "stop", detail = "Zeron: stop the active run", chat = true },
 } :: { Command }
 
-function M.rows(taken: { [string]: boolean }, in_chat: boolean): { any }
+function M.rows(taken: { [string]: boolean }, in_chat: boolean, side: boolean?): { any }
 	local out = {}
 	for _, c in M.CATALOG do
-		if c.chat and not in_chat then
+		if (c.chat and not in_chat and not (c.name == "side" and side == true)) or (c.name == "side" and side == false) then
 			continue
 		end
 		local name = c.name
@@ -34,22 +35,24 @@ function M.rows(taken: { [string]: boolean }, in_chat: boolean): { any }
 			icon = "command",
 			consume = true,
 			zeron = c.name,
+			takes_text = c.takes_text,
 		})
 	end
 	return out
 end
 
-function M.of_text(text: string, rows: { any }): string?
-	local token = string.match(text, "^/([%w%./_:%-]+)%s*$")
-	if not token then
-		return nil
-	end
+function M.of_text(text: string, rows: { any }): (string?, string?)
+	local token, rest = string.match(text, "^/([%w%./_:%-]+)%s+(.*)$")
+	if not token then token = string.match(text, "^/([%w%./_:%-]+)$") end
+	if not token then return nil, nil end
+	local arg = if rest then string.match(rest, "^%s*(.-)%s*$") else nil
+	if arg == "" then arg = nil end
 	for _, r in rows do
-		if r.zeron and r.value == token then
-			return r.zeron
+		if r.zeron and (r.value == token or (r.zeron == "side" and token == "zeron:side")) and (arg == nil or r.takes_text) then
+			return r.zeron, arg
 		end
 	end
-	return nil
+	return nil, nil
 end
 
 function M.run(name: string, session: string?)
@@ -62,6 +65,11 @@ function M.run(name: string, session: string?)
 		req("@app/screens/shell/view").palette:set(true)
 	elseif name == "settings" then
 		req("@app/screens/shell/route").settings()
+	elseif name == "side" then
+		local lanes = req("@app/screens/chat/lanes")
+		lanes.new_side_chat(session, nil, {
+			source = if session then lanes.side_source(session) else nil,
+		})
 	elseif name == "files" then
 		req("@app/screens/panel").show_files()
 	elseif name == "terminal" then

@@ -170,6 +170,37 @@ async fn resumes_the_same_session_after_process_shutdown() {
 }
 
 #[tokio::test]
+async fn missing_resume_recovers_once_with_the_prepared_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let (c, tx, _) = controls();
+    drop(tx);
+    let turn = c.turn.clone();
+    let recovery = "Side chat history\n\nhello";
+    turn.set_recovery_prompt_with_omitted(Some((recovery.into(), 5)));
+    let mut req = request(dir.path(), "hello");
+    req.resume = Some("missing-session".into());
+    let stream = harness()
+        .with_session_store(dir.path().join("index"))
+        .run(req, c)
+        .await
+        .unwrap();
+    let events: Vec<_> =
+        tokio::time::timeout(Duration::from_secs(5), stream.map(Result::unwrap).collect())
+            .await
+            .unwrap();
+    let reply: String = events
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::TextDelta { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reply, format!("reply:{recovery}"));
+    assert_eq!(turn.take_recovery_omitted(), Some(5));
+    assert!(turn.take_recovery_prompt().is_none());
+}
+
+#[tokio::test]
 async fn unrestorable_session_starts_fresh_with_a_visible_notice() {
     let dir = tempfile::tempdir().unwrap();
     let (c, tx, _) = controls();
@@ -925,4 +956,104 @@ async fn a_rejected_steer_reports_and_the_turn_goes_on() {
         }),
         "{events:?}"
     );
+}
+
+#[tokio::test]
+async fn leaf_checkpoints_follow_done_and_use_since_on_the_next_query() {
+    let dir = tempfile::tempdir().unwrap();
+    let (controls, steering, _) = controls();
+    let mut stream = harness().with_session_store(dir.path().join("index"))
+        .run(request(dir.path(), "first"), controls).await.unwrap();
+    for (turn, expected) in [(1, "leaf-1"), (2, "leaf-2")] {
+        let mut done = false;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match stream.next().await.unwrap().unwrap() {
+                    AgentEvent::Done { status, .. } => {
+                        assert_eq!(status, DoneStatus::Completed);
+                        done = true;
+                    }
+                    AgentEvent::Checkpoint { id } => {
+                        assert!(done);
+                        assert_eq!(id, expected);
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        }).await.unwrap();
+        if turn == 1 {
+            steering.send(SteerMessage { prompt: "second".into(), message_id: None, attachments: vec![], config: None }).await.unwrap();
+        }
+    }
+    let queries: Vec<serde_json::Value> = std::fs::read_to_string(dir.path().join("entries-requests")).unwrap()
+        .lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    assert_eq!(queries.len(), 2);
+    assert!(queries[0].get("since").is_none());
+    assert_eq!(queries[1]["since"], "leaf-1");
+    drop(steering);
+    tokio::time::timeout(Duration::from_secs(5), async { while stream.next().await.is_some() {} }).await.unwrap();
+}
+
+#[tokio::test]
+async fn unsupported_checkpoint_rpc_does_not_break_the_next_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let (controls, steering, _) = controls();
+    let mut stream = harness().with_session_store(dir.path().join("index"))
+        .run(request(dir.path(), "checkpoint-error"), controls).await.unwrap();
+    for turn in 1..=2 {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match stream.next().await.unwrap().unwrap() {
+                    AgentEvent::Done { status, .. } => { assert_eq!(status, DoneStatus::Completed); break; }
+                    AgentEvent::Checkpoint { .. } => panic!("unsupported provider emitted a checkpoint"),
+                    _ => {}
+                }
+            }
+        }).await.unwrap();
+        if turn == 1 {
+            steering.send(SteerMessage { prompt: "second".into(), message_id: None, attachments: vec![], config: None }).await.unwrap();
+        }
+    }
+    drop(steering);
+    tokio::time::timeout(Duration::from_secs(5), async { while stream.next().await.is_some() {} }).await.unwrap();
+    let queries = std::fs::read_to_string(dir.path().join("entries-requests")).unwrap();
+    assert_eq!(queries.lines().count(), 1);
+}
+
+#[tokio::test]
+async fn a_replaced_leaf_response_is_ignored_after_the_next_turn_settles() {
+    let dir = tempfile::tempdir().unwrap();
+    let (controls, steering, _) = controls();
+    let mut stream = harness().with_session_store(dir.path().join("index"))
+        .run(request(dir.path(), "checkpoint-delayed"), controls).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !matches!(stream.next().await.unwrap().unwrap(), AgentEvent::Done { .. }) {}
+    }).await.unwrap();
+    steering.send(SteerMessage { prompt: "second".into(), message_id: None, attachments: vec![], config: None }).await.unwrap();
+    let mut checkpoints = Vec::new();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let mut done = false;
+        loop {
+            match stream.next().await.unwrap().unwrap() {
+                AgentEvent::Done { status, .. } => { assert_eq!(status, DoneStatus::Completed); done = true; }
+                AgentEvent::Checkpoint { id } => {
+                    assert!(done);
+                    let current = id == "leaf-2";
+                    checkpoints.push(id);
+                    if current { break; }
+                }
+                _ => {}
+            }
+        }
+    }).await.unwrap();
+    drop(steering);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(event) = stream.next().await {
+            if let AgentEvent::Checkpoint { id } = event.unwrap() {
+                checkpoints.push(id);
+            }
+        }
+    }).await.unwrap();
+    assert_eq!(checkpoints, ["leaf-2"]);
 }

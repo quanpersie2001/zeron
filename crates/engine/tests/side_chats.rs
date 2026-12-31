@@ -54,6 +54,8 @@ impl Harness for Capture {
 fn message(id: &str, role: MessageRole, text: &str, status: MessageStatus) -> SessionMessageEntry {
     SessionMessageEntry {
         duration_ms: None,
+        turn: None,
+        context_omitted: None,
         id: id.into(),
         role,
         parts: vec![MessagePart::Text {
@@ -136,6 +138,7 @@ async fn fork_is_frozen_durable_idempotent_and_has_an_independent_provider_sessi
         .await
         .unwrap();
     assert_eq!(fork.parent_chat_id.as_deref(), Some("main"));
+    assert_eq!(fork.child_kind, Some(zeron_proto::ChildKind::Side));
     assert_eq!(fork.harness_session_id, None);
     assert_eq!(fork.cwd, Some("/tmp".into()));
     assert!(fork.on_chat2());
@@ -151,6 +154,9 @@ async fn fork_is_frozen_durable_idempotent_and_has_an_independent_provider_sessi
             id: "fork:side".into(),
             source_chat_id: "main".into(),
             source_title: "Main conversation".into(),
+            fork_kind: Some(zeron_doc::ForkKind::Side),
+            through_entry_id: Some("a1".into()),
+            running_request: None,
         }]
     );
     client.call(methods::FORK_SIDE_CHAT, params).await.unwrap();

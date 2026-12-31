@@ -113,12 +113,13 @@
       "open_subagent": "打开子智能体 {title}",
       "show_more": "再显示 {n} 项",
       "side_chats": "侧边对话",
-      "new_side": "新建侧边对话",
-      "fork": "分叉对话",
+      "new_side": "侧边对话",
       "subagents": "子智能体",
       "collapse_finished": "收起 {n} 个已完成的子智能体",
       "expand_finished": "展开 {n} 个已完成的子智能体",
-      "finished": "{n} 个已完成"
+      "finished": "{n} 个已完成",
+      "child_threads": "子对话",
+      "open_child_thread": "打开子对话 {title}"
     },
     "session_card": {
       "ago": "{when}前",
@@ -446,7 +447,7 @@
         "tooltip_untitled": "{state}的拉取请求",
         "label": "拉取请求 {n}，{state, select, open {打开} merged {已合并} closed {已关闭} other {草稿}}"
       },
-      "subagents_running": "{n, plural, other {# 个子智能体运行中}}",
+      "subagents_running": "{n, plural, other {# 个智能体运行中}}",
       "session_name": "会话名称",
       "archive": "归档",
       "unarchive": "取消归档",
@@ -779,8 +780,8 @@
       "delegated": {
         "stopped": "已停止",
         "open_chat": "打开 {title}",
-        "delegating": "{n, plural, other {正在委派给 # 个子代理}}",
-        "delegated": "{n, plural, other {已委派给 # 个子代理}}",
+        "delegating": "{n, plural, other {正在委派给 # 个子对话}}",
+        "delegated": "{n, plural, other {已委派给 # 个子对话}}",
         "starting": "{n, plural, other {正在启动 # 个对话}}",
         "started": "{n, plural, other {已启动 # 个对话}}",
         "messaging": "{n, plural, other {正在向 # 个对话发送消息}}",
@@ -790,8 +791,14 @@
         "needs_approval": "需要批准",
         "asks": "有问题",
         "failed": "失败",
-        "untitled": "子代理"
-      }
+        "untitled": "子对话"
+      },
+      "add_to_chat": "添加到对话",
+      "ask_side": "在侧边对话中提问",
+      "more": "更多操作",
+      "branch": "在新对话中创建分支",
+      "branched_from": "分支自 {title}",
+      "context_omitted": "{n, plural, other {智能体收到了最初的请求和对话的最近部分，中间的 # 条消息已省略。}}"
     },
     "user_message": {
       "open_named": "打开 {name}",
@@ -906,7 +913,9 @@
       "show_finished": "显示 {n} 个已完成",
       "hide_finished": "隐藏 {n} 个已完成",
       "queued_messages": "队列中的消息",
-      "queued": "已加入队列"
+      "queued": "已加入队列",
+      "child_threads": "子对话",
+      "agents_mixed": "子智能体和子对话"
     },
     "composer_mentions": {
       "files": "文件",
@@ -1048,14 +1057,14 @@
       "key_provider": "提供方",
       "key_body": "{agent} 会用这个密钥调用 {name} 的模型。",
       "key_field": "API 密钥",
+      "key_base_url": "Base URL（可选）",
       "key_kept": "保存在此电脑上 {agent} 的设置中。",
       "key_name_label": "名称",
       "key_name_placeholder": "工作、个人…",
       "rename": "重命名",
       "rename_title": "重命名 API 密钥",
       "rename_hint": "留空则使用默认名称。",
-      "key_name_optional": "名称（可选）",
-      "key_base_url": "Base URL（可选）"
+      "key_name_optional": "名称（可选）"
     },
     "command_palette": {
       "scope": {
@@ -1676,7 +1685,7 @@
       "native_subagents": {
         "label": "原生子智能体",
         "terms": "子智能体 委派 侧边对话 任务 创建 subagent delegate side chats tasks spawn",
-        "description": "关闭时，通过侧边对话委派任务。"
+        "description": "关闭时，通过子对话委派任务。"
       },
       "code_mode": {
         "label": "代码模式",
@@ -3041,8 +3050,8 @@
         "will_delete_some": "{n, plural, other {# 个会话}}将被永久删除。此操作无法撤销。",
         "will_delete_with": "{will}{also}",
         "also_deletes_side": "{n, plural, other {{of, plural, =1 {它的} other {它们的}} # 个侧边对话也会一并删除。}}",
-        "also_deletes_subagents": "{n, plural, other {{of, plural, =1 {它的} other {它们的}} # 个子智能体也会一并删除。}}",
-        "also_deletes_both": "{of, plural, =1 {它的} other {它们的}} {subagents, plural, other {# 个子智能体}}和 {sides, plural, other {# 个侧边对话}}也会一并删除。",
+        "also_deletes_subagents": "{n, plural, other {{of, plural, =1 {它的} other {它们的}} # 个子对话也会一并删除。}}",
+        "also_deletes_both": "{of, plural, =1 {它的} other {它们的}} {subagents, plural, other {# 个子对话}}和 {sides, plural, other {# 个侧边对话}}也会一并删除。",
         "delete_title": "删除会话？",
         "delete_title_some": "{n, plural, other {删除 # 个会话？}}",
         "couldnt_delete": "无法删除“{title}”",
@@ -3290,8 +3299,8 @@
       "wake_failed": "无法唤醒此会话",
       "waiting_more": "{first} 等另外 {n} 个",
       "waiting_on_chat": "另一个对话",
-      "stop_delegated": "停止子代理",
-      "stop_delegated_failed": "无法停止子代理"
+      "stop_delegated": "停止子对话",
+      "stop_delegated_failed": "无法停止子对话"
     }
   },
   "onboarding": {
@@ -3445,16 +3454,26 @@
       "placeholder": "询问侧边对话…",
       "didnt_send": "消息未发送",
       "file_too_large": "文件太大，无法上传（最大 24 MB）。",
-      "couldnt_fork": "无法分叉此对话",
-      "forking": "正在分叉…",
-      "retry": "重试"
+      "child_thread": "子对话",
+      "thread_placeholder": "给此子对话发消息…",
+      "knows": "此侧边对话了解 {title} 的内容。",
+      "blank_device": "从空白开始：它在另一台电脑上运行。",
+      "blank_project": "从空白开始：它在另一个项目中工作。"
+    },
+    "history_errors": {
+      "old_host": "请更新此对话所在电脑上的 Zeron，然后在新对话中继续。",
+      "conflict": "此对话已在别处开始。请新建对话以更改运行位置。",
+      "syncing": "此对话尚未同步到这台电脑。请重试。",
+      "host_syncing": "新文件夹尚未同步到主机。请重试。",
+      "source_unknown": "尚不清楚源对话所在的电脑。请在加载完成后重试。"
     },
     "lanes": {
       "subagent": "子智能体",
       "need_conversation": "开始对话后才能创建侧边对话。",
       "new_side_chat": "新建侧边对话",
       "side_chat": "侧边对话",
-      "couldnt_create": "无法创建侧边对话。"
+      "couldnt_create": "无法创建侧边对话。",
+      "destination_locked": "请切回原位置重试。此侧边对话可能已在先前的位置创建。如需更改位置，请新建侧边对话。"
     },
     "zeron_commands": {
       "model": "Zeron：选择智能体、模型和推理强度",
@@ -3464,7 +3483,8 @@
       "files": "Zeron：打开项目文件",
       "terminal": "Zeron：打开终端",
       "rename": "Zeron：重命名此对话",
-      "stop": "Zeron：停止当前运行"
+      "stop": "Zeron：停止当前运行",
+      "side": "Zeron：在侧边对话中提问"
     },
     "find": {
       "no_results": "无结果",
@@ -3713,8 +3733,13 @@
       "deny": "拒绝",
       "answer": "在其对话中回答",
       "other": "其他",
-      "failed": "无法回复该子代理",
-      "stop_failed": "无法停止该子代理"
+      "failed": "无法回复该子对话",
+      "stop_failed": "无法停止该子对话"
+    },
+    "branch": {
+      "old_host": "请更新此对话所在电脑上的 Zeron 以创建分支。",
+      "offline": "此对话所在的电脑已离线。",
+      "failed": "无法为此对话创建分支"
     }
   },
   "panel": {
@@ -3742,8 +3767,7 @@
       "files": "文件查看器",
       "terminal": "终端",
       "title": "打开标签页",
-      "side_chat": "侧边对话",
-      "fork": "分叉对话"
+      "side_chat": "侧边对话"
     },
     "plugin_off": "其插件目前未启用。",
     "broken": {
@@ -3925,7 +3949,9 @@
       "port_copy": "复制网址",
       "port_copied": "网址已复制",
       "port_closed": "已关闭",
-      "previews_unavailable": "本地预览暂时不可用"
+      "previews_unavailable": "本地预览暂时不可用",
+      "child_threads": "子对话",
+      "open_child_thread": "打开子对话 {title}"
     },
     "host_file": {
       "outside": "不在聊天文件夹内",

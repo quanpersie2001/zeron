@@ -8,12 +8,14 @@ local Tile = require("@ds/tile")
 local Tooltip = require("@ds/tooltip")
 local sessions = require("@account/sessions")
 local route = require("@app/screens/shell/route")
+local kids = require("@app/screens/shell/kids")
 local boundary = require("@app/screens/shell/boundary")
 local store = require("@app/screens/chat/store")
 local Dock = require("@app/screens/chat/dock")
 local api = require("@app/screens/panel/home_api")
 local Previews = require("@app/screens/panel/previews")
 local lanes_seen = require("@app/screens/panel/lanes_seen")
+local chat_lanes = require("@app/screens/chat/lanes")
 
 local M = {}
 
@@ -118,8 +120,8 @@ export type Props = {
 	open_plugin_tab: (session: string, tab: { [string]: any }) -> (),
 	open_action: (title: string, run: { [string]: any }) -> (),
 	new_side_chat: ((session: string, at: { project: string?, device: string? }?) -> ())?,
-	fork: ((session: string) -> ())?,
 	side: ((session: string) -> { any })?,
+	child_threads: ((session: string) -> { any })?,
 	subagents: (() -> { any })?,
 	open_side: ((session: string, child: any) -> ())?,
 	open_subagent: ((session: string, sub: any) -> ())?,
@@ -770,24 +772,28 @@ local function lanes(props: Props, sid: string): Node
 		end
 		return status
 	end
-	local side = ui.computed(function(): { any }
+	local function children(list: { any }): { any }
 		local out = {}
-		local parent = chat_of(sid)
-		local project = if parent then parent.project else nil
-		for _, c in (if props.side then props.side(sid) else {}) do
+		for _, c in list do
 			table.insert(out, {
 				id = c.id,
-				title = c.title,
+				title = kids.title(c),
 				status = showing(c.id, c.status, c.updated),
 				agent = c.agent,
 				at = c.updated,
 				created = c.created,
 				child = c,
-				project = project_data(project),
+				project = project_data(c.project),
 				device = device_data(c.device),
 			})
 		end
 		return out
+	end
+	local side = ui.computed(function(): { any }
+		return children(if props.side then props.side(sid) else {})
+	end)
+	local threads = ui.computed(function(): { any }
+		return children(if props.child_threads then props.child_threads(sid) else {})
 	end)
 	local subs = ui.computed(function(): { any }
 		local s = store.session:get()
@@ -829,7 +835,7 @@ local function lanes(props: Props, sid: string): Node
 	end
 	local function unread(): { any }
 		local out = {}
-		for _, list in { side:get(), subs:get() } do
+		for _, list in { side:get(), threads:get(), subs:get() } do
 			for _, l in list do
 				if l.status == "done" or l.status == "failed" then
 					table.insert(out, { id = l.id, at = l.at })
@@ -1040,6 +1046,17 @@ local function lanes(props: Props, sid: string): Node
 				props.open_side(sid, l.child)
 			end
 		end, side_menu, nil, false, side_archive, nil, true),
+		part("panel-home-threads", "panel-home-thread-list", "panel.home.child_threads", "threads", function(): { any }
+			return threads:get()
+		end, function(l: any): string
+			return locale.s("panel.home.open_child_thread", { title = l.title })
+		end, function(l: any)
+			if props.open_side then
+				props.open_side(sid, l.child)
+			end
+		end, side_menu, { icon = function(l: any): string?
+			return if l.agent then nil else "bot"
+		end }, false, side_archive, nil, true),
 		part("panel-home-subagents", "panel-home-subagent-list", "panel.home.subagents", "subagents", function(): { any }
 			return subs:get()
 		end, function(l: any): string
@@ -1083,7 +1100,7 @@ function M.subagent_menu(open: () -> ()): { any }
 	return { { label = locale.s("common.open"), icon = "side-chat", on_select = open } }
 end
 
-type Choice = { id: string, icon: Icon.Name, label: string, key: string, run: () -> () }
+type Choice = { id: string, icon: Icon.Name, label: string, key: string, run: () -> (), showing: (() -> boolean)? }
 
 M.Page = ui.component(function(props: Props): Node
 	local sid = props.session
@@ -1101,20 +1118,19 @@ M.Page = ui.component(function(props: Props): Node
 	if props.key == "no-project" then
 		table.remove(choices, 2)
 	end
-	if sid and props.new_side_chat and props.fork then
-		local new_side, fork = props.new_side_chat, props.fork
-		table.insert(choices, { id = "panel-open-side-chat", icon = "side-chat", label = "panel.empty.side_chat", key = "S", run = function()
+	if sid and props.new_side_chat then
+		local new_side = props.new_side_chat
+		table.insert(choices, { id = "panel-open-side-chat", icon = "side-chat", label = "panel.empty.side_chat", key = "S", showing = function(): boolean return chat_lanes.takes_side(sid) end, run = function()
+			if not chat_lanes.takes_side(sid) then return end
 			new_side(sid)
-		end })
-		table.insert(choices, { id = "panel-open-fork", icon = "git-branch", label = "panel.empty.fork", key = "K", run = function()
-			fork(sid)
 		end })
 	end
 	local letters: { [string]: () -> () } = {}
 	local rows: { Node } = {}
 	for _, c in choices do
 		letters[c.key] = c.run
-		table.insert(rows, PanelHome.Choice { id = c.id, icon = c.icon, label = locale.t(c.label), key = c.key, on_click = c.run })
+		local choice = PanelHome.Choice { id = c.id, icon = c.icon, label = locale.t(c.label), key = c.key, on_click = c.run }
+		table.insert(rows, if c.showing then ui.show(c.showing, choice) else choice)
 	end
 	local mine: Live = {
 		letters = letters,

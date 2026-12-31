@@ -69,6 +69,10 @@ fn main() {
     let compacting = Arc::new(AtomicBool::new(false));
     let stranded = Arc::new(AtomicBool::new(false));
     let mut dialog = None;
+    let mut leaf = 0;
+    let mut checkpoint_error = false;
+    let mut checkpoint_delayed = false;
+    let mut delayed_entries = None;
     let mut model = "mock".to_string();
     let mut thinking = "medium".to_string();
     for line in std::io::stdin().lock().lines() {
@@ -78,6 +82,22 @@ fn main() {
                 &v,
                 json!({"sessionId":session,"sessionFile":file,"isStreaming":active.load(Ordering::SeqCst),"isCompacting":compacting.load(Ordering::SeqCst),"pendingMessageCount":u64::from(stranded.load(Ordering::SeqCst)),"model":{"id":model,"provider":"mock","contextWindow":128000},"thinkingLevel":thinking}),
             ),
+            "get_entries" => {
+                let mut log = std::fs::OpenOptions::new().create(true).append(true).open("entries-requests").unwrap();
+                writeln!(log, "{v}").unwrap();
+                leaf += 1;
+                if checkpoint_error {
+                    emit(json!({"type":"response","id":v["id"],"command":"get_entries","success":false,"error":"Unknown command: get_entries"}));
+                } else if checkpoint_delayed {
+                    checkpoint_delayed = false;
+                    delayed_entries = Some(v.clone());
+                } else {
+                    if let Some(entries) = delayed_entries.take() {
+                        response(&entries, json!({"entries":[],"leafId":"old-leaf"}));
+                    }
+                    response(&v, json!({"entries":[],"leafId":format!("leaf-{leaf}")}));
+                }
+            }
             "get_available_models" => response(
                 &v,
                 json!({"models":[{"id":"mock","provider":"mock","name":"Mock","reasoning":true,"contextWindow":128000},{"id":"mock-2","provider":"mock","name":"Mock 2","reasoning":true,"contextWindow":128000}]}),
@@ -108,6 +128,8 @@ fn main() {
             ),
             "prompt" => {
                 let mut text = v["message"].as_str().unwrap_or("").to_owned();
+                checkpoint_error = text == "checkpoint-error";
+                checkpoint_delayed = text == "checkpoint-delayed";
                 if text == "env" {
                     text = format!("env:{}", std::env::var_os("CLAUDECODE").is_some());
                 }

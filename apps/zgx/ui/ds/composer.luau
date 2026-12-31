@@ -69,7 +69,7 @@ export type Sizes = { rest: number, target: number, presented: number, active: b
 export type Props = {
 	on_sizes: ((sizes: Sizes) -> ())?,
 	value: State<string>,
-	placeholder: (string | Message)?,
+	placeholder: (string | Message | (() -> string))?,
 	send_with: (() -> string)?,
 	keep: string?,
 	expanded: (boolean | () -> boolean)?,
@@ -111,6 +111,7 @@ export type Props = {
 	reach: State<string?>?,
 	reach_default: (() -> string?)?,
 	on_send: ((text: string) -> ())?,
+	clear_after_send: boolean?,
 	on_stop: (() -> ())?,
 	on_escape: (() -> boolean)?,
 	on_attach: (() -> ())?,
@@ -985,7 +986,9 @@ return ui.component(function(props: Props): Node
 		if props.on_send then
 			props.on_send(text)
 		end
-		value:set("")
+		if props.clear_after_send ~= false then
+			value:set("")
+		end
 	end
 	if spoken then
 		spoken.send = send
@@ -1697,7 +1700,7 @@ return ui.component(function(props: Props): Node
 		if own == nil then
 			return locale.s("ds.composer.placeholder.default")
 		end
-		return if type(own) == "string" then own else own:get()
+		return if type(own) == "string" then own elseif type(own) == "function" then own() else own:get()
 	end
 
 	local function to_draft()

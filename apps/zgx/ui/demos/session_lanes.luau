@@ -25,9 +25,6 @@ local function card(list: () -> { any }, subagents: () -> { any }): Node
 		on_new = function()
 			said:set("New side chat")
 		end,
-		on_fork = function()
-			said:set("Fork chat")
-		end,
 		on_open_side = function(c: any)
 			said:set(`Opened side chat “{c.title}”`)
 		end,

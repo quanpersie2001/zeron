@@ -33,6 +33,7 @@ export type TaskKind = "terminal" | "agent" | "process"
 export type Task = {
 	id: string,
 	kind: TaskKind,
+	thread: boolean?,
 	name: string,
 	detail: string?,
 	since: number?,
@@ -1111,6 +1112,9 @@ local function ask_card(t: Task, asked: () -> Ask?, props: Props): Node
 end
 
 local function task_row(t: Task, row: State<Task>, now: State<number>, props: Props, height: number): Node
+	local function name(): string
+		return row:get().name
+	end
 	local function ended(): boolean
 		return row:get().ended ~= nil
 	end
@@ -1133,7 +1137,7 @@ local function task_row(t: Task, row: State<Task>, now: State<number>, props: Pr
 		hover = { bg = "$hover" },
 	}
 	if opens then
-		p.label = locale.t("ds.composer_dock.open_agent", { name = t.name })
+		p.label = locale.t("ds.composer_dock.open_agent", { name = name })
 		p.cursor = "pointer"
 		p.focus = control.ring
 		p.active = { bg = "$pressed" }
@@ -1164,7 +1168,7 @@ local function task_row(t: Task, row: State<Task>, now: State<number>, props: Pr
 				else Icon { name = glyph, size = 14 },
 		},
 		FadeText {
-			t.name,
+			name,
 			literal = true,
 			shrink = 1,
 			min_w = 48,
@@ -1202,7 +1206,7 @@ local function task_row(t: Task, row: State<Task>, now: State<number>, props: Pr
 				end,
 				IconButton {
 					icon = "stop",
-					label = locale.t("ds.composer_dock.stop_named", { name = t.name }),
+					label = locale.t("ds.composer_dock.stop_named", { name = name }),
 					tooltip = locale.s("ds.composer_dock.stop"),
 					size = "sm",
 					tone = "quiet",
@@ -1901,13 +1905,26 @@ local function build(props: Props): ({ Tab }, State<Tray?>, { [string]: number }
 					input = status.StatusIcon { kind = "input", size = size },
 				})
 			end
-			local name_key = if agents then "ds.composer_dock.subagents" else "ds.composer_dock.running"
+			local function name_key(): string
+				if not agents then
+					return "ds.composer_dock.running"
+				end
+				local threads, native = false, false
+				for _, t in list() do
+					if t.thread then
+						threads = true
+					else
+						native = true
+					end
+				end
+				return if threads and native then "ds.composer_dock.agents_mixed" elseif threads then "ds.composer_dock.child_threads" else "ds.composer_dock.subagents"
+			end
 			table.insert(tabs, {
 				id = id,
 				glyph = mark(16, true),
 				pill_glyph = mark(14, false),
 				title = function(): string
-					return if #running() > 0 or agents then name_key else "ds.composer_dock.finished"
+					return if #running() > 0 or agents then name_key() else "ds.composer_dock.finished"
 				end,
 				count = function()
 					local n = #running()

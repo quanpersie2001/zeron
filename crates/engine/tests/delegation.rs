@@ -248,6 +248,15 @@ impl Rig {
         let stage = Arc::new(Stage::default());
         let core = assemble(dir, &stage, parent_persistent);
         core.workspace
+            .create_space(
+                "space-delegation",
+                &core.device_id,
+                &std::env::temp_dir().display().to_string(),
+                None,
+                false,
+            )
+            .unwrap();
+        core.workspace
             .create_chat(
                 "parent",
                 None,
@@ -278,7 +287,7 @@ impl Rig {
             .workspace
             .create_chat_hosted(
                 id,
-                None,
+                (device == self.core.device_id).then_some("space-delegation"),
                 Some(device),
                 None,
                 Some(config(harness)),
@@ -855,5 +864,44 @@ async fn a_child_the_engines_stop_cut_off_goes_on_after_it() {
     rig.finished().await;
     assert_eq!(rig.wakes().len(), 1);
     assert_eq!(rig.wakes()[0].0.tasks[0].status, DelegatedStatus::Completed);
+    rig.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_side_chat_is_never_a_task() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path(), true);
+    for (id, kind) in [("side", Some(ChildKind::Side)), ("legacy", None)] {
+        rig.core.workspace.create_chat_hosted(
+            id, None, Some(&rig.core.device_id), None, Some(config(HarnessId::Codex)),
+            Some(std::env::temp_dir().display().to_string()), Some("parent".into()), kind,
+        ).unwrap();
+        let error = rig.rpc(
+            methods::REGISTER_DELEGATED_TASK,
+            json!({"chatId":"parent", "childChatId":id, "messageId":"m"}),
+        ).await.unwrap_err();
+        assert!(error.contains("only a subagent child reports to this chat"), "{error}");
+        assert!(rig.tasks().await.is_empty());
+    }
+    rig.send("parent", HarnessId::Mock, "main task");
+    rig.finished().await;
+    let parent_entries = rig.entries("parent");
+    let parent_prompts = rig.stage.prompts.lock().unwrap().len();
+    let completed = rig.row().last_completed_turn;
+    for id in ["side", "legacy"] {
+        rig.send(id, HarnessId::Codex, "independent answer");
+        rig.until("the side chat finishes", |r| {
+            r.core.sessions.session_status(id).is_some_and(|row| {
+                row.status == SessionStatus::Idle && row.last_completed_turn.is_some()
+            })
+        }).await;
+    }
+    // Allow the same coalescing window that would deliver a delegated completion wake.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(rig.tasks().await.is_empty());
+    assert!(rig.wakes().is_empty());
+    assert_eq!(rig.entries("parent"), parent_entries);
+    assert_eq!(rig.row().last_completed_turn, completed);
+    assert_eq!(rig.stage.prompts.lock().unwrap().len(), parent_prompts + 2);
     rig.core.shutdown().await;
 }

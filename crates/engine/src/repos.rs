@@ -220,7 +220,7 @@ impl Repos {
         self.save_paths(&paths)
     }
 
-    async fn git(&self, args: &[&str], cwd: Option<&Path>) -> Result<String, EngineError> {
+    fn git_command(args: &[&str], cwd: Option<&Path>) -> tokio::process::Command {
         let mut cmd = tokio::process::Command::new("git");
         #[cfg(windows)]
         {
@@ -233,7 +233,20 @@ impl Repos {
         }
         cmd.args(args);
         cmd.stdin(std::process::Stdio::null());
-        let output = cmd.output().await.map_err(|e| {
+        cmd
+    }
+
+    async fn git(&self, args: &[&str], cwd: Option<&Path>) -> Result<String, EngineError> {
+        let output = Self::git_command(args, cwd).output().await;
+        Self::git_output(output, args, cwd)
+    }
+
+    fn git_output(
+        output: std::io::Result<std::process::Output>,
+        args: &[&str],
+        cwd: Option<&Path>,
+    ) -> Result<String, EngineError> {
+        let output = output.map_err(|e| {
             EngineError::Other(format!("git {args:?} in {cwd:?} failed to start: {e}"))
         })?;
         if !output.status.success() {
@@ -1416,17 +1429,30 @@ impl Repos {
         expected_branch: &str,
         title: &str,
     ) -> Result<String, EngineError> {
+        let (current, target) = self.prepare_worktree_rename(worktree_path, expected_branch, title).await?;
+        let path = worktree_path.to_owned();
+        tokio::task::spawn_blocking(move || {
+            Self::apply_worktree_rename(&path, &current, target.as_deref())
+        }).await.map_err(|err| EngineError::Other(err.to_string()))?
+    }
+
+    pub(crate) async fn prepare_worktree_rename(
+        &self,
+        worktree_path: &Path,
+        expected_branch: &str,
+        title: &str,
+    ) -> Result<(String, Option<String>), EngineError> {
         let current = self.current_branch(worktree_path).await?;
         let folder = worktree_path
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_default();
         if current != expected_branch || expected_branch != format!("zeron/{folder}") {
-            return Ok(current);
+            return Ok((current, None));
         }
         let preferred = worktree_branch_from_title(title);
         if preferred == current {
-            return Ok(current);
+            return Ok((current, None));
         }
         let mut hasher = Sha256::new();
         hasher.update(worktree_path.to_string_lossy().as_bytes());
@@ -1441,12 +1467,28 @@ impl Repos {
                 "Branch already exists: {target}"
             )));
         }
-        self.git(
-            &["branch", "-m", "--", &current, &target],
-            Some(worktree_path),
-        )
-        .await?;
-        self.current_branch(worktree_path).await
+        Ok((current, Some(target)))
+    }
+
+    pub(crate) fn apply_worktree_rename(
+        path: &Path,
+        current: &str,
+        target: Option<&str>,
+    ) -> Result<String, EngineError> {
+        let current_branch = || -> Result<String, EngineError> {
+            let args = &["branch", "--show-current"];
+            let output = Self::git_command(args, Some(path)).as_std_mut().output();
+            let branch = Self::git_output(output, args, Some(path))?;
+            Ok(if branch.is_empty() { "HEAD".into() } else { branch })
+        };
+        // Preparation awaits Git outside the checkout lock. HEAD may have changed
+        // since then; never rename the old branch after switching checkouts.
+        let actual = current_branch()?;
+        let Some(target) = target.filter(|_| actual == current) else { return Ok(actual) };
+        let args = &["branch", "-m", "--", current, target];
+        let output = Self::git_command(args, Some(path)).as_std_mut().output();
+        Self::git_output(output, args, Some(path))?;
+        current_branch()
     }
 
     pub async fn delete_worktree(
@@ -2368,6 +2410,37 @@ mod tests {
     }
 
     use super::*;
+
+    #[tokio::test]
+    async fn prepared_worktree_rename_rechecks_head_before_mutating() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("race");
+        std::fs::create_dir_all(&path).unwrap();
+        let repos = Repos::new(&dir.path().join("data"), "test");
+        let original = "zeron/race";
+        repos.git(&["init", "-q", "-b", original], Some(&path)).await.unwrap();
+        repos.git(&[
+            "-c", "user.name=Test", "-c", "user.email=test@example.com",
+            "commit", "-q", "--allow-empty", "-m", "init",
+        ], Some(&path)).await.unwrap();
+        let (current, target) = repos.prepare_worktree_rename(&path, original, "Changed").await.unwrap();
+        assert_eq!(target.as_deref(), Some("zeron/changed"));
+
+        repos.git(&["checkout", "-q", "-b", "user-work"], Some(&path)).await.unwrap();
+        assert_eq!(Repos::apply_worktree_rename(&path, &current, target.as_deref()).unwrap(), "user-work");
+        assert!(repos.branch_exists(&path, original).await);
+        assert!(!repos.branch_exists(&path, "zeron/changed").await);
+
+        repos.git(&["checkout", "-q", "--detach"], Some(&path)).await.unwrap();
+        assert_eq!(Repos::apply_worktree_rename(&path, &current, target.as_deref()).unwrap(), "HEAD");
+        assert!(repos.branch_exists(&path, original).await);
+        assert!(!repos.branch_exists(&path, "zeron/changed").await);
+
+        repos.git(&["checkout", "-q", original], Some(&path)).await.unwrap();
+        assert_eq!(Repos::apply_worktree_rename(&path, &current, target.as_deref()).unwrap(), "zeron/changed");
+        assert_eq!(repos.current_branch(&path).await.unwrap(), "zeron/changed");
+        assert!(!repos.branch_exists(&path, original).await);
+    }
 
     #[test]
     fn windows_worktree_limit_counts_utf16_without_verbatim_prefix() {

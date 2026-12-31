@@ -23,6 +23,7 @@ export type Session = {
 	project: string?,
 	device: string?,
 	cwd: string?,
+	configured: boolean?,
 	harness: string?,
 	agent: string?,
 	model: string?,

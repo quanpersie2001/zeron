@@ -1157,6 +1157,8 @@ pub enum AgentEvent {
         id: String,
         review: ToolReview,
     },
+    /// Provider session position immediately after a turn; engine-only, not journaled or transcribed.
+    Checkpoint { id: String },
     #[serde(rename_all = "camelCase")]
     ContextUsage {
         tokens: Option<u64>,

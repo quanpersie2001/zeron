@@ -93,6 +93,10 @@ val SubagentRow.isDelegated: Boolean get() = chatId != null
 
 internal fun sideChatsOf(children: List<SessionRow>): List<SessionRow> = children.filter { !it.archived && !it.delegated }
 
+internal fun canForkSideChat(source: SessionRow?): Boolean = source?.delegated == false
+
+internal fun sideChatParentId(chatId: String, source: SessionRow?): String = source?.parentChatId ?: chatId
+
 internal fun orderedAgents(agents: List<SubagentRow>): List<SubagentRow> {
     val (delegated, native) = agents.partition { it.isDelegated }
     val live = compareByDescending<IndexedValue<SubagentRow>> { it.value.state == SubagentState.RUNNING }
@@ -244,6 +248,9 @@ fun CompanionsContent(
     showTitle: Boolean = true,
 ) {
     val c = rememberCompanions(model, chatId)
+    val workspace by model.workspace.collectAsState()
+    val canFork = remember(workspace, chatId) { canForkSideChat(model.row(chatId)) }
+    val sideActions = if (canFork) 2 else 1
     val scope = rememberCoroutineScope()
     val view = LocalView.current
     var forking by remember { mutableStateOf(false) }
@@ -255,7 +262,7 @@ fun CompanionsContent(
         }
     }
     fun newSideChat() {
-        val id = model.createSideChat(chatId) ?: return model.toast("Couldn't start a side chat")
+        val id = model.createSideChat(sideChatParentId(chatId, model.row(chatId))) ?: return model.toast("Couldn't start a side chat")
         dismissThen { onOpenSideChat(id) }
     }
     fun fork() {
@@ -289,7 +296,7 @@ fun CompanionsContent(
         val index = when (section) {
             CompanionSection.Agents -> first
             CompanionSection.SideChats -> sides
-            CompanionSection.Terminals -> sides + 1 + if (c.sideChats.isEmpty()) 3 else c.sideChats.size
+            CompanionSection.Terminals -> sides + 1 + if (c.sideChats.isEmpty()) 1 + sideActions else c.sideChats.size
         }
         delay(150)
         list.animateScrollToItem(index.coerceAtLeast(0))
@@ -321,17 +328,19 @@ fun CompanionsContent(
                     ActionMenu(
                         menu,
                         { menu = false },
-                        listOf(
+                        listOfNotNull(
                             MenuAction("New side chat", ZIcons.SideChats) { newSideChat() },
-                            MenuAction("Fork this chat", ZIcons.Fork) { fork() },
+                            if (canFork) MenuAction("Fork this chat", ZIcons.Fork) { fork() } else null,
                         ),
                     )
                 }
             }
             if (c.sideChats.isEmpty()) {
                 empty("side-empty", "Ask something on the side without derailing the main thread.")
-                item("side-new") { ActionRow(ZIcons.SideChats, "New side chat", 0, 2, Modifier.animateItem()) { newSideChat() } }
-                item("side-fork") { ActionRow(ZIcons.Fork, if (forking) "Forking…" else "Fork this chat", 1, 2, Modifier.animateItem(), busy = forking) { fork() } }
+                item("side-new") { ActionRow(ZIcons.SideChats, "New side chat", 0, sideActions, Modifier.animateItem()) { newSideChat() } }
+                if (canFork) {
+                    item("side-fork") { ActionRow(ZIcons.Fork, if (forking) "Forking…" else "Fork this chat", 1, sideActions, Modifier.animateItem(), busy = forking) { fork() } }
+                }
             } else {
                 itemsIndexed(c.sideChats, key = { _, r -> "side/${r.id}" }) { i, row ->
                     Swipeable(ZIcons.Archive, "Archive", Modifier.animateItem(), onSwipe = { model.archive(row.id) }, index = i, count = c.sideChats.size) {

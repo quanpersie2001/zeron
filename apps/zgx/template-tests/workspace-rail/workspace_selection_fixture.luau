@@ -34,6 +34,7 @@ local panel = require("@app/screens/panel/state")
 local sessions = require("@account/sessions")
 local TEXT = "repeat café repeat"
 local KEY = "selection-source"
+sessions.now:set_key("chats", { { id = KEY }, { id = "selection-owner" } })
 local report = ui.state("workspace_selection_report", {} :: any)
 local side_result = ui.state("workspace_selection_side", false)
 local messages = ui.state("workspace_selection_messages", {
@@ -79,13 +80,13 @@ command("remove", function()
 	Shared.remove_cargo_of(KEY, cargo[1].id)
 end)
 
--- Use real lanes.fork/open, replacing only remote session creation and panel hosting.
-local forks, opens = {}, {}
-sessions.fork = function(source: string, parent: string?, id: string): any
-	local call = { source = source, parent = parent, id = id }
-	table.insert(forks, call)
-	return { after = function(_self: any, ok: any, bad: any) call.ok, call.bad = ok, bad end }
+-- Use real unsent lanes/open, replacing only remote session creation and panel hosting.
+local creates, opens = {}, {}
+sessions.create_from_history = function(req: any): any
+	table.insert(creates, req)
+	return { after = function() error("selection must not create a chat") end }
 end
+sessions.create = sessions.create_from_history
 lanes.opener = function(owner: string, lane: any)
 	table.insert(opens, { owner = owner, id = lane.id })
 	local key = panel.key(owner, nil)
@@ -95,6 +96,13 @@ lanes.opener = function(owner: string, lane: any)
 	panel.open(key, "side_chat", { chat = lane.id, title = lane.title, data = lane.data })
 end
 command("side", function()
+	local now = table.clone(sessions.now:peek())
+	now.chats = { { id = KEY }, { id = "selection-owner" }, { id = "unrelated" } }
+	now.children = { [KEY] = {
+		{ id = "side-a", parent = KEY, child_kind = "side" },
+		{ id = "side-b", parent = KEY },
+	} }
+	sessions.now:set(now)
 	local source = { id = "source", kind = "side_chat", chat = KEY }
 	local a = { id = "a", kind = "side_chat", chat = "side-a" }
 	local b = { id = "b", kind = "side_chat", chat = "side-b" }
@@ -106,15 +114,22 @@ command("side", function()
 	state.visited = { "source", "missing" }
 	assert(Side.target(state, KEY) == b, "fallback is newest eligible tab")
 	assert(Side.target({ tabs = { source, file }, active = "source", visited = { "source" } }, KEY) == nil, "never target source or file")
+	local unrelated = { id = "unrelated", kind = "side_chat", chat = "unrelated" }
+	assert(Side.target({ tabs = { unrelated, a }, active = "unrelated", visited = {} }, KEY) == a, "a top-level sender tab is not a side target")
+	assert(Side.target({ tabs = { { id = "missing", kind = "side_chat", chat = "missing" } }, active = "missing", visited = {} }, KEY) == nil, "unknown restored roles are not side targets")
+	now = table.clone(sessions.now:peek())
+	now.children = { owner = { { id = "child", parent = "owner", child_kind = "subagent" } } }
+	sessions.now:set(now)
+	assert(Side.target({ tabs = { { id = "child-tab", kind = "side_chat", chat = "child" } }, active = "child-tab", visited = {} }, KEY) == nil, "child threads are not side targets")
+	panel.open(panel.key("selection-owner", nil), "side_chat", { chat = "child", title = "Child thread" })
 	local q = { text = "repeat", who = "Fixture Agent", msg_id = "selection-message", note = "side note" }
 	local full_focus = ui.shared("panel.full_focus", "side")
 	full_focus:set("main")
 	local id = assert(Side.ask(KEY, "selection-owner", q))
 	assert(full_focus:peek() == "side", "asking reveals side rather than leaving main full-focus")
-	assert(#forks == 1 and forks[1].source == KEY and forks[1].id == id, "real lanes fork returns remote target id")
-	assert(forks[1].parent == "selection-owner" and lanes.forks:peek()[id].parent == "selection-owner", "fork parent is owner, not quoted source")
+	assert(#creates == 0 and id ~= "child" and lanes.unsent:peek()[id] == KEY, "selection opens an unsent side tab rather than a child thread")
+	assert(lanes.sources:peek()[id] == KEY, "source is distinct from panel owner")
 	assert(#opens == 1 and opens[1].owner == "selection-owner" and opens[1].id == id, "owner panel opens")
-	assert(lanes.forks:peek()[id].state == "forking", "cargo is attached before asynchronous fork completion")
 	assert(#Shared.cargo_of(KEY) == 0 and #Shared.cargo_of(id) == 1, "keyed target cargo, not source cargo")
 	assert(Shared.cargo_of(id)[1].note == "side note" and Side.focus(id):peek() == 1, "note and focus follow target")
 	local chip = Shared.cargo_of(id)[1].id
@@ -122,17 +137,10 @@ command("side", function()
 	full_focus:set("main")
 	assert(Side.ask(KEY, "selection-owner", q) == id, "reuse owner's existing side chat")
 	assert(full_focus:peek() == "side", "reuse also resets full-focus to side")
-	assert(#forks == 1 and #opens == 2, "reuse reveals without another fork")
+	assert(#creates == 0 and #opens == 2, "reuse reveals without creating")
 	assert(#Shared.cargo_of(id) == 1 and Shared.cargo_of(id)[1].id == chip, "deduplicate quote, preserve chip identity")
 	assert(Shared.cargo_of(id)[1].note == "updated side note" and Side.focus(id):peek() == 2, "reuse updates note and requests focus")
 	assert(#Shared.cargo_of("selection-owner") == 0, "owner is not cargo destination")
-	forks[1].bad({ message = "retry fixture failure" })
-	assert(lanes.forks:peek()[id].state == "failed" and lanes.forks:peek()[id].parent == "selection-owner", "failure retains owner")
-	lanes.retry_fork(id)
-	assert(#forks == 2 and forks[2].source == KEY and forks[2].parent == "selection-owner" and forks[2].id == id, "retry keeps source, owner parent and target id")
-	assert(#opens == 2 and #Shared.cargo_of(id) == 1 and Shared.cargo_of(id)[1].id == chip, "retry neither reopens nor duplicates cargo")
-	forks[2].ok()
-	assert(lanes.forks:peek()[id] == nil and Shared.cargo_of(id)[1].note == "updated side note", "successful retry clears pending fork, not cargo")
 	side_result:set(true)
 end)
 

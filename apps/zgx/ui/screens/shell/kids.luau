@@ -29,10 +29,18 @@ local function leaf(path: string?): string?
 	return string.match(trim(path), "[^/\\]+$")
 end
 
+function M.is_child_thread(c: { child_kind: string? }): boolean
+	return c.child_kind == "subagent"
+end
+
+function M.title(c: { title: string, child_kind: string? }): string
+	return if c.title == "" and M.is_child_thread(c) then ui.t("chat.lane_tab.child_thread"):get() else c.title
+end
+
 function M.delegated(kids: { Kid }): { Kid }
 	local out: { Kid } = {}
 	for _, kid in kids do
-		if kid.child_kind == "subagent" then
+		if M.is_child_thread(kid) then
 			table.insert(out, kid)
 		end
 	end

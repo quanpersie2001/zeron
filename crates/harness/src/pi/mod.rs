@@ -459,23 +459,18 @@ impl Harness for PiHarness {
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
         let mut request = request;
         let store = sessions::Store::new(self.session_store.clone(), self.agent_dir.clone());
-        let mut lost_context = None;
-        let args = match &request.resume {
+        let mut restore_failure = None;
+        let mut args = match &request.resume {
             Some(id) => match store.resume_args(id, Path::new(&request.cwd)) {
                 Ok(args) => args,
                 Err(error) => {
-                    lost_context = Some(format!(
-                        "Pi could not restore session {id}; starting a new session without the previous context: {error}"
-                    ));
+                    restore_failure = Some((id.clone(), error));
+                    request.resume = None;
                     vec![]
                 }
             },
             None => vec![],
         };
-        if lost_context.is_some() {
-            request.resume = None;
-        }
-        let mut args = args;
         let launch = crate::agent_launch::get(HarnessId::Pi);
         if request.zeron_mcp_only {
             let version = self
@@ -515,8 +510,9 @@ impl Harness for PiHarness {
                 epoch: 0,
                 pending: HashMap::new(),
                 session: String::new(),
+                leaf: None,
+                leaf_unsupported: false,
                 assistant: uuid::Uuid::new_v4().to_string(),
-                lost_context,
                 recheck_state: false,
                 state_deadline: None,
                 idle_queue_timeout,
@@ -529,12 +525,12 @@ impl Harness for PiHarness {
                 request_input,
                 mut steering,
                 interrupt,
-                turn: _,
+                turn,
             } = controls;
             runner.process.dialogs.input = Some(std::sync::Arc::from(request_input));
             let consumer = runner.tx.clone();
             let result = tokio::select! {
-                result=runner.run(&mut steering)=>result,
+                result=runner.run(&mut steering, &turn, restore_failure)=>result,
                 _=interrupt.cancelled()=>{ runner.interrupt(interrupt_grace).await; Ok(()) },
                 _=consumer.closed()=>Ok(()),
             };
@@ -555,6 +551,7 @@ enum Pending {
     Prompt(u64),
     Barrier(u64),
     Command(u64),
+    Leaf(u64, bool),
     EmptyEntries(u64, String),
     EmptyState(u64, String, bool),
 }
@@ -580,8 +577,9 @@ struct Runner {
     epoch: u64,
     pending: HashMap<String, Pending>,
     session: String,
+    leaf: Option<String>,
+    leaf_unsupported: bool,
     assistant: String,
-    lost_context: Option<String>,
     recheck_state: bool,
     state_deadline: Option<tokio::time::Instant>,
     idle_queue_timeout: Duration,
@@ -614,6 +612,7 @@ impl Runner {
         self.idle_queue_deadline = None;
         self.idle_poll = None;
         self.process.dialogs.cancel(&self.process.transport.client);
+        let completed = !self.interrupted && self.norm.status() == zeron_proto::DoneStatus::Completed;
         self.emit(AgentEvent::Done {
             status: if self.interrupted {
                 zeron_proto::DoneStatus::Interrupted
@@ -624,7 +623,22 @@ impl Runner {
             error: self.norm.error.clone(),
             session_id: (!self.session.is_empty()).then(|| self.session.clone()),
         })
-        .await
+        .await?;
+        if completed && !self.leaf_unsupported && matches!(self.process.child.try_wait(), Ok(None)) {
+            let mut command = json!({"type":"get_entries"});
+            let since = self.leaf.is_some();
+            if let Some(leaf) = &self.leaf {
+                command["since"] = json!(leaf);
+            }
+            match self.process.transport.client.request(command) {
+                Ok(id) => {
+                    self.pending.retain(|_, pending| !matches!(pending, Pending::Leaf(..)));
+                    self.pending.insert(id, Pending::Leaf(self.epoch, since));
+                }
+                Err(error) => tracing::debug!(%error, "Pi checkpoint request failed"),
+            }
+        }
+        Ok(())
     }
     fn control_command(&self, text: &str) -> Option<Value> {
         let name = text
@@ -764,6 +778,8 @@ impl Runner {
     async fn run(
         &mut self,
         steering: &mut mpsc::Receiver<crate::SteerMessage>,
+        turn: &crate::TurnControl,
+        restore_failure: Option<(String, HarnessError)>,
     ) -> Result<(), HarnessError> {
         let mut backlog = vec![];
         let state = tokio::time::timeout(Duration::from_secs(120), self.bootstrap(&mut backlog))
@@ -790,9 +806,18 @@ impl Runner {
         }
         self.auto_compaction = state["autoCompactionEnabled"].as_bool().unwrap_or(true);
         self.norm.window = state["model"]["contextWindow"].as_u64();
+        let notice = restore_failure.map(|(id, error)| {
+            let context = if let Some(prompt) = turn.take_recovery_prompt_for(HarnessId::Pi) {
+                self.request.prompt = prompt;
+                "with prior conversation history"
+            } else {
+                "without the previous context"
+            };
+            format!("Pi could not restore session {id}; starting a new session {context}: {error}")
+        });
         self.started(state["model"]["id"].as_str().unwrap_or("default").into())
             .await?;
-        if let Some(message) = self.lost_context.take() {
+        if let Some(message) = notice {
             self.emit(AgentEvent::Error { message }).await?;
         }
         for frame in backlog {
@@ -980,6 +1005,8 @@ impl Runner {
             self.store.remember(&self.session, file)?;
         }
         if changed {
+            self.leaf = None;
+            self.pending.retain(|_, pending| !matches!(pending, Pending::Leaf(..)));
             self.started(data["model"]["id"].as_str().unwrap_or("default").into())
                 .await?;
         }
@@ -1093,6 +1120,26 @@ impl Runner {
             let Some(pending) = self.pending.remove(string(&frame, "id")) else {
                 return Ok(());
             };
+            if let Pending::Leaf(epoch, since) = pending {
+                match response_data(frame, self.process.label) {
+                    Ok(data) => {
+                        if let Some(id) = data["leafId"].as_str().filter(|id| !id.is_empty()) {
+                            self.leaf = Some(id.to_owned());
+                            if epoch == self.epoch && !self.active {
+                                self.emit(AgentEvent::Checkpoint { id: id.to_owned() }).await?;
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        tracing::debug!(%error, "Pi checkpoint query failed");
+                        self.leaf = None;
+                        if !since {
+                            self.leaf_unsupported = true;
+                        }
+                    }
+                }
+                return Ok(());
+            }
             let data = match (response_data(frame, self.process.label), &pending) {
                 (Ok(data), _) => data,
                 (Err(error), Pending::Prompt(epoch) | Pending::Command(epoch)) => {

@@ -231,6 +231,8 @@ fn try_text_append(prev: &SessionMessageEntry, next: &SessionMessageEntry) -> Op
         || prev.role != next.role
         || prev.created_at != next.created_at
         || prev.device_id != next.device_id
+        || prev.context_omitted != next.context_omitted
+        || prev.turn != next.turn
         || prev.status != next.status
         || prev.continuation_of != next.continuation_of
         || prev.parts.len() != next.parts.len()
@@ -268,6 +270,8 @@ fn try_part_patches(prev: &SessionMessageEntry, next: &SessionMessageEntry) -> O
         || prev.role != next.role
         || prev.created_at != next.created_at
         || prev.device_id != next.device_id
+        || prev.context_omitted != next.context_omitted
+        || prev.turn != next.turn
         || prev.status != next.status
         || prev.continuation_of != next.continuation_of
         || prev.duration_ms != next.duration_ms
@@ -634,6 +638,8 @@ mod tests {
             status: None,
             continuation_of: None,
             duration_ms: None,
+            turn: None,
+            context_omitted: None,
         }
     }
 
@@ -644,6 +650,25 @@ mod tests {
         let mut current = prev.to_vec();
         apply_transcript_frame(&mut current, frame).unwrap();
         assert_eq!(&current, next);
+    }
+
+    #[test]
+    fn a_turn_mark_reaches_a_watcher() {
+        let before = entry("a", "done");
+        let mut after = before.clone();
+        after.turn = Some(crate::TurnMark { opened_by: "u".into(), outcome: crate::TurnOutcome::Completed });
+        for options in [DiffOptions::default(), DiffOptions { part_patches: true }] {
+            let frame = diff_transcript_with(&[before.clone()], &[after.clone()], options);
+            let mut current = vec![before.clone()];
+            apply_transcript_frame(&mut current, frame).unwrap();
+            assert_eq!(current, vec![after.clone()]);
+        }
+        let mut grown = after.clone();
+        if let MessagePart::Text { text, .. } = &mut grown.parts[0] { text.push('!'); }
+        apply(&[before], &[grown]);
+        let mut omitted = after.clone();
+        omitted.context_omitted = Some(8);
+        apply(&[after], &[omitted]);
     }
 
     #[test]
@@ -982,6 +1007,8 @@ mod context_update_tests {
             status: Some(crate::MessageStatus::Streaming),
             continuation_of: None,
             duration_ms: None,
+            turn: None,
+            context_omitted: None,
         };
         let baseline = TranscriptBaseline::capture(&[entry.clone()]);
         assert!(baseline.covers(&entry));
@@ -1120,6 +1147,8 @@ mod context_update_tests {
             status: None,
             continuation_of: None,
             duration_ms: None,
+            turn: None,
+            context_omitted: None,
         };
         let held: Vec<_> = (0..30).map(|i| entry(&format!("e{i}"), "done")).collect();
         let known: Vec<(String, u64)> = held.iter().map(|e| (e.id.clone(), entry_sum_of(e))).collect();

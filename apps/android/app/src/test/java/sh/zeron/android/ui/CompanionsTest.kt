@@ -36,6 +36,22 @@ class CompanionsTest {
     }
 
     @Test
+    fun forks_are_available_for_main_and_side_chats_but_not_delegated_children() {
+        assertTrue(canForkSideChat(child("main").copy(parentChatId = null)))
+        assertTrue(canForkSideChat(child("side")))
+        assertFalse(canForkSideChat(child("audit", delegated = true)))
+        assertFalse(canForkSideChat(null))
+    }
+
+    @Test
+    fun new_side_chats_target_the_root_from_both_kinds_of_child() {
+        assertEquals("parent", sideChatParentId("audit", child("audit", delegated = true)))
+        assertEquals("parent", sideChatParentId("side", child("side")))
+        assertEquals("main", sideChatParentId("main", child("main").copy(parentChatId = null)))
+        assertEquals("main", sideChatParentId("main", null))
+    }
+
+    @Test
     fun delegated_chats_follow_the_agents_own_spawns() {
         val order = orderedAgents(
             listOf(

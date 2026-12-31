@@ -30,6 +30,8 @@ fn entry(
         status,
         continuation_of: None,
         duration_ms: None,
+        turn: None,
+        context_omitted: None,
     }
 }
 

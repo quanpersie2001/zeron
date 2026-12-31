@@ -1,5 +1,6 @@
 local opened_at = 0
 local Icon = require("@self/icon")
+local Menu = require("@self/menu")
 local Markdown = require("@self/markdown")
 local UserMessage = require("@self/user_message")
 local Lightbox = require("@self/lightbox")
@@ -22,7 +23,7 @@ local locale = require("@self/locale")
 export type Tool = Activity.Tool
 export type Message = {
 	id: string,
-	role: "user" | "assistant" | "switch" | "wake",
+	role: "user" | "assistant" | "switch" | "origin" | "wake",
 	text: string,
 	attachments: { UserMessage.Attachment }?,
 	at: string?,
@@ -31,11 +32,14 @@ export type Message = {
 	tools: { Tool }?,
 	blocks: { Block }?,
 	runs: { { key: string, n: number, guess: number, sum: string } }?,
+	branches: boolean?,
+	omitted: number?,
 	streaming: boolean?,
 	started: number?,
 	worked: number?,
 	turn_from: number?,
 	waiting: ("sending" | "working" | "failed")?,
+	send_error: string?,
 	since: number?,
 	compact: { Block }?,
 	from: string?,
@@ -53,6 +57,11 @@ export type Props = {
 	draft: State<Draft>?,
 	on_mention: ((q: Quote.Quote) -> ())?,
 	on_attach: ((q: Quote.Quote) -> ())?,
+	on_branch: ((m: Message) -> ())?,
+	branch_locked: (() -> string?)?,
+	branch_offered: (() -> boolean)?,
+	on_add_to_chat: ((m: Message) -> ())?,
+	can_add_to_chat: (() -> boolean)?,
 	on_retry: ((id: string) -> ())?,
 	turn_state: ((m: Message, sending: boolean) -> TurnLine?)?,
 	on_jump: (() -> ())?,
@@ -119,7 +128,8 @@ local PROSE: any = {
 local ROW_ESTIMATE: any = {
 	by = "role",
 	cases = {
-		user = { height = 64, text = { field = "text", size = 15, line = 24, most = 520 } },
+		user = { height = 64, text = { field = "text", size = 15, line = 24, most = 520 }, has = { omitted = { height = 48 } } },
+		origin = { height = 36 },
 		wake = { height = 0 },
 		assistant = {
 			height = 40,
@@ -163,8 +173,17 @@ local LANE_TOP = 8
 
 local COPIED = ui.state("transcript_copied", {} :: { [string]: boolean })
 
-local function strip(m: Message, row: State<Message>, hovered: () -> boolean): Node
+local function is_seam(m: Message): boolean
+	return m.role == "switch" or m.role == "origin"
+end
+
+local function strip(m: Message, row: State<Message>, hovered: () -> boolean, add: ((m: Message) -> ())?, can_add: (() -> boolean)?, branch: ((m: Message) -> ())?, locked: (() -> string?)?, offered: (() -> boolean)?): Node
 	local mine = m.role == "user"
+	local open = ui.use_state(false)
+	ui.effect(function()
+		local now = row:get()
+		if now.id ~= m.id or not now.branches or now.streaming or (offered and not offered()) then open:set(false) end
+	end)
 	local function set_copied(on: boolean)
 		local all = table.clone(COPIED:peek())
 		all[m.id] = if on then true else nil
@@ -190,6 +209,9 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean): N
 		end)
 	end
 	return ui.row {
+		on_visible = function(visible: boolean)
+			if not visible then open:set(false) end
+		end,
 		w_full = true,
 		h = LANE,
 		pt = ui.raw(LANE_TOP, "Zeron's 8 over the lane's 24-point line"),
@@ -198,7 +220,7 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean): N
 		selectable = false,
 		ui.presence(function(): string?
 			local now = row:get()
-			return if hovered() and (now.at or now.copy) and not now.streaming then "shown" else nil
+			return if (hovered() or open:get()) and (now.at or now.copy or (now.branches and branch)) and not now.streaming then "shown" else nil
 		end, function(): Node
 			return ui.row {
 				class = "message-actions",
@@ -240,6 +262,61 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean): N
 						},
 					}
 				),
+				if add then ui.show(function(): boolean
+					local now = row:get()
+					return now.role == "assistant" and not now.streaming and now.copy ~= nil and (can_add == nil or can_add())
+				end, ui.button {
+					label = locale.t("ds.transcript.add_to_chat"),
+					tooltip = locale.s("ds.transcript.add_to_chat"),
+					w = 24, h = 24, p = 0,
+					items = "center", justify = "center",
+					rounded = "$radius.md", bg = "#00000000", color = "$text.secondary",
+					hover = { bg = "$zeron.secondary.bg" }, active = { bg = "$zeron.secondary.hover" },
+					focus = control.ring, cursor = "pointer",
+					on_click = function()
+						local on_add = add
+						if on_add then on_add(row:peek()) end
+					end,
+					Icon { name = "chat-add", size = 14 },
+				}) else nil,
+				if branch then ui.show(function(): boolean
+					return row:get().branches == true and (offered == nil or offered())
+				end, ui.menu(Menu.panel {
+					open = open,
+					w = "$zeron.menu.width",
+					placement = { side = "bottom", align = "start", offset = 4 },
+					anchor = ui.button {
+						label = locale.t("ds.transcript.more"),
+						tooltip = locale.s("ds.transcript.more"),
+						w = 24, h = 24, p = 0,
+						items = "center", justify = "center",
+						rounded = "$radius.md", bg = "#00000000", color = "$text.secondary",
+						hover = { bg = "$zeron.secondary.bg" }, active = { bg = "$zeron.secondary.hover" },
+						focus = control.ring, cursor = "pointer",
+						on_click = function() open:set(not open:peek()) end,
+						Icon { name = "more-horizontal", size = 14 },
+					},
+					Menu.Group {
+						-- Menu.Row fixes disabled and description when it is made.
+						ui.presence(function(): string
+							return if locked then locked() or "" else ""
+						end, function(reason: string): Node
+							return Menu.Row {
+								role = "menuitem",
+								label = locale.t("ds.transcript.branch"),
+								icon = "git-branch",
+								disabled = reason ~= "",
+								description = if reason ~= "" then reason else nil,
+								on_click = function()
+									if (offered and not offered()) or (locked and locked()) then return end
+									open:set(false)
+									local on_branch = branch
+									if on_branch then on_branch(row:peek()) end
+								end,
+							}
+						end),
+					},
+				})) else nil,
 				ui.row { hook = "chat.message.actions", gap = "$space.2", items = "center" },
 			}
 		end, { enter = { opacity = { 0, 1 }, duration = 150 } }),
@@ -257,6 +334,17 @@ local function switch_side(name: string?, mark: Mark.Name?): Node
 end
 
 local function seam(m: Message): Node
+	if m.role == "origin" then
+		local label = locale.t("ds.transcript.branched_from", { title = m.from or "?" })
+		return ui.row {
+			role = "group", label = label,
+			w_full = true, min_w = 0, justify = "end", items = "center",
+			gap = "$space.2", text_size = "$font.size.md", color = "$text.secondary",
+			selectable = false,
+			Icon { name = "git-branch", size = 12 },
+			ui.text { label, min_w = 0, truncate = true },
+		}
+	end
 	return ui.row {
 		role = "group",
 		label = locale.t("ds.transcript.switched", { from = m.from or "?", to = m.to or "?" }),
@@ -502,26 +590,46 @@ local function waiting_line(row: State<Message>, on_retry: ((id: string) -> ())?
 			}
 		end
 		if kind == "failed" then
-			return ui.button {
-				label = locale.t("ds.transcript.not_delivered"),
-				self = "start",
+			local function reason(): string?
+				local m = row:get()
+				local why = m.send_error
+				return if m.waiting == "failed" and why and string.find(why, "%S") then why else nil
+			end
+			return ui.column {
+				w_full = true,
 				mt = "$space.4",
-				p = 0,
-				bg = "#00000000",
-				active = { bg = "#00000000" },
-				hover = { bg = "#00000000", underline = true },
-				cursor = "pointer",
-				selectable = false,
-				text_size = "$font.size.sm",
-				color = "$danger",
-				on_click = function()
-					if on_retry then
-						on_retry(row:peek().id)
-					end
-				end,
-				on_press = function() end,
-				on_release = function() end,
-				locale.t("ds.transcript.not_delivered"),
+				ui.button {
+					label = locale.t("ds.transcript.not_delivered"),
+					self = "start",
+					p = 0,
+					bg = "#00000000",
+					active = { bg = "#00000000" },
+					hover = { bg = "#00000000", underline = true },
+					cursor = "pointer",
+					selectable = false,
+					text_size = "$font.size.sm",
+					color = "$danger",
+					on_click = function()
+						if on_retry then
+							on_retry(row:peek().id)
+						end
+					end,
+					on_press = function() end,
+					on_release = function() end,
+					locale.t("ds.transcript.not_delivered"),
+				},
+				ui.presence(function(): boolean
+					return reason() ~= nil
+				end, function(): Node
+					return ui.text {
+						function(): string return reason() or "" end,
+						literal = true,
+						w_full = true,
+						wrap = true,
+						text_size = "$font.size.sm",
+						color = "$text.secondary",
+					}
+				end, { w_full = true }),
 			}
 		end
 		return ui.row {
@@ -566,6 +674,11 @@ end
 -- (And the pictures its replies show: Props' `pictures`.)
 -- (`at_end`: whether the list rests at its end, the end then what it holds.)
 type View = {
+	on_branch: ((m: Message) -> ())?,
+	branch_locked: (() -> string?)?,
+	branch_offered: (() -> boolean)?,
+	on_add_to_chat: ((m: Message) -> ())?,
+	can_add_to_chat: (() -> boolean)?,
 	turn_state: ((m: Message, sending: boolean) -> TurnLine?)?,
 	view: Ref,
 	offset: State<number>,
@@ -1239,7 +1352,7 @@ local function reply(
 					},
 				}
 			end, { exit = { opacity = 0, duration = 160 } }),
-			strip(m, row, hovered),
+			strip(m, row, hovered, if view then view.on_add_to_chat else nil, if view then view.can_add_to_chat else nil, if view then view.on_branch else nil, if view then view.branch_locked else nil, if view then view.branch_offered else nil),
 		},
 	}
 end
@@ -1362,7 +1475,7 @@ local function Transcript(props: Props): Node
 			return nil
 		end
 		local prev = messages:at(prompt_idx - 1)
-		if prev and prev.role == "switch" then
+		if prev and is_seam(prev) then
 			return prev
 		end
 		return nil
@@ -2185,7 +2298,7 @@ local function Transcript(props: Props): Node
 			end
 			if mine and index:get() > 1 then
 				local prev = messages:at(index:get() - 1)
-				if prev and prev.role == "switch" then
+				if prev and is_seam(prev) then
 					return SEAM_GAP
 				end
 			end
@@ -2194,7 +2307,7 @@ local function Transcript(props: Props): Node
 		local function hovered(): boolean
 			return hover:get() == m.id
 		end
-		if mine or m.role == "switch" then
+		if mine or is_seam(m) then
 			tops[m.id] = outer
 			ui.on_cleanup(function()
 				tops[m.id] = nil
@@ -2212,7 +2325,7 @@ local function Transcript(props: Props): Node
 		ui.on_cleanup(function()
 			runways[m.id] = nil
 		end)
-		local own = if m.role == "user" or m.role == "switch" or m.role == "wake" then nil else reply_links(props, m.id)
+		local own = if m.role == "user" or is_seam(m) or m.role == "wake" then nil else reply_links(props, m.id)
 		return ui.row {
 			ref = outer,
 			on_wheel = wheeled,
@@ -2255,7 +2368,7 @@ local function Transcript(props: Props): Node
 				w_full = true,
 				max_w = measure,
 				min_w = 0,
-				on_hover = if m.role == "switch"
+				on_hover = if is_seam(m)
 					then nil
 					else function(inside: boolean)
 						if inside then
@@ -2264,7 +2377,7 @@ local function Transcript(props: Props): Node
 							set_hover("")
 						end
 					end,
-				if m.role == "switch" then seam(m)
+				if is_seam(m) then seam(m)
 					elseif m.role == "wake" then ui.column {
 						w_full = true,
 						provide = { message = m.id },
@@ -2290,10 +2403,19 @@ local function Transcript(props: Props): Node
 							pictures = props.sent_pictures,
 							find = if find_for then find_for(`{m.id}:u`) else nil,
 						},
+						ui.show(function(): boolean
+							return (state:get().omitted or 0) > 0
+						end, ui.text {
+							function(): string
+								return locale.s("ds.transcript.context_omitted", { n = state:get().omitted or 0 })
+							end,
+							w_full = true, align = "right", wrap = true,
+							text_size = "$font.size.sm", color = "$text.secondary",
+						}),
 						strip(m, state, hovered),
 						waiting_line(state, props.on_retry, props.turn_state),
 					}
-					else reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = own.open, owner = own.web_owner, link_menu = own.link_menu, link_chip = own.link_chip, code = own.code, busy = own.busy, open_path = own.open_path, path_menu = own.path_menu, path_tip = own.path_tip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for }),
+					else reply(m, state, props.draft, hovered, props.compact, { on_branch = props.on_branch, branch_locked = props.branch_locked, branch_offered = props.branch_offered, on_add_to_chat = props.on_add_to_chat, can_add_to_chat = props.can_add_to_chat, turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = own.open, owner = own.web_owner, link_menu = own.link_menu, link_chip = own.link_chip, code = own.code, busy = own.busy, open_path = own.open_path, path_menu = own.path_menu, path_tip = own.path_tip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for }),
 			},
 		}
 	end

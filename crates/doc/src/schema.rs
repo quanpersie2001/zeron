@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use crate::commands::{SessionCommandEntry, SessionCommandStatus};
 use crate::constants::{SESSION_SCHEMA_VERSION, TAIL_MESSAGE_COUNT};
-use crate::parts::{MessagePart, MessageStatus, SubagentStatus};
+use crate::parts::{ForkKind, MessagePart, MessageStatus, SubagentStatus};
 
 pub const SENT_BY_KEPT: usize = 200;
 
@@ -26,6 +26,31 @@ pub enum MessageRole {
     System,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TurnOutcome {
+    Completed,
+    Errored,
+    Interrupted,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnMark {
+    pub opened_by: String,
+    pub outcome: TurnOutcome,
+}
+
+fn lenient_turn<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<TurnMark>, D::Error> {
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(value.and_then(|value| serde_json::from_value(value).ok()))
+}
+
+fn lenient_fork_kind_string<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(value.and_then(|value| value.as_str().map(str::to_owned)))
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionMessageEntry {
@@ -40,6 +65,10 @@ pub struct SessionMessageEntry {
     pub continuation_of: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient_turn")]
+    pub turn: Option<TurnMark>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_omitted: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -73,6 +102,12 @@ struct DocPartJson {
     source_chat_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient_fork_kind_string")]
+    fork_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    through_entry_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    running_request: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     from_provider: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -228,11 +263,20 @@ fn to_doc_part(part: &MessagePart) -> Result<DocPartJson, DocError> {
             id,
             source_chat_id,
             source_title,
+            fork_kind,
+            through_entry_id,
+            running_request,
         } => DocPartJson {
             id: id.clone(),
             kind: "fork".into(),
             source_chat_id: Some(source_chat_id.clone()),
             source_title: Some(source_title.clone()),
+            fork_kind: fork_kind.map(|kind| match kind {
+                ForkKind::Side => "side".into(),
+                ForkKind::Branch => "branch".into(),
+            }),
+            through_entry_id: through_entry_id.clone(),
+            running_request: running_request.clone(),
             ..Default::default()
         },
         MessagePart::Switch {
@@ -325,6 +369,13 @@ fn from_doc_part(p: DocPartJson) -> MessagePart {
             id: p.id,
             source_chat_id: p.source_chat_id.unwrap_or_default(),
             source_title: p.source_title.unwrap_or_default(),
+            fork_kind: p.fork_kind.and_then(|kind| match kind.as_str() {
+                "side" => Some(ForkKind::Side),
+                "branch" => Some(ForkKind::Branch),
+                _ => None,
+            }),
+            through_entry_id: p.through_entry_id,
+            running_request: p.running_request,
         },
         "switch" => MessagePart::Switch {
             id: p.id,
@@ -377,6 +428,10 @@ pub struct ProviderSessionMark {
     pub cwd: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seen: Option<String>,
+    /// A replacement session still needs the full conversation, even if the
+    /// previous session had acknowledged a fork or a provider delta.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub recovery_owed: bool,
 }
 
 pub struct ListCache<T> {
@@ -698,6 +753,15 @@ impl SessionDoc {
         self.provider_sessions().remove(harness)
     }
 
+    pub fn set_provider_recovery_owed(&self, harness: &str, owed: bool) -> Result<(), DocError> {
+        let mut mark = self.provider_session(harness).unwrap_or_default();
+        if mark.recovery_owed == owed {
+            return Ok(());
+        }
+        mark.recovery_owed = owed;
+        self.set_provider_session(harness, &mark)
+    }
+
     pub fn set_provider_session(
         &self,
         harness: &str,
@@ -723,6 +787,22 @@ impl SessionDoc {
     }
 
     pub fn push_message(&self, entry: &SessionMessageEntry) -> Result<(), DocError> {
+        let _change = self.change.lock();
+        self.write_message(entry)?;
+        self.commit();
+        Ok(())
+    }
+
+    pub fn push_messages(&self, entries: &[SessionMessageEntry]) -> Result<(), DocError> {
+        let _change = self.change.lock();
+        for entry in entries {
+            self.write_message(entry)?;
+        }
+        self.commit();
+        Ok(())
+    }
+
+    fn write_message(&self, entry: &SessionMessageEntry) -> Result<(), DocError> {
         let messages = self.doc.get_list("messages");
         let map = messages.push_container(LoroMap::new())?;
         write_entry_scalar_fields(&map, entry)?;
@@ -730,7 +810,6 @@ impl SessionDoc {
         for part in &entry.parts {
             push_part(&parts, part)?;
         }
-        self.commit();
         Ok(())
     }
 
@@ -980,6 +1059,15 @@ impl SessionDoc {
         max_entries: usize,
         max_parts: usize,
     ) -> Result<Vec<SessionMessageEntry>, DocError> {
+        Ok(join_continuation_entries(self.read_newest_entries_raw(max_entries, max_parts)?))
+    }
+
+    /// A bounded tail retaining each segment's status and turn mark.
+    pub fn read_newest_entries_raw(
+        &self,
+        max_entries: usize,
+        max_parts: usize,
+    ) -> Result<Vec<SessionMessageEntry>, DocError> {
         use loro::{Container, ValueOrContainer};
         let messages = self.doc.get_list("messages");
         let reach = max_entries.saturating_mul(4).max(max_entries + 16);
@@ -1021,7 +1109,7 @@ impl SessionDoc {
         }
         entries.reverse();
         entries.retain(|e| e.continuation_of.as_ref().is_none_or(|root| roots.contains(root)));
-        Ok(join_continuation_entries(entries))
+        Ok(entries)
     }
 
     pub fn read_commands(&self) -> Result<Vec<SessionCommandEntry>, DocError> {
@@ -1124,6 +1212,44 @@ impl SessionDoc {
             }
         }
         Err(DocError::Schema(format!("command {command_id} not found")))
+    }
+
+    /// Marks the last entry of a settled turn. An entry carries one mark for good.
+    pub fn set_turn_mark(&self, entry_id: &str, mark: &TurnMark) -> Result<bool, DocError> {
+        let messages = self.doc.get_list("messages");
+        for i in (0..messages.len()).rev() {
+            let Some(loro::ValueOrContainer::Container(loro::Container::Map(map))) = messages.get(i) else {
+                continue;
+            };
+            let matches = ["id", "continuationOf"].iter().any(|key| matches!(
+                map.get(key),
+                Some(loro::ValueOrContainer::Value(LoroValue::String(s))) if s.as_str() == entry_id
+            ));
+            if matches {
+                if map.get("turn").is_some() {
+                    return Ok(false);
+                }
+                map.insert("turn", loro_value_from_json(&serde_json::to_value(mark)?))?;
+                self.commit();
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    pub fn set_context_omitted(&self, entry_id: &str, omitted: u32) -> Result<bool, DocError> {
+        let messages = self.doc.get_list("messages");
+        for i in (0..messages.len()).rev() {
+            let Some(loro::ValueOrContainer::Container(loro::Container::Map(map))) = messages.get(i) else {
+                continue;
+            };
+            if matches!(map.get("id"), Some(loro::ValueOrContainer::Value(LoroValue::String(s))) if s.as_str() == entry_id) {
+                map.insert("contextOmitted", i64::from(omitted))?;
+                self.commit();
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     pub fn set_message_status(
@@ -1425,6 +1551,12 @@ fn write_entry_scalar_fields(map: &LoroMap, entry: &SessionMessageEntry) -> Resu
     if let Some(continuation_of) = &entry.continuation_of {
         map.insert("continuationOf", continuation_of.as_str())?;
     }
+    if let Some(omitted) = entry.context_omitted {
+        map.insert("contextOmitted", i64::from(omitted))?;
+    }
+    if let Some(mark) = &entry.turn {
+        map.insert("turn", loro_value_from_json(&serde_json::to_value(mark)?))?;
+    }
     if let Some(duration_ms) = entry.duration_ms {
         map.insert("durationMs", duration_ms)?;
     }
@@ -1481,6 +1613,9 @@ fn push_part(parts: &LoroList, part: &MessagePart) -> Result<(), DocError> {
     }
     for (key, value) in [
         ("sourceChatId", &doc_part.source_chat_id),
+        ("forkKind", &doc_part.fork_kind),
+        ("throughEntryId", &doc_part.through_entry_id),
+        ("runningRequest", &doc_part.running_request),
         ("sourceTitle", &doc_part.source_title),
         ("fromProvider", &doc_part.from_provider),
         ("toProvider", &doc_part.to_provider),
@@ -1574,6 +1709,10 @@ fn entry_from_json(v: serde_json::Value) -> Result<SessionMessageEntry, DocError
         continuation_of: Option<String>,
         #[serde(default)]
         duration_ms: Option<i64>,
+        #[serde(default, deserialize_with = "lenient_turn")]
+        turn: Option<TurnMark>,
+        #[serde(default)]
+        context_omitted: Option<u32>,
     }
     match serde_json::from_value::<RawEntry>(v.clone()) {
         Ok(raw) => Ok(SessionMessageEntry {
@@ -1585,6 +1724,8 @@ fn entry_from_json(v: serde_json::Value) -> Result<SessionMessageEntry, DocError
             status: raw.status,
             continuation_of: raw.continuation_of,
             duration_ms: raw.duration_ms,
+            turn: raw.turn,
+            context_omitted: raw.context_omitted,
         }),
         Err(strict_err) => salvage_entry(v, strict_err),
     }
@@ -1640,6 +1781,8 @@ fn salvage_entry(
             .and_then(|s| serde_json::from_value(s.clone()).ok()),
         continuation_of: str_field("continuationOf"),
         duration_ms: obj.get("durationMs").and_then(|x| x.as_i64()),
+        turn: obj.get("turn").and_then(|value| serde_json::from_value(value.clone()).ok()),
+        context_omitted: obj.get("contextOmitted").and_then(|value| serde_json::from_value(value.clone()).ok()),
     })
 }
 
@@ -1752,6 +1895,9 @@ pub fn join_continuation_shared(
                 if let Some(&at) = root_index.get(root_id) {
                     let root = Arc::make_mut(&mut out[at]);
                     root.parts.extend(entry.parts.iter().cloned());
+                    if entry.turn.is_some() {
+                        root.turn = entry.turn.clone();
+                    }
                     if entry.duration_ms.is_some() {
                         root.duration_ms = entry.duration_ms;
                     }
@@ -1779,6 +1925,9 @@ pub fn join_continuation_entries(entries: Vec<SessionMessageEntry>) -> Vec<Sessi
             Some(root_id) => {
                 if let Some(&at) = root_index.get(root_id) {
                     out[at].parts.extend(entry.parts);
+                    if entry.turn.is_some() {
+                        out[at].turn = entry.turn;
+                    }
                     if entry.duration_ms.is_some() {
                         out[at].duration_ms = entry.duration_ms;
                     }
@@ -1824,6 +1973,8 @@ impl<'a> SegmentWriter<'a> {
                 status: Some(MessageStatus::Streaming),
                 continuation_of: None,
                 duration_ms: None,
+                turn: None,
+                context_omitted: None,
             },
         )?;
         map.insert_container("parts", LoroList::new())?;
@@ -2155,6 +2306,8 @@ mod tests {
             status: None,
             continuation_of: None,
             duration_ms: None,
+            turn: None,
+            context_omitted: None,
         };
         for i in 0..200 {
             doc.push_message(&entry(&format!("row-{i}"))).unwrap();
@@ -2217,6 +2370,8 @@ mod tests {
             status: None,
             continuation_of: None,
             duration_ms: None,
+            turn: None,
+            context_omitted: None,
         };
         let b = Arc::new(SessionDoc::init("b").unwrap());
         for i in 0..5 {
@@ -2262,6 +2417,8 @@ mod tests {
             status: None,
             continuation_of: None,
             duration_ms: None,
+            turn: None,
+            context_omitted: None,
         };
         let shared: Arc<OnceLock<Arc<SessionDoc>>> = Arc::default();
         let update: Arc<Mutex<Option<Vec<u8>>>> = Arc::default();
@@ -2330,6 +2487,8 @@ mod tests {
             status: None,
             continuation_of: None,
             duration_ms: None,
+            turn: None,
+            context_omitted: None,
         };
         let a = SessionDoc::init("moves").unwrap();
         for i in 0..20 {
@@ -2347,6 +2506,7 @@ mod tests {
             edited_at: None,
             delivery_gate: None,
             config: None,
+            config_access_explicit: None,
         };
         a.push_queued(&row("q1")).unwrap();
         a.set_queued_text("q1", "later, edited", 2).unwrap();
@@ -2442,6 +2602,8 @@ mod tests {
             status: None,
             continuation_of: continuation_of.map(Into::into),
             duration_ms: None,
+            turn: None,
+            context_omitted: None,
         };
         for i in 0..50 {
             doc.push_message(&entry(&format!("row-{i}"), None)).unwrap();
@@ -2513,9 +2675,14 @@ mod tests {
             id: "fork:side".into(),
             source_chat_id: "main".into(),
             source_title: "Main conversation".into(),
+            fork_kind: None,
+            through_entry_id: None,
+            running_request: None,
         };
         doc.push_message(&SessionMessageEntry {
             duration_ms: None,
+            turn: None,
+            context_omitted: None,
             id: "fork:side".into(),
             role: MessageRole::System,
             parts: vec![seam.clone()],
@@ -2560,6 +2727,8 @@ mod tests {
         };
         doc.push_message(&SessionMessageEntry {
             duration_ms: None,
+            turn: None,
+            context_omitted: None,
             id: "switch:1".into(),
             role: MessageRole::System,
             parts: vec![seam.clone()],
@@ -2593,6 +2762,8 @@ mod tests {
                 status: Some(MessageStatus::Complete),
                 continuation_of: (segment > 0).then(|| "segment-0".into()),
                 duration_ms: None,
+                turn: None,
+                context_omitted: None,
             })
             .unwrap();
         }
@@ -2630,6 +2801,8 @@ mod tests {
                 status: Some(MessageStatus::Complete),
                 continuation_of: continuation_of.map(Into::into),
                 duration_ms: None,
+                turn: None,
+                context_omitted: None,
             })
             .unwrap();
         };
@@ -2742,7 +2915,118 @@ mod tests {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            turn: None,
+            context_omitted: None,
         }
+    }
+
+    #[test]
+    fn push_messages_is_one_commit() {
+        use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+        let doc = SessionDoc::init("batch").unwrap();
+        let commits = Arc::new(AtomicUsize::new(0));
+        let observed = commits.clone();
+        let _sub = doc.doc().subscribe_root(Arc::new(move |_| {
+            observed.fetch_add(1, Ordering::SeqCst);
+        }));
+        let entries = vec![user_entry("u1", "first"), user_entry("u2", "second")];
+        doc.push_messages(&entries).unwrap();
+        assert_eq!(commits.load(Ordering::SeqCst), 1);
+        assert_eq!(doc.read_entries().unwrap(), entries);
+        let restored = SessionDoc::from_doc(LoroDoc::new());
+        restored.import(&doc.export_snapshot().unwrap()).unwrap();
+        assert_eq!(restored.read_entries().unwrap(), entries);
+    }
+
+    #[test]
+    fn a_turn_mark_survives_the_doc_and_is_written_once() {
+        let doc = SessionDoc::init("turn").unwrap();
+        doc.push_message(&user_entry("u", "hello")).unwrap();
+        let mut continuation = user_entry("c", "continued");
+        continuation.role = MessageRole::Assistant;
+        continuation.continuation_of = Some("u".into());
+        doc.push_message(&continuation).unwrap();
+        let mark = TurnMark { opened_by: "u".into(), outcome: TurnOutcome::Completed };
+        assert!(doc.set_turn_mark("u", &mark).unwrap());
+        assert!(!doc.set_turn_mark("u", &TurnMark { opened_by: "other".into(), outcome: TurnOutcome::Errored }).unwrap());
+        assert!(!doc.set_turn_mark("missing", &mark).unwrap());
+        let restored = SessionDoc::init("copy").unwrap();
+        restored.import(&doc.export_snapshot().unwrap()).unwrap();
+        let entries = restored.read_entries().unwrap();
+        assert_eq!(entries[0].turn, None);
+        assert_eq!(entries[1].turn, Some(mark.clone()));
+        assert_eq!(join_continuation_entries(entries.clone())[0].turn, Some(mark.clone()));
+        assert_eq!(join_continuation_shared(entries.into_iter().map(std::sync::Arc::new).collect())[0].turn, Some(mark));
+        let mut json = serde_json::to_value(user_entry("newer", "keep me")).unwrap();
+        json["turn"] = serde_json::json!({"openedBy": "u", "outcome": "future"});
+        let entry = decode_entry_json(json.clone()).unwrap();
+        assert_eq!(entry.id, "newer");
+        assert_eq!(entry.turn, None);
+        assert_eq!(serde_json::from_value::<SessionMessageEntry>(json).unwrap(), entry);
+        let map = match doc.doc().get_list("messages").get(0).unwrap() {
+            loro::ValueOrContainer::Container(loro::Container::Map(map)) => map,
+            _ => panic!("entry map"),
+        };
+        map.insert("turn", "future").unwrap();
+        doc.commit();
+        assert_eq!(doc.read_entries().unwrap()[0].id, "u");
+        assert_eq!(doc.read_entries().unwrap()[0].turn, None);
+        assert!(!doc.set_turn_mark("u", &TurnMark { opened_by: "u".into(), outcome: TurnOutcome::Interrupted }).unwrap());
+    }
+
+    #[test]
+    fn omitted_context_is_kept_on_the_message() {
+        let doc = SessionDoc::init("omitted").unwrap();
+        doc.push_message(&user_entry("u", "hello")).unwrap();
+        assert_eq!(doc.read_entries().unwrap()[0].context_omitted, None);
+        assert!(!doc.set_context_omitted("missing", 5).unwrap());
+        assert!(doc.set_context_omitted("u", 5).unwrap());
+        assert!(doc.set_context_omitted("u", 7).unwrap());
+        let restored = SessionDoc::init("copy").unwrap();
+        restored.import(&doc.export_snapshot().unwrap()).unwrap();
+        assert_eq!(restored.read_entries().unwrap()[0].context_omitted, Some(7));
+        let mut json = serde_json::to_value(user_entry("old", "hello")).unwrap();
+        assert!(json.get("contextOmitted").is_none());
+        assert_eq!(decode_entry_json(json.clone()).unwrap().context_omitted, None);
+        json["contextOmitted"] = serde_json::json!(-1);
+        let entry = decode_entry_json(json).unwrap();
+        assert_eq!(entry.id, "old");
+        assert_eq!(entry.context_omitted, None);
+        let mut entry = user_entry("explicit", "hello");
+        entry.context_omitted = Some(3);
+        doc.push_message(&entry).unwrap();
+        assert_eq!(doc.read_entries().unwrap()[1], entry);
+    }
+
+    #[test]
+    fn a_fork_seam_carries_its_origin() {
+        let old = serde_json::json!({"kind": "fork", "id": "fork", "sourceChatId": "source", "sourceTitle": "Source"});
+        let seam: MessagePart = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&seam).unwrap(), old);
+        assert_eq!(from_doc_part(to_doc_part(&seam).unwrap()), seam);
+        let mut newer = old.clone();
+        newer["forkKind"] = serde_json::json!("future");
+        assert_eq!(serde_json::from_value::<MessagePart>(newer.clone()).unwrap(), seam);
+        assert_eq!(from_doc_part(serde_json::from_value(newer.clone()).unwrap()), seam);
+        newer["forkKind"] = serde_json::json!({"future": true});
+        assert_eq!(serde_json::from_value::<MessagePart>(newer.clone()).unwrap(), seam);
+        assert_eq!(from_doc_part(serde_json::from_value(newer).unwrap()), seam);
+        let seam = MessagePart::Fork {
+            id: "fork".into(), source_chat_id: "source".into(), source_title: "Source".into(),
+            fork_kind: Some(ForkKind::Branch), through_entry_id: Some("a1".into()), running_request: Some("u2".into()),
+        };
+        let mut entry = user_entry("seam", "");
+        entry.role = MessageRole::System;
+        entry.parts = vec![seam.clone()];
+        let doc = SessionDoc::init("fork").unwrap();
+        doc.push_message(&entry).unwrap();
+        let restored = SessionDoc::init("copy").unwrap();
+        restored.import(&doc.export_snapshot().unwrap()).unwrap();
+        assert_eq!(restored.read_entries().unwrap(), vec![entry]);
+        let json = serde_json::to_value(&seam).unwrap();
+        assert_eq!(json["forkKind"], "branch");
+        assert_eq!(json["throughEntryId"], "a1");
+        assert_eq!(json["runningRequest"], "u2");
     }
 
     #[test]
@@ -3004,6 +3288,8 @@ mod tests {
             status: Some(MessageStatus::Aborted),
             continuation_of: None,
             duration_ms: None,
+            turn: None,
+            context_omitted: None,
         })
         .unwrap();
         let picked = vec![zeron_proto::UserInputAnswer {
@@ -3046,6 +3332,8 @@ mod tests {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            turn: None,
+            context_omitted: None,
         })
         .unwrap();
         assert_eq!(doc.read_entries().unwrap()[0].parts[0], answered);
@@ -3476,6 +3764,8 @@ mod tests {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            turn: None,
+            context_omitted: None,
         })
         .unwrap();
         let entries = doc.read_entries().unwrap();

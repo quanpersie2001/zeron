@@ -100,6 +100,7 @@ else
 fi
 
 read -r turnline || exit 1
+[ -n "$FAKE_CODEX_TURN_LOG" ] && printf '%s\n' "$turnline" >> "$FAKE_CODEX_TURN_LOG"
 tid=$(rid "$turnline")
 
 if has "$turnline" '"method":"thread/compact/start"'; then

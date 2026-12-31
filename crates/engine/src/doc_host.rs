@@ -14,7 +14,7 @@ use zeron_doc::{
     CommandBasedOn, CommandDisposition, DocError, EvaluationContext,
     MessagePart, MessageRole, MessageStatus, QueueDeliveryGate, QueuedMessage, SessionCommandEntry,
     SessionCommandPayload, SessionCommandStatus, SessionDoc, SessionMessageEntry, SubagentStatus,
-    evaluate_command,
+    TurnMark, evaluate_command,
 };
 use zeron_proto::{ConversationSourceContext, HarnessId, UserInputAnswer, UserInputQuestion};
 use zeron_sync::DocsStore;
@@ -87,6 +87,158 @@ const RELAY_BACKOFF_CAP: std::time::Duration = std::time::Duration::from_secs(30
 const RELAY_CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 const RELAY_GIVE_UP: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 const RELAY_MIN_VERSION: (u64, u64, u64) = (0, 2, 12);
+
+const COMMAND_DISCOVERY_FAILURE: &str =
+    "OpenCode could not load project commands. Check OpenCode and the project configuration, then retry.";
+
+// Keep refusal text independent of project paths, IDs, and provider diagnostics:
+// these exact strings can also safely cross the watch/relay trust boundary.
+const DELEGATED_PROJECTLESS_WORKTREE: &str = concat!(
+    "A projectless delegated child can't run in a worktree; ",
+    "read other directories by absolute path; use `project` for another repository; use isolation \"worktree\" for a separate checkout"
+);
+const DELEGATED_PROJECTLESS_CWD: &str = concat!(
+    "A projectless delegated child's cwd must be its scratch folder; ",
+    "read other directories by absolute path; use `project` for another repository; use isolation \"worktree\" for a separate checkout"
+);
+const DELEGATED_WORKTREE: &str = concat!(
+    "A delegated child's worktree must belong to its project's repository; ",
+    "read other directories by absolute path; use `project` for another repository; use isolation \"worktree\" for a separate checkout"
+);
+const DELEGATED_GIT_CWD: &str = concat!(
+    "A delegated child's cwd must be its project's checkout or a worktree of the same repository; ",
+    "read other directories by absolute path; use `project` for another repository; use isolation \"worktree\" for a separate checkout"
+);
+const DELEGATED_FOLDER_CWD: &str = concat!(
+    "A delegated child's cwd must be exactly its project's folder because that folder is not a git repository; ",
+    "read other directories by absolute path; use `project` for another repository; use isolation \"worktree\" for a separate checkout"
+);
+const DELEGATED_PROJECT_UNAVAILABLE: &str =
+    "A delegated child's project is unavailable on this device";
+
+// A command's resolution can contain arbitrary provider output (including
+// echoed prompts or credentials), and may have been written by an older peer.
+// Only expose fixed, engine-authored text on the send and relay RPCs.
+fn public_command_resolution(resolution: &str) -> Option<&'static str> {
+    const SAFE: &[&str] = &[
+        COMMAND_DISCOVERY_FAILURE,
+        DELEGATED_PROJECTLESS_WORKTREE,
+        DELEGATED_PROJECTLESS_CWD,
+        DELEGATED_WORKTREE,
+        DELEGATED_GIT_CWD,
+        DELEGATED_FOLDER_CWD,
+        DELEGATED_PROJECT_UNAVAILABLE,
+        "attachments never arrived",
+        "interrupted before completion — retry to send again",
+        "its time ran out while it waited — superseded by retry",
+        "interrupted before completion — superseded by retry",
+        "no live run and no prior run config",
+    ];
+    SAFE.iter().copied().find(|text| *text == resolution)
+}
+
+fn send_message_id(command: &SessionCommandEntry) -> Option<&str> {
+    match &command.payload {
+        SessionCommandPayload::Run { message_id, .. } => Some(message_id),
+        SessionCommandPayload::Steer { message_id, .. } => message_id.as_deref(),
+        _ => None,
+    }
+}
+
+fn command_error_resolution(entry: &SessionCommandEntry, error: EngineError) -> Option<String> {
+    if !matches!(
+        entry.payload,
+        SessionCommandPayload::Run { .. } | SessionCommandPayload::Steer { .. }
+    ) {
+        return Some(error.to_string());
+    }
+    match error {
+        EngineError::CommandDiscovery(_) => Some(COMMAND_DISCOVERY_FAILURE.into()),
+        EngineError::RunRefused(reason) => public_command_resolution(&reason).map(str::to_owned),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod command_resolution_tests {
+    use super::*;
+
+    #[test]
+    fn send_errors_preserve_fixed_refusals_and_redact_diagnostics() {
+        let request = serde_json::from_value(serde_json::json!({
+            "prompt": "private user text", "cwd": "/private/path", "sandbox": "workspace-write",
+        }))
+        .unwrap();
+        for payload in [
+            SessionCommandPayload::Run {
+                request,
+                message_id: "message".into(),
+            },
+            SessionCommandPayload::Steer {
+                prompt: "private user text".into(),
+                message_id: Some("message".into()),
+            },
+            SessionCommandPayload::Steer {
+                prompt: "private user text".into(),
+                message_id: None,
+            },
+        ] {
+            let entry = SessionCommandEntry {
+                id: "command".into(),
+                payload,
+                issued_by: "device".into(),
+                issued_at: 0,
+                based_on: None,
+                expires_at: None,
+                status: SessionCommandStatus::Pending,
+                resolution: None,
+            };
+            for reason in [
+                DELEGATED_PROJECTLESS_WORKTREE,
+                DELEGATED_PROJECTLESS_CWD,
+                DELEGATED_WORKTREE,
+                DELEGATED_GIT_CWD,
+                DELEGATED_FOLDER_CWD,
+                DELEGATED_PROJECT_UNAVAILABLE,
+            ] {
+                assert_eq!(
+                    command_error_resolution(&entry, EngineError::RunRefused(reason.into()))
+                        .as_deref(),
+                    Some(reason)
+                );
+                assert_eq!(public_command_resolution(reason), Some(reason));
+                let tainted = format!("{reason} private user text credential=secret");
+                assert_eq!(public_command_resolution(&tainted), None);
+                assert_eq!(
+                    command_error_resolution(&entry, EngineError::RunRefused(tainted)),
+                    None
+                );
+            }
+            for error in [
+                EngineError::Other("private user text credential=secret".into()),
+                EngineError::Harness(zeron_harness::HarnessError::Protocol(
+                    "credential=secret".into(),
+                )),
+                EngineError::RunRefused(
+                    "A delegated child's project credential=secret is unavailable on this device"
+                        .into(),
+                ),
+            ] {
+                assert_eq!(command_error_resolution(&entry, error), None);
+            }
+            assert_eq!(
+                command_error_resolution(
+                    &entry,
+                    EngineError::CommandDiscovery(zeron_harness::HarnessError::Protocol(
+                        "private user text credential=secret".into()
+                    ))
+                )
+                .as_deref(),
+                Some(COMMAND_DISCOVERY_FAILURE)
+            );
+        }
+    }
+}
 
 #[derive(Clone)]
 pub struct EdgeConfig {
@@ -215,6 +367,8 @@ fn sidecar_tombstone_body(part_id: &str, content_type: &str) -> Vec<u8> {
             status: Some(zeron_doc::MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            turn: None,
+            context_omitted: None,
         };
         serde_json::to_vec(&vec![entry])
             .unwrap_or_else(|_| b"[]".to_vec())
@@ -306,6 +460,7 @@ struct DocHostInner {
     transfers: watch::Sender<Vec<zeron_proto::TransferProgress>>,
     connectivity_grace: Mutex<DegradeGrace>,
     executing: Mutex<HashSet<String>>,
+    retry_delivery_gate: Mutex<()>,
     links: OnceLock<Arc<zeron_rpc::LinkCache>>,
     http: reqwest::Client,
     held_active: Mutex<HashSet<String>>,
@@ -555,6 +710,89 @@ pub struct TranscriptSnapshot {
     pub replay_baseline: Arc<zeron_doc::TranscriptBaseline>,
 }
 
+#[derive(Default)]
+struct InferredTurns {
+    // Once a remote stream is observed, later complete segments can still be
+    // steers in that same turn. Only the previously settled prefix is safe to
+    // retain when it streams again, until durable turn marks remove ambiguity.
+    remote_settled: Option<std::collections::HashSet<String>>,
+    entries: HashMap<String, (Arc<SessionMessageEntry>, Arc<SessionMessageEntry>)>,
+}
+
+fn inferred_turn_marks<'a, E: std::borrow::Borrow<SessionMessageEntry>>(
+    entries: &'a [E],
+    running: Option<&str>,
+    remote_settled: Option<&'a std::collections::HashSet<String>>,
+) -> impl Iterator<Item = (String, TurnMark)> + 'a {
+    let marked_start = zeron_doc::marked_turn_start(entries);
+    // A remote viewer cannot distinguish completed segments from replies split by a steer.
+    let unsettled_remote = running.is_none() && entries.iter().rev()
+        .find(|entry| entry.borrow().role == MessageRole::Assistant)
+        .is_some_and(|entry| entry.borrow().status == Some(MessageStatus::Streaming));
+    let turns = match marked_start {
+        Some(0) => Vec::new(),
+        Some(at) => zeron_doc::turns(&entries[..=at], running),
+        None => zeron_doc::turns(entries, running),
+    };
+    turns.into_iter().filter_map(move |turn| {
+        if (marked_start.is_none() && unsettled_remote
+            && !remote_settled.is_some_and(|ids| ids.contains(&turn.last_id)))
+            || marked_start.is_some_and(|at| turn.end >= at)
+            || entries[turn.end].borrow().turn.is_some()
+        {
+            return None;
+        }
+        turn.outcome.map(|outcome| (turn.last_id, TurnMark {
+            opened_by: turn.opened_by.unwrap_or_default(),
+            outcome,
+        }))
+    })
+}
+
+/// The joined transcript with the turn ends inferred for entries from before turns were marked.
+fn with_inferred_turns(
+    raw: Vec<Arc<SessionMessageEntry>>,
+    running: Option<&str>,
+    kept: &mut InferredTurns,
+) -> Vec<Arc<SessionMessageEntry>> {
+    if zeron_doc::marked_turn_start(&raw).is_some() {
+        kept.remote_settled = None;
+    } else if running.is_none() && raw.iter().rev()
+        .find(|entry| entry.role == MessageRole::Assistant)
+        .is_some_and(|entry| entry.status == Some(MessageStatus::Streaming))
+    {
+        kept.remote_settled.get_or_insert_with(|| kept.entries.keys().cloned().collect());
+    }
+    let mut marks: HashMap<_, _> = inferred_turn_marks(&raw, running, kept.remote_settled.as_ref())
+        .map(|(id, mark)| (id, (mark, false)))
+        .collect();
+    let mut joined = zeron_doc::join_continuation_shared(raw);
+    if marks.is_empty() {
+        kept.entries.clear();
+        return joined;
+    }
+    for entry in &mut joined {
+        if entry.turn.is_some() {
+            continue;
+        }
+        let Some((mark, used)) = marks.get_mut(&entry.id) else { continue };
+        *used = true;
+        if let Some((source, marked)) = kept.entries.get(&entry.id) {
+            if Arc::ptr_eq(source, entry) && marked.turn.as_ref() == Some(&*mark) {
+                *entry = marked.clone();
+                continue;
+            }
+        }
+        let mut marked = (**entry).clone();
+        marked.turn = Some(mark.clone());
+        let marked = Arc::new(marked);
+        kept.entries.insert(entry.id.clone(), (entry.clone(), marked.clone()));
+        *entry = marked;
+    }
+    kept.entries.retain(|id, _| marks.get(id).is_some_and(|(_, used)| *used));
+    joined
+}
+
 pub struct ChatDocHandle {
     chat_id: String,
     device_id: String,
@@ -565,6 +803,8 @@ pub struct ChatDocHandle {
     runtime: Option<tokio::runtime::Handle>,
     messages_tx: watch::Sender<TranscriptSnapshot>,
     transcript_import: Mutex<()>,
+    running: Mutex<Option<Arc<Mutex<Option<String>>>>>,
+    inferred_turns: Mutex<InferredTurns>,
     transcript_history: Arc<Mutex<crate::transcript_history::TranscriptHistory>>,
     queue_tx: watch::Sender<Vec<QueuedMessage>>,
     changes: watch::Receiver<u64>,
@@ -1382,6 +1622,47 @@ impl ChatDocHandle {
         self.doc.clone()
     }
 
+    pub(crate) fn track_turn(&self, opened_by: Arc<Mutex<Option<String>>>) {
+        *lock(&self.running) = Some(opened_by);
+    }
+
+    pub(crate) fn newest_entries_with_turns(
+        &self,
+        max_entries: usize,
+        max_parts: usize,
+    ) -> Result<Vec<SessionMessageEntry>, DocError> {
+        let running = lock(&self.running).as_ref().and_then(|opened_by| lock(opened_by).clone());
+        // Infer before joining: a complete root can have an aborted continuation.
+        let mut tail = self.doc.read_newest_entries_raw(max_entries, max_parts)?;
+        if running.as_ref().is_some_and(|opener| !tail.iter().any(|entry| &entry.id == opener)) {
+            return Ok(zeron_doc::join_continuation_entries(tail));
+        }
+        if tail.iter().filter_map(|entry| entry.turn.as_ref()).any(|mark| {
+            !tail.iter().any(|entry| entry.id == mark.opened_by)
+        }) {
+            // A marked turn may have swallowed earlier replies in this tail.
+            return Ok(zeron_doc::join_continuation_entries(tail));
+        }
+        // A clipped legacy reply has no opener; the full since frame will reconcile it.
+        let start = tail.iter().position(|entry| entry.role == MessageRole::User || entry.turn.is_some())
+            .unwrap_or(tail.len());
+        tail.drain(..start);
+        let roots: std::collections::HashSet<_> = tail.iter().filter(|entry| entry.continuation_of.is_none())
+            .map(|entry| entry.id.clone()).collect();
+        tail.retain(|entry| entry.continuation_of.as_ref().is_none_or(|root| roots.contains(root)));
+        let kept = lock(&self.inferred_turns);
+        let settled = kept.remote_settled.clone()
+            .unwrap_or_else(|| kept.entries.keys().cloned().collect());
+        let mut marks: HashMap<_, _> = inferred_turn_marks(&tail, running.as_deref(), Some(&settled)).collect();
+        drop(kept);
+        for entry in &mut tail {
+            if entry.turn.is_none() {
+                entry.turn = marks.remove(&entry.id);
+            }
+        }
+        Ok(zeron_doc::join_continuation_entries(tail))
+    }
+
     pub fn watch_messages(&self) -> watch::Receiver<TranscriptSnapshot> {
         self.touch();
         if let Some(chat2) = lock(&self.chat2).as_ref() {
@@ -1400,6 +1681,71 @@ impl ChatDocHandle {
             self.publish_messages_locked();
         }
         rx
+    }
+
+    pub(crate) fn watch_send_commands(&self) -> (watch::Receiver<()>, loro::Subscription) {
+        let (tx, rx) = watch::channel(());
+        let sub = self.doc.doc().subscribe_root(Arc::new(move |event| {
+            if event.events.iter().any(|change| {
+                matches!(change.path.first(), Some((_, loro::Index::Key(key)))
+                    if key.as_str() == "commands"
+                        || (key.as_str() == "messages" && change.path.len() <= 2))
+            }) {
+                // A user row can land after its command was applied. Nested
+                // part updates cannot acknowledge a send and need no refresh.
+                tx.send_replace(());
+            }
+        }));
+        (rx, sub)
+    }
+
+    pub(crate) fn send_commands(&self) -> Result<serde_json::Value, EngineError> {
+        let commands = self.doc.read_commands()?;
+        let mut attempts = std::collections::BTreeMap::new();
+        for command in &commands {
+            if command.issued_by != self.device_id {
+                continue;
+            }
+            let Some(message_id) = send_message_id(command) else {
+                continue;
+            };
+            let (live, failure) = match command.status {
+                SessionCommandStatus::Pending | SessionCommandStatus::Applied => (true, None),
+                SessionCommandStatus::Rejected => (false, Some("The agent rejected this send.")),
+                SessionCommandStatus::Expired => (false, Some("The send expired before it reached the agent.")),
+                SessionCommandStatus::Superseded => (false, Some("This send was superseded by another command.")),
+                SessionCommandStatus::Cancelled => continue,
+            };
+            // A live attempt takes precedence over any dead one for this message.
+            // Date (then doc order) breaks ties, not the arrival order of its status.
+            let rank = (live, command.issued_at);
+            if attempts.get(message_id).is_some_and(|(at, _)| *at > rank) {
+                continue;
+            }
+            let failure = failure.map(|fallback| {
+                command.resolution.as_deref().and_then(public_command_resolution).unwrap_or(fallback)
+            });
+            attempts.insert(message_id, (rank, serde_json::json!({
+                "messageId": message_id, "commandId": command.id,
+                "status": command.status, "failure": failure,
+            })));
+        }
+        // The transcript acknowledges delivery, including any earlier failed
+        // attempts for the same message. Scan only row IDs once: decoding or
+        // copying the transcript here would also read every historical body.
+        let messages = self.doc.doc().get_list("messages");
+        for index in 0..messages.len() {
+            if attempts.is_empty() {
+                break;
+            }
+            let Some(loro::ValueOrContainer::Container(loro::Container::Map(row))) = messages.get(index) else {
+                continue;
+            };
+            if let Some(loro::ValueOrContainer::Value(loro::LoroValue::String(id))) = row.get("id") {
+                attempts.remove(id.as_str());
+            }
+        }
+        Ok(serde_json::Value::Array(attempts.into_values().map(|(_, attempt)| attempt).collect()))
     }
 
     pub fn watch_queue(&self) -> watch::Receiver<Vec<QueuedMessage>> {
@@ -1500,6 +1846,8 @@ impl ChatDocHandle {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            turn: None,
+            context_omitted: None,
         })
     }
 
@@ -1545,6 +1893,8 @@ impl ChatDocHandle {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            turn: None,
+            context_omitted: None,
         })?;
         self.doc.mark_provider_switched()?;
         Ok(true)
@@ -1587,6 +1937,24 @@ impl ChatDocHandle {
         Ok(stamped)
     }
 
+    pub fn settle_lost_turn(
+        &self,
+        outcome: zeron_doc::TurnOutcome,
+        opened_by: Option<&str>,
+    ) -> Result<bool, DocError> {
+        let entries = self.doc.read_entries_shared()?;
+        if let Some((opened_by, tail)) = zeron_doc::unsettled_turn(&entries, opened_by) {
+            if self.doc.set_turn_mark(&tail, &zeron_doc::TurnMark {
+                opened_by,
+                outcome,
+            })? {
+                self.publish_messages();
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub fn note_turn_failure(&self, key: &str, note: &str) -> Result<(), DocError> {
         let id = format!("{key}-interrupted");
         if self.doc.read_entries_shared()?.iter().any(|entry| entry.id == id) {
@@ -1601,6 +1969,8 @@ impl ChatDocHandle {
             status: Some(MessageStatus::Aborted),
             continuation_of: None,
             duration_ms: None,
+            turn: None,
+            context_omitted: None,
         })?;
         self.doc
             .append_error_part(&id, &format!("{id}-note"), note)?;
@@ -1615,11 +1985,17 @@ impl ChatDocHandle {
 
     fn publish_messages_locked(&self) {
         self.mirror_dirty.store(false, Ordering::Release);
+        // A stale opener is safe with newer marks, but a cleared opener is not safe with older entries.
+        let running = lock(&self.running).as_ref().and_then(|opened_by| lock(opened_by).clone());
         match self.doc.read_entries_shared() {
             Ok(entries) => {
                 let replay_baseline =
                     lock(&self.transcript_history).snapshot(self.doc.doc(), &entries);
-                let joined = zeron_doc::join_continuation_shared(entries);
+                let joined = with_inferred_turns(
+                    entries,
+                    running.as_deref(),
+                    &mut lock(&self.inferred_turns),
+                );
                 self.messages_tx.send_replace(TranscriptSnapshot {
                     entries: Arc::new(joined),
                     replay_baseline: replay_baseline.clone(),
@@ -1642,6 +2018,7 @@ impl ChatDocHandle {
             self.mirror_dirty.store(true, Ordering::Release);
             self.messages_tx.send_replace(TranscriptSnapshot::default());
             self.doc.set_keep_read_cache(false);
+            *lock(&self.inferred_turns) = Default::default();
             *lock(&self.transcript_history) = Default::default();
         } else {
             self.publish_messages_locked();
@@ -1715,6 +2092,7 @@ impl DocHost {
                 store_looks: Mutex::new(HashMap::new()),
                 connectivity_grace: Mutex::new(DegradeGrace::default()),
                 executing: Mutex::new(HashSet::new()),
+                retry_delivery_gate: Mutex::new(()),
                 links: OnceLock::new(),
                 http: reqwest::Client::builder()
                     .pool_max_idle_per_host(2)
@@ -1881,6 +2259,9 @@ impl DocHost {
             }
         };
         if !stamped.is_empty() {
+            if let Err(err) = sessions.settle_lost_turn(&handle, zeron_doc::TurnOutcome::Interrupted) {
+                tracing::warn!(chat = %handle.chat_id, error = %err, "lost turn mark failed");
+            }
             tracing::warn!(chat = %handle.chat_id, "a turn was lost with this machine's disk");
             return;
         }
@@ -1899,6 +2280,9 @@ impl DocHost {
             tracing::warn!(chat = %handle.chat_id, "a turn was lost with this machine's disk");
             if let Err(err) = handle.note_turn_failure(&last.id, ROLLED_BACK_NOTE) {
                 tracing::warn!(chat = %handle.chat_id, error = %err, "noting a lost turn failed");
+            }
+            if let Err(err) = sessions.settle_lost_turn(&handle, zeron_doc::TurnOutcome::Interrupted) {
+                tracing::warn!(chat = %handle.chat_id, error = %err, "lost turn mark failed");
             }
         }
     }
@@ -2448,6 +2832,8 @@ impl DocHost {
             runtime: tokio::runtime::Handle::try_current().ok(),
             messages_tx,
             transcript_import: Mutex::default(),
+            running: Mutex::default(),
+            inferred_turns: Mutex::default(),
             transcript_history,
             queue_tx,
             changes: changed_rx.clone(),
@@ -4513,6 +4899,21 @@ impl DocHost {
         transfers: Vec<crate::uploads::AttachmentTransfer>,
         config: Option<zeron_proto::ChatConfig>,
     ) -> Result<String, EngineError> {
+        self.queue_message_with_config_intent(
+            chat_id, text, attachments, hold_for_turn_end, transfers, config, None,
+        )
+    }
+
+    pub fn queue_message_with_config_intent(
+        &self,
+        chat_id: &str,
+        text: &str,
+        attachments: Vec<String>,
+        hold_for_turn_end: bool,
+        transfers: Vec<crate::uploads::AttachmentTransfer>,
+        config: Option<zeron_proto::ChatConfig>,
+        config_access_explicit: Option<bool>,
+    ) -> Result<String, EngineError> {
         let handle = self.open(chat_id)?;
         let id = new_id();
         let item = QueuedMessage {
@@ -4525,6 +4926,7 @@ impl DocHost {
             edited_at: None,
             delivery_gate: None,
             config,
+            config_access_explicit,
         };
         if self.hold_row_if_needed(chat_id, &item, &transfers)? {
             self.unarchive_on_send(chat_id);
@@ -5008,10 +5410,8 @@ impl DocHost {
         }
         if self.sessions().is_some_and(|sessions| {
             sessions.defers_to_turn_end(chat_id, None)
-                || candidate
-                    .config
-                    .as_ref()
-                    .is_some_and(|cfg| !sessions.live_run_matches_config(chat_id, cfg))
+                || (sessions.turn_in_flight(chat_id)
+                    && !self.queued_config_matches_live(&sessions, chat_id, &candidate))
         }) {
             let Some(item) = handle.doc.take_queued(id)? else {
                 return Ok(false);
@@ -5088,10 +5488,7 @@ impl DocHost {
                 return;
             }
             if sessions.holds_background_work(&handle.chat_id) {
-                let effective_cfg = head.config.clone().or_else(|| {
-                    self.workspace()
-                        .and_then(|ws| ws.chat_config(&handle.chat_id))
-                });
+                let effective_cfg = self.queued_config(&handle.chat_id, &head);
                 if let Some(cfg) = effective_cfg
                     && sessions.config_requires_transport_restart(&handle.chat_id, cfg.harness, cfg.access)
                 {
@@ -5251,6 +5648,76 @@ impl DocHost {
         handle.publish_queue();
     }
 
+    // Run commands carry their own ceiling. Reconcile effective access (including
+    // legacy autoApprove) with the latest persisted limits on either device.
+    fn cap_run_to_chat(&self, chat_id: &str, request: &mut zeron_proto::RunRequest) {
+        if let Some(config) = self.workspace().and_then(|ws| ws.chat_config(chat_id)) {
+            let (sandbox, access, capped) = zeron_proto::cap_access(
+                (request.sandbox, request.effective_access()),
+                (config.sandbox, config.access),
+            );
+            request.sandbox = sandbox;
+            if capped {
+                request.auto_approve = false;
+                request.access = access;
+            }
+        }
+    }
+
+    fn queued_config(&self, chat_id: &str, item: &QueuedMessage) -> Option<zeron_proto::ChatConfig> {
+        let current = self.workspace().and_then(|ws| ws.chat_config(chat_id));
+        let Some(mut cfg) = item.config.clone() else {
+            return current;
+        };
+        if let Some(current) = current {
+            cfg.access = match item.config_access_explicit {
+                Some(true) => cfg.access,
+                Some(false) => current.access,
+                // Older clients sent whole snapshots without recording intent. They
+                // may restrict access, but must never undo a later restriction.
+                None => zeron_proto::cap_access(
+                    (current.sandbox, cfg.access), (current.sandbox, current.access),
+                ).1,
+            };
+        }
+        Some(cfg)
+    }
+
+    fn queued_config_matches_live(
+        &self,
+        sessions: &SessionsEngine,
+        chat_id: &str,
+        item: &QueuedMessage,
+    ) -> bool {
+        // Held Runs must dispatch their captured provider and restrictions rather
+        // than steer into whichever provider is currently live.
+        if self.open(chat_id).is_ok_and(|handle| lock(&handle.held_sends).contains_key(&item.id)) {
+            return false;
+        }
+        let config = self.queued_config(chat_id, item);
+        config.is_none_or(|cfg| {
+            sessions.live_run_matches_config(chat_id, &cfg)
+                && sessions.last_request(chat_id).is_some_and(|request| {
+                    // First-run requests can omit the provider that dispatch resolved.
+                    // For a parked run with no recorded provider, use normal dispatch.
+                    let harness = request.harness.or_else(|| sessions.live_harness(chat_id));
+                    // A queued picker snapshot doesn't replace the chat's sandbox.
+                    let sandbox = if item.config.is_some() {
+                        self.request_from_chat_row(chat_id, "")
+                            .map_or(request.sandbox, |current| current.sandbox)
+                    } else {
+                        cfg.sandbox
+                    };
+                    harness == Some(cfg.harness)
+                        && request.effective_access() == cfg.access
+                        && request.sandbox == sandbox
+                        && request.model == cfg.model
+                        && request.reasoning == cfg.reasoning
+                        && request.model_options == cfg.model_options
+                })
+        })
+    }
+
     async fn dispatch_queued(
         &self,
         handle: &Arc<ChatDocHandle>,
@@ -5268,18 +5735,17 @@ impl DocHost {
             ));
         }
         let mut attachments = item.attachments.clone();
-        let held = lock(&handle.held_sends).remove(&item.id);
-        let mut prompt = if held.is_some() {
+        let held = lock(&handle.held_sends).get(&item.id).cloned();
+        let held_run = held.is_some();
+        let mut prompt = if held_run {
             item.text.clone()
         } else {
             queued_message_prompt(&item.text, &attachments)
         };
         self.resolve_attachment_refs(&mut prompt, &mut attachments);
         if send == QueueSend::Steer
-            && item
-                .config
-                .as_ref()
-                .is_none_or(|cfg| sessions.live_run_matches_config(chat_id, cfg))
+            && !held_run
+            && self.queued_config_matches_live(&sessions, chat_id, item)
         {
             match sessions
                 .steer_now(
@@ -5303,12 +5769,12 @@ impl DocHost {
         if send == QueueSend::Interrupt && sessions.turn_in_flight(chat_id) {
             sessions.stop_turn(chat_id).await?;
         }
+        let config = self.queued_config(chat_id, item);
         let previous = sessions.last_request(chat_id);
         let request = held.or_else(|| {
             self.request_from_chat_row(chat_id, &prompt)
                 .map(|mut current| {
                     if let Some(previous) = &previous {
-                        current.auto_approve = previous.auto_approve;
                         current.worktree = previous.worktree.clone();
                     }
                     current
@@ -5320,11 +5786,39 @@ impl DocHost {
                 "no live run and no prior run config".into(),
             ));
         };
-        if let Some(cfg) = &item.config {
+        if item.config.is_some()
+            && let Some(cfg) = &config
+        {
             request.harness = Some(cfg.harness);
             request.model = cfg.model.clone();
             request.reasoning = cfg.reasoning;
             request.model_options = cfg.model_options.clone();
+            // A queued access pick replaces the legacy approval flag. Keep the
+            // request's sandbox: a model/access pick doesn't widen that ceiling.
+            let access = if held_run && item.config_access_explicit != Some(true) {
+                zeron_proto::cap_access(
+                    (request.sandbox, request.effective_access()), (request.sandbox, cfg.access),
+                ).1
+            } else {
+                cfg.access
+            };
+            request.auto_approve = false;
+            request.access = access;
+        } else if !held_run && let Some(cfg) = &config {
+            request.auto_approve = false;
+            request.access = cfg.access;
+        }
+        // A held Run keeps its original restrictions. Only an explicit queued
+        // access pick may replace its access, and no picker widens its sandbox.
+        if let Some(cfg) = &config {
+            let max_sandbox = self.workspace().and_then(|ws| ws.chat_config(chat_id))
+                .map_or(request.sandbox, |current| current.sandbox);
+            let (sandbox, access, _) = zeron_proto::cap_access(
+                (request.sandbox, request.effective_access()), (max_sandbox, cfg.access),
+            );
+            request.sandbox = sandbox;
+            request.auto_approve = false;
+            request.access = access;
         }
         request.prompt = prompt;
         request.resume = None;
@@ -5332,14 +5826,19 @@ impl DocHost {
         let harness = self.harness_for_request(chat_id, &request);
         self.dispatch_with_source_context(&sessions, chat_id, harness, request, Some(message_id))
             .await?;
-        if let Some(cfg) = &item.config
+        lock(&handle.held_sends).remove(&item.id);
+        if item.config.is_some()
             && let Some(ws) = self.workspace()
+            && let Some(cfg) = self.queued_config(chat_id, item)
         {
+            // Dispatch can await provider discovery. Resolve inherited access again
+            // so saving the model pick cannot undo a downgrade made meanwhile.
             let mut updated = ws.chat_config(chat_id).unwrap_or_else(|| cfg.clone());
             updated.harness = cfg.harness;
             updated.model = cfg.model.clone();
             updated.reasoning = cfg.reasoning;
             updated.model_options = cfg.model_options.clone();
+            updated.access = cfg.access;
             if let Err(err) = ws.set_chat_config(chat_id, &updated) {
                 tracing::warn!(chat = %chat_id, error = %err, "queued row chat config update failed");
             }
@@ -5518,18 +6017,38 @@ impl DocHost {
                 links.invalidate(target);
                 Err(format!("relay call failed: {err}"))
             }
-            Ok(Ok(reply)) => Ok(match reply.get("outcome").and_then(|v| v.as_str()) {
-                Some("executed") => "executed",
-                Some("duplicate") => "duplicate",
-                Some("expired") => "expired",
-                Some("superseded") => "superseded",
-                _ => "accepted",
-            }),
+            Ok(Ok(reply)) => {
+                let outcome = match reply["outcome"].as_str() {
+                    Some("executed") => "executed",
+                    Some("rejected") => "rejected",
+                    Some("duplicate") => "duplicate",
+                    Some("expired") => "expired",
+                    Some("superseded") => "superseded",
+                    _ => "accepted",
+                };
+                // The relay can execute before this command's CRDT row reaches the
+                // host. Resolve the origin's existing row from the host's result.
+                let status = serde_json::from_value::<SessionCommandStatus>(reply["status"].clone()).ok();
+                if let Some(status) = status.filter(|s| *s != SessionCommandStatus::Pending)
+                    && let Ok(handle) = self.open(chat_id)
+                    && handle.doc.read_commands().is_ok_and(|commands| commands.iter().any(|c| {
+                        c.id == entry.id && c.status == SessionCommandStatus::Pending
+                    }))
+                {
+                    let resolution = reply["resolution"].as_str().and_then(public_command_resolution);
+                    self.resolve_command(&handle, &entry.id, status, resolution);
+                }
+                Ok(outcome)
+            }
         }
     }
 
     pub fn retry_delivery(&self, chat_id: &str) -> Result<(), EngineError> {
-        self.retry_delivery_within(chat_id, 0)
+        self.retry_delivery_within(chat_id, 0, None)
+    }
+
+    pub(crate) fn retry_send(&self, chat_id: &str, message_id: &str) -> Result<(), EngineError> {
+        self.retry_delivery_within(chat_id, 0, Some(message_id))
     }
 
     pub fn restart_waiting_clocks(&self, chat_id: &str) -> Result<(), EngineError> {
@@ -5540,10 +6059,16 @@ impl DocHost {
         if !known {
             return Ok(());
         }
-        self.retry_delivery_within(chat_id, WAKE_BOOT_MARGIN_MS)
+        self.retry_delivery_within(chat_id, WAKE_BOOT_MARGIN_MS, None)
     }
 
-    fn retry_delivery_within(&self, chat_id: &str, ending_within: i64) -> Result<(), EngineError> {
+    fn retry_delivery_within(
+        &self,
+        chat_id: &str,
+        ending_within: i64,
+        message_id: Option<&str>,
+    ) -> Result<(), EngineError> {
+        let _gate = lock(&self.inner.retry_delivery_gate);
         let handle = self.open(chat_id)?;
         if let Some(chat2) = lock(&handle.chat2).as_ref() {
             chat2.redial();
@@ -5552,7 +6077,11 @@ impl DocHost {
         if held_messages.is_empty() {
             self.nudge_remote_host(chat_id);
         }
-        self.retry_held_sends(chat_id)?;
+        // Held sends use the original chat-wide retry. A command-row retry
+        // must never revive unrelated failed uploads from that outbox.
+        if message_id.is_none() {
+            self.retry_held_sends(chat_id)?;
+        }
         let peer_transfers = self.peer_transfers_needed(chat_id);
         let commands = handle.doc.read_commands()?;
         let ends_by = now_ms() + ending_within;
@@ -5565,6 +6094,9 @@ impl DocHost {
                 c.status == SessionCommandStatus::Pending
                     && !ending(c)
                     && !self.inner.store.is_processed(&c.id).unwrap_or(false)
+                    && message_id.is_none_or(|id| {
+                        c.issued_by == self.inner.config.device_id && send_message_id(c) == Some(id)
+                    })
             })
             .cloned()
             .collect();
@@ -5580,21 +6112,24 @@ impl DocHost {
         let message_landed = |mid: &str| messages.iter().any(|m| m.id == mid);
         let mut latest_dead: HashMap<String, &SessionCommandEntry> = HashMap::new();
         for c in &commands {
-            let Some(mid) = (match &c.payload {
-                SessionCommandPayload::Run { message_id, .. } => Some(message_id.as_str()),
-                SessionCommandPayload::Steer { message_id, .. } => message_id.as_deref(),
-                _ => None,
-            }) else {
+            let Some(mid) = send_message_id(c) else {
                 continue;
             };
-            if message_landed(mid) || held_messages.iter().any(|held| held == mid) {
+            if message_id.is_some_and(|id| id != mid || c.issued_by != self.inner.config.device_id)
+                || message_landed(mid)
+                || held_messages.iter().any(|held| held == mid)
+            {
                 continue;
             }
             let dead = match c.status {
                 SessionCommandStatus::Rejected | SessionCommandStatus::Expired => true,
+                SessionCommandStatus::Superseded if message_id.is_some() => true,
                 SessionCommandStatus::Pending if ending(c) => {
                     !lock(&self.inner.executing).contains(&c.id)
                 }
+                // Before its deadline a row retry must not supersede an
+                // attempt just because processing beat outcome publication.
+                SessionCommandStatus::Pending if message_id.is_some() => false,
                 SessionCommandStatus::Pending => {
                     self.inner.store.is_processed(&c.id).unwrap_or(false)
                         && !lock(&self.inner.executing).contains(&c.id)
@@ -5606,27 +6141,19 @@ impl DocHost {
             }
             let live_attempt = commands.iter().any(|o| {
                 o.id != c.id
-                    && o.status == SessionCommandStatus::Pending
-                    && !ending(o)
-                    && !self.inner.store.is_processed(&o.id).unwrap_or(false)
-                    && match (&o.payload, &c.payload) {
-                        (
-                            SessionCommandPayload::Run { message_id: a, .. },
-                            SessionCommandPayload::Run { message_id: b, .. },
-                        ) => a == b,
-                        (
-                            SessionCommandPayload::Steer { message_id: a, .. },
-                            SessionCommandPayload::Steer { message_id: b, .. },
-                        ) => a == b,
-                        _ => false,
-                    }
+                    && (o.status == SessionCommandStatus::Applied
+                        || (o.status == SessionCommandStatus::Pending
+                            && ((!ending(o) && (message_id.is_some()
+                                || !self.inner.store.is_processed(&o.id).unwrap_or(false)))
+                                || lock(&self.inner.executing).contains(&o.id))))
+                    && send_message_id(o) == Some(mid)
             });
             if live_attempt {
                 continue;
             }
             match latest_dead.entry(mid.to_string()) {
                 std::collections::hash_map::Entry::Occupied(mut slot) => {
-                    if c.issued_at > slot.get().issued_at {
+                    if c.issued_at >= slot.get().issued_at {
                         slot.insert(c);
                     }
                 }
@@ -5645,9 +6172,13 @@ impl DocHost {
                 self.resolve_command(&handle, &old.id, SessionCommandStatus::Rejected, Some(why));
             }
             let now = now_ms();
+            let mut payload = old.payload.clone();
+            if let SessionCommandPayload::Run { request, .. } = &mut payload {
+                self.cap_run_to_chat(chat_id, request);
+            }
             let reissue = SessionCommandEntry {
                 id: new_id(),
-                payload: old.payload.clone(),
+                payload,
                 issued_by: self.inner.config.device_id.clone(),
                 issued_at: now,
                 based_on: messages.last().map(|m| CommandBasedOn {
@@ -5680,6 +6211,16 @@ impl DocHost {
         chat_id: &str,
         entry: SessionCommandEntry,
     ) -> Result<&'static str, EngineError> {
+        self.ingest_relayed_command_with_status(chat_id, entry)
+            .await
+            .map(|(outcome, _, _)| outcome)
+    }
+
+    pub(crate) async fn ingest_relayed_command_with_status(
+        &self,
+        chat_id: &str,
+        entry: SessionCommandEntry,
+    ) -> Result<(&'static str, Option<SessionCommandStatus>, Option<String>), EngineError> {
         let handle = self.open(chat_id)?;
         let missing = self.missing_attachments(&entry);
         if !missing.is_empty() {
@@ -5712,31 +6253,46 @@ impl DocHost {
                 turn_is_past: &turn_is_past,
             },
         );
-        if matches!(disposition, CommandDisposition::Skip) {
-            return Ok("duplicate");
+        let resolved = commands.iter().find(|c| c.id == entry.id && c.status != SessionCommandStatus::Pending);
+        let duplicate = || {
+            let resolution = resolved.and_then(|c| c.resolution.as_deref())
+                .and_then(public_command_resolution).map(str::to_owned);
+            ("duplicate", resolved.map(|c| c.status), resolution)
+        };
+        if resolved.is_some() || matches!(disposition, CommandDisposition::Skip) {
+            return Ok(duplicate());
         }
         if !lock(&self.inner.executing).insert(entry.id.clone()) {
-            return Ok("duplicate");
+            return Ok(duplicate());
         }
         let marked = self.inner.store.mark_processed(&entry.id);
-        let result = match marked {
+        let result: Result<_, EngineError> = match marked {
             Err(err) => Err(err.into()),
-            Ok(false) => Ok("duplicate"),
+            Ok(false) => Ok(duplicate()),
             Ok(true) => match disposition {
-                CommandDisposition::Skip => Ok("duplicate"),
-                CommandDisposition::Expired => Ok("expired"),
-                CommandDisposition::Superseded => Ok("superseded"),
-                CommandDisposition::Execute => match {
+                CommandDisposition::Skip => Ok(duplicate()),
+                CommandDisposition::Expired => Ok(("expired", Some(SessionCommandStatus::Expired), None)),
+                CommandDisposition::Superseded => Ok(("superseded", Some(SessionCommandStatus::Superseded), None)),
+                CommandDisposition::Execute => {
                     if _prompt_guard.is_some() {
                         self.await_earlier_controls(&handle, &entry.id).await;
                     }
-                    self.execute(&sessions, &handle, &entry).await
-                } {
-                    Ok(_) => Ok("executed"),
-                    Err(err) => Err(err),
-                },
+                    let (status, resolution) = match self.execute(&sessions, &handle, &entry).await {
+                        Ok(outcome) => outcome,
+                        Err(err) => (SessionCommandStatus::Rejected, command_error_resolution(&entry, err)),
+                    };
+                    let outcome = if status == SessionCommandStatus::Rejected { "rejected" } else { "executed" };
+                    Ok((outcome, Some(status), resolution.as_deref().and_then(public_command_resolution).map(str::to_owned)))
+                }
             },
         };
+        if let Ok((_, Some(status), resolution)) = &result
+            && handle.doc.read_commands().is_ok_and(|commands| commands.iter().any(|c| {
+                c.id == entry.id && c.status == SessionCommandStatus::Pending
+            }))
+        {
+            self.resolve_command(&handle, &entry.id, *status, resolution.as_deref());
+        }
         lock(&self.inner.executing).remove(&entry.id);
         result
     }
@@ -6236,31 +6792,19 @@ impl DocHost {
         space: Option<&zeron_proto::Space>,
         worktree: bool,
     ) -> EngineError {
-        let alternatives = crate::workspace_host::DELEGATED_CWD_ALTERNATIVES;
         let message = match (space, worktree) {
-            (None, true) => format!(
-                "A projectless delegated child can't run in a worktree; {alternatives}"
-            ),
-            (None, false) => format!(
-                "A projectless delegated child's cwd must be its scratch folder; {alternatives}"
-            ),
-            (Some(space), true) => format!(
-                "A delegated child's worktree must belong to its project's repository ({}); {alternatives}",
-                space.path
-            ),
+            (None, true) => DELEGATED_PROJECTLESS_WORKTREE,
+            (None, false) => DELEGATED_PROJECTLESS_CWD,
+            (Some(_), true) => DELEGATED_WORKTREE,
             (Some(space), false)
                 if crate::workspace_host::git_common_dir(std::path::Path::new(&space.path))
                     .is_some() =>
             {
-                format!(
-                    "A delegated child's cwd must be its project's checkout or a worktree of the same repository; {alternatives}"
-                )
+                DELEGATED_GIT_CWD
             }
-            (Some(_), false) => format!(
-                "A delegated child's cwd must be exactly its project's folder because that folder is not a git repository; {alternatives}"
-            ),
+            (Some(_), false) => DELEGATED_FOLDER_CWD,
         };
-        EngineError::RunRefused(message)
+        EngineError::RunRefused(message.into())
     }
 
     fn validate_delegated_run(
@@ -6281,9 +6825,7 @@ impl DocHost {
         }
         let space = match chat.space_id.as_deref() {
             Some(space_id) => Some(workspace.space(space_id)?.ok_or_else(|| {
-                EngineError::RunRefused(format!(
-                    "A delegated child's project {space_id} is unavailable on this device"
-                ))
+                EngineError::RunRefused(DELEGATED_PROJECT_UNAVAILABLE.into())
             })?),
             None => None,
         };
@@ -6463,7 +7005,7 @@ impl DocHost {
                     }
                     let (status, resolution) = match self.execute(&sessions, handle, &entry).await {
                         Ok(outcome) => outcome,
-                        Err(err) => (SessionCommandStatus::Rejected, Some(err.to_string())),
+                        Err(err) => (SessionCommandStatus::Rejected, command_error_resolution(&entry, err)),
                     };
                     self.resolve_command(handle, &entry.id, status, resolution.as_deref());
                 }
@@ -6659,6 +7201,7 @@ impl DocHost {
                 edited_at: None,
                 delivery_gate: None,
                 config: None,
+                config_access_explicit: None,
             };
             let queued = handle.doc.read_queue().is_ok_and(|q| q.iter().any(|r| r.id == row.id));
             if !queued && let Err(err) = handle.doc.insert_queued(0, &row) {
@@ -6685,6 +7228,7 @@ impl DocHost {
                 request.disable_native_subagents = false;
                 request.code_mode = false;
                 request.zeron_mcp_only = false;
+                self.cap_run_to_chat(chat_id, &mut request);
                 self.resolve_request_attachments(&mut request);
                 if let Some(ws) = self.workspace()
                     && zeron_proto::projectless::is_home_cwd(&request.cwd)
@@ -6739,6 +7283,9 @@ impl DocHost {
                 if let Some(config) = &chat_config {
                     request.inherit_chat_config(harness, config);
                 }
+                // Worktree preparation may have awaited while the user restricted
+                // the chat. Recheck before retaining or dispatching this Run.
+                self.cap_run_to_chat(chat_id, &mut request);
                 if let Some(ws) = self.workspace()
                     && chat_config.is_none()
                 {
@@ -6781,19 +7328,15 @@ impl DocHost {
                     ));
                 }
                 sessions.note_provider_switch(chat_id, harness, handle, Some(message_id));
-                if let Err(err) = handle.write_user_message(
-                    message_id,
-                    &request.prompt,
-                    entry.issued_at.min(now_ms()),
-                ) {
-                    tracing::warn!(chat = %chat_id, error = %err, "canonical user-message write failed");
-                }
-                self.dispatch_with_source_context(
+                // Dispatch publishes the user together with its ledger registration.
+                // Discovery can await or fail before that atomic publication.
+                self.dispatch_with_source_context_at(
                     sessions,
                     chat_id,
                     harness,
                     request,
                     Some(message_id.clone()),
+                    Some(entry.issued_at),
                 )
                 .await?;
                 handle.queue_paused.store(false, Ordering::Release);
@@ -6944,6 +7487,7 @@ impl DocHost {
             edited_at: None,
             delivery_gate: None,
             config: None,
+            config_access_explicit: None,
         };
         if handle.doc.read_queue()?.iter().any(|row| row.id == item.id) {
             return Ok(());
@@ -6985,13 +7529,8 @@ impl DocHost {
                 Some("held until the turn ends".into()),
             ));
         }
-        if !sessions.live_run_update_pending(chat_id)
-            && let Some(message_id) = message_id.as_deref()
-            && let Err(err) =
-                handle.write_user_message(message_id, &prompt, issued_at.min(now_ms()))
-        {
-            tracing::warn!(chat = %chat_id, error = %err, "canonical user-message write failed");
-        }
+        // steer_now writes under the ledger lock after discovery succeeds, so a
+        // history snapshot cannot mistake an unregistered send for past context.
         match sessions
             .steer_now(chat_id, &prompt, Vec::new(), message_id.clone(), issued_at)
             .await?
@@ -7001,9 +7540,6 @@ impl DocHost {
                 Ok((SessionCommandStatus::Applied, None))
             }
             SteerOutcome::NotSteerable => {
-                if let Some(message_id) = message_id.as_deref() {
-                    handle.write_user_message(message_id, &prompt, issued_at.min(now_ms()))?;
-                }
                 let request = sessions
                     .last_request(chat_id)
                     .or_else(|| self.request_from_chat_row(chat_id, &prompt));
@@ -7017,8 +7553,15 @@ impl DocHost {
                 request.resume = None;
                 request.attachments = Vec::new();
                 let harness = self.harness_for_request(chat_id, &request);
-                self.dispatch_with_source_context(sessions, chat_id, harness, request, message_id)
-                    .await?;
+                self.dispatch_with_source_context_at(
+                    sessions,
+                    chat_id,
+                    harness,
+                    request,
+                    message_id,
+                    Some(issued_at),
+                )
+                .await?;
                 handle.queue_paused.store(false, Ordering::Release);
                 Ok((
                     SessionCommandStatus::Applied,
@@ -7066,6 +7609,19 @@ impl DocHost {
         request: zeron_proto::RunRequest,
         message_id: Option<String>,
     ) -> Result<String, EngineError> {
+        self.dispatch_with_source_context_at(sessions, chat_id, harness, request, message_id, None)
+            .await
+    }
+
+    async fn dispatch_with_source_context_at(
+        &self,
+        sessions: &SessionsEngine,
+        chat_id: &str,
+        harness: HarnessId,
+        request: zeron_proto::RunRequest,
+        message_id: Option<String>,
+        issued_at: Option<i64>,
+    ) -> Result<String, EngineError> {
         self.validate_delegated_run(chat_id, &request)?;
         if self.workspace().is_some() {
             let host = self.clone();
@@ -7082,7 +7638,7 @@ impl DocHost {
             });
         }
         sessions
-            .dispatch(chat_id, harness, request, message_id)
+            .dispatch_at(chat_id, harness, request, message_id, issued_at)
             .await
     }
 
@@ -7094,33 +7650,32 @@ impl DocHost {
         let spec_path = std::path::Path::new(&spec.repo_path);
         let repo_path = crate::workspace_host::linked_worktree_root(spec_path)
             .unwrap_or_else(|| spec.repo_path.clone());
-        if let Some(ws) = self.workspace()
-            && let Ok(Some(chat)) = ws.chat(chat_id)
-            && let Some(cwd) = chat.cwd
-        {
-            let inherited_space_path = chat.space_id.as_deref()
-                .and_then(|space_id| ws.space(space_id).ok().flatten())
-                .is_some_and(|space| {
-                    same_file::is_same_file(&cwd, &space.path).unwrap_or(false)
-                });
-            if !inherited_space_path
-                && crate::workspace_host::linked_worktree_root(std::path::Path::new(&cwd))
-                    .is_some_and(|root| {
-                        same_file::is_same_file(&root, &repo_path).unwrap_or(false)
-                    })
-            {
-                tracing::info!(chat = %chat_id, cwd = %cwd, "worktree spec: reusing the chat's existing worktree");
-                return Ok((cwd, None));
-            }
-        }
         let repos = self
             .inner
             .repos
             .get()
             .ok_or_else(|| EngineError::Other("repos engine not wired".into()))?;
+        if let Some(ws) = self.workspace()
+            && let Ok(Some(chat)) = ws.chat(chat_id)
+            && let Some(cwd) = chat.cwd
+            && crate::workspace_host::linked_worktree_root(std::path::Path::new(&cwd))
+                .is_some_and(|root| {
+                    same_file::is_same_file(&root, &repo_path).unwrap_or(false)
+                })
+            && let Ok(head) = repos.git_head_path(std::path::Path::new(&cwd)).await
+            && std::fs::read_to_string(head.with_file_name("zeron-chat"))
+                .is_ok_and(|owner| owner == chat_id)
+        {
+            tracing::info!(chat = %chat_id, cwd = %cwd, "worktree spec: reusing the chat's existing worktree");
+            return Ok((cwd, None));
+        }
         let worktree = repos
             .create_worktree(std::path::Path::new(&repo_path), &spec.base)
             .await?;
+        // A cloud side chat can inherit another chat's linked checkout. The
+        // registry cwd alone is not evidence that this chat allocated it.
+        let head = repos.git_head_path(std::path::Path::new(&worktree.path)).await?;
+        std::fs::write(head.with_file_name("zeron-chat"), chat_id)?;
         tracing::info!(
             chat = %chat_id,
             path = %worktree.path,
@@ -7299,6 +7854,17 @@ impl DocHost {
         Ok(())
     }
 
+    pub(crate) fn persist_turn_mark(&self, chat_id: &str, doc: &SessionDoc) -> bool {
+        let handle = lock(&self.inner.handles).get(chat_id).cloned();
+        let Some(handle) = handle.filter(|handle| std::ptr::eq(handle.doc(), doc)) else {
+            return false;
+        };
+        if let Some(persistence) = &handle.persistence {
+            return persistence.flush_through(&doc.doc().oplog_vv());
+        }
+        self.persist_fork(&handle).is_ok()
+    }
+
     pub fn checkpoint_store(&self) -> bool {
         self.inner.store.flush_for_sleep()
     }
@@ -7404,6 +7970,485 @@ fn encode_part_segment(part_id: &str) -> String {
 }
 
 #[cfg(test)]
+mod inferred_turn_tests {
+    use super::*;
+    use zeron_doc::TurnOutcome;
+
+    fn entry(id: &str, role: MessageRole) -> SessionMessageEntry {
+        SessionMessageEntry {
+            id: id.into(),
+            role,
+            parts: vec![MessagePart::Text { id: "text".into(), text: id.into() }],
+            created_at: 0,
+            device_id: "test".into(),
+            status: Some(MessageStatus::Complete),
+            continuation_of: None,
+            duration_ms: None,
+            turn: None,
+            context_omitted: None,
+        }
+    }
+
+    fn host() -> (tempfile::TempDir, DocHost) {
+        let dir = tempfile::tempdir().unwrap();
+        let host = DocHost::new(
+            Arc::new(DocsStore::open(dir.path()).unwrap()),
+            DocHostConfig {
+                device_id: "test".into(),
+                default_harness: HarnessId::Mock,
+                edge: None,
+            },
+        );
+        (dir, host)
+    }
+
+    fn append_turn(handle: &ChatDocHandle, user: &str, reply: &str) {
+        handle.doc().push_message(&entry(user, MessageRole::User)).unwrap();
+        handle.doc().push_message(&entry(reply, MessageRole::Assistant)).unwrap();
+    }
+
+    fn mark(opened_by: &str, outcome: TurnOutcome) -> Option<TurnMark> {
+        Some(TurnMark { opened_by: opened_by.into(), outcome })
+    }
+
+    #[tokio::test]
+    async fn remote_legacy_stream_flips_only_send_the_ambiguous_tail() {
+        use zeron_doc::transcript_delta::{TranscriptFrame, diff_transcript_with};
+
+        fn assert_small_delta(frame: &TranscriptFrame) {
+            match frame {
+                TranscriptFrame::Delta { upsert, append, .. } => {
+                    assert!(upsert.len() <= 3, "only ambiguous tail rows may be replaced");
+                    assert!(append.len() <= 2);
+                }
+                TranscriptFrame::Reset { .. } => panic!("a stream flip must not reset settled history"),
+            }
+            assert!(serde_json::to_vec(frame).unwrap().len() < 16_000);
+        }
+
+        for segments in [1, 3] {
+            let (_dir, host) = host();
+            let handle = host.open("legacy-stream-flips").unwrap();
+            let big = |id: &str, role| {
+                let mut row = entry(id, role);
+                row.parts = vec![MessagePart::Text { id: "text".into(), text: "x".repeat(2000) }];
+                row
+            };
+            for turn in 0..200 {
+                handle.doc().push_message(&big(&format!("u{turn}"), MessageRole::User)).unwrap();
+                for segment in 0..segments {
+                    handle.doc().push_message(&big(&format!("a{turn}-{segment}"), MessageRole::Assistant)).unwrap();
+                }
+            }
+            let watch = handle.watch_messages();
+            let settled = watch.borrow().entries.clone();
+            assert_eq!(settled.iter().filter(|row| row.turn.is_some()).count(), 200);
+            let mut previous = settled.clone();
+
+            // Publish the opener before its first stream, as the production
+            // remote import path can do. Then repeat with steers between replies.
+            for segment in 0..3 {
+                let user = format!("live-user-{segment}");
+                handle.doc().push_message(&big(&user, MessageRole::User)).unwrap();
+                handle.publish_messages();
+                let pending = watch.borrow().entries.clone();
+                assert_small_delta(&diff_transcript_with(&previous, &pending, zeron_doc::DiffOptions { part_patches: true }));
+                previous = pending;
+                let id = format!("live-reply-{segment}");
+                let mut reply = big(&id, MessageRole::Assistant);
+                reply.status = Some(MessageStatus::Streaming);
+                handle.doc().push_message(&reply).unwrap();
+
+                for status in [MessageStatus::Streaming, MessageStatus::Complete] {
+                    handle.doc().set_message_status(&id, status).unwrap();
+                    handle.publish_messages();
+                    let current = watch.borrow().entries.clone();
+                    assert!(settled.iter().zip(current.iter()).all(|(a, b)| Arc::ptr_eq(a, b)));
+                    assert_small_delta(&diff_transcript_with(&previous, &current, zeron_doc::DiffOptions { part_patches: true }));
+                    let known: Vec<_> = previous.iter()
+                        .map(|row| (row.id.clone(), zeron_doc::entry_sum_of(&**row))).collect();
+                    assert_small_delta(&zeron_doc::delta_from_known(&known, current.as_slice()));
+                    let preview = handle.newest_entries_with_turns(12, 100).unwrap();
+                    for row in preview {
+                        assert_eq!(row.turn, current.iter().find(|entry| entry.id == row.id).unwrap().turn);
+                    }
+                    if status == MessageStatus::Streaming {
+                        assert!(current[settled.len()..].iter().all(|row| row.turn.is_none()));
+                    }
+                    previous = current;
+                }
+            }
+            assert!(handle.doc().read_entries().unwrap().iter().all(|row| row.turn.is_none()));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_remote_streaming_tail_does_not_publish_a_steered_segment_as_completed() {
+        let (_dir, host) = host();
+        let handle = host.open("remote").unwrap();
+        append_turn(&handle, "u1", "a1");
+        handle.doc().push_message(&entry("steer", MessageRole::User)).unwrap();
+        let mut streaming = entry("a2", MessageRole::Assistant);
+        streaming.status = Some(MessageStatus::Streaming);
+        handle.doc().push_message(&streaming).unwrap();
+        let watch = handle.watch_messages();
+        assert!(watch.borrow().entries.iter().all(|entry| entry.turn.is_none()));
+        let tail = handle.newest_entries_with_turns(4, 100).unwrap();
+        assert_eq!(tail.len(), 4);
+        assert!(tail.iter().all(|entry| entry.turn.is_none()));
+        handle.doc().set_message_status("a2", MessageStatus::Complete).unwrap();
+        handle.publish_messages();
+        assert_eq!(watch.borrow().entries[1].turn, mark("u1", TurnOutcome::Completed));
+        assert_eq!(handle.newest_entries_with_turns(4, 100).unwrap()[1].turn, mark("u1", TurnOutcome::Completed));
+
+        // A completed segment does not establish a settled prefix for a later
+        // steer: the cold viewer still has no evidence of a turn boundary.
+        handle.doc().push_message(&entry("steer-again", MessageRole::User)).unwrap();
+        let mut streaming = entry("a3", MessageRole::Assistant);
+        streaming.status = Some(MessageStatus::Streaming);
+        handle.doc().push_message(&streaming).unwrap();
+        handle.publish_messages();
+        assert!(watch.borrow().entries.iter().all(|entry| entry.turn.is_none()));
+        assert!(handle.newest_entries_with_turns(6, 100).unwrap().iter().all(|entry| entry.turn.is_none()));
+    }
+
+    #[tokio::test]
+    async fn a_remote_stream_keeps_inferred_marks_before_the_first_durable_turn() {
+        let (_dir, host) = host();
+        let handle = host.open("mixed-stream").unwrap();
+        append_turn(&handle, "u0", "a0");
+        append_turn(&handle, "u1", "a1");
+        handle.doc().set_turn_mark("a1", &TurnMark {
+            opened_by: "u1".into(), outcome: TurnOutcome::Completed,
+        }).unwrap();
+        handle.doc().push_message(&entry("u2", MessageRole::User)).unwrap();
+        let mut streaming = entry("a2", MessageRole::Assistant);
+        streaming.status = Some(MessageStatus::Streaming);
+        handle.doc().push_message(&streaming).unwrap();
+        let watch = handle.watch_messages();
+        assert_eq!(watch.borrow().entries[1].turn, mark("u0", TurnOutcome::Completed));
+        assert_eq!(handle.newest_entries_with_turns(6, 100).unwrap()[1].turn, mark("u0", TurnOutcome::Completed));
+        assert!(watch.borrow().entries[5].turn.is_none());
+    }
+
+    #[tokio::test]
+    async fn old_replies_are_published_with_their_turn_ends() {
+        let (_dir, host) = host();
+        let handle = host.open("old").unwrap();
+        append_turn(&handle, "u1", "a1");
+        append_turn(&handle, "u2", "a2");
+        let watch = handle.watch_messages();
+        let published = watch.borrow().entries.clone();
+        let raw = handle.doc().read_entries_shared().unwrap();
+        assert_eq!(published.len(), raw.len());
+        for (at, (published, raw)) in published.iter().zip(&raw).enumerate() {
+            let mut expected = (**raw).clone();
+            if at == 1 || at == 3 {
+                expected.turn = mark(if at == 1 { "u1" } else { "u2" }, TurnOutcome::Completed);
+            } else {
+                assert!(Arc::ptr_eq(published, raw));
+            }
+            assert_eq!(**published, expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_running_turn_publishes_no_boundary() {
+        let (_dir, host) = host();
+        let handle = host.open("running").unwrap();
+        append_turn(&handle, "u1", "a1");
+        append_turn(&handle, "u3", "a3");
+        handle.doc().push_message(&entry("u4", MessageRole::User)).unwrap();
+        let opened_by = Arc::new(Mutex::new(Some("u3".into())));
+        handle.track_turn(opened_by.clone());
+        let watch = handle.watch_messages();
+        let published = watch.borrow().entries.clone();
+        assert_eq!(published[1].turn, mark("u1", TurnOutcome::Completed));
+        assert!(published[2..].iter().all(|entry| entry.turn.is_none()));
+
+        let mut reply = entry("a4", MessageRole::Assistant);
+        reply.turn = mark("u3", TurnOutcome::Completed);
+        handle.doc().push_message(&reply).unwrap();
+        *lock(&opened_by) = None;
+        handle.publish_messages();
+        let published = watch.borrow().entries.clone();
+        assert_eq!(published[1].turn, mark("u1", TurnOutcome::Completed));
+        assert!(published[3].turn.is_none());
+        assert_eq!(published[5].turn, reply.turn);
+        let raw = handle.doc().read_entries_shared().unwrap();
+        assert!(Arc::ptr_eq(&published[5], &raw[5]));
+    }
+
+    #[tokio::test]
+    async fn inferred_marks_are_not_written_to_the_doc() {
+        let (_dir, host) = host();
+        let handle = host.open("unmodified").unwrap();
+        append_turn(&handle, "u1", "a1");
+        let version = handle.doc().doc().oplog_vv();
+        let watch = handle.watch_messages();
+        assert_eq!(watch.borrow().entries[1].turn, mark("u1", TurnOutcome::Completed));
+        handle.publish_messages();
+        assert!(handle.doc().read_entries().unwrap().iter().all(|entry| entry.turn.is_none()));
+        assert_eq!(handle.doc().doc().oplog_vv(), version);
+    }
+
+    #[tokio::test]
+    async fn an_unchanged_entry_keeps_its_published_arc() {
+        let (_dir, host) = host();
+        let handle = host.open("cached").unwrap();
+        append_turn(&handle, "u1", "a1");
+        let watch = handle.watch_messages();
+        let first = watch.borrow().entries.clone();
+        append_turn(&handle, "u2", "a2");
+        handle.publish_messages();
+        let second = watch.borrow().entries.clone();
+        assert!(Arc::ptr_eq(&first[1], &second[1]));
+        drop(watch);
+        handle.publish_messages_if_watched();
+        assert!(lock(&handle.inferred_turns).entries.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_cold_tail_carries_the_same_marks_as_the_published_transcript() {
+        let (_dir, host) = host();
+        for (chat, opener) in [("old-tail", None), ("mixed-tail", Some("u2")), ("outside-tail", Some("u0"))] {
+            let handle = host.open(chat).unwrap();
+            append_turn(&handle, "u0", "a0");
+            append_turn(&handle, "u1", "a1");
+            handle.doc().push_message(&entry("u2", MessageRole::User)).unwrap();
+            let mut reply = entry("a2", MessageRole::Assistant);
+            reply.turn = opener.and_then(|id| mark(id, TurnOutcome::Completed));
+            handle.doc().push_message(&reply).unwrap();
+
+            let tail = handle.doc().read_newest_entries(4, 100).unwrap();
+            assert_eq!(tail[0].id, "u1");
+            let marked = handle.newest_entries_with_turns(4, 100).unwrap();
+            if opener == Some("u0") {
+                assert_eq!(marked, tail);
+                assert!(marked[1].turn.is_none());
+            } else {
+                let watch = handle.watch_messages();
+                let published = watch.borrow().entries.clone();
+                let expected: Vec<_> = published[2..].iter().map(|entry| (**entry).clone()).collect();
+                assert_eq!(marked, expected);
+                assert_eq!(marked[1].turn, mark("u1", TurnOutcome::Completed));
+                assert_eq!(marked[3].turn, mark("u2", TurnOutcome::Completed));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_running_opener_outside_the_tail_prevents_inference_for_steers() {
+        let (_dir, host) = host();
+        let handle = host.open("running-tail").unwrap();
+        append_turn(&handle, "u0", "a0");
+        append_turn(&handle, "u1", "a1");
+        append_turn(&handle, "u2", "a2");
+        handle.track_turn(Arc::new(Mutex::new(Some("u0".into()))));
+        let raw = handle.doc().read_newest_entries(4, 100).unwrap();
+        let tail = handle.newest_entries_with_turns(4, 100).unwrap();
+        assert_eq!(tail, raw);
+        assert!(tail.iter().all(|entry| entry.turn.is_none()));
+    }
+
+    #[tokio::test]
+    async fn a_clipped_legacy_tail_leaves_unchanged_replies_for_the_full_since_frame() {
+        let (_dir, host) = host();
+        let handle = host.open("clipped-tail").unwrap();
+        append_turn(&handle, "u0", "a0");
+        append_turn(&handle, "u1", "a1");
+        append_turn(&handle, "u2", "a2");
+        handle.doc().push_message(&entry("u3", MessageRole::User)).unwrap();
+        let watch = handle.watch_messages();
+        let published = watch.borrow().entries.clone();
+        let mut known: Vec<_> = published.iter()
+            .map(|entry| (entry.id.clone(), zeron_doc::entry_sum_of(&**entry)))
+            .collect();
+        let raw = handle.doc().read_newest_entries(4, 100).unwrap();
+        assert_eq!(raw[0].id, "a1");
+        let tail = handle.newest_entries_with_turns(4, 100).unwrap();
+        assert_eq!(tail.iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(), ["u2", "a2", "u3"]);
+        assert!(tail.iter().filter_map(|entry| entry.turn.as_ref()).all(|mark| !mark.opened_by.is_empty()));
+        assert_eq!(tail[1].turn, mark("u2", TurnOutcome::Completed));
+        let (sent, holds) = zeron_doc::tail_since_known(&known, &tail);
+        assert!(sent.is_empty());
+        assert_eq!(holds, known);
+        assert!(zeron_doc::delta_from_known(&holds, published.as_slice()).is_empty_delta());
+
+        known[1].1 = 0;
+        let (sent, holds) = zeron_doc::tail_since_known(&known, &tail);
+        assert!(sent.is_empty());
+        assert_eq!(holds, known);
+        match zeron_doc::delta_from_known(&holds, published.as_slice()) {
+            zeron_doc::TranscriptFrame::Delta { upsert, .. } => {
+                assert_eq!(upsert.iter().map(|row| row.entry.id.as_str()).collect::<Vec<_>>(), ["a0"]);
+            }
+            _ => panic!("only the older changed reply should be sent"),
+        }
+    }
+
+    #[test]
+    fn a_mixed_transcript_infers_only_the_legacy_prefix() {
+        let raw = vec![
+            Arc::new(entry("u0", MessageRole::User)),
+            Arc::new(entry("a0", MessageRole::Assistant)),
+            Arc::new(entry("u1", MessageRole::User)),
+            Arc::new(SessionMessageEntry {
+                turn: mark("u1", TurnOutcome::Completed),
+                ..entry("a1", MessageRole::Assistant)
+            }),
+            Arc::new(entry("u2", MessageRole::User)),
+            Arc::new(entry("a2", MessageRole::Assistant)),
+        ];
+        let mut kept = InferredTurns::default();
+        let published = with_inferred_turns(raw.clone(), Some("u2"), &mut kept);
+        assert_eq!(published[1].turn, mark("u0", TurnOutcome::Completed));
+        assert!(published[2..].iter().zip(&raw[2..]).all(|(a, b)| Arc::ptr_eq(a, b)));
+        assert!(published[5].turn.is_none());
+        let again = with_inferred_turns(raw.clone(), None, &mut kept);
+        assert!(Arc::ptr_eq(&published[1], &again[1]));
+        assert!(again[2..].iter().zip(&raw[2..]).all(|(a, b)| Arc::ptr_eq(a, b)));
+    }
+
+    #[test]
+    fn marked_entries_keep_their_arcs() {
+        let raw = vec![
+            Arc::new(entry("u1", MessageRole::User)),
+            Arc::new(SessionMessageEntry {
+                turn: mark("u1", TurnOutcome::Completed),
+                ..entry("a1", MessageRole::Assistant)
+            }),
+        ];
+        let mut kept = InferredTurns::default();
+        let _ = with_inferred_turns(vec![Arc::new(entry("old", MessageRole::Assistant))], None, &mut kept);
+        assert_eq!(kept.entries.len(), 1);
+        let entries = raw.clone();
+        let buffer = entries.as_ptr();
+        let published = with_inferred_turns(entries, None, &mut kept);
+        assert_eq!(published.as_ptr(), buffer);
+        assert!(published.iter().zip(&raw).all(|(a, b)| Arc::ptr_eq(a, b)));
+        assert!(kept.entries.is_empty());
+    }
+
+    #[test]
+    fn a_continuation_gets_its_inferred_mark_on_the_joined_root() {
+        let raw = vec![
+            Arc::new(entry("u1", MessageRole::User)),
+            Arc::new(entry("a1", MessageRole::Assistant)),
+            Arc::new(SessionMessageEntry {
+                continuation_of: Some("a1".into()),
+                status: Some(MessageStatus::Aborted),
+                ..entry("c1", MessageRole::Assistant)
+            }),
+        ];
+        let published = with_inferred_turns(raw.clone(), None, &mut InferredTurns::default());
+        assert_eq!(published.len(), 2);
+        assert_eq!(published[1].id, "a1");
+        assert_eq!(published[1].parts.len(), 2);
+        assert_eq!(published[1].turn, mark("u1", TurnOutcome::Interrupted));
+        assert!(raw.iter().all(|entry| entry.turn.is_none()));
+    }
+
+    #[tokio::test]
+    async fn a_cold_preview_keeps_aborted_and_streaming_continuation_outcomes() {
+        for (status, outcome) in [
+            (MessageStatus::Aborted, mark("u1", TurnOutcome::Interrupted)),
+            (MessageStatus::Streaming, None),
+            (MessageStatus::Complete, mark("u1", TurnOutcome::Completed)),
+        ] {
+            let (_dir, host) = host();
+            let handle = host.open("continuation-preview").unwrap();
+            append_turn(&handle, "u1", "a1");
+            handle.doc().push_message(&entry("steer", MessageRole::User)).unwrap();
+            handle.doc().push_message(&SessionMessageEntry {
+                continuation_of: Some("a1".into()),
+                status: Some(status),
+                ..entry("c1", MessageRole::Assistant)
+            }).unwrap();
+            let preview = handle.newest_entries_with_turns(4, 100).unwrap();
+            assert_eq!(preview[1].turn, outcome);
+            let watch = handle.watch_messages();
+            let published: Vec<_> = watch.borrow().entries.iter().map(|entry| (**entry).clone()).collect();
+            assert_eq!(preview, published);
+            assert!(handle.doc().read_entries().unwrap().iter().all(|entry| entry.turn.is_none()));
+        }
+    }
+
+    #[tokio::test]
+    async fn an_early_queued_mark_cannot_publish_a_phantom_legacy_boundary() {
+        let (_dir, host) = host();
+        let handle = host.open("queued-preview").unwrap();
+        append_turn(&handle, "old", "legacy");
+        append_turn(&handle, "u1", "partial");
+        handle.doc().push_message(&SessionMessageEntry {
+            turn: mark("u2", TurnOutcome::Interrupted),
+            ..entry("u2", MessageRole::User)
+        }).unwrap();
+        handle.doc().push_message(&SessionMessageEntry {
+            turn: mark("u1", TurnOutcome::Completed),
+            ..entry("a1", MessageRole::Assistant)
+        }).unwrap();
+        let clipped = handle.newest_entries_with_turns(3, 100).unwrap();
+        assert_eq!(clipped[0].id, "partial");
+        assert!(clipped[0].turn.is_none());
+        let preview = handle.newest_entries_with_turns(6, 100).unwrap();
+        let watch = handle.watch_messages();
+        let published: Vec<_> = watch.borrow().entries.iter().map(|entry| (**entry).clone()).collect();
+        assert_eq!(preview, published);
+        assert_eq!(preview[1].turn, mark("old", TurnOutcome::Completed));
+        assert!(preview[3].turn.is_none());
+    }
+
+    #[tokio::test]
+    async fn clipping_a_legacy_root_also_clips_its_continuations() {
+        let (_dir, host) = host();
+        let handle = host.open("clipped-continuation").unwrap();
+        append_turn(&handle, "outside", "a1");
+        handle.doc().push_message(&entry("steer", MessageRole::User)).unwrap();
+        handle.doc().push_message(&SessionMessageEntry {
+            continuation_of: Some("a1".into()),
+            status: Some(MessageStatus::Aborted),
+            ..entry("c1", MessageRole::Assistant)
+        }).unwrap();
+        let preview = handle.newest_entries_with_turns(3, 100).unwrap();
+        assert_eq!(preview.iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(), ["steer"]);
+        assert!(preview[0].turn.is_none());
+    }
+
+    #[test]
+    fn inferred_cache_tracks_the_source_and_mark_and_drops_unused_entries() {
+        let raw = vec![Arc::new(entry("a1", MessageRole::Assistant))];
+        let mut kept = InferredTurns::default();
+        let first = with_inferred_turns(raw.clone(), None, &mut kept);
+        assert_eq!(first[0].turn, mark("", TurnOutcome::Completed));
+        let mut changed = (*raw[0]).clone();
+        changed.parts.push(MessagePart::Text { id: "more".into(), text: "changed".into() });
+        let raw = vec![Arc::new(changed)];
+        let updated = with_inferred_turns(raw.clone(), None, &mut kept);
+        assert!(!Arc::ptr_eq(&first[0], &updated[0]));
+        assert_eq!(updated[0].turn, first[0].turn);
+        assert_eq!(updated[0].parts, raw[0].parts);
+
+        let mut changed = (*raw[0]).clone();
+        changed.parts.push(MessagePart::Error { id: "error".into(), message: "failed".into() });
+        let changed = vec![Arc::new(changed)];
+        let second = with_inferred_turns(changed.clone(), None, &mut kept);
+        assert!(!Arc::ptr_eq(&first[0], &second[0]));
+        assert_eq!(second[0].turn, mark("", TurnOutcome::Errored));
+        assert_eq!(second[0].parts, changed[0].parts);
+
+        let user = Arc::new(entry("u1", MessageRole::User));
+        let raw = vec![user, changed[0].clone()];
+        let third = with_inferred_turns(raw.clone(), None, &mut kept);
+        assert!(!Arc::ptr_eq(&second[0], &third[1]));
+        assert_eq!(third[1].turn, mark("u1", TurnOutcome::Errored));
+        let running = with_inferred_turns(raw.clone(), Some("u1"), &mut kept);
+        assert!(running[1].turn.is_none());
+        assert!(kept.entries.is_empty());
+    }
+}
+
+#[cfg(test)]
 mod transfer_progress_tests {
     use super::{DocHost, DocHostConfig, TransferProgressGuard};
     use std::sync::Arc;
@@ -7440,6 +8485,8 @@ mod transfer_progress_tests {
                     status: None,
                     continuation_of: None,
                     duration_ms: None,
+                    turn: None,
+                    context_omitted: None,
                 })
                 .unwrap();
         }
@@ -7499,6 +8546,8 @@ mod transfer_progress_tests {
                     status: None,
                     continuation_of: None,
                     duration_ms: None,
+                    turn: None,
+                    context_omitted: None,
                 })
                 .unwrap();
         }
@@ -7540,6 +8589,8 @@ mod transfer_progress_tests {
                     status: None,
                     continuation_of: None,
                     duration_ms: None,
+                    turn: None,
+                    context_omitted: None,
                 })
                 .unwrap();
         }

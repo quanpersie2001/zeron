@@ -823,7 +823,7 @@ test("a session's row shows its running subagents as Zeron's pill: how many, 99+
 	local app = open()
 	local function pill(): string?
 		for line in app:tree("#sidebar"):gmatch("[^\n]+") do
-			local n = line:match('"(%d+) subagents? running"')
+			local n = line:match('"(%d+) agents? running"')
 			if n then
 				return n
 			end

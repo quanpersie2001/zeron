@@ -33,5 +33,5 @@ end)
 
 test("subagents and side chats are named both", function()
 	local app = open({ "tidy_side_chats", "tidy_subagent" })
-	expect(app:has(`{DIALOG} >> "{WILL} This also deletes its 1 subagent and 3 side chats."`)).to_be(true)
+	expect(app:has(`{DIALOG} >> "{WILL} This also deletes its 1 child thread and 3 side chats."`)).to_be(true)
 end)

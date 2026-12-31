@@ -62,10 +62,28 @@ pub struct TurnControl {
     processes: std::sync::Arc<background::BackgroundWork>,
     agent_pid: std::sync::Arc<std::sync::atomic::AtomicU32>,
     resume_path: Option<tokio::sync::watch::Receiver<(Option<tokio::time::Instant>, bool)>>,
-    recovery_prompt: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    recovery_prompt: std::sync::Arc<std::sync::Mutex<Option<(String, usize)>>>,
+    recovery_taken: std::sync::Arc<std::sync::Mutex<Option<usize>>>,
+    prompt_contexts: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, (String, bool)>>>,
 }
 
 impl TurnControl {
+    /// Associate a composed prompt with its current request and whether the engine
+    /// already supplied history. Drivers must not infer this from user-visible text.
+    pub fn record_prompt_context(&self, prompt: &str, current: &str, history_replay: bool) {
+        self.prompt_contexts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(prompt.to_owned(), (current.to_owned(), history_replay));
+    }
+
+    fn take_prompt_context(&self, prompt: &str) -> Option<(String, bool)> {
+        self.prompt_contexts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(prompt)
+    }
+
     pub fn with_resume_path(
         mut self,
         path: tokio::sync::watch::Receiver<(Option<tokio::time::Instant>, bool)>,
@@ -192,6 +210,10 @@ impl TurnControl {
     }
 
     pub fn set_recovery_prompt(&self, prompt: Option<String>) {
+        self.set_recovery_prompt_with_omitted(prompt.map(|prompt| (prompt, 0)));
+    }
+
+    pub fn set_recovery_prompt_with_omitted(&self, prompt: Option<(String, usize)>) {
         *self
             .recovery_prompt
             .lock()
@@ -199,10 +221,24 @@ impl TurnControl {
     }
 
     pub fn take_recovery_prompt(&self) -> Option<String> {
-        self.recovery_prompt
+        let (prompt, omitted) = self.recovery_prompt
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
+            .take()?;
+        *self.recovery_taken.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(omitted);
+        Some(prompt)
+    }
+
+    // Recovery is prepared before the engine renders the normal request for the driver.
+    // Historical JSON strings already quote Markdown syntax; render only live
+    // selections without expanding history or invalidating its JSON byte budget.
+    fn take_recovery_prompt_for(&self, harness: HarnessId) -> Option<String> {
+        self.take_recovery_prompt()
+            .map(|prompt| zeron_proto::invocation::harness_prompt(&prompt, harness))
+    }
+
+    pub fn take_recovery_omitted(&self) -> Option<usize> {
+        self.recovery_taken.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
     }
 
     pub fn set_background(&self, tasks: usize) {

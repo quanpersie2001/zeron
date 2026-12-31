@@ -1637,6 +1637,7 @@ struct PartState {
 #[derive(Default)]
 struct SessionFeed {
     assistant_messages: HashMap<String, bool>,
+    last_assistant: Option<String>,
     pending_parts: Vec<Value>,
     parts: HashMap<String, PartState>,
 }
@@ -1704,6 +1705,25 @@ fn selected_native_command(prompt: &str, harness: HarnessId) -> bool {
         })
 }
 
+/// Resolve typed commands before the engine decides whether to defer history.
+/// Selected commands keep their identity so a stale selection still fails closed.
+pub fn select_advertised_command(prompt: &str, commands: &[SlashCommand]) -> Option<String> {
+    if selected_native_command(prompt, HarnessId::Opencode) {
+        return None;
+    }
+    let (name, _) = zeron_proto::invocation::leading_command(prompt)?;
+    if !commands.iter().any(|command| command.name == name) {
+        return None;
+    }
+    let start = prompt.len() - prompt.trim_start_matches([' ', '\t', '\r', '\n']).len();
+    let mut selected = prompt.to_owned();
+    selected.replace_range(
+        start..start + name.len() + 1,
+        &zeron_proto::invocation::Invocation::Command { name: name.into() }.link(),
+    );
+    Some(selected)
+}
+
 impl TurnState {
     fn begin(stall: Option<Duration>, prompt_in_flight: bool) -> Self {
         Self {
@@ -1762,6 +1782,7 @@ async fn run_session(session: Session) {
         chosen_agent(&request)
     };
 
+    let mut restore_failed = false;
     let setup = async {
         let session_id = match &request.resume {
             Some(resume) => {
@@ -1794,6 +1815,7 @@ async fn run_session(session: Session) {
                             target: "zeron_harness::opencode",
                             "session resume failed (starting fresh): {e}"
                         );
+                        restore_failed = true;
                         create_session(&server, dir, agent).await?
                     }
                 }
@@ -1843,6 +1865,9 @@ async fn run_session(session: Session) {
         }
     };
 
+    let recovered = restore_failed
+        .then(|| turn_control.take_recovery_prompt_for(HarnessId::Opencode))
+        .flatten();
     let (mut model, mut variant) = model_selection(&providers, &request);
     let context_windows: HashMap<String, u64> = providers
         .all
@@ -1934,12 +1959,14 @@ async fn run_session(session: Session) {
         HarnessId::Opencode,
         request.system_instructions.as_deref(),
         request.resume.as_deref(),
-        false,
+        restore_failed,
     );
     prompt_instructions.bind_session_id(&session_id);
+    let prompt = recovered.as_deref().unwrap_or(&request.prompt);
     let (initial_prompt, initial_instructions_attached) = prompt_instructions.prepare(
-        &request.prompt,
-        initial_native_command_selected || crate::starts_with_slash_command(&request.prompt),
+        prompt,
+        native_command_request(prompt, &commands, initial_native_command_selected)
+            .map_or(true, |command| command.is_some()),
     );
     let first_post = post_prompt(
         &server,
@@ -2020,6 +2047,7 @@ async fn run_session(session: Session) {
                 break $label;
             }
             if interrupt_requested || stopping {
+                main_feed.last_assistant = None;
                 settle_children(&mut children, &event_tx, DoneStatus::Interrupted).await;
                 let _ = send(&event_tx, AgentEvent::Done {
                     status: DoneStatus::Interrupted,
@@ -2067,7 +2095,8 @@ async fn run_session(session: Session) {
                 let steer = texts.join("\n\n");
                 let (steer, steer_instructions_attached) = prompt_instructions.prepare(
                     &steer,
-                    native_command_selected || crate::starts_with_slash_command(&steer),
+                    native_command_request(&steer, &commands, native_command_selected)
+                        .map_or(true, |command| command.is_some()),
                 );
                 let adopted = match config {
                     Some(next) => adopt_config(&server, &session_id, dir, &next, &mut plan)
@@ -2120,6 +2149,11 @@ async fn run_session(session: Session) {
             }
             let errored = turn.aborted_for_retry
                 || (turn.error.is_some() && !turn.saw_content);
+            if let Some(id) = main_feed.last_assistant.take().filter(|_| !errored)
+                && !send(&event_tx, AgentEvent::Checkpoint { id }).await
+            {
+                break $label;
+            }
             let _ = send(&event_tx, AgentEvent::Done {
                 status: if errored {
                     DoneStatus::Errored
@@ -2415,6 +2449,9 @@ async fn run_session(session: Session) {
                             &steer.prompt,
                             HarnessId::Opencode,
                         );
+                        let native_command_selected = native_command_selected
+                            || native_command_request(&prompt, &commands, false)
+                                .is_ok_and(|command| command.is_some());
                         if turn.active {
                             queued_steers.push_back(QueuedSteer {
                                 text: prompt,
@@ -2445,7 +2482,8 @@ async fn run_session(session: Session) {
                             delivery = tokio_util::sync::CancellationToken::new();
                             let (delivered, steer_instructions_attached) = prompt_instructions.prepare(
                                 &prompt,
-                                native_command_selected || crate::starts_with_slash_command(&prompt),
+                                native_command_request(&prompt, &commands, native_command_selected)
+                                    .map_or(true, |command| command.is_some()),
                             );
                             let sent = match adopted {
                                 Ok(()) => post_prompt(
@@ -3440,6 +3478,9 @@ async fn handle_bus_event(ctx: BusCtx<'_>) -> BusOutcome {
                 return BusOutcome::Continue;
             };
             if session == session_id {
+                if role == "assistant" && !main_feed.assistant_messages.contains_key(message) {
+                    main_feed.last_assistant = Some(message.to_owned());
+                }
                 main_feed
                     .assistant_messages
                     .entry(message.to_owned())

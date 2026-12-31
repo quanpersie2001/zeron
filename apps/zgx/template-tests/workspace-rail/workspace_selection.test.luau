@@ -120,7 +120,7 @@ test("workspace quotes: Transcript legacy text and rectangles still attach one e
 	expect(saved.cargo[1].byte_range.end_byte).to_be(6)
 end)
 
-test("workspace quotes: side helper targets MRU and real lanes fork or reuse keyed cargo and focus", function()
+test("workspace quotes: side helper targets MRU and opens unsent lanes or reuses keyed cargo and focus", function()
 	local app = fixture()
 	app:command("selection.side")
 	app:frames(3)
@@ -192,5 +192,51 @@ test("workspace quotes: unsent composer consumes focus once across mount reuse c
 	expect(app:state(request)).to_be(0)
 	app:frames(5)
 	expect(app:state("workspace_selection_focus_count")).to_be(3)
+	expect(app:error()).to_be(nil)
+end)
+
+test("workspace quotes: a split column keeps selection attachment and Ask in side chat", function()
+	local app = mount("lanes_fixture.luau")
+	app:resize(1600, 1100)
+	app:frames(30)
+	app:command("side_selection_stub")
+	app:command("split_pane")
+	app:frames(30)
+	local passage = '#fixture-split >> "This is chat-2"'
+	local transcript = '#fixture-split >> #transcript'
+	local x, y, w, h = app:tree(passage):match(" ([%-%d%.]+),([%-%d%.]+) ([%d%.]+)x([%d%.]+)")
+	local rect = { x = tonumber(x), y = tonumber(y), w = tonumber(w), h = tonumber(h) }
+	app:set_state("test_side_selection", { text = "This is chat-2", top = rect, bottom = rect })
+	app:drag(passage, transcript)
+	app:frames(12)
+	expect(app:has('role:button "Add to chat"')).to_be(true)
+	expect(app:has('role:button "Ask in side chat"')).to_be(true)
+	app:click('role:button "Ask in side chat"')
+	app:frames(20)
+	local count = 0
+	for id, parent in app:state("chat_lanes_unsent") do
+		count += 1
+		expect(parent).to_be("chat-2")
+		expect(app:state("chat_lanes_sources")[id]).to_be("chat-2")
+	end
+	expect(count).to_be(1)
+	expect(tostring(app:state("calls"))).never.to_contain("history:")
+	expect(tostring(app:state("calls"))).never.to_contain("create:")
+	expect(app:error()).to_be(nil)
+end)
+
+test("workspace side: slash handoff reveals the composer while main has full focus", function()
+	local app = mount("lanes_fixture.luau")
+	app:resize(1600, 1100)
+	app:command("main_composer")
+	app:frames(30)
+	app:set_state("panel.full_focus", "main")
+	app:frames(20)
+	app:fill('#main-compose >> role:textbox', "/side visible question")
+	app:key("Enter")
+	app:frames(50)
+	expect(app:state("panel.full_focus")).to_be("side")
+	expect(app:has('.side-chat-tab >> role:textbox')).to_be(true)
+	expect(tostring(app:state("calls"))).to_contain("visible question:fresh")
 	expect(app:error()).to_be(nil)
 end)

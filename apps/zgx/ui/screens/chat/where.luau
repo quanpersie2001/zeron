@@ -53,6 +53,10 @@ end
 
 type Refs = { key: string, state: "idle" | "loading" | "ready" | "error" | "away", list: { store.Ref } }
 
+function M.release(slot: string)
+	ui.state(`chat_where_plan.{slot}`, nil :: any):set(nil)
+end
+
 function M.bind(c: Choices)
 	local clock = ui.state("chat_where_clock", ui.now() / 1000)
 	ui.effect(function()
@@ -112,7 +116,23 @@ function M.bind(c: Choices)
 	local function on_cloud(): boolean
 		return c.device:get() == M.CLOUD
 	end
+	-- Side chats can inherit an existing Cloud machine. Its project may be
+	-- registered on a desktop, whose checkout and refs don't apply here.
+	local function hosted(device: string?): boolean
+		return c.slot ~= nil and cloud.on_device(device)
+	end
+	local inherited = ui.state(if c.slot then `chat_where_origin.{c.slot}` else "chat_where_origin", nil :: { device: string, project: string }?)
+	ui.effect(function()
+		if not c.slot or not c.active() or inherited:peek() then return end
+		local device, project = c.device:get(), c.project:get()
+		if device and project then inherited:set { device = device, project = project } end
+	end)
 	local function on_device(device: string?): { sessions.Project }
+		if hosted(device) then
+			local origin = inherited:get()
+			local p = project_row(if origin and origin.device == device then origin.project else c.project:get())
+			return if p then { p } else {}
+		end
 		local out = {}
 		for _, p in sessions.projects:get() do
 			if if device == M.CLOUD then cloud_repo(p) ~= nil else p.device == device then
@@ -144,7 +164,12 @@ function M.bind(c: Choices)
 					else ui.t("chat.where.device.offline"):get(),
 			})
 		end
-		if cloud_offered() then
+		local device = c.device:get()
+		local origin = inherited:get()
+		local host = if origin and hosted(origin.device) then origin.device elseif hosted(device) then device else nil
+		if host then
+			table.insert(out, { value = host, label = "Cloud" })
+		elseif cloud_offered() then
 			table.insert(out, { value = M.CLOUD, label = "Cloud", cloud = true })
 		end
 		return out
@@ -212,7 +237,12 @@ function M.bind(c: Choices)
 		if not c.active() then
 			return
 		end
-		local p = project_row(c.project:get())
+		local id = c.project:get()
+		local origin = inherited:get()
+		if origin and c.device:peek() == origin.device and id == origin.project then
+			return
+		end
+		local p = project_row(id)
 		if lives_on_cloud(p) then
 			if cloud_repo(p) and c.device:peek() ~= M.CLOUD then
 				c.device:set(M.CLOUD)
@@ -240,7 +270,10 @@ function M.bind(c: Choices)
 			return
 		end
 		local d = c.device:get()
-		if d and (device_row(d) or d == M.CLOUD) then
+		-- A side's source is authoritative even while its device row is loading.
+		-- New-chat defaults must never retarget that pending first send.
+		if c.slot then return end
+		if d and (device_row(d) or d == M.CLOUD or hosted(d)) then
 			return
 		end
 		local last = M.remembered:peek().device
@@ -257,6 +290,11 @@ function M.bind(c: Choices)
 			return
 		end
 		device_was = d
+		local origin = inherited:get()
+		if origin and hosted(d) and d == origin.device then
+			c.project:set(origin.project)
+			return
+		end
 		local chosen = c.project:peek()
 		local here = on_device(d)
 		local function there(id: string?): boolean
@@ -331,6 +369,7 @@ function M.bind(c: Choices)
 		M.remembered:set { device = d, projects = next }
 	end)
 
+	local chosen_plan = ui.state(if c.slot then `chat_where_plan.{c.slot}` else "chat_where_plan", nil :: any)
 	local refs = ui.state(if c.slot then `chat_where_refs.{c.slot}` else "chat_where_refs", { key = "", state = "idle", list = {} } :: Refs)
 	local project_was: string? = c.project:peek()
 	local asked: string? = nil
@@ -342,7 +381,7 @@ function M.bind(c: Choices)
 		if id ~= project_was then
 			local moved = project_was ~= nil
 			project_was = id
-			if moved and c.branch:peek() ~= nil then
+			if moved and c.branch:peek() ~= nil and not chosen_plan:peek() then
 				c.branch:set(nil)
 			end
 		end
@@ -367,7 +406,7 @@ function M.bind(c: Choices)
 			end)
 			return
 		end
-		if not p or not p.git then
+		if not p or not p.git or hosted(c.device:get()) then
 			if refs:peek().key ~= "" then
 				refs:set { key = "", state = "idle", list = {} }
 			end
@@ -405,7 +444,8 @@ function M.bind(c: Choices)
 	end)
 	ui.effect(function()
 		local r = refs:get()
-		if not c.active() or r.state ~= "ready" or #r.list == 0 then
+		-- Once creation starts, late refs cannot change the accepted branch.
+		if chosen_plan:get() or not c.active() or r.state ~= "ready" or #r.list == 0 then
 			return
 		end
 		local chosen = c.branch:peek()
@@ -475,24 +515,49 @@ function M.bind(c: Choices)
 		end
 		return nil
 	end)
-	local function plan(): Plan
+	local function resolve_plan(): Plan
 		local p = project_row(c.project:peek())
 		if not p then
 			return { project = nil, device = c.device:peek(), branch = nil, cwd = nil, worktree = false }
 		end
 		local name = c.branch:peek()
+		if hosted(c.device:peek()) then
+			return { project = p.id, device = c.device:peek(), branch = name, worktree = c.checkout:peek() == "worktree" and p.git }
+		end
 		if c.device:peek() == M.CLOUD and cloud_repo(p) then
 			return { project = p.id, device = nil, branch = name, cwd = nil, worktree = false, cloud = true }
 		end
 		if c.checkout:peek() == "worktree" and p.git then
 			return { project = p.id, device = p.device, branch = name, cwd = p.path, worktree = true }
 		end
-		for _, ref in refs:peek().list do
-			if ref.name == name and ref.worktree then
-				return { project = p.id, device = p.device, branch = name, cwd = ref.worktree, worktree = false }
+		local r = refs:get()
+		if r.key == `{p.id}|{p.device}|{p.path}` then
+			for _, ref in r.list do
+				if ref.name == name and ref.worktree then
+					return { project = p.id, device = p.device, branch = name, cwd = ref.worktree, worktree = false }
+				end
 			end
 		end
 		return { project = p.id, device = p.device, branch = name, cwd = p.path, worktree = false }
+	end
+
+	local function plan(): Plan
+		local was = if c.slot then chosen_plan:get() else nil
+		-- Late refs must not alter the accepted checkout; a changed picker
+		-- still resolves normally so first send can detect a genuine move.
+		if was and was.plan and was.project == c.project:get() and was.device == c.device:get()
+			and was.checkout == c.checkout:get() and was.branch == c.branch:get() then
+			return was.plan
+		end
+		return resolve_plan()
+	end
+
+	local function freeze(accepted: Plan?)
+		if not c.slot then return end
+		chosen_plan:set {
+			project = c.project:peek(), device = c.device:peek(), checkout = c.checkout:peek(), branch = c.branch:peek(),
+			plan = accepted,
+		}
 	end
 
 	return {
@@ -502,6 +567,7 @@ function M.bind(c: Choices)
 		branches_empty = branches_empty,
 		blocked = blocked,
 		plan = plan,
+		freeze = freeze,
 		refs = refs,
 	}
 end

@@ -126,7 +126,7 @@ test("a side chat not yet sent has no folder of its own: its links are the chat 
 	local app = mount("lanes_fixture.luau")
 	app:resize(1200, 900)
 	app:frames(30)
-	app:click('#session-lanes >> role:button "New side chat"')
+	app:click('#session-lanes >> role:button "Side chat"')
 	app:frames(30)
 	app:command("lane_links")
 	app:frames(30)

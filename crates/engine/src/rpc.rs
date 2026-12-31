@@ -1,5 +1,6 @@
 mod agent_gate;
 mod device_stats;
+mod history;
 mod provider;
 mod remote_plugins;
 mod voice_chat;
@@ -156,6 +157,8 @@ struct QueueMessageParams {
     transfers: Vec<crate::uploads::AttachmentTransfer>,
     #[serde(default)]
     config: Option<ChatConfig>,
+    #[serde(default)]
+    config_access_explicit: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1437,7 +1440,8 @@ impl EngineRpc {
         let failed = |e: crate::EngineError| RpcError::Failed(e.to_string());
         let on_cloud = |device_id: &str| device_id.starts_with(zeron_proto::CLOUD_DEVICE_PREFIX);
         let elsewhere = |parent: &str| {
-            matches!(zeron_rpc::caller(), zeron_rpc::Caller::Agent { .. })
+            (matches!(zeron_rpc::caller(), zeron_rpc::Caller::Agent { .. })
+                || child_kind == Some(zeron_proto::ChildKind::Side))
                 && device_id.is_some_and(|device| !device.is_empty() && device != parent)
         };
         if !cloud
@@ -2394,10 +2398,15 @@ impl EngineRpc {
                     ));
                 }
                 self.voice.retire_chat(&chat_id);
-                self.workspace
+                let applied = self.workspace
                     .set_chat_config(&chat_id, &config)
-                    .map_err(failed)
-                    .map(drop)
+                    .map_err(failed)?;
+                if !applied {
+                    return Err(RpcError::Failed(
+                        "The chat hasn't synced to this computer yet. Try again.".into(),
+                    ));
+                }
+                Ok(())
             }
             MutateParams::DeleteChat { chat_id } => {
                 let on_cloud = self
@@ -2419,12 +2428,14 @@ impl EngineRpc {
                 let children: Vec<String> = children.into_iter().map(|(id, _)| id).collect();
                 self.voice.retire_chat(&chat_id);
                 self.workspace.delete_chat(&chat_id).map_err(failed)?;
+                self.sessions.cleanup_deleted_chat(&chat_id);
                 self.doc_host.purge_chat(&chat_id);
                 for child in &children {
                     self.voice.retire_chat(child);
                     if let Err(err) = self.workspace.delete_chat(child) {
                         tracing::warn!(chat = %child, error = %err, "deleting a deleted chat's child failed");
                     }
+                    self.sessions.cleanup_deleted_chat(child);
                     self.doc_host.purge_chat(child);
                 }
                 if on_cloud {
@@ -2711,6 +2722,7 @@ fn forwardable(method: &str) -> bool {
     matches!(
         method,
         methods::FORK_SIDE_CHAT
+            | methods::CREATE_FROM_HISTORY
             | methods::LIST_HARNESSES
             | methods::LIST_PROVIDERS
             | methods::LIST_ACP_REGISTRY
@@ -2749,6 +2761,7 @@ fn forwardable(method: &str) -> bool {
             | methods::INPUT_URL
             | methods::TAKE_PROJECT_ACTION_SETUP
             | methods::WATCH_DOC_MESSAGES
+            | methods::WATCH_SEND_COMMANDS
             | methods::WATCH_QUEUE
             | methods::QUEUE_MESSAGE
             | methods::UPDATE_QUEUED_MESSAGE
@@ -2876,6 +2889,7 @@ fn is_stream_method(method: &str) -> bool {
     matches!(
         method,
         methods::WATCH_DOC_MESSAGES
+            | methods::WATCH_SEND_COMMANDS
             | methods::WATCH_QUEUE
             | methods::SUBSCRIBE_TERMINAL
             | methods::WATCH_BACKGROUND_COMMANDS
@@ -3106,7 +3120,7 @@ async fn since_doc_messages_stream(
     let (preview, handle, known) = match tokio::task::spawn_blocking(move || {
         let handle = host.open(&chat_id)?;
         let tail = match handle.transcript_is_long() {
-            true => handle.doc().read_newest_entries(SINCE_TAIL_ENTRIES, SINCE_TAIL_PARTS)?,
+            true => handle.newest_entries_with_turns(SINCE_TAIL_ENTRIES, SINCE_TAIL_PARTS)?,
             false => Vec::new(),
         };
         let (changed, holds) = zeron_doc::tail_since_known(&known, &tail);
@@ -3389,19 +3403,38 @@ impl EngineRpc {
         match method {
             methods::REGISTER_DELEGATED_TASK => {
                 let p: RegisterDelegatedParams = parse_params(params)?;
+                let (parent, parent_unknown) = self.workspace.chat_and_parent_unknown(&p.chat_id)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                if !zeron_proto::voice::is_orchestrator_chat(&p.chat_id)
+                    && (parent.is_none() || parent_unknown)
+                {
+                    return Err(RpcError::Failed(
+                        "This chat isn't fully synced to this device yet, so it can't create chats: try again in a moment".into(),
+                    ));
+                }
+                if parent.is_some_and(|chat| chat.parent_chat_id.is_some()) {
+                    return Err(RpcError::Failed(
+                        "A delegated chat can't create chats of its own. Do the work in this chat, or ask the chat that started you.".into(),
+                    ));
+                }
                 let child = self
                     .workspace
                     .chat(&p.child_chat_id)
                     .map_err(|e| RpcError::Failed(e.to_string()))?
                     .filter(|child| child.parent_chat_id.as_deref() == Some(p.chat_id.as_str()))
                     .ok_or_else(|| RpcError::Failed("That chat isn't a child of this one".into()))?;
+                if child.child_kind != Some(zeron_proto::ChildKind::Subagent) {
+                    return Err(RpcError::Failed(
+                        "That chat isn't delegated work: only a subagent child reports to this chat".into(),
+                    ));
+                }
                 let sessions = self.workspace.merged_sessions(&self.sessions.watch_sessions());
                 let title = [p.title.as_deref(), child.title.as_deref()]
                     .into_iter()
                     .flatten()
                     .map(zeron_proto::view::single_line)
                     .find(|t| !t.trim().is_empty())
-                    .unwrap_or_else(|| "Subagent".into());
+                    .unwrap_or_else(|| "Child thread".into());
                 let task = self
                     .sessions
                     .delegations()
@@ -3516,6 +3549,21 @@ impl RpcService for EngineRpc {
         }
         if method == methods::CHANGE_PROVIDER {
             return self.change_provider(params).await;
+        }
+        // First-send placement and permissions must reach the host before the
+        // run. A local registry acknowledgement doesn't wait for replication.
+        if method == methods::MUTATE && zeron_rpc::caller().is_local()
+            && matches!(params["op"].as_str(), Some("setChatBranch" | "setChatCwd" | "setChatConfig"))
+            && let Some(target) = params["targetDeviceId"].as_str()
+            && target != self.doc_host.device_id()
+        {
+            let id = params["chatId"].as_str().ok_or_else(|| RpcError::BadParams("missing chatId".into()))?;
+            let chat = self.workspace.chat(id).map_err(|e| RpcError::Failed(e.to_string()))?;
+            if !chat.is_some_and(|c| c.device_id == target) {
+                return Err(RpcError::Failed("Chat is not on that device".into()));
+            }
+            let target = target.to_owned();
+            return self.forward(&target, method, params).await;
         }
         if forwardable(method)
             && let Some(target) = params.get("targetDeviceId").and_then(|v| v.as_str())
@@ -3991,20 +4039,34 @@ impl RpcService for EngineRpc {
                 }
             }
             methods::RETRY_DELIVERY => {
-                let p: ChatParams = parse_params(params)?;
-                self.doc_host
-                    .retry_delivery(&p.chat_id)
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    chat_id: String,
+                    message_id: Option<String>,
+                }
+                let p: Params = parse_params(params)?;
+                match p.message_id {
+                    Some(message) => self.doc_host.retry_send(&p.chat_id, &message),
+                    None => self.doc_host.retry_delivery(&p.chat_id),
+                }
+                .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&serde_json::json!({}))
             }
             methods::RELAY_COMMAND => {
                 let p: RelayCommandParams = parse_params(params)?;
-                let outcome = self
-                    .doc_host
-                    .ingest_relayed_command(&p.chat_id, p.entry)
-                    .await
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
-                RpcReply::value(&serde_json::json!({ "outcome": outcome }))
+                // Keep command execution state out of the shared RPC future so
+                // unrelated methods don't inherit its debug stack usage.
+                let (outcome, status, resolution) = Box::pin(
+                    self.doc_host.ingest_relayed_command_with_status(&p.chat_id, p.entry),
+                )
+                .await
+                .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&serde_json::json!({ "outcome": outcome, "status": status, "resolution": resolution }))
+            }
+            methods::CREATE_FROM_HISTORY => {
+                let p: history::CreateFromHistory = parse_params(params)?;
+                RpcReply::value(&self.create_from_history(p, None)?)
             }
             methods::FORK_SIDE_CHAT => {
                 #[derive(Deserialize)]
@@ -4016,120 +4078,15 @@ impl RpcService for EngineRpc {
                     parent_chat_id: Option<String>,
                 }
                 let p: ForkParams = parse_params(params)?;
-                let parent_chat_id = p
-                    .parent_chat_id
-                    .clone()
-                    .filter(|id| !id.trim().is_empty())
-                    .unwrap_or_else(|| p.source_chat_id.clone());
-                let failed = |e: crate::EngineError| RpcError::Failed(e.to_string());
-                let source = self
-                    .workspace
-                    .chat(&p.source_chat_id)
-                    .map_err(failed)?
-                    .ok_or_else(|| RpcError::Failed("Source chat no longer exists".into()))?;
-                if source.device_id != self.doc_host.device_id() {
-                    return Err(RpcError::Failed(
-                        "Fork must be created on the source device".into(),
-                    ));
-                }
-                if let Some(existing) = self
-                    .workspace
-                    .chat(&p.chat_id)
-                    .map_err(|e| RpcError::Failed(e.to_string()))?
-                {
-                    if existing.parent_chat_id.as_deref() == Some(parent_chat_id.as_str()) {
-                        return RpcReply::value(&existing);
-                    }
-                    return Err(RpcError::Failed("Chat id already exists".into()));
-                }
-                let source_doc = self.doc_host.open(&p.source_chat_id).map_err(failed)?;
-                let entries = source_doc
-                    .doc()
-                    .read_entries()
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
-                let boundary = entries
-                    .iter()
-                    .rposition(|entry| {
-                        entry.role == zeron_doc::MessageRole::Assistant
-                            && entry.status == Some(zeron_doc::MessageStatus::Complete)
-                    })
-                    .ok_or_else(|| {
-                        RpcError::Failed(
-                            "Wait for a completed response before starting a side chat".into(),
-                        )
-                    })?;
-                let mut chat = source.clone();
-                chat.id = p.chat_id;
-                chat.parent_chat_id = Some(parent_chat_id);
-                chat.title = None;
-                chat.archived = false;
-                chat.created_at = chrono::Utc::now();
-                chat.last_message_at = None;
-                chat.last_message_preview = None;
-                chat.last_seen_at = None;
-                chat.harness_session_id = None;
-                chat.harness_session_cwd = None;
-                chat.room_gen = Some(2);
-                let target = self.doc_host.open(&chat.id).map_err(failed)?;
-                let existing = target
-                    .doc()
-                    .read_entries()
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
-                for entry in entries[..=boundary]
-                    .iter()
-                    .filter(|entry| !existing.iter().any(|e| e.id == entry.id))
-                {
-                    let mut entry = entry.clone();
-                    for part in &mut entry.parts {
-                        match part {
-                            zeron_doc::MessagePart::Input {
-                                resolved, answers, ..
-                            } => {
-                                if !*resolved {
-                                    *answers = Some(Vec::new());
-                                }
-                                *resolved = true;
-                            }
-                            zeron_doc::MessagePart::Tool {
-                                subagent_status, ..
-                            } if *subagent_status == Some(zeron_doc::SubagentStatus::Running) => {
-                                *subagent_status = Some(zeron_doc::SubagentStatus::Failed);
-                            }
-                            _ => {}
-                        }
-                    }
-                    target
-                        .doc()
-                        .push_message(&entry)
-                        .map_err(|e| RpcError::Failed(e.to_string()))?;
-                }
-                let marker_id = format!("fork:{}", chat.id);
-                if !existing.iter().any(|e| e.id == marker_id) {
-                    let source_title = source
-                        .title
-                        .clone()
-                        .or_else(|| source.last_message_preview.clone())
-                        .unwrap_or_else(|| "New session".into());
-                    target
-                        .doc()
-                        .push_message(&zeron_doc::SessionMessageEntry {
-                            duration_ms: None,
-                            id: marker_id.clone(),
-                            role: zeron_doc::MessageRole::System,
-                            parts: vec![zeron_doc::MessagePart::Fork {
-                                id: marker_id,
-                                source_chat_id: source.id.clone(),
-                                source_title,
-                            }],
-                            created_at: chrono::Utc::now().timestamp_millis(),
-                            device_id: self.doc_host.device_id().to_owned(),
-                            status: Some(zeron_doc::MessageStatus::Complete),
-                            continuation_of: None,
-                        })
-                        .map_err(|e| RpcError::Failed(e.to_string()))?;
-                }
-                self.doc_host.persist_fork(&target).map_err(failed)?;
-                self.workspace.import_chat_row(&chat).map_err(failed)?;
+                let chat = self.create_from_history(
+                    history::CreateFromHistory {
+                        chat_id: p.chat_id,
+                        source_chat_id: p.source_chat_id,
+                        mode: history::Mode::Side,
+                        through_entry_id: None,
+                    },
+                    Some(history::ForkWrapper { parent_chat_id: p.parent_chat_id }),
+                )?;
                 RpcReply::value(&chat)
             }
             methods::POST_NOTIFICATION => {
@@ -4236,6 +4193,29 @@ impl RpcService for EngineRpc {
                         .boxed(),
                 ))
             }
+            methods::WATCH_SEND_COMMANDS => {
+                let p: ChatParams = parse_params(params)?;
+                let interest = self.diff_sync.retain_chat(&p.chat_id);
+                let handle = self.doc_host.open(&p.chat_id)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                let (rx, sub) = handle.watch_send_commands();
+                Ok(RpcReply::Stream(futures::stream::unfold(
+                    (handle, rx, sub, interest, None),
+                    |(handle, mut rx, sub, interest, last)| async move {
+                        if last.is_some() {
+                            rx.changed().await.ok()?;
+                        }
+                        loop {
+                            if let Ok(items) = handle.send_commands()
+                                && last.as_ref() != Some(&items)
+                            {
+                                return Some((items.clone(), (handle, rx, sub, interest, Some(items))));
+                            }
+                            rx.changed().await.ok()?;
+                        }
+                    },
+                ).boxed()))
+            }
             methods::WATCH_QUEUE => {
                 let p: ChatParams = parse_params(params)?;
                 let handle = self
@@ -4272,13 +4252,14 @@ impl RpcService for EngineRpc {
                 }
                 let id = self
                     .doc_host
-                    .queue_message_with_config(
+                    .queue_message_with_config_intent(
                         &p.chat_id,
                         &p.text,
                         p.attachments,
                         p.hold_for_turn_end,
                         p.transfers,
                         p.config,
+                        p.config_access_explicit,
                     )
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&serde_json::json!({ "id": id }))
@@ -4832,8 +4813,12 @@ impl RpcService for EngineRpc {
                             .set_chat_branch(chat_id, branch)
                             .map_err(failed)?;
                     }
+                    // create_chat_hosted preserves an existing row on retry.
+                    // Report that row's checkout, not the parent's proposed one.
+                    let chat = self.workspace.chat(chat_id).map_err(failed)?
+                        .ok_or_else(|| RpcError::Failed("The new chat no longer exists.".into()))?;
                     return RpcReply::value(&serde_json::json!({
-                        "ok": true, "deviceId": host.device_id, "cwd": cwd,
+                        "ok": true, "deviceId": chat.device_id, "cwd": chat.cwd,
                     }));
                 }
                 let sidebar_pins = matches!(&p, MutateParams::ChangeSidebarPin { .. });
@@ -6666,6 +6651,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn explicit_chat_placement_goes_only_to_the_registered_host() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = crate::EngineCore::assemble_with_profile(
+            crate::EngineProfile::local(temp.path()).unwrap(),
+            std::sync::Arc::new(HarnessRegistry::new()),
+            HarnessId::Codex,
+            None,
+        ).unwrap();
+        let rpc = core.rpc_service();
+        rpc.handle(methods::MUTATE, serde_json::json!({
+            "op": "createChat", "chatId": "fork", "deviceId": "remote", "cwd": "/old-tree",
+        })).await.unwrap();
+        for (op, key, value) in [
+            ("setChatBranch", "branch", serde_json::json!("changed")),
+            ("setChatCwd", "cwd", serde_json::json!("changed")),
+            ("setChatConfig", "config", serde_json::json!({
+                "harness": "codex", "sandbox": "workspace-write", "access": "supervised",
+            })),
+        ] {
+            let mut params = serde_json::json!({
+                "op": op, "chatId": "fork", "targetDeviceId": "wrong", (key): value,
+            });
+            assert!(matches!(rpc.handle(methods::MUTATE, params.clone()).await,
+                Err(RpcError::Failed(message)) if message.contains("not on that device")));
+            params["targetDeviceId"] = "remote".into();
+            assert!(matches!(rpc.handle(methods::MUTATE, params).await,
+                Err(RpcError::Failed(message)) if message.contains("remote routing unavailable")));
+        }
+        let row = core.workspace.chat("fork").unwrap().unwrap();
+        assert_eq!(row.cwd.as_deref(), Some("/old-tree"));
+        assert!(row.branch.is_none());
+        assert!(row.config.is_none());
+        core.sessions.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn voice_origin_uses_normal_remote_routing() {
         let temp = tempfile::tempdir().unwrap();
         let core = crate::EngineCore::assemble_with_profile(
@@ -7072,6 +7093,8 @@ mod tests {
                 status: None,
                 continuation_of: None,
                 duration_ms: None,
+                turn: None,
+                context_omitted: None,
             })
             .unwrap();
         let held = handle.clone();
@@ -8159,6 +8182,8 @@ mod context_usage_tests {
                     status: Some(zeron_doc::MessageStatus::Streaming),
                     continuation_of: None,
                     duration_ms: None,
+                    turn: None,
+                    context_omitted: None,
                 })
                 .unwrap()
         };
@@ -8278,6 +8303,8 @@ mod context_usage_tests {
             status: Some(zeron_doc::MessageStatus::Streaming),
             continuation_of: None,
             duration_ms: None,
+            turn: None,
+            context_omitted: None,
         };
         handle.doc().push_message(&entry("local-before")).unwrap();
         source.update_context_usage(Some(10), Some(100)).unwrap();
@@ -8618,6 +8645,8 @@ mod cold_open_tests {
                 status: Some(MessageStatus::Complete),
                 continuation_of: None,
                 duration_ms: None,
+                turn: None,
+                context_omitted: None,
             };
         }
         let mut parts = vec![MessagePart::Reasoning { id: format!("{id}-r"), text: words.text(900) }];
@@ -8644,6 +8673,8 @@ mod cold_open_tests {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: Some(1_000),
+            turn: None,
+            context_omitted: None,
         }
     }
 

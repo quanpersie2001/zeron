@@ -793,16 +793,19 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     }
 
     private func sessionMenuItems(header: String?) -> [UIMenuElement] {
-        let pinned = app.session(chatId)?.pinned ?? false
-        let isSide = parentId != nil
-        let companions: [UIMenuElement] = [
+        let row = app.row(chatId)
+        let pinned = row?.pinned ?? false
+        let isSide = row?.parentChatId != nil
+        var companions: [UIMenuElement] = [
             UIAction(title: "New Side Chat", image: UIImage(systemName: "bubble.left.and.text.bubble.right")) { [weak self] _ in
                 guard let self, let root = isSide ? self.parentId : self.chatId, let id = self.app.createSideChat(parentId: root) else { return }
                 self.openSideChat(id)
             },
-            UIAction(title: "Fork Into Side Chat", image: UIImage(systemName: "arrow.triangle.branch")) { [weak self] _ in self?.fork() },
-            UIAction(title: "Terminal", image: UIImage(systemName: "apple.terminal")) { [weak self] _ in self?.openTerminal() },
         ]
+        if row?.delegated == false {
+            companions.append(UIAction(title: "Fork Into Side Chat", image: UIImage(systemName: "arrow.triangle.branch")) { [weak self] _ in self?.fork() })
+        }
+        companions.append(UIAction(title: "Terminal", image: UIImage(systemName: "apple.terminal")) { [weak self] _ in self?.openTerminal() })
         let session: [UIMenuElement] = [
             UIAction(title: pinned ? "Unpin" : "Pin", image: UIImage(systemName: pinned ? "pin.slash" : "pin")) { [weak self] _ in
                 guard let self else { return }

@@ -14,7 +14,7 @@ use chrono::Utc;
 use tokio_util::sync::CancellationToken;
 use zeron_doc::{
     MessagePart, MessageRole, MessageStatus, QueueDeliveryGate, SegmentWriter,
-    SessionCommandPayload, SessionCommandStatus, SessionDoc,
+    SessionCommandPayload, SessionCommandStatus, SessionDoc, SessionMessageEntry, TurnOutcome, turns,
 };
 use zeron_proto::{FolderEntry, FolderListing, RepoRef, Session, SessionStatus};
 
@@ -67,7 +67,8 @@ pub(crate) struct DemoHost {
     rng: Mutex<Rng>,
     cancel: Mutex<Option<CancellationToken>>,
     terminals: terminal::DemoTerminals,
-    forks: Mutex<HashMap<String, String>>,
+    forks: Mutex<HashMap<String, Vec<SessionMessageEntry>>>,
+    rpc_calls: Mutex<Option<Vec<String>>>,
 }
 
 fn doc_err(err: zeron_doc::DocError) -> ClientError {
@@ -90,7 +91,12 @@ impl DemoHost {
             cancel: Mutex::new(None),
             terminals: terminal::DemoTerminals::default(),
             forks: Mutex::new(HashMap::new()),
+            rpc_calls: Mutex::new(None),
         })
+    }
+
+    pub(crate) fn take_rpc_calls(&self) -> Vec<String> {
+        std::mem::take(lock(&self.rpc_calls).get_or_insert_with(Vec::new))
     }
 
     fn client(&self) -> Result<Arc<ClientInner>> {
@@ -191,33 +197,28 @@ impl DemoHost {
         )
     }
 
-    pub(crate) fn session_doc(&self, chat_id: &str) -> Result<SessionDoc> {
-        let client = self.client()?;
-        let doc = SessionDoc::init(chat_id).map_err(doc_err)?;
-        let host = self.host_of(&client, chat_id);
+    fn initial_entries(&self, client: &ClientInner, chat_id: &str) -> Vec<SessionMessageEntry> {
+        if let Some(entries) = lock(&self.forks).get(chat_id) {
+            return entries.clone();
+        }
+        let host = self.host_of(client, chat_id);
         let chat = client.workspace.chat(chat_id);
         let last = chat
             .as_ref()
             .and_then(|c| c.last_message_at)
             .map_or_else(now_ms, |t| t.timestamp_millis());
-        let fork_of = lock(&self.forks).get(chat_id).cloned();
-        let entries = match (chat_id, self.options.transcript_scale.turns()) {
-            _ if fork_of.is_some() => {
-                let source = fork_of.unwrap_or_default();
-                let mut entries = transcripts::fixture(&source, &host, last);
-                while entries.last().is_some_and(|e| {
-                    e.role != MessageRole::Assistant || e.status != Some(MessageStatus::Complete)
-                }) {
-                    entries.pop();
-                }
-                entries
-            }
+        match (chat_id, self.options.transcript_scale.turns()) {
             ("chat-veil", Some(turns)) => {
                 transcripts::synthetic(turns, &host, now_ms() - turns as i64 * 60_000)
             }
             _ => transcripts::fixture(chat_id, &host, last),
-        };
-        for entry in &entries {
+        }
+    }
+
+    pub(crate) fn session_doc(&self, chat_id: &str) -> Result<SessionDoc> {
+        let client = self.client()?;
+        let doc = SessionDoc::init(chat_id).map_err(doc_err)?;
+        for entry in &self.initial_entries(&client, chat_id) {
             doc.push_message(entry).map_err(doc_err)?;
         }
         Ok(doc)
@@ -754,6 +755,9 @@ impl DemoHost {
         params: serde_json::Value,
     ) -> Result<serde_json::Value> {
         use zeron_rpc::methods as m;
+        if let Some(calls) = lock(&self.rpc_calls).as_mut() {
+            calls.push(method.to_owned());
+        }
         let client = self.client()?;
         if !client.network_online() || !self.host_online(&client, device_id) {
             return Err(ClientError::HostUnavailable(device_id.to_owned()));
@@ -939,7 +943,7 @@ impl DemoHost {
                     .ok_or_else(|| ClientError::HostError("FetchToolBlob: no such blob".into()))?;
                 serde_json::json!({ "text": serde_json::to_string(&entries).unwrap_or_default() })
             }
-            m::FORK_SIDE_CHAT => {
+            m::FORK_SIDE_CHAT | m::CREATE_FROM_HISTORY => {
                 let source_id = params["sourceChatId"].as_str().unwrap_or_default();
                 let chat_id = params["chatId"].as_str().unwrap_or_default().to_owned();
                 let parent = params["parentChatId"]
@@ -950,15 +954,49 @@ impl DemoHost {
                     .workspace
                     .chat(source_id)
                     .ok_or_else(|| ClientError::HostError("Source chat no longer exists".into()))?;
-                lock(&self.forks).insert(chat_id.clone(), source_id.to_owned());
+                let branch = method == m::CREATE_FROM_HISTORY && params["mode"] == "branch";
+                let mut entries = match client.session_core(source_id) {
+                    Some(core) => core.doc().read_entries().map_err(doc_err)?,
+                    None => self.initial_entries(client, source_id),
+                };
+                let mut completed = turns(&entries, None)
+                    .into_iter()
+                    .filter(|turn| turn.outcome == Some(TurnOutcome::Completed));
+                let boundary = if branch {
+                    let through = params["throughEntryId"].as_str();
+                    completed.find(|turn| Some(turn.last_id.as_str()) == through)
+                } else {
+                    completed.next_back()
+                };
+                match boundary {
+                    Some(turn) => entries.truncate(turn.end + 1),
+                    None if branch => {
+                        return Err(ClientError::HostError(
+                            "Only a completed response can be branched from".into(),
+                        ));
+                    }
+                    None if method == m::FORK_SIDE_CHAT => {
+                        return Err(ClientError::HostError(
+                            "Wait for a completed response before starting a side chat".into(),
+                        ));
+                    }
+                    None => entries.clear(),
+                }
+                lock(&self.forks).insert(chat_id.clone(), entries);
                 chat.title = chat.title.map(|t| format!("Fork of {t}"));
                 chat.id = chat_id;
-                chat.parent_chat_id = Some(parent);
+                let parent = if method == m::CREATE_FROM_HISTORY {
+                    chat.parent_chat_id.clone().unwrap_or(parent)
+                } else { parent };
+                chat.parent_chat_id = if branch { None } else { Some(parent) };
+                chat.child_kind = if branch { None } else { Some(zeron_proto::ChildKind::Side) };
+                chat.sleep = None;
+                chat.last_message_preview = None;
                 chat.created_at = Utc::now();
                 chat.last_message_at = Some(Utc::now());
                 chat.last_seen_at = Some(Utc::now());
                 client
-                    .registry_write(|doc| doc.upsert_chat(&chat))
+                    .registry_write(|doc| doc.insert_history_chat(&chat))
                     .map_err(|e| ClientError::Internal(e.to_string()))?;
                 serde_json::to_value(&chat).unwrap_or_default()
             }

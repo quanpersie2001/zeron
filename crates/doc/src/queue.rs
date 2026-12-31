@@ -21,6 +21,9 @@ pub struct QueuedMessage {
     pub delivery_gate: Option<QueueDeliveryGate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config: Option<ChatConfig>,
+    /// None denotes a legacy snapshot; only an explicit pick may raise access.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_access_explicit: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,6 +69,7 @@ impl QueuedMessage {
             edited_at: None,
             delivery_gate: None,
             config: None,
+            config_access_explicit: None,
         }
     }
 }
@@ -308,6 +312,9 @@ fn write_queued_map(map: &loro::LoroMap, item: &QueuedMessage) -> Result<(), Doc
             crate::schema::loro_value_from_json(&serde_json::to_value(gate)?),
         )?;
     }
+    if let Some(explicit) = item.config_access_explicit {
+        map.insert("configAccessExplicit", explicit)?;
+    }
     if let Some(config) = &item.config {
         map.insert(
             "config",
@@ -355,6 +362,7 @@ fn queued_from_json(v: serde_json::Value) -> Option<QueuedMessage> {
                 })
             }),
         },
+        config_access_explicit: v.get("configAccessExplicit").and_then(|v| v.as_bool()),
         config: v
             .get("config")
             .filter(|c| !c.is_null())
@@ -410,6 +418,7 @@ mod tests {
             edited_at: None,
             delivery_gate: None,
             config: None,
+            config_access_explicit: None,
         }
     }
 
@@ -675,6 +684,7 @@ mod tests {
         };
         let mut switched = item("q-switch", "try neon");
         switched.config = Some(cfg.clone());
+        switched.config_access_explicit = Some(false);
         d.push_queued(&item("q-plain", "plain")).unwrap();
         d.push_queued(&switched).unwrap();
 
@@ -686,10 +696,24 @@ mod tests {
         assert_eq!(rows[0].id, "q-switch");
         assert_eq!(rows[0].text, "try neon edited");
         assert_eq!(rows[0].config.as_ref(), Some(&cfg));
+        assert_eq!(rows[0].config_access_explicit, Some(false));
+        assert_eq!(rows[1].config_access_explicit, None);
         assert_eq!(rows[1].id, "q-plain");
         assert_eq!(rows[1].config, None);
+        let wire = serde_json::to_value(&rows).unwrap();
+        assert_eq!(wire[0]["configAccessExplicit"], false);
+        assert!(wire[1].get("configAccessExplicit").is_none());
+        assert_eq!(serde_json::from_value::<Vec<QueuedMessage>>(wire).unwrap(), rows);
+        let reloaded = SessionDoc::from_doc(loro::LoroDoc::new());
+        reloaded.doc().import(&d.export_snapshot().unwrap()).unwrap();
+        assert_eq!(reloaded.read_queue().unwrap(), rows);
 
         let taken = d.take_queued("q-switch").unwrap().unwrap();
         assert_eq!(taken.config.as_ref(), Some(&cfg));
+        assert_eq!(taken.config_access_explicit, Some(false));
+        let mut explicit = taken;
+        explicit.config_access_explicit = Some(true);
+        d.push_queued(&explicit).unwrap();
+        assert_eq!(d.read_queue().unwrap()[1].config_access_explicit, Some(true));
     }
 }

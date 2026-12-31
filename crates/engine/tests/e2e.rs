@@ -9,7 +9,7 @@ use zeron_doc::{
     MessagePart, MessageRole, MessageStatus, SegmentWriter, SessionCommandEntry,
     SessionCommandPayload, SessionCommandStatus, SessionDoc, SessionMessageEntry, SubagentStatus,
 };
-use zeron_engine::{EngineCore, EngineRpc, HarnessRegistry, RunJournal};
+use zeron_engine::{EngineCore, HarnessRegistry, RunJournal};
 use zeron_harness::mock::MockHarness;
 use zeron_harness::{Harness, HarnessError, RunControls};
 use zeron_proto::{
@@ -1110,6 +1110,228 @@ async fn processed_commands_are_skipped_on_redelivery() {
 }
 
 #[tokio::test]
+async fn a_queued_run_reports_preflight_rejection_and_retries_the_same_message() {
+    struct Discovery {
+        failure: tokio::sync::Notify,
+        recovered: std::sync::atomic::AtomicBool,
+    }
+
+    #[async_trait]
+    impl Harness for Discovery {
+        fn id(&self) -> HarnessId { HarnessId::Opencode }
+        fn display_name(&self) -> &str { "OpenCode discovery fixture" }
+        fn supports_steering(&self) -> bool { false }
+        fn steering_mode(&self) -> SteeringMode { SteeringMode::TurnBoundary }
+        fn reasoning_levels(&self) -> &[ReasoningLevel] { &[] }
+        async fn models(&self) -> Result<Vec<Model>, HarnessError> { Ok(vec![]) }
+        async fn commands_for(&self, _: &std::path::Path) -> Result<Vec<zeron_proto::SlashCommand>, HarnessError> {
+            if self.recovered.load(std::sync::atomic::Ordering::SeqCst) {
+                return Ok(vec![]);
+            }
+            self.failure.notified().await;
+            // Provider diagnostics can include user input and arbitrary secrets.
+            Err(HarnessError::Protocol(
+                "Could not load /not-built-in private-prompt: unregistered-secret".into(),
+            ))
+        }
+        async fn run(
+            &self,
+            _: RunRequest,
+            _: RunControls,
+        ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+            let mut script = mock_script();
+            if let AgentEvent::SessionStarted { harness, .. } = &mut script[0] {
+                *harness = HarnessId::Opencode;
+            }
+            Ok(futures::stream::iter(script.into_iter().map(Ok)).boxed())
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let discovery = Arc::new(Discovery { failure: Default::default(), recovered: Default::default() });
+    let core = assemble(dir.path(), discovery.clone());
+    let handle = core.doc_host.open(CHAT).unwrap();
+    handle.write_user_message("earlier", "The conversation before switching agents", 1).unwrap();
+    assert!(handle.write_provider_switch((HarnessId::Mock, "Mock"), (HarnessId::Opencode, "OpenCode"), 2, None).unwrap());
+    let client = zeron_rpc::memory_client(core.rpc_service());
+    let mut watch = client.subscribe(
+        zeron_rpc::methods::WATCH_SEND_COMMANDS,
+        serde_json::json!({ "chatId": CHAT }),
+    ).await.unwrap();
+    assert_eq!(tokio::time::timeout(Duration::from_secs(5), watch.recv()).await.unwrap().unwrap(), serde_json::json!([]));
+
+    let mut request = run_request("/not-built-in private-prompt");
+    request.harness = Some(HarnessId::Opencode);
+    let command = SessionCommandPayload::Run { request, message_id: "m-discovery".into() };
+    let ack = client.call(zeron_rpc::methods::QUEUE_COMMAND, serde_json::json!({
+        "chatId": CHAT, "command": command,
+    })).await.unwrap();
+    assert!(ack["commandId"].is_string());
+    assert!(!entries_now(&core).iter().any(|e| e.id == "m-discovery"));
+    let pending = tokio::time::timeout(Duration::from_secs(5), watch.recv()).await.unwrap().unwrap();
+    assert_eq!(pending, serde_json::json!([{
+        "messageId": "m-discovery", "commandId": ack["commandId"],
+        "status": "pending", "failure": null,
+    }]));
+    discovery.failure.notify_one();
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let rejected = loop {
+        let items = tokio::time::timeout_at(deadline, watch.recv()).await.unwrap().unwrap();
+        if items[0]["status"] == "rejected" {
+            break items;
+        }
+    };
+    assert_eq!(rejected[0]["messageId"], "m-discovery");
+    assert_eq!(rejected[0]["commandId"], ack["commandId"]);
+    assert_eq!(rejected[0]["failure"], "OpenCode could not load project commands. Check OpenCode and the project configuration, then retry.");
+    let frame = rejected.to_string();
+    assert!(!frame.contains("private-prompt"));
+    assert!(!frame.contains("unregistered-secret"));
+    assert!(!entries_now(&core).iter().any(|e| e.id == "m-discovery"), "preflight must not publish the user row");
+
+    discovery.recovered.store(true, std::sync::atomic::Ordering::SeqCst);
+    let retry = serde_json::json!({ "chatId": CHAT, "messageId": "m-discovery" });
+    client.call(zeron_rpc::methods::RETRY_DELIVERY, retry.clone()).await.unwrap();
+    client.call(zeron_rpc::methods::RETRY_DELIVERY, retry).await.unwrap();
+    wait_for(|| {
+        entries_now(&core).iter().any(|e| e.role == MessageRole::Assistant && e.status == Some(MessageStatus::Complete))
+    }, "the retried send should complete").await;
+    let entries = entries_now(&core);
+    assert_eq!(entries.iter().filter(|e| e.role == MessageRole::User).map(|e| e.id.as_str()).collect::<Vec<_>>(), ["earlier", "m-discovery"]);
+    assert_eq!(handle.doc().read_commands().unwrap().len(), 2);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let items = tokio::time::timeout_at(deadline, watch.recv()).await.unwrap().unwrap();
+        if items == serde_json::json!([]) {
+            break;
+        }
+        assert_eq!(items[0]["messageId"], "m-discovery");
+        assert_ne!(items[0]["commandId"], rejected[0]["commandId"]);
+        assert!(items[0]["failure"].is_null());
+    }
+    wait_for(|| handle.doc().read_commands().unwrap().iter().any(|c| {
+        c.id != ack["commandId"].as_str().unwrap() && c.status == SessionCommandStatus::Applied
+    }), "the retry command should be applied even after its watch row disappears").await;
+    let commands = handle.doc().read_commands().unwrap();
+    let applied = commands.iter().find(|c| c.id != ack["commandId"].as_str().unwrap()).unwrap();
+    assert!(matches!(&applied.payload, SessionCommandPayload::Run { message_id, .. } if message_id == "m-discovery"));
+    assert_ne!(applied.id, rejected[0]["commandId"].as_str().unwrap());
+    assert_eq!(applied.status, SessionCommandStatus::Applied);
+    assert!(applied.resolution.is_none());
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn send_watch_tracks_transcript_acknowledgements() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = assemble(dir.path(), Arc::new(MockHarness { script: mock_script() }));
+    let handle = core.doc_host.open(CHAT).unwrap();
+    for (id, message_id, status) in [
+        ("historical", "m-landed", SessionCommandStatus::Applied),
+        ("old-rejection", "m-landed", SessionCommandStatus::Rejected),
+        ("unacknowledged", "m-rejected", SessionCommandStatus::Rejected),
+        ("held", "m-held", SessionCommandStatus::Applied),
+        ("held-old-rejection", "m-held", SessionCommandStatus::Rejected),
+    ] {
+        handle.doc().queue_command(&SessionCommandEntry {
+            id: id.into(),
+            payload: SessionCommandPayload::Steer {
+                prompt: "send fixture".into(), message_id: Some(message_id.into()),
+            },
+            issued_by: core.device_id.clone(),
+            issued_at: 1,
+            based_on: None,
+            expires_at: None,
+            status,
+            resolution: None,
+        }).unwrap();
+    }
+    handle.doc().set_command_status("held", SessionCommandStatus::Applied,
+        Some("held until the turn ends")).unwrap();
+    handle.write_user_message("m-landed", "already delivered", 1).unwrap();
+    let commands = handle.doc().read_commands().unwrap();
+    let client = zeron_rpc::memory_client(core.rpc_service());
+    let mut watch = client.subscribe(zeron_rpc::methods::WATCH_SEND_COMMANDS,
+        serde_json::json!({ "chatId": CHAT })).await.unwrap();
+    let held = serde_json::json!({
+        "messageId": "m-held", "commandId": "held", "status": "applied", "failure": null,
+    });
+    let rejected = serde_json::json!({
+        "messageId": "m-rejected", "commandId": "unacknowledged", "status": "rejected",
+        "failure": "The agent rejected this send.",
+    });
+    assert_eq!(tokio::time::timeout(Duration::from_secs(5), watch.recv()).await.unwrap().unwrap(),
+        serde_json::json!([held, rejected]));
+
+    // No command changes accompany delivery: the message event must wake the watch.
+    handle.write_user_message("m-held", "delivered after being held", 2).unwrap();
+    assert_eq!(tokio::time::timeout(Duration::from_secs(5), watch.recv()).await.unwrap().unwrap(),
+        serde_json::json!([rejected]));
+    handle.write_user_message("m-rejected", "eventually acknowledged", 3).unwrap();
+    assert_eq!(tokio::time::timeout(Duration::from_secs(5), watch.recv()).await.unwrap().unwrap(),
+        serde_json::json!([]));
+    assert_eq!(handle.doc().read_commands().unwrap(), commands, "only transcript rows changed");
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_queued_run_reports_preflight_rejection_and_retries_the_same_message_without_leaking_legacy_resolution() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = assemble(dir.path(), Arc::new(MockHarness { script: mock_script() }));
+    let handle = core.doc_host.open(CHAT).unwrap();
+    for (id, issued_by) in [("local", core.device_id.as_str()), ("foreign", VIEWER)] {
+        handle.doc().queue_command(&SessionCommandEntry {
+            id: id.into(),
+            payload: SessionCommandPayload::Run {
+                message_id: format!("m-{id}"),
+                request: run_request("unpublished prompt"),
+            },
+            issued_by: issued_by.into(),
+            issued_at: chrono::Utc::now().timestamp_millis(),
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Rejected,
+            resolution: None,
+        }).unwrap();
+        handle.doc().set_command_status(id, SessionCommandStatus::Rejected,
+            Some("provider echoed unpublished prompt with an unregistered credential")).unwrap();
+    }
+    let client = zeron_rpc::memory_client(core.rpc_service());
+    let mut replay = handle.doc().read_commands().unwrap().into_iter()
+        .find(|c| c.id == "foreign").unwrap();
+    replay.status = SessionCommandStatus::Pending;
+    replay.resolution = None;
+    let reply = client.call(zeron_rpc::methods::RELAY_COMMAND, serde_json::json!({
+        "chatId": CHAT, "entry": replay,
+    })).await.unwrap();
+    assert_eq!(reply, serde_json::json!({
+        "outcome": "duplicate", "status": "rejected", "resolution": null,
+    }));
+    assert!(entries_now(&core).is_empty(), "terminal relay replay must not execute");
+    let mut watch = client.subscribe(zeron_rpc::methods::WATCH_SEND_COMMANDS,
+        serde_json::json!({ "chatId": CHAT })).await.unwrap();
+    let items = tokio::time::timeout(Duration::from_secs(5), watch.recv()).await.unwrap().unwrap();
+    assert_eq!(items, serde_json::json!([{
+        "messageId": "m-local", "commandId": "local", "status": "rejected",
+        "failure": "The agent rejected this send.",
+    }]));
+
+    client.call(zeron_rpc::methods::RETRY_DELIVERY, serde_json::json!({
+        "chatId": CHAT, "messageId": "m-foreign",
+    })).await.unwrap();
+    assert_eq!(handle.doc().read_commands().unwrap().len(), 2);
+    client.call(zeron_rpc::methods::RETRY_DELIVERY, serde_json::json!({
+        "chatId": CHAT, "messageId": "m-local",
+    })).await.unwrap();
+    let commands = handle.doc().read_commands().unwrap();
+    assert_eq!(commands.len(), 3);
+    assert!(matches!(&commands[2].payload,
+        SessionCommandPayload::Run { message_id, .. } if message_id == "m-local"));
+    core.shutdown().await;
+}
+
+#[tokio::test]
 async fn retry_reissues_a_swallowed_send() {
     let dir = tempfile::tempdir().unwrap();
     {
@@ -1215,6 +1437,8 @@ async fn recover_stale_journal_stamps_aborted_on_boot() {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            turn: None,
+            context_omitted: None,
         })
         .unwrap();
         let mut writer = SegmentWriter::begin(&doc, "m-assist", device_id, 2).unwrap();
@@ -1293,74 +1517,118 @@ fn spawn_chip(id: &str, status: SubagentStatus) -> MessagePart {
 
 #[tokio::test]
 async fn recover_stale_journal_settles_chips_in_completed_local_entries() {
-    let dir = tempfile::tempdir().unwrap();
-    let device_id = "dev-host-fixed";
-    std::fs::write(dir.path().join("device-id"), device_id).unwrap();
-    let journal = RunJournal::open(dir.path().join("orgs/dev-org/dev-user/journals")).unwrap();
-    journal
-        .append(
-            CHAT,
-            &AgentEvent::Subagent {
+    for (prior_status, usage_only) in [
+        (None, false),
+        (Some(DoneStatus::Completed), false),
+        (Some(DoneStatus::Errored), false),
+        (Some(DoneStatus::Interrupted), false),
+        (Some(DoneStatus::Completed), true),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let device_id = "dev-host-fixed";
+        std::fs::write(dir.path().join("device-id"), device_id).unwrap();
+        let journal = RunJournal::open(dir.path().join("orgs/dev-org/dev-user/journals")).unwrap();
+        if let Some(status) = prior_status {
+            journal.append(CHAT, &done(status)).unwrap();
+        }
+        let trailing_event = if usage_only {
+            AgentEvent::Usage {
+                input_tokens: 12,
+                output_tokens: 3,
+            }
+        } else {
+            AgentEvent::Subagent {
                 parent_tool_use_id: "spawn-running".into(),
                 event: Box::new(AgentEvent::TextDelta {
                     text: "working".into(),
                 }),
-            },
-        )
-        .unwrap();
-    drop(journal);
-    let doc = SessionDoc::init(CHAT).unwrap();
-    for (id, device) in [("local", device_id), ("remote", "other-device")] {
-        doc.push_message(&SessionMessageEntry {
-            id: id.into(),
-            role: MessageRole::Assistant,
-            parts: vec![
-                spawn_chip(&format!("{id}-running"), SubagentStatus::Running),
-                spawn_chip(&format!("{id}-done"), SubagentStatus::Done),
-            ],
-            created_at: 1,
-            device_id: device.into(),
-            status: Some(MessageStatus::Complete),
-            continuation_of: None,
-            duration_ms: None,
-        })
-        .unwrap();
+            }
+        };
+        journal.append(CHAT, &trailing_event).unwrap();
+        drop(journal);
+        let doc = SessionDoc::init(CHAT).unwrap();
+        for (id, device) in [("local", device_id), ("remote", "other-device")] {
+            doc.push_message(&SessionMessageEntry {
+                id: id.into(),
+                role: MessageRole::Assistant,
+                parts: vec![
+                    spawn_chip(&format!("{id}-running"), SubagentStatus::Running),
+                    spawn_chip(&format!("{id}-done"), SubagentStatus::Done),
+                ],
+                created_at: 1,
+                device_id: device.into(),
+                status: Some(MessageStatus::Complete),
+                continuation_of: None,
+                duration_ms: None,
+                turn: None,
+                context_omitted: None,
+            })
+            .unwrap();
+        }
+        let store = DocsStore::open(dir.path().join("orgs/dev-org/dev-user")).unwrap();
+        store
+            .save_snapshot(CHAT, &doc.export_snapshot().unwrap())
+            .unwrap();
+        let core = assemble(
+            dir.path(),
+            Arc::new(MockHarness {
+                script: mock_script(),
+            }),
+        );
+        let all = entries(&core);
+        let statuses: Vec<_> = all
+            .iter()
+            .flat_map(|e| &e.parts)
+            .filter_map(|p| match p {
+                MessagePart::Tool {
+                    subagent_status, ..
+                } => *subagent_status,
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            statuses,
+            [
+                SubagentStatus::Failed,
+                SubagentStatus::Done,
+                SubagentStatus::Running,
+                SubagentStatus::Done
+            ]
+        );
+        assert!(
+            all.iter()
+                .all(|e| e.status == Some(MessageStatus::Complete))
+        );
+        assert_eq!(all.len(), 2, "recovery must not add a duplicate reply");
+        assert!(core.sessions.session_status(CHAT).is_none());
+        let journal = RunJournal::open(dir.path().join("orgs/dev-org/dev-user/journals")).unwrap();
+        assert!(journal.stale_sessions().unwrap().is_empty());
+        let events = journal.replay(CHAT, 0).unwrap();
+        assert!(
+            !events
+                .iter()
+                .any(|(_, event)| matches!(event, AgentEvent::SessionStarted { .. }))
+        );
+        assert!(
+            events
+                .iter()
+                .any(|(_, event)| serde_json::to_value(event).unwrap()
+                    == serde_json::to_value(&trailing_event).unwrap())
+        );
+        let (_, last) = events.last().unwrap();
+        assert!(matches!(last, AgentEvent::Done { status, .. }
+            if *status == prior_status.unwrap_or(DoneStatus::Interrupted)));
+        if let Some(status) = prior_status {
+            assert_eq!(
+                serde_json::to_value(last).unwrap(),
+                serde_json::to_value(done(status)).unwrap()
+            );
+        }
+        assert_eq!(core.sessions.recover_stale().unwrap(), 0);
+        assert_eq!(journal.replay(CHAT, 0).unwrap().len(), events.len());
+        assert!(core.sessions.session_status(CHAT).is_none());
+        core.shutdown().await;
     }
-    let store = DocsStore::open(dir.path().join("orgs/dev-org/dev-user")).unwrap();
-    store
-        .save_snapshot(CHAT, &doc.export_snapshot().unwrap())
-        .unwrap();
-    let core = assemble(
-        dir.path(),
-        Arc::new(MockHarness {
-            script: mock_script(),
-        }),
-    );
-    let all = entries(&core);
-    let statuses: Vec<_> = all
-        .iter()
-        .flat_map(|e| &e.parts)
-        .filter_map(|p| match p {
-            MessagePart::Tool {
-                subagent_status, ..
-            } => *subagent_status,
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        statuses,
-        [
-            SubagentStatus::Failed,
-            SubagentStatus::Done,
-            SubagentStatus::Running,
-            SubagentStatus::Done
-        ]
-    );
-    assert!(
-        all.iter()
-            .all(|e| e.status == Some(MessageStatus::Complete))
-    );
-    core.shutdown().await;
 }
 
 #[tokio::test]
@@ -1391,6 +1659,8 @@ async fn subagent_done_without_a_live_sink_updates_a_persisted_chip() {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            turn: None,
+            context_omitted: None,
         })
         .unwrap();
     core.sessions
@@ -1700,6 +1970,8 @@ async fn closing_a_dead_runs_question_records_it_without_a_new_turn() {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            turn: None,
+            context_omitted: None,
         })
         .unwrap();
     queue_as_viewer(
@@ -3868,4 +4140,111 @@ async fn a_commands_whole_output_is_read_from_its_hosts_journal() {
         assert!(error.contains(why), "{chat}/{tool}: {error}");
     }
     core.shutdown().await;
+}
+
+#[tokio::test]
+async fn rejected_run_retry_honors_persisted_access_and_sandbox_downgrade() {
+    struct Discovery {
+        failure: tokio::sync::Notify,
+        recovered: std::sync::atomic::AtomicBool,
+        requests: std::sync::Mutex<Vec<RunRequest>>,
+    }
+    #[async_trait]
+    impl Harness for Discovery {
+        fn id(&self) -> HarnessId { HarnessId::Opencode }
+        fn display_name(&self) -> &str { "OpenCode discovery fixture" }
+        fn supports_steering(&self) -> bool { false }
+        fn steering_mode(&self) -> SteeringMode { SteeringMode::TurnBoundary }
+        fn reasoning_levels(&self) -> &[ReasoningLevel] { &[] }
+        async fn models(&self) -> Result<Vec<Model>, HarnessError> { Ok(vec![]) }
+        async fn commands_for(&self, _: &std::path::Path) -> Result<Vec<zeron_proto::SlashCommand>, HarnessError> {
+            if self.recovered.load(std::sync::atomic::Ordering::SeqCst) {
+                return Ok(vec![]);
+            }
+            self.failure.notified().await;
+            Err(HarnessError::Protocol("Could not load".into()))
+        }
+        async fn run(&self, request: RunRequest, _: RunControls)
+            -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+            self.requests.lock().unwrap().push(request);
+            let mut script = mock_script();
+            if let AgentEvent::SessionStarted { harness, .. } = &mut script[0] {
+                *harness = HarnessId::Opencode;
+            }
+            Ok(futures::stream::iter(script.into_iter().map(Ok)).boxed())
+        }
+    }
+    for legacy_auto in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let discovery = Arc::new(Discovery { failure: Default::default(), recovered: Default::default(), requests: Default::default() });
+        let core = assemble(dir.path(), discovery.clone());
+        let handle = core.doc_host.open(CHAT).unwrap();
+        handle.write_user_message("earlier", "The conversation before switching agents", 1).unwrap();
+        assert!(handle.write_provider_switch((HarnessId::Mock, "Mock"), (HarnessId::Opencode, "OpenCode"), 2, None).unwrap());
+        let client = zeron_rpc::memory_client(core.rpc_service());
+        client.call(zeron_rpc::methods::MUTATE, serde_json::json!({
+            "op": "createChat", "chatId": CHAT, "deviceId": core.device_id,
+        })).await.unwrap();
+        let full: zeron_proto::ChatConfig = serde_json::from_value(serde_json::json!({
+            "harness": "opencode", "model": null, "sandbox": "workspace-write",
+        })).unwrap();
+        assert_eq!(full.access, zeron_proto::AccessMode::FullAccess);
+        client.call(zeron_rpc::methods::MUTATE, serde_json::json!({
+            "op": "setChatConfig", "chatId": CHAT, "config": full,
+        })).await.unwrap();
+        let mut watch = client.subscribe(zeron_rpc::methods::WATCH_SEND_COMMANDS,
+            serde_json::json!({ "chatId": CHAT })).await.unwrap();
+        let _ = tokio::time::timeout(Duration::from_secs(5), watch.recv()).await.unwrap().unwrap();
+
+        let mut request = run_request("/not-built-in go");
+        request.harness = Some(HarnessId::Opencode);
+        request.auto_approve = legacy_auto;
+        request.access = zeron_proto::AccessMode::FullAccess;
+        let command = SessionCommandPayload::Run { request, message_id: "m-discovery".into() };
+        let ack = client.call(zeron_rpc::methods::QUEUE_COMMAND, serde_json::json!({
+            "chatId": CHAT, "command": command,
+        })).await.unwrap();
+        let _ = tokio::time::timeout(Duration::from_secs(5), watch.recv()).await.unwrap().unwrap();
+        discovery.failure.notify_one();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let items = tokio::time::timeout_at(deadline, watch.recv()).await.unwrap().unwrap();
+            if items[0]["status"] == "rejected" { break; }
+        }
+        assert!(discovery.requests.lock().unwrap().is_empty());
+
+        // The person downgrades the chat in the access picker (chat.configure -> Mutate setChatConfig).
+        let mut supervised = full.clone();
+        supervised.access = zeron_proto::AccessMode::Supervised;
+        supervised.sandbox = SandboxLevel::ReadOnly;
+        client.call(zeron_rpc::methods::MUTATE, serde_json::json!({
+            "op": "setChatConfig", "chatId": CHAT, "config": supervised,
+        })).await.unwrap();
+        assert_eq!(core.workspace.chat_config(CHAT).unwrap().access, zeron_proto::AccessMode::Supervised);
+
+        discovery.recovered.store(true, std::sync::atomic::Ordering::SeqCst);
+        client.call(zeron_rpc::methods::RETRY_DELIVERY,
+            serde_json::json!({ "chatId": CHAT, "messageId": "m-discovery" })).await.unwrap();
+        // A second click cannot dispatch a second retry of the same message.
+        client.call(zeron_rpc::methods::RETRY_DELIVERY,
+            serde_json::json!({ "chatId": CHAT, "messageId": "m-discovery" })).await.unwrap();
+        wait_for(|| !discovery.requests.lock().unwrap().is_empty(), "retried run").await;
+        let got = discovery.requests.lock().unwrap()[0].clone();
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let after = core.workspace.chat_config(CHAT).unwrap();
+        let commands = handle.doc().read_commands().unwrap();
+        assert_eq!(got.effective_access(), zeron_proto::AccessMode::Supervised);
+        assert!(!got.auto_approve);
+        assert_eq!(got.sandbox, SandboxLevel::ReadOnly);
+        assert_eq!(after.access, zeron_proto::AccessMode::Supervised);
+        assert_eq!(discovery.requests.lock().unwrap().len(), 1);
+        assert_eq!(commands.len(), 2);
+        let retried = commands.iter().find(|c| c.id != ack["commandId"].as_str().unwrap()).unwrap();
+        let SessionCommandPayload::Run { request, .. } = &retried.payload else { panic!("expected retry Run") };
+        assert_eq!(request.effective_access(), zeron_proto::AccessMode::Supervised,
+            "the outbound retry must carry the restriction to a remote host");
+        assert!(!request.auto_approve);
+        assert_eq!(request.sandbox, SandboxLevel::ReadOnly);
+        core.shutdown().await;
+    }
 }

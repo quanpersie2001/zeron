@@ -286,6 +286,21 @@ case "$first" in
   cat >/dev/null
   ;;
 
+*scenario:stop-checkpoint*)
+  emit '{"type":"assistant","uuid":"stopped-assistant","message":{"content":[{"type":"text","text":"working"}]},"parent_tool_use_id":null}'
+  emit '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"working"}}}'
+  read -r stop || exit 1
+  case "$stop" in *'"subtype":"interrupt"'*) ;; *) exit 8 ;; esac
+  rid=$(printf '%s\n' "$stop" | sed 's/.*"request_id":"\([^"]*\)".*/\1/')
+  emit "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"$rid\",\"response\":{\"still_queued\":[]}}}"
+  while read -r next; do
+    case "$next" in *'"type":"user"'*) break ;; esac
+  done
+  emit "$next"
+  emit '{"type":"result","subtype":"success","usage":{"input_tokens":0,"output_tokens":0},"session_id":"sess-stop-checkpoint"}'
+  cat >/dev/null
+  ;;
+
 *scenario:stop-typed-fork*)
   emit '{"type":"system","subtype":"task_started","task_id":"t1","description":"/probe","subagent_type":"general-purpose","task_type":"local_agent","skip_transcript":true,"ambient":true,"prompt":"Probe.","is_backgrounded":false,"spawn_depth":1}'
   read -r stop || exit 1

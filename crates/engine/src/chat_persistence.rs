@@ -1,9 +1,27 @@
+use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 use tokio::sync::mpsc;
 use zeron_doc::SessionDoc;
 use zeron_sync::DocsStore;
+
+thread_local! {
+    static DEFER_INLINE_FLUSH: Cell<bool> = const { Cell::new(false) };
+}
+
+// A commit hook on a doc opened without a runtime normally saves inline.
+// Settlement must let its caller flush after releasing the opener lock instead.
+pub(crate) fn defer_inline_flush<T>(commit: impl FnOnce() -> T) -> T {
+    struct Reset(bool);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            DEFER_INLINE_FLUSH.set(self.0);
+        }
+    }
+    let _reset = Reset(DEFER_INLINE_FLUSH.replace(true));
+    commit()
+}
 
 const SAVE_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -162,6 +180,11 @@ impl ChatPersistence {
         self.writes.load(Ordering::Relaxed) + self.delta_writes.load(Ordering::Relaxed)
     }
 
+    #[cfg(test)]
+    pub(crate) fn after_next_export(&self, hook: impl FnOnce() + Send + 'static) {
+        *self.after_export.lock().unwrap() = Some(Box::new(hook));
+    }
+
     pub(crate) fn snapshot_bytes(&self) -> usize {
         self.snapshot_bytes.load(Ordering::Relaxed)
     }
@@ -190,7 +213,9 @@ impl ChatPersistence {
     }
 
     fn flush_unless_saving(&self) {
-        self.flush_with(false, false);
+        if !DEFER_INLINE_FLUSH.get() {
+            self.flush_with(false, false);
+        }
     }
 
     async fn run(weak: Weak<Self>, mut rx: mpsc::Receiver<()>) {
@@ -261,6 +286,17 @@ impl ChatPersistence {
 
     pub(crate) fn flush_sync(&self) {
         self.flush(false);
+    }
+
+    pub(crate) fn flush_through(&self, version: &loro::VersionVector) -> bool {
+        self.flush_sync();
+        // A clean generation alone is insufficient if an earlier export raced
+        // the mark. Only retire recovery evidence for a version held on disk.
+        self.delta
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|state| state.saved_vv.includes_vv(version))
     }
 
     pub(crate) fn compact_sync(&self) {
@@ -406,6 +442,28 @@ impl ChatPersistence {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_deferred_inline_save_still_marks_the_doc_dirty() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(DocsStore::open(dir.path()).unwrap());
+        let doc = Arc::new(SessionDoc::init("deferred").unwrap());
+        let persistence = ChatPersistence::new(&doc, store, "deferred".into(), 0);
+        let dirty = persistence.clone();
+        let _sub = doc.doc().subscribe_root(Arc::new(move |_| dirty.dirty(false)));
+        let text = doc.doc().get_text("t");
+        defer_inline_flush(|| {
+            text.insert(0, "mark").unwrap();
+            doc.commit();
+            assert!(!persistence.is_clean());
+            assert_eq!(persistence.saves(), 0);
+        });
+        assert!(persistence.flush_through(&doc.doc().oplog_vv()));
+        assert_eq!(persistence.saves(), 1);
+        text.insert(0, "next ").unwrap();
+        doc.commit();
+        assert_eq!(persistence.saves(), 2, "ordinary commits still save inline");
+    }
 
     #[test]
     fn an_inline_save_from_a_changes_hooks_never_waits_for_a_save_under_way() {

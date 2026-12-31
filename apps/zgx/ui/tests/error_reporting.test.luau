@@ -7,7 +7,7 @@ end
 
 local function asked(app: any, entry: string): boolean
 	for _, c in (app:state("settings_stub_calls") :: any) or {} do
-		if c == entry then
+		if c == entry or c:sub(1, #entry + 1) == `{entry}:` then
 			return true
 		end
 	end
@@ -35,11 +35,12 @@ test("error reporting defaults on, toggles off, and reverts if saving fails", fu
 	expect(shows(app, PAGE, "Automatically send scrubbed crash and error reports to Zeron")).to_be(true)
 	app:click(switch)
 	app:frames(10)
-	expect(asked(app, "errors.set")).to_be(true)
+	expect(asked(app, "errors.set:false")).to_be(true)
 	expect(app:tree(switch)).to_contain("unchecked")
 	app:command("settings_stub.refuse_next")
 	app:click(switch)
 	app:frames(10)
+	expect(asked(app, "errors.set:true")).to_be(true)
 	expect(app:tree(switch)).to_contain("unchecked")
 end)
 

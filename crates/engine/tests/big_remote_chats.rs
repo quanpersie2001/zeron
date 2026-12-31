@@ -224,6 +224,8 @@ fn seed(core: &EngineCore) {
                 status: Some(MessageStatus::Complete),
                 continuation_of: None,
                 duration_ms: None,
+                turn: None,
+                context_omitted: None,
             })
             .expect("seed message");
     }

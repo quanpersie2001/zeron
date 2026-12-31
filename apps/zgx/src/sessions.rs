@@ -41,6 +41,7 @@ struct Sessions {
     heard: Cell<bool>,
     here: RefCell<Option<String>>,
     chats: RefCell<Json>,
+    chats_changed: tokio::sync::Notify,
     spaces: RefCell<Json>,
     devices: RefCell<Json>,
     live: RefCell<Json>,
@@ -88,6 +89,7 @@ struct RowWith {
     running_subagents: u32,
     side_chats: usize,
     working_side_chats: u32,
+    working_child_threads: u32,
     known_project: bool,
     agent_icon: Option<String>,
     turn: Option<String>,
@@ -342,16 +344,22 @@ struct Kids {
     ids: Vec<String>,
     value: Value,
     working: u32,
+    working_threads: u32,
 }
 
 impl Kids {
     fn sort(&mut self, rows: &HashMap<String, Row>) {
         let mut list: Vec<(f64, Value)> = Vec::with_capacity(self.ids.len());
         self.working = 0;
+        self.working_threads = 0;
         for id in &self.ids {
             let Some(row) = rows.get(id) else { continue };
             if matches!(row.with.status, Some("working" | "waiting")) {
-                self.working += 1;
+                if row.value.field("child_kind").map(crate::auth::text).as_deref() == Some("subagent") {
+                    self.working_threads += 1;
+                } else {
+                    self.working += 1;
+                }
             }
             list.push((row.updated, row.value.clone()));
         }
@@ -419,7 +427,7 @@ impl Layout {
                 child_row(rows, c, id, parent, known, live(id), at);
                 let i = *layout.parent_at.entry(parent.clone()).or_insert_with(|| {
                     layout.parents.push(parent.clone());
-                    layout.kids.push(Kids { ids: Vec::new(), value: Value::Nil, working: 0 });
+                    layout.kids.push(Kids { ids: Vec::new(), value: Value::Nil, working: 0, working_threads: 0 });
                     layout.kids.len() - 1
                 });
                 layout.kids[i].ids.push(id.to_owned());
@@ -431,14 +439,14 @@ impl Layout {
         }
         layout.children = layout.children_value();
         layout.unlisted = unlisted(all);
-        let counts = |layout: &Layout, id: &str| layout.parent_at.get(id).map_or((0, 0), |&i| (layout.kids[i].ids.len(), layout.kids[i].working));
+        let counts = |layout: &Layout, id: &str| layout.parent_at.get(id).map_or((0, 0, 0), |&i| (layout.kids[i].ids.len(), layout.kids[i].working, layout.kids[i].working_threads));
         let mut gone: Vec<(i64, &Json)> = Vec::new();
         for c in all {
             let Some(id) = c["id"].as_str() else { continue };
             match place_of(c) {
                 Place::Top => {
-                    let (side_chats, working) = counts(&layout, id);
-                    let value = top_row(rows, c, id, known, live(id), at, side_chats, working);
+                    let (side_chats, working, working_threads) = counts(&layout, id);
+                    let value = top_row(rows, c, id, known, live(id), at, side_chats, working, working_threads);
                     layout.top_at.insert(id.to_owned(), layout.top.len());
                     layout.top.push(value);
                 }
@@ -449,8 +457,8 @@ impl Layout {
         gone.sort_by_key(|(moved, _)| std::cmp::Reverse(*moved));
         for (_, c) in gone {
             let id = c["id"].as_str().unwrap_or_default();
-            let (side_chats, working) = counts(&layout, id);
-            let value = top_row(rows, c, id, known, live(id), at, side_chats, working);
+            let (side_chats, working, working_threads) = counts(&layout, id);
+            let value = top_row(rows, c, id, known, live(id), at, side_chats, working, working_threads);
             layout.gone_at.insert(id.to_owned(), layout.gone.len());
             layout.gone.push(value);
         }
@@ -492,6 +500,7 @@ fn child_row(
         running_subagents: 0,
         side_chats: 0,
         working_side_chats: 0,
+        working_child_threads: 0,
         known_project: project.is_some(),
         agent_icon: harness.and_then(crate::agents::registry_icon),
         turn: None,
@@ -506,7 +515,7 @@ fn child_row(
         .as_str()
         .filter(|t| !t.trim().is_empty())
         .or(c["lastMessagePreview"].as_str().filter(|t| !t.trim().is_empty()))
-        .unwrap_or("New side chat");
+        .unwrap_or(if c["childKind"].as_str() == Some("subagent") { "" } else { "New side chat" });
     let value = Value::record([
         ("id", Value::from(id)),
         ("parent", Value::from(parent)),
@@ -540,6 +549,7 @@ fn top_row(
     at: chrono::DateTime<chrono::Utc>,
     side_chats: usize,
     working_side_chats: u32,
+    working_child_threads: u32,
 ) -> Value {
     let harness = c["config"]["harness"].as_str();
     let project = c["spaceId"].as_str().filter(|s| known.contains(s));
@@ -560,6 +570,7 @@ fn top_row(
         running_subagents: zeron_proto::view::running_subagents(session, at),
         side_chats,
         working_side_chats,
+        working_child_threads,
         known_project: project.is_some(),
         agent_icon: harness.and_then(crate::agents::registry_icon),
         turn: finished_turn(session, at).0,
@@ -590,6 +601,7 @@ fn top_row(
         ("running_subagents", Value::from(with.running_subagents as f64)),
         ("side_chats", Value::from(with.side_chats as f64)),
         ("working_side_chats", Value::from(with.working_side_chats as f64)),
+        ("working_child_threads", Value::from(with.working_child_threads as f64)),
         ("waiting", with.waiting.as_deref().map_or(Value::Nil, waiting_value)),
         ("waiting_since", with.since.map_or(Value::Nil, |at| Value::from(at as f64))),
         ("working_since", with.working_since.map_or(Value::Nil, |at| Value::from(at as f64))),
@@ -691,14 +703,14 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
             if args.field("cloud").is_some_and(Value::truthy) {
                 a.create_on_cloud(args).await
             } else {
-                a.create(args).await.map_err(String::from)
+                a.create(args).await
             }
         }
     });
     let a = s.clone();
-    host.async_action("sessions.fork", move |args| {
+    host.async_action("sessions.create_from_history", move |args| {
         let a = a.clone();
-        async move { a.fork(args).await }
+        async move { a.create_from_history(args).await }
     });
     for (name, archived) in [("sessions.archive", true), ("sessions.unarchive", false)] {
         let a = s.clone();
@@ -853,6 +865,7 @@ impl Sessions {
                     self.layout.borrow_mut().take();
                 }
                 self.chats_moved(&touched);
+                self.chats_changed.notify_waiters();
             }
             Slot::Devices | Slot::Live => {
                 if matches!(slot, Slot::Devices) {
@@ -883,6 +896,7 @@ impl Sessions {
                 *chats = item;
                 drop(chats);
                 self.chats_replaced();
+                self.chats_changed.notify_waiters();
             }
             Slot::Spaces => {
                 if !replace_changed(&self.spaces, item) {
@@ -1102,6 +1116,7 @@ impl Sessions {
                     ("cloud", Value::Bool(is_cloud(d))),
                     ("here", Value::Bool(here.as_deref() == Some(id))),
                     ("online", Value::Bool(online)),
+                    ("history", Value::Bool(has_history(&self.devices.borrow(), id, here.as_deref()))),
                 ];
                 if let Some(at) = seen.filter(|_| !online) {
                     fields.push(("seen", Value::Num(at as f64)));
@@ -1241,8 +1256,8 @@ impl Sessions {
                 _ => continue,
             };
             let Some(c) = entry(id, &mut index) else { continue };
-            let (side_chats, working) = layout.parent_at.get(id).map_or((0, 0), |&i| (layout.kids[i].ids.len(), layout.kids[i].working));
-            let value = top_row(&mut rows, c, id, known, live(id), at, side_chats, working);
+            let (side_chats, working, working_threads) = layout.parent_at.get(id).map_or((0, 0, 0), |&i| (layout.kids[i].ids.len(), layout.kids[i].working, layout.kids[i].working_threads));
+            let value = top_row(&mut rows, c, id, known, live(id), at, side_chats, working, working_threads);
             if !matches!((&list[pos], &value), (Value::Map(a), Value::Map(b)) if zgx_script::Map::ptr_eq(a, b)) {
                 list[pos] = value;
                 *changed = true;
@@ -1266,7 +1281,31 @@ impl Sessions {
             .map_err(|error| fail(&error))
     }
 
-    async fn create(&self, args: Value) -> Result<Value, Outcome> {
+    // Both the session list and chat views consume the same WatchChats frames.
+    // A create reply alone doesn't mean our engine can route commands yet.
+    async fn wait_for_chat(&self, id: &str, expected: &Json) -> Result<(), String> {
+        let mut deadline = std::pin::pin!(zgx::timer::sleep(Duration::from_secs(10)));
+        loop {
+            if let Some(row) = chat_row(&self.chats.borrow(), id) {
+                check_destination(row, expected)?;
+                if has_settings(row, expected) {
+                    return Ok(());
+                }
+            }
+            let mut changed = std::pin::pin!(self.chats_changed.notified());
+            let timed_out = std::future::poll_fn(|cx| {
+                if deadline.as_mut().poll(cx).is_ready() {
+                    return std::task::Poll::Ready(true);
+                }
+                changed.as_mut().poll(cx).map(|_| false)
+            }).await;
+            if timed_out {
+                return Err("The chat hasn't synced to this computer yet. Try again.".into());
+            }
+        }
+    }
+
+    async fn create(&self, args: Value) -> Result<Value, String> {
         let field = |key: &str| args.field(key).map(text).filter(|s| !s.is_empty());
         let id = field("id").filter(|id| plain_id(id)).unwrap_or_else(new_id);
         let config = args
@@ -1275,11 +1314,13 @@ impl Sessions {
             .and_then(|c| serde_json::from_str::<Json>(&c.to_json()).ok());
         let mut params = json!({ "op": "createChat", "chatId": id });
         if let Some(parent) = field("parent") {
-            let Some(at) = where_parent_is(&self.chats.borrow(), &parent) else { return Err("missing") };
+            let Some(at) = where_parent_is(&self.chats.borrow(), &parent, field("source").as_deref()) else { return Err("missing".into()) };
             for (k, v) in at.as_object().into_iter().flatten() {
                 params[k] = v.clone();
             }
-            if args.field("no_project").is_some_and(Value::truthy)
+            let moved = field("project").is_some_and(|p| params["spaceId"] != p)
+                || field("device").is_some_and(|d| params["deviceId"] != d);
+            if (moved || args.field("no_project").is_some_and(Value::truthy))
                 && let Some(map) = params.as_object_mut()
             {
                 for wire in ["spaceId", "cwd", "branch"] {
@@ -1301,14 +1342,26 @@ impl Sessions {
         if field("project").is_none() && params["spaceId"].is_null() {
             match device {
                 Some(device) => params["deviceId"] = Json::from(device),
-                None => return Err("offline"),
+                None => return Err("offline".into()),
             }
         }
-        let reply = engine::get().call("Mutate", params.clone()).await.map_err(|error| fail(&error))?;
-        if let Some(device) = reply["deviceId"].as_str().filter(|d| !d.is_empty()) {
-            params["deviceId"] = Json::from(device);
+        if params["parentChatId"].is_string() {
+            let rpc = engine::get().connection(Duration::from_secs(5)).await.ok_or("offline")?;
+            // createChat accepts an existing id and can even set its branch.
+            // Validate before dispatch as well as when the row arrives.
+            if let Some(existing) = chat_row(&self.chats.borrow(), &id) {
+                reuse_side_settings(existing, &mut params, &args)?;
+            }
+            let reply = rpc.call_with_timeout("Mutate", params.clone(), CREATE_TIMEOUT).await?;
+            check_side_reply(&mut params, &reply)?;
+            self.wait_for_chat(&id, &params).await?;
+        } else {
+            let reply = engine::get().call("Mutate", params.clone()).await?;
+            if let Some(device) = reply["deviceId"].as_str().filter(|d| !d.is_empty()) {
+                params["deviceId"] = Json::from(device);
+            }
+            crate::chat::made(&params);
         }
-        crate::chat::made(&params);
         if let Some(title) = field("title") {
             let _ = self.mutate(json!({ "op": "renameChat", "chatId": id, "title": title })).await;
         }
@@ -1347,12 +1400,65 @@ impl Sessions {
         Ok(Value::record([("id", Value::from(id.as_str())), ("cwd", Value::from(cwd))]))
     }
 
-    async fn fork(&self, args: Value) -> Result<Value, String> {
+    async fn create_from_history(&self, args: Value) -> Result<Value, String> {
         let field = |key: &str| args.field(key).map(text).filter(|s| !s.is_empty());
         let source = field("source").ok_or("Start a conversation before creating a side chat.")?;
         let id = field("id").filter(|id| plain_id(id)).unwrap_or_else(new_id);
-        let params = fork_params(&self.chats.borrow(), &id, &source, field("parent").as_deref());
-        engine::get().call("ForkSideChat", params).await?;
+        let mode = field("mode").ok_or("missing mode")?;
+        let (method, params) = history_params(
+            &self.chats.borrow(), &self.devices.borrow(), &id, &source, &mode,
+            field("through").as_deref(), field("parent").as_deref(),
+            self.here.borrow().as_deref(), field("device").as_deref(),
+        )?;
+        let rpc = engine::get().connection(Duration::from_secs(5)).await.ok_or("offline")?;
+        let device = params["targetDeviceId"].clone();
+        if field("device").is_some_and(|requested| device != requested) {
+            return Err(SIDE_CONFLICT.into());
+        }
+        let mut reply = match rpc.call_with_timeout(method, params.clone(), CREATE_TIMEOUT).await {
+            Ok(reply) => reply,
+            Err(error) if method == "ForkSideChat" && error.contains("completed response") => {
+                return self.create(empty_side_args(&args, &id, &source, field("parent").as_deref())).await;
+            }
+            Err(error) => return Err(history_error(error)),
+        };
+        if reply["id"] != id || reply["deviceId"] != device
+            || (mode == "side" && field("parent").is_some_and(|p| reply["parentChatId"] != p))
+            || (mode == "branch" && !reply["parentChatId"].is_null())
+        {
+            return Err(SIDE_CONFLICT.into());
+        }
+        if let Some(row) = chat_row(&self.chats.borrow(), &source)
+            && (row["spaceId"] != reply["spaceId"] || row["deviceId"] != device)
+        {
+            return Err(SIDE_CONFLICT.into());
+        }
+        self.wait_for_chat(&id, &reply).await?;
+        let mut moved = false;
+        for (key, op) in [("branch", "setChatBranch"), ("cwd", "setChatCwd")] {
+            if let Some(value) = field(key).filter(|v| reply[key].as_str() != Some(v.as_str())) {
+                let mut params = json!({ "op": op, "chatId": id, "targetDeviceId": device });
+                params[key] = Json::from(value.as_str());
+                rpc.call_with_timeout("Mutate", params, CREATE_TIMEOUT).await?;
+                reply[key] = Json::from(value);
+                moved = true;
+            }
+        }
+        if moved {
+            self.wait_for_chat(&id, &reply).await?;
+            // Old local routers applied Mutate here even with a remote target.
+            // Reusing the same legacy fork id reads the host's existing row.
+            let here = self.here.borrow().clone();
+            if method == "ForkSideChat" && here.as_deref() != device.as_str()
+                && !here.as_deref().is_some_and(|d| has_history(&self.devices.borrow(), d, Some(d)))
+            {
+                let host = rpc.call_with_timeout(method, params, CREATE_TIMEOUT).await?;
+                check_destination(&host, &reply)?;
+                if host["id"] != id || !has_settings(&host, &reply) {
+                    return Err("The new folder hasn't synced to the host yet. Try again.".into());
+                }
+            }
+        }
         Ok(Value::from(id.as_str()))
     }
 
@@ -1486,9 +1592,79 @@ fn plain_id(id: &str) -> bool {
     (8..=64).contains(&id.len()) && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
-fn where_parent_is(chats: &Json, parent: &str) -> Option<Json> {
-    let found = chats.as_array()?.iter().find(|c| c["id"].as_str() == Some(parent))?;
-    let mut out = json!({ "parentChatId": parent });
+const CREATE_TIMEOUT: Duration = Duration::from_secs(35);
+const SIDE_CONFLICT: &str = "This chat was already started elsewhere. Open a new chat to change its destination.";
+
+fn chat_row<'a>(chats: &'a Json, id: &str) -> Option<&'a Json> {
+    chats.as_array()?.iter().find(|c| c["id"].as_str() == Some(id))
+}
+
+fn check_destination(row: &Json, expected: &Json) -> Result<(), String> {
+    if row["deviceId"] != expected["deviceId"] || row["spaceId"] != expected["spaceId"]
+        || row["parentChatId"] != expected["parentChatId"] || row["childKind"] == "subagent"
+    {
+        return Err(SIDE_CONFLICT.into());
+    }
+    Ok(())
+}
+
+fn has_settings(row: &Json, expected: &Json) -> bool {
+    ["branch", "cwd", "config"].iter().all(|&key| {
+        expected.get(key).is_none_or(|value| row[key] == *value)
+    })
+}
+
+fn reuse_side_settings(row: &Json, params: &mut Json, args: &Value) -> Result<(), String> {
+    check_destination(row, params)?;
+    // A lost create reply must retry the child's original settings, even if
+    // the source has since changed. Explicit choices still have to match.
+    for key in ["branch", "cwd", "config"] {
+        if args.field(key).is_some_and(|value| !matches!(value, Value::Nil))
+            && params[key] != row[key]
+        {
+            return Err(SIDE_CONFLICT.into());
+        }
+        params[key] = row[key].clone();
+    }
+    Ok(())
+}
+
+fn check_side_reply(params: &mut Json, reply: &Json) -> Result<(), String> {
+    if reply["deviceId"].is_string() && reply["deviceId"] != params["deviceId"] {
+        return Err(SIDE_CONFLICT.into());
+    }
+    if let Some(cwd) = reply.get("cwd") {
+        // Home is resolved to a scratch folder by createChat. A concrete
+        // checkout must be honored, including when an existing id is reused.
+        if params["cwd"].as_str().is_some_and(|expected| {
+            !zeron_proto::projectless::is_home_cwd(expected) && cwd != expected
+        }) {
+            return Err(SIDE_CONFLICT.into());
+        }
+        params["cwd"] = cwd.clone();
+    }
+    Ok(())
+}
+
+fn history_error(error: String) -> String {
+    let mut message = error.trim();
+    while let Some(rest) = message.strip_prefix("failed:").or_else(|| message.strip_prefix("forwarded:")) {
+        message = rest.trim();
+    }
+    if matches!(message, "Chat id already exists" | "history_conflict") {
+        "history_conflict".into()
+    } else {
+        error
+    }
+}
+
+fn where_parent_is(chats: &Json, parent: &str, source: Option<&str>) -> Option<Json> {
+    chat_row(chats, parent)?;
+    let found = chat_row(chats, source.unwrap_or(parent))?;
+    if found["id"] != parent && found["parentChatId"] != parent {
+        return None;
+    }
+    let mut out = json!({ "parentChatId": parent, "childKind": "side" });
     for wire in ["deviceId", "spaceId", "config", "branch", "cwd"] {
         if !found[wire].is_null() {
             out[wire] = found[wire].clone();
@@ -1497,13 +1673,52 @@ fn where_parent_is(chats: &Json, parent: &str) -> Option<Json> {
     Some(out)
 }
 
-fn fork_params(chats: &Json, id: &str, source: &str, parent: Option<&str>) -> Json {
-    let device = chats.as_array().into_iter().flatten().find(|c| c["id"].as_str() == Some(source)).and_then(|c| c["deviceId"].as_str());
-    let mut params = json!({ "chatId": id, "sourceChatId": source, "parentChatId": parent.unwrap_or(source) });
-    if let Some(device) = device {
-        params["targetDeviceId"] = Json::from(device);
+fn empty_side_args(args: &Value, id: &str, source: &str, parent: Option<&str>) -> Value {
+    let mut fields = vec![
+        ("id", Value::from(id)),
+        ("source", Value::from(source)),
+        ("parent", Value::from(parent.unwrap_or(source))),
+    ];
+    for key in ["branch", "cwd"] {
+        if let Some(value) = args.field(key) {
+            fields.push((key, value.clone()));
+        }
     }
-    params
+    Value::record(fields)
+}
+
+fn has_history(devices: &Json, device_id: &str, here: Option<&str>) -> bool {
+    let supports = |id: &str| devices.as_array().into_iter().flatten().any(|d| {
+        d["id"].as_str() == Some(id)
+            && d["capabilities"].as_array().is_some_and(|c| c.iter().any(|c| c.as_str() == Some("chat-history-v1")))
+    });
+    supports(device_id) && here.is_some_and(supports)
+}
+
+fn history_params(
+    chats: &Json, devices: &Json, id: &str, source: &str, mode: &str,
+    through: Option<&str>, parent: Option<&str>, here: Option<&str>, source_device: Option<&str>,
+) -> Result<(&'static str, Json), String> {
+    if !matches!(mode, "side" | "branch") {
+        return Err("invalid mode".into());
+    }
+    let device = chats.as_array().into_iter().flatten().find(|c| c["id"].as_str() == Some(source)).and_then(|c| c["deviceId"].as_str()).filter(|d| !d.is_empty())
+        .or(source_device.filter(|d| !d.is_empty())).ok_or("The source chat’s computer is not known yet. Try again once it has loaded.")?;
+    let supported = has_history(devices, device, here);
+    if mode == "branch" && !supported {
+        return Err("old_host".into());
+    }
+    let mut params = json!({ "chatId": id, "sourceChatId": source, "targetDeviceId": device });
+    if supported {
+        params["mode"] = Json::from(mode);
+        if let Some(through) = through {
+            params["throughEntryId"] = Json::from(through);
+        }
+        Ok(("CreateFromHistory", params))
+    } else {
+        params["parentChatId"] = Json::from(parent.unwrap_or(source));
+        Ok(("ForkSideChat", params))
+    }
 }
 
 fn chat_title(title: Option<&str>) -> &str {
@@ -2084,7 +2299,7 @@ mod tests {
         let mut rows = HashMap::new();
         let mut working_since = |live: &HashMap<String, Session>, id: &str| {
             let chat = json!({ "id": id, "deviceId": "d", "lastMessageAt": stamp(now - 43_200), "lastSeenAt": stamp(now - 43_200) });
-            top_row(&mut rows, &chat, id, &known, live.get(id), at, 0, 0).field("working_since").and_then(|v| v.as_f64())
+            top_row(&mut rows, &chat, id, &known, live.get(id), at, 0, 0, 0).field("working_since").and_then(|v| v.as_f64())
         };
         let live = sessions(now - 42);
         assert_eq!(working_since(&live, "w"), Some((now - 42) as f64));
@@ -2194,8 +2409,67 @@ mod tests {
         assert!(kids[0].field("child_kind").is_none_or(|k| matches!(k, zgx_script::Value::Nil)));
         let p = chat(&v, "p");
         assert_eq!(p.field("side_chats").and_then(|n| n.as_f64()), Some(2.));
-        assert_eq!(p.field("working_side_chats").and_then(|n| n.as_f64()), Some(1.));
+        assert_eq!(p.field("working_side_chats").and_then(|n| n.as_f64()), Some(0.));
+        assert_eq!(p.field("working_child_threads").and_then(|n| n.as_f64()), Some(1.));
         assert_eq!(p.field("running_subagents").and_then(|n| n.as_f64()), Some(2.));
+    }
+
+    #[test]
+    fn archived_parents_hide_side_chats_until_restored() {
+        let s = Sessions::default();
+        let mut rows = json!([
+            { "id": "parent", "deviceId": "d" },
+            { "id": "side", "parentChatId": "parent", "childKind": "side", "deviceId": "d" },
+            { "id": "own-archive", "parentChatId": "parent", "childKind": "side", "deviceId": "d", "archived": true },
+        ]);
+        s.set_chats(rows.clone());
+        let ids = |value: &zgx_script::Value, list: &str| -> Vec<String> {
+            value.field(list).unwrap().list().iter().filter_map(|c| c.field("id").map(crate::auth::text)).collect()
+        };
+        let before = s.value();
+        assert_eq!(ids(&before, "chats"), ["parent"]);
+        assert_eq!(ids(before.field("children").unwrap(), "parent"), ["side"]);
+        rows[0]["archived"] = json!(true);
+        s.heard(super::Slot::Chats, rows.clone());
+        let archived = s.value();
+        assert!(ids(&archived, "chats").is_empty());
+        assert_eq!(ids(&archived, "archived"), ["parent"]);
+        for list in ["chats", "archived"] {
+            assert!(!ids(&archived, list).iter().any(|id| id == "side" || id == "own-archive"));
+        }
+        assert_eq!(ids(archived.field("children").unwrap(), "parent"), ["side"]);
+        rows[0]["archived"] = json!(false);
+        s.heard(super::Slot::Chats, rows);
+        let restored = s.value();
+        assert_eq!(ids(&restored, "chats"), ["parent"]);
+        let children = restored.field("children").unwrap().field("parent").unwrap().list();
+        assert_eq!(children.len(), 1);
+        assert_eq!(children[0].field("id").map(crate::auth::text).as_deref(), Some("side"));
+    }
+
+    #[test]
+    fn working_children_are_counted_by_role_and_role_changes_republish_the_parent() {
+        let s = with_children("2099-01-01T00:00:00Z");
+        let mut chats = s.chats.borrow().clone();
+        chats[1]["lastMessagePreview"] = json!(null);
+        s.heard(super::Slot::Chats, chats.clone());
+        let first = s.value();
+        let kid = &first.field("children").unwrap().field("p").unwrap().list()[1];
+        assert_eq!(kid.field("title").map(crate::auth::text).as_deref(), Some(""));
+        s.heard(super::Slot::Live, json!([
+            { "chatId": "a", "deviceId": "d", "status": "working", "updatedAt": "2099-01-01T00:00:00Z" },
+            { "chatId": "b", "deviceId": "d", "status": "working", "updatedAt": "2099-01-01T00:00:00Z" },
+        ]));
+        let both = s.value();
+        assert_eq!(chat(&both, "p").field("working_side_chats").and_then(|n| n.as_f64()), Some(1.));
+        assert_eq!(chat(&both, "p").field("working_child_threads").and_then(|n| n.as_f64()), Some(1.));
+        chats[1]["childKind"] = json!("side");
+        s.heard(super::Slot::Chats, chats);
+        let after = s.value();
+        assert_eq!(chat(&after, "p").field("working_side_chats").and_then(|n| n.as_f64()), Some(2.));
+        assert_eq!(chat(&after, "p").field("working_child_threads").and_then(|n| n.as_f64()), Some(0.));
+        assert!(matches!((chat(&both, "p"), chat(&after, "p")),
+            (zgx_script::Value::Map(a), zgx_script::Value::Map(b)) if !zgx_script::Map::ptr_eq(a, b)));
     }
 
     #[test]
@@ -2338,6 +2612,7 @@ mod tests {
         assert!(!same(chat(&first, "p"), chat(&waiting, "p")));
         assert_eq!(chat(&waiting, "p").field("status").map(crate::auth::text).as_deref(), Some("input"));
         assert_eq!(chat(&waiting, "p").field("working_side_chats").and_then(|n| n.as_f64()), Some(0.));
+        assert_eq!(chat(&waiting, "p").field("working_child_threads").and_then(|n| n.as_f64()), Some(0.));
         chats.as_array_mut().unwrap().remove(2);
         s.heard(super::Slot::Chats, chats);
         assert!(!s.rows.borrow().contains_key("b"));
@@ -2452,20 +2727,208 @@ mod tests {
     }
 
     #[test]
-    fn a_side_chat_is_made_where_its_parent_is_and_a_fork_on_its_device() {
+    fn side_chat_creation_and_history_routing() {
         let chats = serde_json::json!([
             { "id": "p", "deviceId": "mac", "spaceId": "proj", "branch": "main", "cwd": "/w", "config": { "harness": "codex" } },
         ]);
         assert_eq!(
-            super::where_parent_is(&chats, "p").unwrap(),
-            serde_json::json!({ "parentChatId": "p", "deviceId": "mac", "spaceId": "proj", "branch": "main", "cwd": "/w", "config": { "harness": "codex" } })
+            super::where_parent_is(&chats, "p", None).unwrap(),
+            serde_json::json!({ "parentChatId": "p", "childKind": "side", "deviceId": "mac", "spaceId": "proj", "branch": "main", "cwd": "/w", "config": { "harness": "codex" } })
         );
-        assert!(super::where_parent_is(&chats, "nope").is_none());
-        assert_eq!(
-            super::fork_params(&chats, "new", "p", None),
-            serde_json::json!({ "chatId": "new", "sourceChatId": "p", "parentChatId": "p", "targetDeviceId": "mac" })
-        );
-        assert_eq!(super::fork_params(&chats, "new", "p", Some("top"))["parentChatId"], "top");
+        assert!(super::where_parent_is(&chats, "nope", None).is_none());
+        let devices = json!([{ "id": "mac", "capabilities": ["chat-history-v1"] }]);
+        assert_eq!(super::history_params(&chats, &devices, "new", "p", "side", None, None, Some("mac"), None).unwrap(),
+            ("CreateFromHistory", json!({ "chatId": "new", "sourceChatId": "p", "mode": "side", "targetDeviceId": "mac" })));
+        assert_eq!(super::history_params(&chats, &devices, "new", "p", "branch", Some("entry"), None, Some("mac"), None).unwrap().1["throughEntryId"], "entry");
+        assert_eq!(super::history_params(&chats, &json!([]), "new", "p", "side", None, Some("top"), Some("mac"), None).unwrap(),
+            ("ForkSideChat", json!({ "chatId": "new", "sourceChatId": "p", "parentChatId": "top", "targetDeviceId": "mac" })));
+        assert_eq!(super::history_params(&chats, &json!([]), "new", "p", "branch", Some("entry"), None, Some("mac"), None).unwrap_err(), "old_host");
+        assert!(!super::has_history(&json!([{ "id": "other", "capabilities": ["chat-history-v1"] }]), "mac", Some("mac")));
+    }
+
+    #[test]
+    fn history_waits_for_the_watched_destination_and_settings_before_returning() {
+        use std::task::{Context, Poll, Waker};
+
+        let clock = zgx::clock::VirtualClock::new();
+        let s = super::Sessions::default();
+        let expected = json!({ "id": "fork", "deviceId": "other", "spaceId": "p",
+            "cwd": "/repo", "branch": "main", "config": { "harness": "codex", "access": "supervised" } });
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut wait = std::pin::pin!(s.wait_for_chat("fork", &expected));
+        assert!(wait.as_mut().poll(&mut cx).is_pending());
+        s.heard(super::Slot::Chats, json!([]));
+        assert!(wait.as_mut().poll(&mut cx).is_pending());
+        let mut row = expected.clone();
+        for (key, value) in [("cwd", json!("/old-tree")), ("branch", json!("old")), ("config", json!({}))] {
+            row[key] = value;
+            s.heard(super::Slot::Chats, json!([row]));
+            assert!(wait.as_mut().poll(&mut cx).is_pending());
+            row[key] = expected[key].clone();
+        }
+        s.heard(super::Slot::Chats, json!([expected]));
+        assert_eq!(wait.as_mut().poll(&mut cx), Poll::Ready(Ok(())));
+        assert_eq!(std::pin::pin!(s.wait_for_chat("fork", &expected)).poll(&mut cx), Poll::Ready(Ok(())));
+
+        let mut missing = std::pin::pin!(s.wait_for_chat("missing", &expected));
+        assert!(missing.as_mut().poll(&mut cx).is_pending());
+        clock.advance(std::time::Duration::from_secs(11), || {});
+        assert!(matches!(missing.as_mut().poll(&mut cx), Poll::Ready(Err(_))));
+    }
+
+    #[test]
+    fn an_existing_fork_cannot_be_retried_as_a_blank_side_elsewhere() {
+        let blank = json!({ "chatId": "draft", "parentChatId": "p", "deviceId": "mac", "spaceId": "new" });
+        let mut row = json!({ "id": "draft", "parentChatId": "p", "deviceId": "mac", "spaceId": "new" });
+        for key in ["deviceId", "spaceId", "parentChatId"] {
+            row[key] = json!("elsewhere");
+            assert!(super::check_destination(&row, &blank).is_err(), "{key}");
+            row[key] = blank[key].clone();
+        }
+        assert!(super::check_destination(&row, &blank).is_ok());
+    }
+
+    #[test]
+    fn an_empty_side_retry_keeps_the_validated_child_settings_after_the_source_changes() {
+        use std::task::{Context, Poll, Waker};
+
+        let s = super::Sessions::default();
+        let child = json!({ "id": "empty-side", "parentChatId": "parent", "childKind": "side",
+            "deviceId": "desktop", "spaceId": "repo", "branch": "original", "cwd": "/original",
+            "config": { "harness": "codex", "access": "supervised" } });
+        let mut params = json!({ "chatId": "empty-side", "parentChatId": "parent", "childKind": "side",
+            "deviceId": "desktop", "spaceId": "repo", "branch": "source-changed", "cwd": "/source-changed",
+            "config": { "harness": "claude", "access": "full" } });
+        super::reuse_side_settings(&child, &mut params, &zgx_script::Value::Nil).unwrap();
+        assert!(super::has_settings(&child, &params));
+        super::check_side_reply(&mut params, &json!({ "deviceId": "desktop", "cwd": "/original" })).unwrap();
+        s.heard(super::Slot::Chats, json!([child]));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert_eq!(std::pin::pin!(s.wait_for_chat("empty-side", &params)).poll(&mut cx), Poll::Ready(Ok(())));
+    }
+
+    #[test]
+    fn a_side_retry_rejects_changed_explicit_settings_and_other_destinations() {
+        use zgx_script::Value;
+
+        let child = json!({ "parentChatId": "parent", "deviceId": "desktop", "spaceId": "repo",
+            "branch": "main", "cwd": "/original", "config": { "harness": "codex" } });
+        for key in ["branch", "cwd", "config", "deviceId", "spaceId", "parentChatId"] {
+            let mut params = child.clone();
+            params[key] = json!("changed");
+            let args = Value::record([(key, Value::from("changed"))]);
+            assert_eq!(super::reuse_side_settings(&child, &mut params, &args), Err(super::SIDE_CONFLICT.into()), "{key}");
+        }
+    }
+
+    #[test]
+    fn a_side_create_reply_cannot_silently_change_a_concrete_checkout_or_host() {
+        let params = json!({ "deviceId": "desktop", "cwd": "/chosen/checkout" });
+        for reply in [
+            json!({ "deviceId": "desktop", "cwd": "/existing/checkout" }),
+            json!({ "deviceId": "desktop", "cwd": null }),
+            json!({ "deviceId": "cloud-parent", "cwd": "/chosen/checkout" }),
+        ] {
+            let mut expected = params.clone();
+            assert_eq!(super::check_side_reply(&mut expected, &reply), Err(super::SIDE_CONFLICT.into()));
+            assert_eq!(expected, params);
+        }
+        // Older hosts omit cwd; home on current hosts resolves to a scratch.
+        super::check_side_reply(&mut params.clone(), &json!({ "deviceId": "desktop" })).unwrap();
+        let mut home = json!({ "deviceId": "desktop", "cwd": "~" });
+        super::check_side_reply(&mut home, &json!({ "deviceId": "desktop", "cwd": "~/.zeron/scratch/new" })).unwrap();
+        assert_eq!(home["cwd"], "~/.zeron/scratch/new");
+    }
+
+    #[test]
+    fn only_a_definitive_history_id_conflict_discards_the_branch_retry_id() {
+        for error in ["Chat id already exists", "failed: Chat id already exists", "forwarded: failed: Chat id already exists", "history_conflict"] {
+            assert_eq!(super::history_error(error.into()), "history_conflict");
+        }
+        for error in ["offline", "timed out", "connection closed", "Only a completed response can be branched from", "Chat id already exists: waiting for sync"] {
+            assert_eq!(super::history_error(error.into()), error);
+        }
+    }
+
+    #[test]
+    fn side_chat_creation_inherits_source_placement_and_config_without_moving_its_parent() {
+        let chats = json!([
+            { "id": "parent", "deviceId": "mac", "spaceId": "proj", "branch": "main", "cwd": "/w", "config": { "access": "full" } },
+            { "id": "source", "parentChatId": "parent", "deviceId": "box", "spaceId": "other", "branch": "feature", "cwd": "/other", "config": { "access": "supervised", "effort": "high" } },
+        ]);
+        let parent = super::where_parent_is(&chats, "parent", None).unwrap();
+        let expected = json!({ "parentChatId": "parent", "childKind": "side", "deviceId": "box",
+            "spaceId": "other", "branch": "feature", "cwd": "/other", "config": chats[1]["config"] });
+        assert_eq!(super::where_parent_is(&chats, "parent", Some("source")).unwrap(), expected);
+        assert!(super::where_parent_is(&chats, "parent", Some("missing")).is_none());
+        assert_eq!(super::where_parent_is(&chats, "parent", Some("parent")).unwrap(), parent);
+        assert!(super::where_parent_is(&chats, "missing", Some("source")).is_none());
+    }
+
+    #[test]
+    fn an_empty_legacy_side_keeps_its_source_config_and_parent() {
+        use zgx_script::Value;
+
+        let chats = json!([
+            { "id": "parent", "deviceId": "mac", "config": { "access": "full" } },
+            { "id": "source", "parentChatId": "parent", "deviceId": "remote", "spaceId": "repo",
+              "branch": "source-ref", "cwd": "/source", "config": { "access": "supervised" } },
+        ]);
+        let args = Value::record([
+            ("branch", Value::from("feature")),
+            ("cwd", Value::from("/work")),
+        ]);
+        for parent in [Some("parent"), None] {
+            let fallback = super::empty_side_args(&args, "new-side", "source", parent);
+            let field = |key: &str| fallback.field(key).map(crate::auth::text).unwrap();
+            assert_eq!(field("id"), "new-side");
+            assert_eq!(field("source"), "source");
+            assert_eq!(field("parent"), parent.unwrap_or("source"));
+            assert_eq!(field("branch"), "feature");
+            assert_eq!(field("cwd"), "/work");
+            let inherited = super::where_parent_is(&chats, &field("parent"), Some(&field("source"))).unwrap();
+            assert_eq!(inherited["parentChatId"], parent.unwrap_or("source"));
+            assert_eq!(inherited["deviceId"], "remote");
+            assert_eq!(inherited["spaceId"], "repo");
+            assert_eq!(inherited["branch"], "source-ref");
+            assert_eq!(inherited["cwd"], "/source");
+            assert_eq!(inherited["config"], json!({ "access": "supervised" }));
+        }
+    }
+
+    #[test]
+    fn history_requires_both_the_local_router_and_the_source_device() {
+        let chats = json!([{ "id": "source", "deviceId": "remote" }]);
+        for (local, remote) in [(false, true), (true, false), (false, false), (true, true)] {
+            let devices = json!([
+                { "id": "local", "capabilities": if local { vec!["chat-history-v1"] } else { vec![] } },
+                { "id": "remote", "capabilities": if remote { vec!["chat-history-v1"] } else { vec![] } },
+            ]);
+            assert_eq!(super::has_history(&devices, "remote", Some("local")), local && remote);
+            assert!(!super::has_history(&devices, "remote", None));
+            let side = super::history_params(&chats, &devices, "new", "source", "side", None, Some("parent"), Some("local"), None).unwrap();
+            assert_eq!(side.0, if local && remote { "CreateFromHistory" } else { "ForkSideChat" });
+            let branch = super::history_params(&chats, &devices, "new", "source", "branch", Some("answer"), None, Some("local"), None);
+            if local && remote { assert!(branch.is_ok()); } else { assert_eq!(branch.unwrap_err(), "old_host"); }
+            let sessions = super::Sessions::default();
+            *sessions.here.borrow_mut() = Some("local".into());
+            *sessions.devices.borrow_mut() = devices;
+            let shown = sessions.devices_value(0);
+            let remote = shown.list().into_iter().find(|d| d.field("id").map(crate::auth::text).as_deref() == Some("remote")).unwrap();
+            assert_eq!(remote.field("history").unwrap().truthy(), side.0 == "CreateFromHistory");
+        }
+    }
+
+    #[test]
+    fn an_open_source_device_routes_history_before_its_registry_row_arrives() {
+        let devices = json!([{ "id": "mac", "capabilities": ["chat-history-v1"] }]);
+        let ask = |chats: &serde_json::Value, fallback| super::history_params(chats, &devices, "new", "source", "side", None, None, Some("mac"), fallback);
+        let result = ask(&json!([]), Some("mac")).unwrap();
+        assert_eq!(result.0, "CreateFromHistory");
+        assert_eq!(result.1["targetDeviceId"], "mac");
+        assert!(ask(&json!([]), None).unwrap_err().contains("not known yet"));
+        assert!(ask(&json!([]), Some("")).is_err());
+        assert_eq!(ask(&json!([{ "id": "source", "deviceId": "registry" }]), Some("mac")).unwrap().1["targetDeviceId"], "registry");
     }
 
     #[test]
@@ -2601,6 +3064,18 @@ mod bench {
         *s.here.borrow_mut() = Some("dev-0".into());
         *s.devices.borrow_mut() = devices.clone();
         s.devices_value(now)
+    }
+
+    #[test]
+    fn device_rows_expose_history_capability_for_branch_actions() {
+        let rows = devices_shown(&json!([
+            { "id": "dev-0", "capabilities": ["chat-history-v1"] },
+            { "id": "old", "capabilities": [] },
+            { "id": "unknown" }
+        ]), 1_900_000_000);
+        assert_eq!(rows.list()[0].field("history"), Some(&Value::Bool(true)));
+        assert_eq!(rows.list()[1].field("history"), Some(&Value::Bool(false)));
+        assert_eq!(rows.list()[2].field("history"), Some(&Value::Bool(false)));
     }
 
     #[test]

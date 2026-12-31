@@ -113,12 +113,13 @@
       "open_subagent": "Open subagent {title}",
       "show_more": "Show {n} more",
       "side_chats": "Side chats",
-      "new_side": "New side chat",
-      "fork": "Fork chat",
+      "new_side": "Side chat",
       "subagents": "Subagents",
       "collapse_finished": "Collapse {n} finished subagents",
       "expand_finished": "Expand {n} finished subagents",
-      "finished": "{n} finished"
+      "finished": "{n} finished",
+      "child_threads": "Child threads",
+      "open_child_thread": "Open child thread {title}"
     },
     "session_card": {
       "ago": "{when} ago",
@@ -446,7 +447,7 @@
         "tooltip_untitled": "{state} pull request",
         "label": "Pull request {n}, {state, select, open {open} merged {merged} closed {closed} other {draft}}"
       },
-      "subagents_running": "{n, plural, one {# subagent running} other {# subagents running}}",
+      "subagents_running": "{n, plural, one {# agent running} other {# agents running}}",
       "session_name": "Session name",
       "archive": "Archive",
       "unarchive": "Unarchive",
@@ -779,8 +780,8 @@
       "delegated": {
         "stopped": "Stopped",
         "open_chat": "Open {title}",
-        "delegating": "{n, plural, one {Delegating to a subagent} other {Delegating to # subagents}}",
-        "delegated": "{n, plural, one {Delegated to a subagent} other {Delegated to # subagents}}",
+        "delegating": "{n, plural, one {Delegating to a child thread} other {Delegating to # child threads}}",
+        "delegated": "{n, plural, one {Delegated to a child thread} other {Delegated to # child threads}}",
         "starting": "{n, plural, one {Starting a chat} other {Starting # chats}}",
         "started": "{n, plural, one {Started a chat} other {Started # chats}}",
         "messaging": "{n, plural, one {Messaging a chat} other {Messaging # chats}}",
@@ -790,8 +791,14 @@
         "needs_approval": "Needs approval",
         "asks": "Has a question",
         "failed": "Failed",
-        "untitled": "Subagent"
-      }
+        "untitled": "Child thread"
+      },
+      "add_to_chat": "Add to chat",
+      "ask_side": "Ask in side chat",
+      "more": "More actions",
+      "branch": "Branch in new chat",
+      "branched_from": "Branched from {title}",
+      "context_omitted": "{n, plural, one {The agent got the original request and the most recent part of this conversation. # message in the middle was left out.} other {The agent got the original request and the most recent part of this conversation. # messages in the middle were left out.}}"
     },
     "user_message": {
       "open_named": "Open {name}",
@@ -906,7 +913,9 @@
       "show_finished": "Show {n} finished",
       "hide_finished": "Hide {n} finished",
       "queued_messages": "Queued messages",
-      "queued": "Queued"
+      "queued": "Queued",
+      "child_threads": "Child threads",
+      "agents_mixed": "Subagents and child threads"
     },
     "composer_mentions": {
       "files": "Files",
@@ -1676,7 +1685,7 @@
       "native_subagents": {
         "label": "Native subagents",
         "terms": "subagent delegate side chats tasks spawn",
-        "description": "Off, it delegates through side chats."
+        "description": "Off, it delegates through child threads."
       },
       "code_mode": {
         "label": "Code mode",
@@ -3041,8 +3050,8 @@
         "will_delete_some": "{n, plural, one {# session} other {# sessions}} will be permanently deleted. This can’t be undone.",
         "will_delete_with": "{will} {also}",
         "also_deletes_side": "{n, plural, one {This also deletes {of, plural, one {its} other {their}} side chat.} other {This also deletes {of, plural, one {its} other {their}} # side chats.}}",
-        "also_deletes_subagents": "{n, plural, one {This also deletes {of, plural, one {its} other {their}} subagent.} other {This also deletes {of, plural, one {its} other {their}} # subagents.}}",
-        "also_deletes_both": "This also deletes {of, plural, one {its} other {their}} {subagents, plural, one {# subagent} other {# subagents}} and {sides, plural, one {# side chat} other {# side chats}}.",
+        "also_deletes_subagents": "{n, plural, one {This also deletes {of, plural, one {its} other {their}} child thread.} other {This also deletes {of, plural, one {its} other {their}} # child threads.}}",
+        "also_deletes_both": "This also deletes {of, plural, one {its} other {their}} {subagents, plural, one {# child thread} other {# child threads}} and {sides, plural, one {# side chat} other {# side chats}}.",
         "delete_title": "Delete session?",
         "delete_title_some": "{n, plural, one {Delete # session?} other {Delete # sessions?}}",
         "couldnt_delete": "Couldn’t delete “{title}”",
@@ -3290,8 +3299,8 @@
       "wake_failed": "Couldn't wake this chat",
       "waiting_more": "{first} and {n} more",
       "waiting_on_chat": "Another chat",
-      "stop_delegated": "Stop subagents",
-      "stop_delegated_failed": "Couldn't stop the subagents"
+      "stop_delegated": "Stop child threads",
+      "stop_delegated_failed": "Couldn't stop the child threads"
     }
   },
   "onboarding": {
@@ -3445,16 +3454,26 @@
       "placeholder": "Ask the side chat…",
       "didnt_send": "Your message didn't send",
       "file_too_large": "That file is too large to upload (24 MB max).",
-      "couldnt_fork": "Couldn't fork this chat",
-      "forking": "Forking…",
-      "retry": "Retry"
+      "child_thread": "Child thread",
+      "thread_placeholder": "Message this child thread…",
+      "knows": "This side chat knows what's in {title}.",
+      "blank_device": "Starts empty: it runs on another computer.",
+      "blank_project": "Starts empty: it works in another project."
+    },
+    "history_errors": {
+      "old_host": "Update Zeron on this chat's computer to continue in a new chat.",
+      "conflict": "This chat was already started elsewhere. Open a new chat to change its destination.",
+      "syncing": "The chat hasn't synced to this computer yet. Try again.",
+      "host_syncing": "The new folder hasn't synced to the host yet. Try again.",
+      "source_unknown": "The source chat's computer is not known yet. Try again once it has loaded."
     },
     "lanes": {
       "subagent": "Subagent",
       "need_conversation": "Start a conversation before creating a side chat.",
       "new_side_chat": "New side chat",
       "side_chat": "Side chat",
-      "couldnt_create": "Couldn't create the side chat."
+      "couldnt_create": "Couldn't create the side chat.",
+      "destination_locked": "Switch back to retry. This side chat may already have started at the previous destination. Open a new side chat to change its destination."
     },
     "zeron_commands": {
       "model": "Zeron: choose agent, model, and reasoning",
@@ -3464,7 +3483,8 @@
       "files": "Zeron: open project files",
       "terminal": "Zeron: open a terminal",
       "rename": "Zeron: rename this conversation",
-      "stop": "Zeron: stop the active run"
+      "stop": "Zeron: stop the active run",
+      "side": "Zeron: ask in a side chat"
     },
     "find": {
       "no_results": "No results",
@@ -3713,8 +3733,13 @@
       "deny": "Deny",
       "answer": "Answer in its chat",
       "other": "Something else",
-      "failed": "Couldn't answer that subagent",
-      "stop_failed": "Couldn't stop that subagent"
+      "failed": "Couldn't answer that child thread",
+      "stop_failed": "Couldn't stop that child thread"
+    },
+    "branch": {
+      "old_host": "Update Zeron on this chat's computer to branch it.",
+      "offline": "This chat's computer is offline.",
+      "failed": "Couldn't branch this chat"
     }
   },
   "panel": {
@@ -3742,8 +3767,7 @@
       "files": "File viewer",
       "terminal": "Terminal",
       "title": "Open a tab",
-      "side_chat": "Side chat",
-      "fork": "Fork chat"
+      "side_chat": "Side chat"
     },
     "plugin_off": "Its plugin isn't on right now.",
     "broken": {
@@ -3925,7 +3949,9 @@
       "port_copy": "Copy URL",
       "port_copied": "URL copied",
       "port_closed": "Closed",
-      "previews_unavailable": "Local previews aren't available right now"
+      "previews_unavailable": "Local previews aren't available right now",
+      "child_threads": "Child threads",
+      "open_child_thread": "Open child thread {title}"
     },
     "host_file": {
       "outside": "Outside the chat's folder",

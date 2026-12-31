@@ -2,6 +2,7 @@
 
 local ds = require("@ds")
 local T = require("@ds/transcript")
+local branching = require("@app/screens/chat/branching")
 local store = require("@app/screens/chat/store")
 local route = require("@app/screens/shell/route")
 local lanes = require("@app/screens/chat/lanes")
@@ -238,6 +239,16 @@ local function Session(id: Id?): Node
 					min_h = 0,
 					relative = true,
 					T.Transcript {
+						on_branch = function(m: any)
+							local s = store.session:peek()
+							if s and branching.offered(function(): any? return s end) then branching.branch(s.id, m.id) end
+						end,
+						branch_offered = function(): boolean
+							return branching.offered(function(): any? return store.session:get() end)
+						end,
+						branch_locked = function(): string?
+							return branching.locked(function(): any? return store.session:get() end)
+						end,
 						ref = transcript_list,
 						measure = function(): number
 							return prefs.conversation_width:get() + 24
@@ -260,6 +271,9 @@ local function Session(id: Id?): Node
 						draft = store.draft,
 						compact = function(): boolean
 							return prefs.compact_transcript:get()
+						end,
+						can_ask_side = function(): boolean
+							return lanes.takes_side(which())
 						end,
 						on_side_chat = function(q: any)
 							local id = which()

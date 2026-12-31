@@ -18,6 +18,7 @@ export type Chat = {
 	running_subagents: number?,
 	side_chats: number?,
 	working_side_chats: number?,
+	working_child_threads: number?,
 	waiting: { WaitingOn }?,
 	waiting_since: number?,
 	working_since: number?,
@@ -48,7 +49,7 @@ export type Child = {
 }
 export type ProjectIcon = { emoji: string?, image: string?, hue: string? }
 export type Project = { id: string, name: string, device: string, path: string, git: boolean, github: string?, repository: string?, created: number?, icon: ProjectIcon?, by: string? }
-export type Device = { id: string, name: string, platform: string, here: boolean, online: boolean?, seen: number?, version: string?, cloud: boolean? }
+export type Device = { id: string, name: string, platform: string, here: boolean, online: boolean?, seen: number?, version: string?, cloud: boolean?, history: boolean? }
 export type Section = { id: string, name: string, sessions: { string }, collapsed: boolean? }
 export type Places = { pinned: { string }, sections: { Section } }
 export type Now = {
@@ -156,8 +157,8 @@ function M.create(req: { [string]: any }): any
 	return ui.call("sessions.create", req)
 end
 
-function M.fork(source: string, parent: string?, id: string?): any
-	return ui.call("sessions.fork", { source = source, parent = parent, id = id })
+function M.create_from_history(req: { [string]: any }): any
+	return ui.call("sessions.create_from_history", req)
 end
 
 function M.children(id: string?): { Child }

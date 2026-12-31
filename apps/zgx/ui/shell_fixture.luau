@@ -1279,8 +1279,8 @@ ui.command {
 	run = function()
 		(model :: any).children = {
 			a1 = {
-				{ id = "s1", parent = "a1", title = "Look into the flake", device = "mac", updated = NOW - 30, created = NOW - 5 * HOUR, agent = "claude" },
-				{ id = "s2", parent = "a1", title = "Write the changelog", device = "mac", updated = NOW - 2 * HOUR, created = NOW - HOUR, agent = "openai" },
+				{ id = "s1", parent = "a1", title = "Look into the flake", project = "atlas", device = "mac", updated = NOW - 30, created = NOW - 5 * HOUR, agent = "claude" },
+				{ id = "s2", parent = "a1", title = "Write the changelog", project = "atlas", device = "mac", updated = NOW - 2 * HOUR, created = NOW - HOUR, agent = "openai" },
 			},
 		}
 		publish()

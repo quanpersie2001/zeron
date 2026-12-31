@@ -680,16 +680,24 @@ async fn interrupt_bypasses_a_saturated_prompt_command_drain() {
             )
             .unwrap();
     }
+    let handle = core.doc_host.open(CHAT).unwrap();
+    // Admission reserves capacity before publishing. Exactly 32 steers fit;
+    // the next command must remain pending outside the transcript.
     wait_for(
-        || user_messages(&core).len() >= 34,
-        "blocked command after full mailbox",
+        || {
+            let commands = handle.doc().read_commands().unwrap();
+            user_messages(&core).len() == 33
+                && commands.iter().filter(|c| c.status == zeron_doc::SessionCommandStatus::Applied).count() == 32
+                && commands.iter().filter(|c| c.status == zeron_doc::SessionCommandStatus::Pending).count() == 8
+        },
+        "full mailbox with a blocked command and pending suffix",
     )
     .await;
+    assert_eq!(*prompts.lock().unwrap(), vec!["opening"]);
     let interrupt = core
         .doc_host
         .queue_command(CHAT, SessionCommandPayload::Interrupt {})
         .unwrap();
-    let handle = core.doc_host.open(CHAT).unwrap();
     wait_for(
         || {
             handle
@@ -1784,6 +1792,152 @@ async fn queued_turn_uses_current_config_at_turn_end_and_send_now() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queued_access_downgrade_runs_and_saves_without_legacy_auto_approval() {
+    for (delivery, row_config) in [(0, false), (1, false), (2, false), (0, true), (1, true), (2, true)] {
+        let (core, harness, prompts) = setup(SteeringMode::StepBoundary).await;
+        let full: zeron_proto::ChatConfig = serde_json::from_value(serde_json::json!({
+            "harness": "mock", "model": "unchanged", "sandbox": "read-only",
+        })).unwrap();
+        core.workspace.set_chat_config(CHAT, &full).unwrap();
+        let opening: RunRequest = serde_json::from_value(serde_json::json!({
+            "prompt": "opening", "harness": "mock", "model": "unchanged",
+            "cwd": "", "sandbox": "read-only", "autoApprove": true,
+        })).unwrap();
+        core.doc_host.queue_command(CHAT, SessionCommandPayload::Run {
+            message_id: "opening".into(), request: opening,
+        }).unwrap();
+        wait_for(|| prompts.lock().unwrap().len() == 1, "legacy full-access turn").await;
+        assert!(harness.requests.lock().unwrap()[0].auto_approve);
+
+        let mut supervised = full.clone();
+        supervised.access = zeron_proto::AccessMode::Supervised;
+        let queued_config = if row_config {
+            // A queued picker snapshot must not widen the chat's sandbox.
+            supervised.sandbox = zeron_proto::SandboxLevel::DangerFullAccess;
+            Some(supervised)
+        } else {
+            core.workspace.set_chat_config(CHAT, &supervised).unwrap();
+            None
+        };
+        let id = core.doc_host.queue_message_with_config(
+            CHAT, "supervised follow-up", Vec::new(), true, Vec::new(), queued_config,
+        ).unwrap();
+        match delivery {
+            1 => assert!(core.doc_host.send_queued_now(CHAT, &id).await.unwrap()),
+            2 => {
+                assert!(core.doc_host.steer_queued_now(CHAT, &id).await.unwrap());
+                assert_eq!(queue_texts(&core), vec!["supervised follow-up"]);
+                assert_eq!(harness.requests.lock().unwrap().len(), 1);
+                harness.finish.send(()).unwrap();
+            }
+            _ => { harness.finish.send(()).unwrap(); }
+        }
+        wait_for(|| harness.requests.lock().unwrap().len() == 2, "supervised queued turn").await;
+        {
+            let requests = harness.requests.lock().unwrap();
+            let request = &requests[1];
+            assert_eq!(request.model, full.model);
+            assert!(!request.auto_approve);
+            assert_eq!(request.effective_access(), zeron_proto::AccessMode::Supervised);
+            assert_eq!(request.sandbox, zeron_proto::SandboxLevel::ReadOnly);
+        }
+        wait_for(|| core.workspace.chat_config(CHAT).is_some_and(|c| {
+            c.access == zeron_proto::AccessMode::Supervised
+                && c.sandbox == zeron_proto::SandboxLevel::ReadOnly
+        }), "queued access pick to persist").await;
+        harness.finish.send(()).unwrap();
+        core.shutdown().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queued_model_snapshot_honors_later_access_changes_unless_explicit() {
+    for delivery in 0..3 {
+        for intent in [None, Some(false), Some(true)] {
+            let (core, harness, prompts) = setup(SteeringMode::StepBoundary).await;
+            let full: zeron_proto::ChatConfig = serde_json::from_value(serde_json::json!({
+                "harness": "mock", "model": "opening", "sandbox": "read-only",
+            }))
+            .unwrap();
+            core.workspace.set_chat_config(CHAT, &full).unwrap();
+            core.doc_host
+                .queue_message(CHAT, "opening", Vec::new())
+                .unwrap();
+            wait_for(|| prompts.lock().unwrap().len() == 1, "opening full turn").await;
+            let mut snapshot = full.clone();
+            snapshot.model = Some("queued-model".into());
+            snapshot.sandbox = zeron_proto::SandboxLevel::DangerFullAccess;
+            let client = zeron_rpc::memory_client(core.rpc_service());
+            let reply = client
+                .call(
+                    zeron_rpc::methods::QUEUE_MESSAGE,
+                    serde_json::json!({
+                        "chatId": CHAT, "text": "model pick", "holdForTurnEnd": true,
+                        "config": snapshot, "configAccessExplicit": intent,
+                    }),
+                )
+                .await
+                .unwrap();
+            let id = reply["id"].as_str().unwrap().to_owned();
+            assert_eq!(
+                core.doc_host
+                    .open(CHAT)
+                    .unwrap()
+                    .doc()
+                    .read_queue()
+                    .unwrap()[0]
+                    .config_access_explicit,
+                intent
+            );
+            let mut latest = full;
+            latest.access = zeron_proto::AccessMode::Supervised;
+            core.workspace.set_chat_config(CHAT, &latest).unwrap();
+            match delivery {
+                1 => assert!(core.doc_host.send_queued_now(CHAT, &id).await.unwrap()),
+                2 => {
+                    assert!(core.doc_host.steer_queued_now(CHAT, &id).await.unwrap());
+                    assert_eq!(queue_texts(&core), vec!["model pick"]);
+                    harness.finish.send(()).unwrap();
+                }
+                _ => {
+                    harness.finish.send(()).unwrap();
+                }
+            }
+            wait_for(
+                || harness.requests.lock().unwrap().len() == 2,
+                "queued model pick",
+            )
+            .await;
+            let expected = if intent == Some(true) {
+                zeron_proto::AccessMode::FullAccess
+            } else {
+                zeron_proto::AccessMode::Supervised
+            };
+            {
+                let requests = harness.requests.lock().unwrap();
+                assert_eq!(requests[1].model.as_deref(), Some("queued-model"));
+                assert_eq!(requests[1].effective_access(), expected);
+                assert!(!requests[1].auto_approve);
+                assert_eq!(requests[1].sandbox, zeron_proto::SandboxLevel::ReadOnly);
+            }
+            wait_for(
+                || {
+                    core.workspace.chat_config(CHAT).is_some_and(|c| {
+                        c.model.as_deref() == Some("queued-model")
+                            && c.access == expected
+                            && c.sandbox == zeron_proto::SandboxLevel::ReadOnly
+                    })
+                },
+                "resolved access saved with model pick",
+            )
+            .await;
+            harness.finish.send(()).unwrap();
+            core.shutdown().await;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn queue_completion_markers_distinguish_normal_turns_from_interrupts() {
     for send_now in [false, true] {
         let (core, harness, prompts) = setup(SteeringMode::TurnBoundary).await;
@@ -2375,4 +2529,104 @@ async fn steer_queued_now_with_provider_switch_never_steers_into_old_provider() 
 
     let _ = ag.finish.send(());
     core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn held_cross_provider_run_preserves_original_and_current_access_limits() {
+    for delivery in 0..3 {
+        for variant in ["original-supervised", "synced-provider", "later-downgrade", "legacy-auto"] {
+            let (core, codex, _codex_prompts, ag, ag_prompts) = setup_two_providers().await;
+            core.workspace.set_chat_config(CHAT, &antigravity_config()).unwrap();
+            core.doc_host.queue_message(CHAT, "opening on ag", Vec::new()).unwrap();
+            wait_for(|| ag_prompts.lock().unwrap().len() == 1, "opening on ag").await;
+            assert_eq!(ag.requests.lock().unwrap()[0].effective_access(), zeron_proto::AccessMode::FullAccess);
+            let request: RunRequest = serde_json::from_value(serde_json::json!({
+                "prompt": "mobile run", "harness": "codex", "model": "gpt-5.4",
+                "reasoning": "medium", "cwd": "", "sandbox": "read-only",
+                "autoApprove": variant == "legacy-auto",
+                "access": if matches!(variant, "legacy-auto" | "later-downgrade") { "full-access" } else { "supervised" },
+            })).unwrap();
+            core.doc_host.queue_command(CHAT, SessionCommandPayload::Run {
+                message_id: "m-mobile".into(), request,
+            }).unwrap();
+            wait_for(|| queue_texts(&core) == ["mobile run"], "held Run").await;
+            if variant != "original-supervised" {
+                let mut current = core.workspace.chat_config(CHAT).unwrap();
+                if variant == "synced-provider" {
+                    current.harness = HarnessId::Codex;
+                    current.model = Some("gpt-5.4".into());
+                    current.reasoning = Some(ReasoningLevel::Medium);
+                }
+                current.access = zeron_proto::AccessMode::Supervised;
+                core.workspace.set_chat_config(CHAT, &current).unwrap();
+            }
+            match delivery {
+                1 => assert!(core.doc_host.send_queued_now(CHAT, "m-mobile").await.unwrap()),
+                2 => {
+                    assert!(core.doc_host.steer_queued_now(CHAT, "m-mobile").await.unwrap());
+                    assert!(codex.requests.lock().unwrap().is_empty());
+                    assert_eq!(ag_prompts.lock().unwrap().len(), 1);
+                    ag.finish.send(()).unwrap();
+                }
+                _ => { ag.finish.send(()).unwrap(); }
+            }
+            wait_for(|| codex.requests.lock().unwrap().len() == 1, "held Run on Codex").await;
+            let got = codex.requests.lock().unwrap()[0].clone();
+            assert_eq!(got.harness, Some(HarnessId::Codex));
+            assert_eq!(got.model.as_deref(), Some("gpt-5.4"));
+            assert_eq!(got.sandbox, zeron_proto::SandboxLevel::ReadOnly);
+            assert!(!got.auto_approve);
+            assert_eq!(got.effective_access(), zeron_proto::AccessMode::Supervised,
+                "delivery={delivery}, variant={variant}");
+            wait_for(|| queue_texts(&core).is_empty(), "held row removed").await;
+            core.doc_host.retry_delivery(CHAT).unwrap();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert_eq!(codex.requests.lock().unwrap().len(), 1, "no duplicate dispatch");
+            assert_eq!(ag_prompts.lock().unwrap().len(), 1);
+            let _ = ag.finish.send(());
+            let _ = codex.finish.send(());
+            core.shutdown().await;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn relayed_run_caps_legacy_auto_approval_at_the_executing_host() {
+    for legacy_auto in [false, true] {
+        let (core, harness, _) = setup(SteeringMode::TurnBoundary).await;
+        let config: zeron_proto::ChatConfig = serde_json::from_value(serde_json::json!({
+            "harness": "mock", "sandbox": "read-only", "access": "supervised",
+        })).unwrap();
+        core.workspace.set_chat_config(CHAT, &config).unwrap();
+        let request: RunRequest = serde_json::from_value(serde_json::json!({
+            "prompt": "remote full run", "harness": "mock", "cwd": "",
+            "sandbox": "danger-full-access", "access": "full-access", "autoApprove": legacy_auto,
+        })).unwrap();
+        let now = chrono::Utc::now().timestamp_millis();
+        let entry = zeron_doc::SessionCommandEntry {
+            id: "remote-command".into(),
+            payload: SessionCommandPayload::Run { request, message_id: "remote-message".into() },
+            issued_by: "remote-device".into(),
+            issued_at: now,
+            based_on: None,
+            expires_at: Some(now + 60_000),
+            status: zeron_doc::SessionCommandStatus::Pending,
+            resolution: None,
+        };
+        let client = zeron_rpc::memory_client(core.rpc_service());
+        for _ in 0..2 {
+            client.call(zeron_rpc::methods::RELAY_COMMAND, serde_json::json!({
+                "chatId": CHAT, "entry": entry,
+            })).await.unwrap();
+        }
+        wait_for(|| harness.requests.lock().unwrap().len() == 1, "relayed Run").await;
+        let requests = harness.requests.lock().unwrap().clone();
+        assert_eq!(requests[0].effective_access(), zeron_proto::AccessMode::Supervised);
+        assert!(!requests[0].auto_approve);
+        assert_eq!(requests[0].sandbox, zeron_proto::SandboxLevel::ReadOnly);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(harness.requests.lock().unwrap().len(), 1, "relay replay must not dispatch twice");
+        let _ = harness.finish.send(());
+        core.shutdown().await;
+    }
 }

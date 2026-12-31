@@ -178,6 +178,19 @@ async fn reasoning_preserves_summary_parts_and_item_boundaries_per_thread() {
 }
 
 #[tokio::test]
+async fn completed_turn_emits_its_checkpoint_immediately_before_done() {
+    let (controls, steer, _) = controls("Yes");
+    drop(steer);
+    let events = run_to_end(&harness(), request("scenario:publication"), controls).await;
+    let checkpoints: Vec<_> = events.iter().filter_map(|event| match event {
+        AgentEvent::Checkpoint { id } => Some(id.as_str()), _ => None,
+    }).collect();
+    assert_eq!(checkpoints, ["publication-turn"]);
+    let done = events.iter().position(|event| matches!(event, AgentEvent::Done { .. })).unwrap();
+    assert!(matches!(&events[done - 1], AgentEvent::Checkpoint { id } if id == "publication-turn"));
+}
+
+#[tokio::test]
 async fn happy_path_maps_deltas_items_usage_and_done() {
     let (controls, _steer, _token) = controls("Yes");
     let mut req = request("scenario:happy");
@@ -1005,6 +1018,64 @@ async fn resume_falls_back_to_fresh_thread() {
                 session_id: Some("th-fresh".into()),
             })
         );
+    }
+}
+
+#[tokio::test]
+async fn missing_resume_recovers_once_without_selecting_the_parents_skill() {
+    let skill = zeron_proto::invocation::Invocation::Skill {
+        name: "parent".into(),
+        path: "/parent/SKILL.md".into(),
+        command: None,
+    };
+    let history = serde_json::json!([{"role":"user","text":skill.link()}]);
+    let current = zeron_proto::invocation::Invocation::Skill {
+        name: "current".into(),
+        path: "/current/SKILL.md".into(),
+        command: None,
+    };
+    for (resume, selected, omitted) in [
+        ("resume-fail", false, Some(4)),
+        ("resume-empty", true, Some(4)),
+        ("resume-ok", false, None),
+    ] {
+        let log = tempfile::NamedTempFile::new().unwrap();
+        let mut req = request("scenario:resumed");
+        if selected {
+            req.prompt.push_str(&format!(" {}", current.link()));
+        }
+        let recovery = format!("Side chat\n<conversation>\n{history}\n</conversation>\n\n{}", req.prompt);
+        let expected = zeron_proto::invocation::invocation_prompt(if omitted.is_some() {
+            &recovery
+        } else {
+            &req.prompt
+        });
+        req.resume = Some(resume.into());
+        req.env.insert(
+            "FAKE_CODEX_TURN_LOG".into(),
+            log.path().display().to_string(),
+        );
+        let (controls, _steer, _) = controls("Yes");
+        let turn = controls.turn.clone();
+        turn.set_recovery_prompt_with_omitted(Some((recovery, 4)));
+        let events = run_to_end(&harness(), req, controls).await;
+        assert!(matches!(
+            events.last(),
+            Some(AgentEvent::Done {
+                status: DoneStatus::Completed,
+                ..
+            })
+        ));
+        let wire: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(log.path()).unwrap()).unwrap();
+        let input = wire["params"]["input"].as_array().unwrap();
+        assert_eq!(input[0]["text"], expected);
+        assert_eq!(input.len(), if selected { 2 } else { 1 });
+        if selected {
+            assert_eq!(input[1]["path"], "/current/SKILL.md");
+        }
+        assert_eq!(turn.take_recovery_omitted(), omitted);
+        assert_eq!(turn.take_recovery_prompt().is_none(), omitted.is_some());
     }
 }
 

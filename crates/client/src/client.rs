@@ -31,6 +31,12 @@ const SUSPENSION_CUTS_SOCKETS: std::time::Duration = std::time::Duration::from_s
 pub const PRELOAD_CAP: usize = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HistoryMode {
+    Side,
+    Branch { through_entry_id: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionTarget {
     Project { space_id: String },
     Projectless { device_id: String },
@@ -390,6 +396,7 @@ impl ClientInner {
             mid_turn_steering,
             provider_switch: has(capability::PROVIDER_SWITCH_V1),
             attachment_store: has(capability::ATTACHMENT_STORE_V1),
+            chat_history: has(zeron_proto::capabilities::CHAT_HISTORY_V1),
         }
     }
 
@@ -799,6 +806,11 @@ impl Client {
         self.inner.is_demo()
     }
 
+    #[doc(hidden)]
+    pub fn take_demo_rpc_calls(&self) -> Option<Vec<String>> {
+        self.inner.demo().map(|demo| demo.take_rpc_calls())
+    }
+
     pub fn device_id(&self) -> &str {
         &self.inner.config.device_id
     }
@@ -918,10 +930,13 @@ impl Client {
             .workspace
             .chat(parent_id)
             .ok_or_else(|| ClientError::NotFound(parent_id.to_owned()))?;
+        Self::check_side_source(&parent)?;
         let root = parent.parent_chat_id.clone().unwrap_or_else(|| parent.id.clone());
         let mut chat = parent;
         chat.id = crate::new_id();
         chat.parent_chat_id = Some(root);
+        chat.child_kind = Some(zeron_proto::ChildKind::Side);
+        chat.sleep = None;
         chat.title = None;
         chat.archived = false;
         chat.created_at = Utc::now();
@@ -937,12 +952,69 @@ impl Client {
         Ok(id)
     }
 
+    pub async fn create_from_history(&self, source_id: &str, mode: HistoryMode) -> Result<String> {
+        let source = self.inner.workspace.chat(source_id)
+            .ok_or_else(|| ClientError::NotFound(source_id.to_owned()))?;
+        if matches!(mode, HistoryMode::Side) {
+            Self::check_side_source(&source)?;
+        }
+        if !self.inner.host_capabilities(&source.device_id, None).chat_history {
+            return match mode {
+                HistoryMode::Branch { .. } => Err(ClientError::Unsupported(
+                    "This chat's computer needs a newer Zeron to branch a chat.".into(),
+                )),
+                HistoryMode::Side => match self.fork_side_chat(source_id).await {
+                    Err(error) if error.to_string().contains("completed response") => {
+                        self.create_side_chat(source_id)
+                    }
+                    result => result,
+                },
+            };
+        }
+        let chat_id = crate::new_id();
+        let (mode, through_entry_id) = match mode {
+            HistoryMode::Side => ("side", None),
+            HistoryMode::Branch { through_entry_id } => ("branch", Some(through_entry_id)),
+        };
+        let reply = self.inner.host_rpc(
+            &source.device_id,
+            zeron_rpc::methods::CREATE_FROM_HISTORY,
+            serde_json::json!({
+                "chatId": chat_id,
+                "sourceChatId": source_id,
+                "mode": mode,
+                "throughEntryId": through_entry_id,
+            }),
+        ).await?;
+        let chat: Chat = serde_json::from_value(reply)
+            .map_err(|e| ClientError::Internal(e.to_string()))?;
+        self.adopt_history_chat(chat)
+    }
+
+    fn check_side_source(source: &Chat) -> Result<()> {
+        if source.child_kind == Some(zeron_proto::ChildKind::Subagent) {
+            return Err(ClientError::InvalidArgument("A child thread has no side chats".into()));
+        }
+        Ok(())
+    }
+
+    fn adopt_history_chat(&self, chat: Chat) -> Result<String> {
+        // The reply can arrive before registry sync, or after a delete. Use the
+        // same seeded insertion as the host, under the registry mutation lock.
+        let exists = self.inner.registry_write(|doc| {
+            doc.insert_history_chat(&chat)?;
+            Ok(doc.chat(&chat.id)?.is_some())
+        })?;
+        if exists { Ok(chat.id) } else { Err(ClientError::NotFound(chat.id)) }
+    }
+
     pub async fn fork_side_chat(&self, source_id: &str) -> Result<String> {
         let source = self
             .inner
             .workspace
             .chat(source_id)
             .ok_or_else(|| ClientError::NotFound(source_id.to_owned()))?;
+        Self::check_side_source(&source)?;
         let parent = source.parent_chat_id.clone().unwrap_or_else(|| source.id.clone());
         let chat_id = crate::new_id();
         let reply = self
@@ -958,12 +1030,7 @@ impl Client {
             )
             .await?;
         match serde_json::from_value::<Chat>(reply) {
-            Ok(chat) => {
-                if self.inner.workspace.chat(&chat.id).is_none() {
-                    self.inner.registry_write(|doc| doc.upsert_chat(&chat))?;
-                }
-                Ok(chat.id)
-            }
+            Ok(chat) => self.adopt_history_chat(chat),
             Err(_) => Ok(chat_id),
         }
     }
@@ -1875,6 +1942,127 @@ fn newly_fresh(before: &HashMap<String, i64>, after: &HashMap<String, i64>, now:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_capable_host_creates_side_chats_and_top_level_branches() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = Client::new(
+            ClientConfig::new("https://edge.invalid", dir.path()),
+            Credentials::Demo(Default::default()),
+            Arc::new(crate::events::NullListener),
+        ).unwrap();
+        client.inner.registry_write(|doc| {
+            let mut device = doc.read_devices()?.into_iter().find(|device| device.id == "dev-mac").unwrap();
+            device.capabilities.push(zeron_proto::capabilities::CHAT_HISTORY_V1.into());
+            doc.upsert_device(&device)
+        }).unwrap();
+        assert!(client.inner.host_capabilities("dev-mac", None).chat_history);
+        let branch = |id: &str| HistoryMode::Branch { through_entry_id: id.into() };
+        for invalid in ["answer", "m3", "m6"] {
+            let error = client.create_from_history("chat-veil", branch(invalid)).await.unwrap_err();
+            assert_eq!(error, ClientError::HostError("Only a completed response can be branched from".into()));
+        }
+        for (mode, side) in [(HistoryMode::Side, true), (branch("m2"), false)] {
+            let id = client.create_from_history("chat-veil", mode).await.unwrap();
+            let chat = client.inner.workspace.chat(&id).unwrap();
+            assert_eq!(chat.parent_chat_id.as_deref(), if side { Some("chat-veil") } else { None });
+            assert_eq!(chat.child_kind, if side { Some(zeron_proto::ChildKind::Side) } else { None });
+            assert_eq!(client.inner.workspace.mutate(|doc| doc.chat_needs_title(&id)), !side);
+            let entries = client.open_session(&id).unwrap().snapshot().transcript_messages();
+            let ids: Vec<_> = entries.iter().map(|entry| entry.id.as_str()).collect();
+            if side {
+                assert_eq!(ids, ["m1", "m2", "m3", "m4"]);
+            } else {
+                assert_eq!(ids, ["m1", "m2"]);
+                assert!(chat.last_message_preview.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn a_fresh_side_chat_sets_its_role_and_clears_sleep() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = Client::new(
+            ClientConfig::new("https://edge.invalid", dir.path()),
+            Credentials::Demo(Default::default()),
+            Arc::new(crate::events::NullListener),
+        ).unwrap();
+        client.sleep_session("chat-veil", Some((Utc::now() + chrono::Duration::hours(1)).timestamp_millis())).unwrap();
+        assert!(client.inner.workspace.chat("chat-veil").unwrap().sleep.is_some());
+        let id = client.create_side_chat("chat-veil").unwrap();
+        let chat = client.inner.workspace.chat(&id).unwrap();
+        assert_eq!(chat.child_kind, Some(zeron_proto::ChildKind::Side));
+        assert_eq!(chat.sleep, None);
+    }
+
+    #[test]
+    fn history_reply_adoption_keeps_the_title_seed_and_respects_existing_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = Client::new(
+            ClientConfig::new("https://edge.invalid", dir.path()),
+            Credentials::Demo(Default::default()),
+            Arc::new(crate::events::NullListener),
+        ).unwrap();
+        let mut reply = client.inner.workspace.chat("chat-veil").unwrap();
+        reply.id = "rpc-before-sync".into();
+        reply.parent_chat_id = None;
+        reply.child_kind = None;
+        let id = client.adopt_history_chat(reply.clone()).unwrap();
+        assert!(client.inner.workspace.mutate(|doc| doc.chat_needs_title(&id)));
+        // A reply after sync must leave the host's seed intact as well.
+        client.adopt_history_chat(reply.clone()).unwrap();
+        assert!(client.inner.workspace.mutate(|doc| doc.chat_needs_title(&id)));
+        client.rename_session(&id, reply.title.as_deref().unwrap()).unwrap();
+        client.adopt_history_chat(reply.clone()).unwrap();
+        assert!(!client.inner.workspace.mutate(|doc| doc.chat_needs_title(&id)));
+        client.rename_session(&id, "Manual title").unwrap();
+        client.adopt_history_chat(reply.clone()).unwrap();
+        assert_eq!(client.inner.workspace.chat(&id).unwrap().title.as_deref(), Some("Manual title"));
+        client.inner.registry_write(|doc| doc.delete_chat(&id)).unwrap();
+        assert_eq!(client.adopt_history_chat(reply), Err(ClientError::NotFound(id.clone())));
+        assert!(client.inner.workspace.chat(&id).is_none());
+        assert!(client.inner.workspace.mutate(|doc| doc.chat_deleted(&id)));
+    }
+
+    #[tokio::test]
+    async fn delegated_sources_reject_side_chats_before_either_host_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = Client::new(
+            ClientConfig::new("https://edge.invalid", dir.path()),
+            Credentials::Demo(Default::default()),
+            Arc::new(crate::events::NullListener),
+        ).unwrap();
+        let empty = client.create_side_chat("chat-veil").unwrap();
+        client.inner.registry_write(|doc| {
+            for id in ["chat-veil", empty.as_str()] {
+                let mut chat = doc.chat(id)?.unwrap();
+                chat.child_kind = Some(zeron_proto::ChildKind::Subagent);
+                doc.upsert_chat(&chat)?;
+            }
+            Ok(())
+        }).unwrap();
+        let before = client.inner.workspace.state().0.chats.len();
+        let rejected = ClientError::InvalidArgument("A child thread has no side chats".into());
+        for capable in [false, true] {
+            client.inner.registry_write(|doc| {
+                let mut device = doc.read_devices()?.into_iter().find(|d| d.id == "dev-mac").unwrap();
+                device.capabilities.retain(|c| c != zeron_proto::capabilities::CHAT_HISTORY_V1);
+                if capable { device.capabilities.push(zeron_proto::capabilities::CHAT_HISTORY_V1.into()); }
+                doc.upsert_device(&device)
+            }).unwrap();
+            client.take_demo_rpc_calls().unwrap();
+            for id in ["chat-veil", empty.as_str()] {
+                assert_eq!(client.create_from_history(id, HistoryMode::Side).await, Err(rejected.clone()));
+                assert_eq!(client.fork_side_chat(id).await, Err(rejected.clone()));
+                assert_eq!(client.create_side_chat(id), Err(rejected.clone()));
+            }
+            assert!(client.take_demo_rpc_calls().unwrap().is_empty());
+            assert_eq!(client.inner.workspace.state().0.chats.len(), before);
+        }
+        // The restriction is on Side creation; delegated transcripts can branch.
+        let id = client.create_from_history("chat-veil", HistoryMode::Branch { through_entry_id: "m2".into() }).await.unwrap();
+        assert!(client.inner.workspace.chat(&id).unwrap().parent_chat_id.is_none());
+    }
 
     #[test]
     fn a_device_counts_as_back_only_when_it_turns_fresh() {

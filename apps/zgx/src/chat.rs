@@ -673,14 +673,29 @@ struct Pending {
     words: String,
     paths: Vec<String>,
     waiting: &'static str,
+    failure: Option<String>,
+    command: Option<SendCommand>,
     retry: Option<Json>,
     at: Option<String>,
     held: bool,
+    held_id: Option<String>,
     row: bool,
     transfers: Vec<Json>,
 }
 
+#[derive(Clone, PartialEq)]
+struct SendCommand {
+    id: String,
+    failed: bool,
+    failure: Option<String>,
+}
+
 impl Pending {
+    fn follow_command(&mut self) {
+        self.failure = self.command.as_ref().and_then(|c| c.failure.clone());
+        self.waiting = if self.command.as_ref().is_some_and(|c| c.failed) { "failed" } else { "sending" };
+    }
+
     fn value(&self) -> Value {
         let (words, chats) = split_chats(&self.words);
         let (words, comments) = split_comments(&words);
@@ -692,6 +707,7 @@ impl Pending {
             ("text", Value::from(words.as_str())),
             ("attachments", carried_value(&self.paths, &quotes, &picks, &comments, &chats)),
             ("waiting", Value::from(self.waiting)),
+            ("send_error", self.failure.as_deref().filter(|_| self.waiting == "failed").map_or(Value::Nil, Value::from)),
             ("held", Value::Bool(self.held)),
             ("here", Value::Bool(true)),
             ("at", self.at.as_deref().map_or(Value::Nil, Value::from)),
@@ -1033,9 +1049,12 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
             words: req.field("text").map(text).unwrap_or_default(),
             paths: local_paths(&req),
             waiting: "sending",
+            failure: None,
+            command: None,
             retry: None,
             at: stamp(now_seconds()),
             held: false,
+            held_id: None,
             row: false,
             transfers: Vec::new(),
         });
@@ -1481,6 +1500,12 @@ impl Chats {
 
     fn views(&self) -> Vec<Rc<View>> {
         self.views.borrow().iter().filter_map(Weak::upgrade).collect()
+    }
+
+    fn pending_owner(&self, id: &str, message: &str) -> Option<Rc<View>> {
+        self.views().into_iter().find(|view| {
+            view.pending.borrow().get(id).is_some_and(|prompts| prompts.iter().any(|p| p.id == message))
+        }).or_else(|| self.views().into_iter().find(|view| view.open_id().as_deref() == Some(id)))
     }
 
     fn keep_let_go(self: &Rc<Self>, old: Option<Open>) {
@@ -3371,6 +3396,25 @@ fn mark(id: &str) -> String {
 
 impl View {
     fn open_chat(self: &Rc<Self>, id: Option<String>) {
+        if let Some(id) = id.as_deref() {
+            // A submitted send outlives its tab. Its rows follow the chat when
+            // it reopens, including when the panel assigns it a new slot.
+            for other in CHATS.with(Rc::clone).views() {
+                if Rc::ptr_eq(self, &other) {
+                    continue;
+                }
+                let prompts = other.pending.borrow_mut().remove(id);
+                if let Some(prompts) = prompts {
+                    let mut pending = self.pending.borrow_mut();
+                    let here = pending.entry(id.to_owned()).or_default();
+                    for prompt in prompts {
+                        if !here.iter().any(|p| p.id == prompt.id) {
+                            here.push(prompt);
+                        }
+                    }
+                }
+            }
+        }
         let same = self.open.borrow().as_ref().map(|o| o.id.clone()) == id;
         if same {
             return;
@@ -3491,8 +3535,16 @@ impl View {
                 view.publish_messages();
             }
         });
+        let weak = Rc::downgrade(self);
+        let commands = rpc.watch("WatchSendCommands", json!({ "chatId": id }), move |item| {
+            if let Some(view) = weak.upgrade()
+                && view.generation.get() == generation
+            {
+                view.follow_send_commands(&id, &item);
+            }
+        });
         if let Some(open) = self.open.borrow_mut().as_mut() {
-            open.watches = vec![transcript, queue, waiting];
+            open.watches = vec![transcript, queue, waiting, commands];
         }
     }
 
@@ -3890,8 +3942,28 @@ impl View {
         let id = req.field("session").map(text).filter(|s| !s.is_empty()).ok_or("missing")?;
         let fresh = req.field("fresh").is_some_and(Value::truthy);
         let chat = chats.chat(&id).unwrap_or(Json::Null);
-        if chat.is_null() && !fresh {
+        if chat.is_null() && (!fresh || !chats.made_hosts.borrow().contains_key(&id)) {
             return Err("missing");
+        }
+        // A side's first send can be retried after creation or an upload failed.
+        // Check the accepted placement before publishing config or uploading files.
+        if fresh && let Some(expected) = req.field("_side_destination") {
+            for (key, wire) in [("device", "deviceId"), ("project", "spaceId"), ("parent", "parentChatId")] {
+                let wanted = expected.field(key).map(text).filter(|s| !s.is_empty());
+                if wanted.as_deref() != chat[wire].as_str().filter(|s| !s.is_empty()) {
+                    return Err("history_conflict");
+                }
+            }
+            if chat["childKind"] == "subagent" {
+                return Err("history_conflict");
+            }
+            for key in ["branch", "cwd"] {
+                if let Some(wanted) = expected.field(key).filter(|v| !matches!(v, Value::Nil))
+                    && chat[key].as_str() != Some(text(wanted).as_str())
+                {
+                    return Err("history_conflict");
+                }
+            }
         }
         if fresh {
             chats.starts_with(&id, merged_config(&chat["config"], &req));
@@ -3913,9 +3985,12 @@ impl View {
             words: words.clone(),
             paths: local_paths(&req),
             waiting: "sending",
+            failure: None,
+            command: None,
             retry: None,
             at: stamp(now_seconds()),
             held: false,
+            held_id: None,
             row: false,
             transfers: Vec::new(),
         });
@@ -4008,12 +4083,17 @@ impl View {
                     paths.push(at)
                 }
                 Err(why) => {
+                    let owner = chats.pending_owner(&id, &message_id).unwrap_or_else(|| self.clone());
                     if fresh {
                         chats.starting.borrow_mut().remove(&id);
                         chats.publish_views();
                     }
-                    self.forget_pending(&id, &message_id);
-                    self.publish_messages();
+                    if fresh && !chat["parentChatId"].is_string() {
+                        owner.mark_failed(&id, &message_id, Some(send_retry_request(&req, &id, &message_id)));
+                    } else {
+                        owner.forget_pending(&id, &message_id);
+                        owner.publish_messages();
+                    }
                     return Err(why);
                 }
             }
@@ -4039,9 +4119,10 @@ impl View {
         let words = crate::appshots::with_appshots(&words, &shots);
         let prompt = with_attachments(&words, &paths, images);
         let config = merged_config(&chat["config"], &req);
+        let owner = chats.pending_owner(&id, &message_id).unwrap_or_else(|| self.clone());
         if !fresh && chats.running(&id) {
-            self.forget_pending(&id, &message_id);
-            self.publish_messages();
+            owner.forget_pending(&id, &message_id);
+            owner.publish_messages();
             let mut params = json!({ "chatId": id, "text": words, "holdForTurnEnd": true });
             if !paths.is_empty() {
                 params["attachments"] = json!(paths);
@@ -4055,11 +4136,7 @@ impl View {
                 .as_ref()
                 .filter(|o| o.id == id)
                 .is_some_and(|o| o.queue.iter().any(|q| !q["config"].is_null()));
-            if !config["harness"].is_null()
-                && (runs_otherwise(&chat["config"], &config) || queue_has_config)
-            {
-                params["config"] = config;
-            }
+            configure_queued_message(&mut params, &chat["config"], config, queue_has_config);
             return engine::get()
                 .call("QueueMessage", params)
                 .await
@@ -4068,11 +4145,14 @@ impl View {
         }
         if fresh && config["harness"].is_null() {
             eprintln!("zeron-zgx: chat: {id}: no agent to send with (the chat isn't known here yet)");
-            self.mark_failed(&id, &message_id, None);
+            owner.mark_failed(&id, &message_id, Some(send_retry_request(&req, &id, &message_id)));
             return Err("missing");
         }
-        let set_config = fresh.then(|| json!({ "op": "setChatConfig", "chatId": id, "config": config }));
-        let switching = fresh && changes_agent(&chat["config"], &config);
+        let side = chat["parentChatId"].is_string();
+        let configure_first = config_before_send(side, &chat["config"], &config);
+        let set_config = (fresh || access_downgrade(&chat["config"], &config)).then(|| config_mutation(
+            &id, &config, target.as_deref().filter(|_| configure_first),
+        ));
         let mut request = run_request(&config, &cwd);
         request["prompt"] = json!(prompt);
         if !paths.is_empty() {
@@ -4086,29 +4166,57 @@ impl View {
             });
         }
         let run = json!({ "kind": "run", "messageId": message_id, "request": request });
+        // Keep the configuration with a locally owned retry. A failed host
+        // acknowledgement must never turn Retry into an unconfigured Run.
+        let mut retry_run = run.clone();
+        if configure_first && let Some(params) = &set_config {
+            retry_run["_configuration"] = params.clone();
+        }
         let sent = match set_config {
             Some(params) => {
-                let engine = engine::get();
-                match first_send(switching, engine.call("Mutate", params), command_with(&id, run.clone(), &transfers)).await {
+                let configure = async {
+                    if side {
+                        let rpc = chats.rpc.borrow().clone().ok_or("offline")?;
+                        rpc.call_with_timeout("Mutate", params, std::time::Duration::from_secs(10)).await
+                    } else {
+                        engine::get().call("Mutate", params).await
+                    }
+                };
+                match first_send(configure_first, configure, command_with(&id, run.clone(), &transfers)).await {
                     Ok(sent) => sent,
                     Err(e) => {
                         eprintln!("zeron-zgx: chat: {id}: a new chat's agent wasn't set: {e}");
                         chats.starting.borrow_mut().remove(&id);
                         chats.publish_views();
-                        self.mark_failed(&id, &message_id, None);
+                        let owner = chats.pending_owner(&id, &message_id).unwrap_or_else(|| self.clone());
+                        if let Some(prompts) = owner.pending.borrow_mut().get_mut(&id)
+                            && let Some(p) = prompts.iter_mut().find(|p| p.id == message_id)
+                        {
+                            p.transfers = transfers;
+                        }
+                        owner.reject_send(&id, &message_id, Some(retry_run), fresh && side);
                         return Err(engine::outcome(&e));
                     }
                 }
             }
             None => command_with(&id, run.clone(), &transfers).await,
         };
+        let owner = chats.pending_owner(&id, &message_id).unwrap_or_else(|| self.clone());
+        // A watch may have observed engine ownership before the RPC reply.
+        // Don't restore a fresh side draft or install a local retry in that case.
+        let accepted = owner.pending.borrow().get(&id).is_some_and(|prompts| {
+            prompts.iter().any(|p| p.id == message_id && (p.held || p.command.is_some()))
+        }) || owner.open.borrow().as_ref().is_some_and(|o| {
+            o.id == id && o.entries.iter().any(|e| &*e.id == message_id)
+        });
+        let sent = if accepted { Ok(()) } else { sent };
         if sent.is_err() {
-            if let Some(pending) = self.pending.borrow_mut().get_mut(&id)
+            if let Some(pending) = owner.pending.borrow_mut().get_mut(&id)
                 && let Some(p) = pending.iter_mut().find(|p| p.id == message_id)
             {
                 p.transfers = transfers;
             }
-            self.mark_failed(&id, &message_id, Some(run));
+            owner.reject_send(&id, &message_id, Some(retry_run), fresh && side);
         } else if !fresh && runs_otherwise(&chat["config"], &config) {
             if let Some(c) = chats.chats.borrow_mut().get_mut(&id) {
                 c["config"] = config.clone();
@@ -4122,8 +4230,46 @@ impl View {
                 eprintln!("zeron-zgx: chat: a sent pick didn't reach the chat's config: {e}");
             }
         }
-        self.publish_messages();
+        owner.publish_messages();
         sent
+    }
+
+    fn follow_send_commands(&self, id: &str, frame: &Json) {
+        let changed = {
+            let mut pending = self.pending.borrow_mut();
+            let Some(prompts) = pending.get_mut(id) else { return };
+            let mut changed = false;
+            for item in frame.as_array().into_iter().flatten() {
+                let (Some(message), Some(command)) = (item["messageId"].as_str(), item["commandId"].as_str()) else {
+                    continue;
+                };
+                let Some(p) = prompts.iter_mut().find(|p| p.id == message && !p.row) else { continue };
+                let failed = match item["status"].as_str() {
+                    Some("rejected" | "expired" | "superseded") => true,
+                    Some("pending" | "applied") => false,
+                    _ => continue,
+                };
+                let command = SendCommand {
+                    id: command.to_owned(),
+                    failed,
+                    failure: item["failure"].as_str().filter(|s| failed && !s.trim().is_empty()).map(str::to_owned),
+                };
+                if p.command.as_ref() == Some(&command) {
+                    continue;
+                }
+                p.command = Some(command);
+                p.retry = None;
+                p.transfers.clear();
+                if !p.held {
+                    p.follow_command();
+                }
+                changed = true;
+            }
+            changed
+        };
+        if changed {
+            self.publish_messages();
+        }
     }
 
     fn follow_held(&self, held: &[Json]) {
@@ -4131,16 +4277,23 @@ impl View {
         {
             let mut pending = self.pending.borrow_mut();
             let message_of = |send: &Json| send["messageId"].as_str().map(str::to_owned);
-            let still_held =
-                |id: &str| held.iter().any(|send| send["messageId"].as_str() == Some(id));
-            pending.retain(|_, prompts| {
+            let still_held = |chat: &str, id: &str| held.iter().any(|send| {
+                send["chatId"].as_str() == Some(chat) && send["messageId"].as_str() == Some(id)
+            });
+            pending.retain(|chat, prompts| {
                 prompts.retain_mut(|p| {
-                    if !p.held || still_held(&p.id) {
+                    if !p.held || still_held(chat, &p.id) {
                         return true;
                     }
                     changed = true;
                     p.held = false;
-                    p.waiting = "sending";
+                    let released = p.held_id.take();
+                    if p.command.as_ref().is_some_and(|c| Some(&c.id) == released.as_ref()) {
+                        p.follow_command();
+                    } else {
+                        p.failure = None;
+                        p.waiting = "sending";
+                    }
                     !p.row
                 });
                 !prompts.is_empty()
@@ -4149,15 +4302,27 @@ impl View {
                 let (Some(chat), Some(message)) = (send["chatId"].as_str(), message_of(send)) else {
                     continue;
                 };
-                let waiting = if send["failure"].is_string() { "failed" } else { "sending" };
+                if self.open.borrow().as_ref().is_some_and(|o| {
+                    o.id == chat && o.entries.iter().any(|e| &*e.id == message)
+                }) {
+                    continue;
+                }
+                let held_id = send["id"].as_str().map(str::to_owned);
+                let failure = send["failure"].as_str().map(str::to_owned);
+                let waiting = if failure.is_some() { "failed" } else { "sending" };
                 let row = send["queueRow"].as_bool() == Some(true);
                 let prompts = pending.entry(chat.to_owned()).or_default();
                 match prompts.iter_mut().find(|p| p.id == message) {
                     Some(p) => {
-                        changed |= !p.held || p.waiting != waiting;
+                        if p.held && p.held_id == held_id && p.failure == failure {
+                            continue;
+                        }
+                        changed = true;
                         p.held = true;
+                        p.held_id = held_id;
                         p.row = row;
                         p.waiting = waiting;
+                        p.failure = failure;
                         p.retry = None;
                     }
                     None => {
@@ -4168,9 +4333,12 @@ impl View {
                             words,
                             paths,
                             waiting,
+                            failure,
+                            command: None,
                             retry: None,
                             at: stamp(send["createdAt"].as_i64().unwrap_or(0) / 1000),
                             held: true,
+                            held_id,
                             row,
                             transfers: Vec::new(),
                         });
@@ -4181,6 +4349,26 @@ impl View {
         }
         if changed {
             self.publish_messages();
+        }
+    }
+
+    fn reject_send(&self, id: &str, message_id: &str, retry: Option<Json>, restore_draft: bool) {
+        if let Some(owner) = CHATS.with(Rc::clone).pending_owner(id, message_id)
+            && !std::ptr::eq(&*owner, self)
+        {
+            owner.reject_send(id, message_id, retry, restore_draft);
+            return;
+        }
+        // Fresh side sends restore their draft in Luau. Keeping another retry here
+        // would leave a stale row when that draft is sent with a new message id.
+        // An accepted held delivery still belongs to the engine's outbox.
+        let held = self.pending.borrow().get(id)
+            .is_some_and(|prompts| prompts.iter().any(|p| p.id == message_id && p.held));
+        if restore_draft && !held {
+            self.forget_pending(id, message_id);
+            self.publish_messages();
+        } else {
+            self.mark_failed(id, message_id, retry);
         }
     }
 
@@ -4222,36 +4410,124 @@ impl View {
     }
 
     async fn retry(self: &Rc<Self>, args: Value) -> Result<(), Outcome> {
+        self.retry_with(args, |params| async move {
+            engine::get().call("RetryDelivery", params).await
+                .map(|_| ())
+                .map_err(|e| engine::outcome(&e))
+        }).await
+    }
+
+    async fn retry_with<F: Future<Output = Result<(), Outcome>>>(
+        self: &Rc<Self>, args: Value, retry_delivery: impl FnOnce(Json) -> F,
+    ) -> Result<(), Outcome> {
+        self.retry_with_calls(args, retry_delivery, |params| async move {
+            engine::get().call("Mutate", params).await.map(|_| ()).map_err(|e| engine::outcome(&e))
+        }, |id, run, transfers| async move {
+            command_with(&id, run, &transfers).await
+        }).await
+    }
+
+    async fn retry_with_calls<D, C, S>(
+        self: &Rc<Self>, args: Value, retry_delivery: impl FnOnce(Json) -> D,
+        configure: impl FnOnce(Json) -> C, send: impl FnOnce(String, Json, Vec<Json>) -> S,
+    ) -> Result<(), Outcome>
+    where
+        D: Future<Output = Result<(), Outcome>>,
+        C: Future<Output = Result<(), Outcome>>,
+        S: Future<Output = Result<(), Outcome>>,
+    {
         let id = args.field("id").map(text).unwrap_or_default();
         let message_id = args.field("message").map(text).unwrap_or_default();
         if self.open_id().as_deref() != Some(&id) {
             return Err("missing");
         }
-        let (run, transfers, held) = {
+        let (run, transfers, command, held, held_id, failure) = {
             let mut pending = self.pending.borrow_mut();
             let prompts = pending.get_mut(&id).ok_or("missing")?;
             let p = prompts.iter_mut().find(|p| p.id == message_id).ok_or("missing")?;
+            if p.waiting != "failed" {
+                return Ok(());
+            }
             p.waiting = "sending";
-            (p.retry.clone(), p.transfers.clone(), p.held)
+            (p.retry.clone(), p.transfers.clone(), p.command.clone(), p.held, p.held_id.clone(), p.failure.clone())
         };
         self.publish_messages();
-        if held {
-            return engine::get()
-                .call("RetryDelivery", json!({ "chatId": id }))
-                .await
-                .map(|_| ())
-                .map_err(|e| engine::outcome(&e));
+        if held || command.is_some() {
+            // Held queue rows use the engine's existing outbox-wide retry.
+            // A resolved command gets a retry scoped to its own message.
+            let mut params = json!({ "chatId": id });
+            if !held {
+                params["messageId"] = json!(message_id);
+            }
+            let sent = retry_delivery(params).await;
+            let owner = CHATS.with(Rc::clone).pending_owner(&id, &message_id).unwrap_or_else(|| self.clone());
+            if sent.is_err() {
+                if let Some(prompts) = owner.pending.borrow_mut().get_mut(&id)
+                    && let Some(p) = prompts.iter_mut().find(|p| p.id == message_id)
+                    && (p.held, &p.held_id, &p.failure) == (held, &held_id, &failure)
+                    && (held || p.command == command)
+                {
+                    p.waiting = "failed";
+                }
+                owner.publish_messages();
+            }
+            return sent;
         }
         let Some(run) = run else {
-            self.forget_pending(&id, &message_id);
-            self.publish_messages();
+            // Preserve the only copy even if an older failure has no payload.
+            self.mark_failed(&id, &message_id, None);
             return Err("failed");
         };
-        let sent = command_with(&id, run.clone(), &transfers).await;
-        if sent.is_err() {
-            self.mark_failed(&id, &message_id, Some(run));
+        if let Some(request) = run.get("_request") {
+            let mut request = request.clone();
+            if let Some(chat) = CHATS.with(Rc::clone).chat(&id) {
+                let config = merged_config(&chat["config"], &json_value(request.clone()));
+                if access_downgrade(&config, &chat["config"]) {
+                    request["access"] = json!(match config_access(&chat["config"]) {
+                        zeron_proto::AccessMode::Supervised => "supervised",
+                        zeron_proto::AccessMode::AutoAcceptEdits => "edits",
+                        zeron_proto::AccessMode::Auto => "auto",
+                        zeron_proto::AccessMode::FullAccess => "full",
+                    });
+                }
+            }
+            return self.send(json_value(request)).await;
         }
-        self.publish_messages();
+        let mut command = run.clone();
+        let mut configuration = command.as_object_mut().and_then(|run| run.remove("_configuration"));
+        // Retry preserves the original prompt and agent, but cannot restore
+        // broader permissions after the person changes the chat's access.
+        if let Some(chat) = CHATS.with(Rc::clone).chat(&id) {
+            for config in std::iter::once(&mut command["request"])
+                .chain(configuration.as_mut().map(|params| &mut params["config"]))
+            {
+                if access_downgrade(config, &chat["config"])
+                    || (config["autoApprove"] == true
+                        && config_access(&chat["config"]) != zeron_proto::AccessMode::FullAccess)
+                {
+                    config["access"] = json!(config_access(&chat["config"]));
+                    if config.get("autoApprove").is_some() {
+                        config["autoApprove"] = json!(false);
+                    }
+                }
+            }
+        }
+        let sent = match configuration {
+            Some(params) => match configure(params).await {
+                Ok(()) => send(id.clone(), command, transfers).await,
+                Err(e) => Err(e),
+            },
+            None => send(id.clone(), command, transfers).await,
+        };
+        let owner = CHATS.with(Rc::clone).pending_owner(&id, &message_id).unwrap_or_else(|| self.clone());
+        if sent.is_err()
+            && owner.pending.borrow().get(&id).is_some_and(|prompts| {
+                prompts.iter().any(|p| p.id == message_id && !p.held && p.command.is_none())
+            })
+        {
+            owner.mark_failed(&id, &message_id, Some(run));
+        }
+        owner.publish_messages();
         sent
     }
 
@@ -4768,12 +5044,45 @@ fn changes_agent(current: &Json, next: &Json) -> bool {
     current["harness"].as_str().is_some_and(|harness| next["harness"].as_str() != Some(harness))
 }
 
-async fn first_send<C, S>(switching: bool, configure: C, send: S) -> Result<S::Output, String>
+fn config_access(config: &Json) -> zeron_proto::AccessMode {
+    serde_json::from_value(config["access"].clone()).unwrap_or_default()
+}
+
+fn access_downgrade(current: &Json, next: &Json) -> bool {
+    let sandbox = zeron_proto::SandboxLevel::WorkspaceWrite;
+    let (_, _, restricted) = zeron_proto::cap_access(
+        (sandbox, config_access(current)), (sandbox, config_access(next)),
+    );
+    restricted
+}
+
+fn config_before_send(side: bool, current: &Json, next: &Json) -> bool {
+    // Ordinary creation queues locally even while the host is provisioning.
+    // Existing side settings, provider switches and access downgrades need a host acknowledgement.
+    side || changes_agent(current, next) || access_downgrade(current, next)
+}
+
+fn send_retry_request(req: &Value, id: &str, message: &str) -> Json {
+    let mut request: Json = serde_json::from_str(&req.to_json()).unwrap_or(Json::Null);
+    request["session"] = json!(id);
+    request["message_id"] = json!(message);
+    json!({ "_request": request })
+}
+
+fn config_mutation(chat: &str, config: &Json, target: Option<&str>) -> Json {
+    let mut params = json!({ "op": "setChatConfig", "chatId": chat, "config": config });
+    if let Some(target) = target {
+        params["targetDeviceId"] = json!(target);
+    }
+    params
+}
+
+async fn first_send<C, S>(configure_first: bool, configure: C, send: S) -> Result<S::Output, String>
 where
     C: Future<Output = Result<Json, String>>,
     S: Future,
 {
-    if switching {
+    if configure_first {
         configure.await?;
         return Ok(send.await);
     }
@@ -5037,8 +5346,17 @@ async fn upload_as(
     committed["path"].as_str().map(Into::into).ok_or("failed")
 }
 
+fn configure_queued_message(params: &mut Json, current: &Json, config: Json, queue_has_config: bool) {
+    if !config["harness"].is_null() && (runs_otherwise(current, &config) || queue_has_config) {
+        // Both composers send their displayed access even for model-only picks.
+        // Only a changed effective permission is explicit queue access intent.
+        params["configAccessExplicit"] = json!(config_access(current) != config_access(&config));
+        params["config"] = config;
+    }
+}
+
 fn runs_otherwise(chat: &Json, run: &Json) -> bool {
-    ["harness", "model", "reasoning", "modelOptions"].iter().any(|k| {
+    ["harness", "model", "reasoning", "modelOptions", "access"].iter().any(|k| {
         let a = chat.get(*k).filter(|v| !v.is_null());
         let b = run.get(*k).filter(|v| !v.is_null() && **v != json!({}));
         let a = a.filter(|v| **v != json!({}));
@@ -6240,6 +6558,7 @@ pub(crate) fn message(entry: &Json, model: Option<&str>) -> Option<Value> {
                 ("at", stamp(created as i64).map_or(Value::Nil, |at| Value::from(at.as_str()))),
                 ("copy", copy_value(&words)),
                 ("sender", sender),
+                ("omitted", entry["contextOmitted"].as_u64().filter(|n| *n > 0).map_or(Value::Nil, |n| Value::Num(n as f64))),
             ]))
         }
         "assistant" => {
@@ -6269,6 +6588,9 @@ pub(crate) fn message(entry: &Json, model: Option<&str>) -> Option<Value> {
                 fields.push(("model", Value::from(model)));
             }
             if !streaming {
+                if entry["turn"]["outcome"].as_str() == Some("completed") {
+                    fields.push(("branches", Value::Bool(true)));
+                }
                 if let Some(at) = stamp(created as i64) {
                     fields.push(("at", Value::from(at.as_str())));
                 }
@@ -6289,7 +6611,16 @@ pub(crate) fn message(entry: &Json, model: Option<&str>) -> Option<Value> {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .find(|p| p["kind"].as_str() == Some("switch"))?;
+                .find(|p| p["kind"].as_str() == Some("switch")
+                    || p["kind"].as_str() == Some("fork") && p["forkKind"].as_str() == Some("branch"))?;
+            if part["kind"].as_str() == Some("fork") {
+                return Some(Value::record([
+                    ("id", Value::from(id)),
+                    ("role", Value::from("origin")),
+                    ("text", Value::from("")),
+                    ("from", Value::from(single_line(part["sourceTitle"].as_str().unwrap_or_default()).as_str())),
+                ]));
+            }
             let side = |name: &str, harness: &str| {
                 let mark = part[harness].as_str().and_then(switch_mark);
                 (
@@ -7416,6 +7747,7 @@ fn session_value(chats: &Chats, open: &Open, offline: bool) -> Value {
         ("device", s(&chat["deviceId"])),
         ("cwd", s(&chat["cwd"])),
         ("harness", Value::from(harness)),
+        ("configured", Value::Bool(config["harness"].as_str().is_some())),
         ("agent", s(&config["harness"])),
         ("model", model),
         ("model_label", model_label),
@@ -7817,6 +8149,10 @@ mod pending_tests;
 mod stream_tests;
 
 #[cfg(test)]
+#[path = "chat_lane_lifecycle_tests.rs"]
+mod lane_lifecycle_tests;
+
+#[cfg(test)]
 mod tests {
     #[test]
     fn a_messages_time_reads_like_the_shipping_apps_on_every_platform() {
@@ -8006,9 +8342,47 @@ mod tests {
     }
 
     #[test]
+    fn branch_actions_require_a_completed_turn_not_a_complete_status() {
+        let mut entry = json!({ "id": "a", "role": "assistant", "status": "complete",
+            "parts": [{ "id": "t", "kind": "text", "text": "Done" }] });
+        assert!(message(&entry, None).unwrap().field("branches").is_none());
+        for outcome in ["completed", "errored", "interrupted"] {
+            entry["turn"] = json!({ "openedBy": "u", "outcome": outcome });
+            let row = message(&entry, None).unwrap();
+            assert_eq!(row.field("branches"), (outcome == "completed").then_some(&Value::Bool(true)), "{outcome}");
+        }
+        entry["turn"]["outcome"] = json!("completed");
+        entry["status"] = json!("streaming");
+        assert!(message(&entry, None).unwrap().field("branches").is_none());
+        entry["role"] = json!("user");
+        assert!(message(&entry, None).unwrap().field("branches").is_none());
+    }
+
+    #[test]
+    fn omitted_context_and_branch_origins_are_transcript_rows() {
+        let mut user = json!({ "id": "u", "role": "user", "parts": [], "contextOmitted": 7 });
+        assert_eq!(message(&user, None).unwrap().field("omitted"), Some(&Value::Num(7.)));
+        for omitted in [Json::Null, json!(0)] {
+            user["contextOmitted"] = omitted;
+            assert_eq!(message(&user, None).unwrap().field("omitted"), Some(&Value::Nil));
+        }
+        let mut origin = json!({ "id": "o", "role": "system", "parts": [
+            { "kind": "fork", "forkKind": "branch", "sourceTitle": "  Source\n title  " }
+        ] });
+        let row = message(&origin, None).unwrap();
+        assert_eq!(row.field("role"), Some(&Value::from("origin")));
+        assert_eq!(row.field("from"), Some(&Value::from("Source title")));
+        origin["parts"][0]["forkKind"] = json!("side");
+        assert!(message(&origin, None).is_none());
+        origin["parts"][0].as_object_mut().unwrap().remove("forkKind");
+        assert!(message(&origin, None).is_none());
+    }
+
+    #[test]
     fn a_folded_row_opens_to_the_row_it_was() {
         let entry = serde_json::json!({
             "id": "e1", "role": "assistant", "status": "complete", "createdAt": 1000.0,
+            "turn": { "openedBy": "u", "outcome": "completed" },
             "parts": [
                 { "id": "t", "kind": "text", "text": "Some words ".repeat(200) },
                 { "id": "k", "kind": "tool", "subagentRef": "doc--sub--1", "subagentStatus": "done",
@@ -8023,6 +8397,7 @@ mod tests {
         let Some(Value::Folded(_)) = folded.row else { panic!("folded") };
         let (whole_row, folded_row) = (whole.row.unwrap(), folded.row.unwrap());
         assert_eq!(folded_row.to_json(), whole_row.to_json());
+        assert_eq!(folded_row.field("branches"), Some(&Value::Bool(true)));
         assert_eq!(folded_row.field("id").map(text).as_deref(), Some("e1"));
         assert_eq!(folded.subagents.as_deref().map(<[Value]>::len), Some(1));
         assert_eq!(folded.subagents, whole.subagents);
@@ -8205,11 +8580,43 @@ mod tests {
     }
 
     #[test]
-    fn a_new_chat_switching_agent_sends_its_message_only_once_the_config_landed() {
+    fn a_remote_first_send_addresses_its_config_to_the_chat_host() {
+        let config = json!({ "harness": "codex", "access": "supervised" });
+        let remote = super::config_mutation("side", &config, Some("host"));
+        assert_eq!(remote, json!({
+            "op": "setChatConfig", "chatId": "side", "config": config,
+            "targetDeviceId": "host",
+        }));
+        assert!(super::config_mutation("local", &config, None).get("targetDeviceId").is_none());
+    }
+
+    #[test]
+    fn first_send_waits_for_side_settings_and_access_downgrades_but_not_ordinary_provisioning() {
+        let full = json!({ "harness": "codex" });
+        let supervised = json!({ "harness": "codex", "access": "supervised" });
+        let edits = json!({ "harness": "codex", "access": "auto-accept-edits" });
+        assert!(super::config_before_send(false, &full, &supervised));
+        assert!(super::config_before_send(false, &Json::Null, &supervised));
+        assert!(super::config_before_send(false, &full, &edits));
+        assert!(super::config_before_send(false, &edits, &supervised));
+        assert!(!super::config_before_send(false, &supervised, &full));
+        assert!(super::config_before_send(true, &supervised, &supervised));
+        for current in [&Json::Null, &full, &supervised] {
+            let next = if current == &supervised { &supervised } else { &full };
+            let wait = super::config_before_send(false, current, next);
+            assert!(!wait, "ordinary creation can queue while a remote/Cloud host is offline");
+            let params = super::config_mutation("new", next, Some("cloud-provisioning").filter(|_| wait));
+            assert!(params.get("targetDeviceId").is_none());
+        }
+    }
+
+    #[test]
+    fn a_first_send_switching_agent_or_reducing_access_waits_until_the_config_lands() {
         use std::task::{Context, Poll, Waker};
         let claude = json!({ "harness": "claude-code", "model": "opus" });
         let codex = json!({ "harness": "codex", "model": "gpt" });
         assert!(super::changes_agent(&claude, &codex));
+        assert!(super::config_before_send(false, &claude, &codex));
         assert!(!super::changes_agent(&claude, &json!({ "harness": "claude-code", "model": "sonnet" })));
         assert!(!super::changes_agent(&Json::Null, &codex), "made with no agent: nothing to refuse");
 
@@ -8229,23 +8636,31 @@ mod tests {
             "sent"
         };
         let mut cx = Context::from_waker(Waker::noop());
-        let mut sending = std::pin::pin!(super::first_send(true, configure, send));
+        let supervised = json!({ "harness": "claude-code", "access": "supervised" });
+        let mut sending = std::pin::pin!(super::first_send(
+            super::config_before_send(false, &claude, &supervised), configure, send,
+        ));
         assert!(sending.as_mut().poll(&mut cx).is_pending());
         assert!(log.borrow().is_empty(), "the message went before the config landed");
         config_gate.set(true);
         assert_eq!(sending.as_mut().poll(&mut cx), Poll::Ready(Ok("sent")));
         assert_eq!(*log.borrow(), ["config landed", "message"]);
 
-        let went = Rc::new(std::cell::Cell::new(false));
-        let w = went.clone();
-        let refused = std::pin::pin!(super::first_send(
-            true,
-            async { Err::<Json, String>("Wait for the current turn to finish before switching provider".into()) },
-            async move { w.set(true) },
-        ))
-        .poll(&mut cx);
-        assert!(matches!(refused, Poll::Ready(Err(ref e)) if e.contains("switching provider")));
-        assert!(!went.get());
+        for error in [
+            "Wait for the current turn to finish before switching provider",
+            "The chat hasn't synced to this computer yet. Try again.",
+        ] {
+            let went = Rc::new(std::cell::Cell::new(false));
+            let w = went.clone();
+            let refused = std::pin::pin!(super::first_send(
+                super::config_before_send(false, &claude, &supervised),
+                async { Err::<Json, String>(error.into()) },
+                async move { w.set(true) },
+            ))
+            .poll(&mut cx);
+            assert_eq!(refused, Poll::Ready(Err(error.to_owned())));
+            assert!(!went.get());
+        }
 
         let went = Rc::new(std::cell::Cell::new(false));
         let w = went.clone();
@@ -8319,6 +8734,15 @@ mod tests {
         chats.catalog_on("mac");
         assert!(chats.remote.borrow().is_none());
         assert!(chats.catalog_value().field("device").is_none());
+    }
+
+    #[test]
+    fn an_omitted_access_pick_keeps_the_inherited_permission() {
+        let source = json!({ "harness": "codex", "access": "supervised" });
+        let request = Value::from_json(r#"{"model":"codex/gpt-6.1"}"#).unwrap();
+        assert_eq!(merged_config(&source, &request)["access"], "supervised");
+        let explicit = Value::from_json(r#"{"access":"full"}"#).unwrap();
+        assert!(merged_config(&source, &explicit).get("access").is_none());
     }
 
     #[test]
@@ -8457,6 +8881,20 @@ mod tests {
     }
 
     #[test]
+    fn session_configuration_is_distinct_from_display_defaults() {
+        let chats = Chats::default();
+        let open = Open { id: "c".into(), ..Open::default() };
+        let session = session_value(&chats, &open, false);
+        assert_eq!(session.field("configured"), Some(&Value::Bool(false)));
+        assert_eq!(session.field("harness"), Some(&Value::from("claude-code")));
+        assert_eq!(session.field("access"), Some(&Value::from("full")));
+        chats.chats.borrow_mut().insert("c".into(), json!({ "id": "c", "config": {} }));
+        assert_eq!(session_value(&chats, &open, false).field("configured"), Some(&Value::Bool(false)));
+        chats.chats.borrow_mut().insert("c".into(), json!({ "id": "c", "config": { "harness": "codex" } }));
+        assert_eq!(session_value(&chats, &open, false).field("configured"), Some(&Value::Bool(true)));
+    }
+
+    #[test]
     fn a_sessions_agent_is_its_recorded_harness() {
         let chats = Chats::default();
         let open = Open { id: "c".into(), ..Open::default() };
@@ -8468,6 +8906,18 @@ mod tests {
         );
         assert_eq!(agent(&chats).as_deref(), Some("codex"));
         assert!(matches!(session_value(&chats, &open, false).field("model"), None | Some(Value::Nil)));
+    }
+
+    #[test]
+    fn a_made_branch_is_ready_before_the_registry_lists_it() {
+        let chats = Chats::default();
+        chats.chats_heard.set(true);
+        let open = Open { id: "branch".into(), heard: true, ..Open::default() };
+        assert_eq!(session_value(&chats, &open, false).field("state"), Some(&Value::from("missing")));
+        chats.made("branch", json!({ "id": "branch", "deviceId": "mac", "spaceId": "p" }));
+        let session = session_value(&chats, &open, false);
+        assert_eq!(session.field("state"), Some(&Value::from("ready")));
+        assert_eq!(session.field("device"), Some(&Value::from("mac")));
     }
 
     #[test]
@@ -9616,7 +10066,53 @@ mod tests {
     }
 
     #[test]
-    fn a_run_with_another_agent_model_or_effort_changes_the_chat_and_nothing_else_does() {
+    fn a_run_persists_access_changes_even_when_the_model_stays_the_same() {
+        let full = json!({ "harness": "codex", "model": "gpt" });
+        let limited = merged_config(&full, &Value::record([("access", Value::from("supervised"))]));
+        assert!(runs_otherwise(&full, &limited));
+        assert_eq!(limited["access"], "supervised");
+        assert!(!runs_otherwise(&limited, &merged_config(&limited, &Value::Nil)));
+        let reset = merged_config(&limited, &Value::record([("access", Value::from("full"))]));
+        assert!(runs_otherwise(&limited, &reset));
+        assert!(!runs_otherwise(&full, &reset));
+    }
+
+    #[test]
+    fn queued_composer_access_is_explicit_only_when_effective_permission_changes() {
+        for parent in [Json::Null, json!("main")] {
+            let chat = json!({ "parentChatId": parent, "config": { "harness": "codex", "model": "gpt" } });
+            for (model, access, queued, expected) in [
+                ("codex/other", "full", false, Some(false)),
+                ("codex/gpt", "full", false, None),
+                ("codex/gpt", "full", true, Some(false)),
+                ("codex/other", "supervised", false, Some(true)),
+                ("codex/gpt", "supervised", false, Some(true)),
+            ] {
+                // Main and lane composers include access even on model-only sends.
+                let request = Value::record([
+                    ("model", Value::from(model)), ("access", Value::from(access)),
+                ]);
+                let mut params = json!({ "chatId": "chat", "text": "next", "holdForTurnEnd": true });
+                let config = merged_config(&chat["config"], &request);
+                configure_queued_message(&mut params, &chat["config"], config.clone(), queued);
+                assert_eq!(params["configAccessExplicit"].as_bool(), expected, "{parent}: {model} {access} queued={queued}");
+                if expected.is_some() {
+                    assert_eq!(params["config"], config);
+                } else {
+                    assert!(params.get("config").is_none());
+                }
+            }
+        }
+        // Omitted and serialized Full have the same effective permission.
+        let current = json!({ "harness": "codex", "model": "gpt", "access": "full-access" });
+        let request = Value::record([("model", Value::from("codex/other")), ("access", Value::from("full"))]);
+        let mut params = json!({});
+        configure_queued_message(&mut params, &current, merged_config(&current, &request), false);
+        assert_eq!(params["configAccessExplicit"], false);
+    }
+
+    #[test]
+    fn a_run_with_another_agent_model_or_effort_changes_the_chat() {
         let chat = json!({ "harness": "claude-code", "model": "sonnet", "reasoning": "medium", "modelOptions": {}, "sandbox": "workspace-write" });
         let same = merged_config(&chat, &Value::record([("text", Value::from("hi"))]));
         assert!(!runs_otherwise(&chat, &same));
@@ -10368,6 +10864,33 @@ mod tests {
     }
 
     #[test]
+    fn a_turn_marker_arriving_after_completion_updates_the_published_row() {
+        use super::{Entry, Open, View, draft_value};
+        use std::cell::{Cell, RefCell};
+        use zgx_script::{ScriptHost, testing::TestApp};
+        let app = TestApp::new(|runtime| ScriptHost::inline(runtime, "branch-row", "return ui.text { \"x\" }"));
+        let mut entry = json!({ "id": "a", "role": "assistant", "status": "streaming",
+            "parts": [{ "id": "t", "kind": "text", "text": "Done" }] });
+        let view = Rc::new(View {
+            session: app.host.shared("t.session", Value::Nil),
+            messages: app.host.shared("t.messages", Value::List(zgx_script::List::from([]))),
+            subagents: app.host.shared("t.subagents", Value::List(zgx_script::List::from([]))),
+            draft: app.host.shared("t.draft", draft_value("", "")),
+            rpc: RefCell::default(),
+            open: RefCell::new(Some(Open { id: "c".into(), entries: vec![Entry::new(entry.clone())], heard: true, ..Open::default() })),
+            pending: RefCell::default(), generation: Cell::new(0), snapshot: Cell::new(false),
+        });
+        for (status, marked) in [("streaming", false), ("complete", false), ("complete", true)] {
+            entry["status"] = json!(status);
+            if marked { entry["turn"] = json!({ "openedBy": "u", "outcome": "completed" }); }
+            view.heard_frame(json!({ "upsert": [{ "after": null, "entry": entry }], "count": 1 }));
+            let row: Json = serde_json::from_str(&view.messages.signal().with_untracked(Clone::clone).to_json()).unwrap();
+            assert_eq!(row[0]["streaming"], json!(status == "streaming"));
+            assert_eq!(row[0]["branches"].as_bool() == Some(true), marked);
+        }
+    }
+
+    #[test]
     fn rows_held_take_what_changed_since() {
         use super::{Entry, Open, View, draft_value};
         use serde_json::json;
@@ -10563,9 +11086,12 @@ mod tests {
                 words: "go".into(),
                 paths: Vec::new(),
                 waiting: "sending",
+                failure: None,
+                command: None,
                 retry: None,
                 at: None,
                 held: false,
+                held_id: None,
                 row: false,
                 transfers: Vec::new(),
             }],

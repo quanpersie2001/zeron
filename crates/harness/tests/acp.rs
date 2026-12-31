@@ -3645,10 +3645,22 @@ for raw in sys.stdin:
     let mut req = request("what was the secret?");
     req.resume = Some("corrupt-db-session".into());
     let (controls, _steer, _token) = controls();
-    controls.turn.set_recovery_prompt(Some(
-        "<conversation>[{\"role\":\"user\",\"text\":\"secret is OBSIDIAN-742\"}]</conversation>\n\nwhat was the secret?".into(),
-    ));
+    let turn = controls.turn.clone();
+    let selection = zeron_proto::invocation::Invocation::Skill {
+        name: "recall".into(),
+        path: "/repo/recall/SKILL.md".into(),
+        command: None,
+    }.link();
+    let current = format!("{selection} what was the secret?");
+    req.prompt = zeron_proto::invocation::harness_prompt(&current, HarnessId::Antigravity);
+    controls.turn.set_recovery_prompt_with_omitted(Some((
+        format!("<conversation>[{{\"role\":\"user\",\"text\":\"secret is OBSIDIAN-742\"}}]</conversation>\n\n{current}"),
+        7,
+    )));
+    assert_eq!(turn.take_recovery_omitted(), None);
     let events = run_to_end(&harness, req, controls).await;
+    assert_eq!(turn.take_recovery_omitted(), Some(7));
+    assert_eq!(turn.take_recovery_omitted(), None);
     let notice = events.iter().find_map(|e| match e {
         AgentEvent::Error { message } => Some(message.as_str()),
         _ => None,
@@ -3665,7 +3677,9 @@ for raw in sys.stdin:
         })
         .collect();
     assert!(
-        text.contains("OBSIDIAN-742") && text.ends_with("what was the secret?"),
+        text.contains("OBSIDIAN-742")
+            && text.ends_with(&zeron_proto::invocation::harness_prompt(&current, HarnessId::Antigravity))
+            && !text.contains(zeron_proto::invocation::INVOCATION_SCHEME),
         "expected replayed history in fresh prompt: {text:?}"
     );
     assert_eq!(dones(&events), vec![(DoneStatus::Completed, None)]);

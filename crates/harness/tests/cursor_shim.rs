@@ -467,6 +467,99 @@ async fn repeated_startup_failures_retain_all_user_messages_without_nesting_or_d
 }
 
 #[tokio::test]
+async fn failed_branch_prompt_preserves_only_the_request_and_does_not_duplicate_engine_replay() {
+    // No replay, a full replay, and a resumed replay ending at the fork seam.
+    for replay in 0..3 {
+        let fixture = SessionFixture::new();
+        let sdk = include_str!("fixtures/fake-cursor-sdk.mjs").replace(
+            "return current.startsWith('uncheckpointed-');",
+            "return current.startsWith('You are in a side chat');",
+        );
+        std::fs::write(
+            fixture
+                .dir
+                .path()
+                .join("node_modules/@cursor/sdk/index.mjs"),
+            sdk,
+        )
+        .unwrap();
+        let original = "Explain the branch failure exactly once";
+        let copied = "COPIED_PARENT_HISTORY";
+        let first = format!(
+            "You are in a side chat\n<conversation>\n{copied}\n</conversation>\n\n{original}"
+        );
+        let (mut child, stdin, mut lines) = fixture
+            .spawn_frame(
+                serde_json::json!({
+                    "op": "run", "prompt": first, "cwd": fixture.dir.path(),
+                    "promptContext": {"messages": [original], "historyReplay": true},
+                }),
+                false,
+            )
+            .await;
+        assert_eq!(frame(&mut lines).await["ev"], "ready");
+        assert_eq!(frame(&mut lines).await["status"], "error");
+        finish(&mut child, stdin).await;
+
+        let next = if replay == 1 {
+            format!(
+                "Recovered branch\n<conversation>\n{copied}\n{original}\n</conversation>\n\nContinue"
+            )
+        } else if replay == 2 {
+            format!(
+                "Resumed branch\n<conversation>\n{copied}\n</conversation>\n\nContinue"
+            )
+        } else {
+            "Continue".into()
+        };
+        let (mut child, stdin, mut lines) = fixture.spawn_frame(serde_json::json!({
+            "op": "run", "prompt": next, "cwd": fixture.dir.path(), "resume": "agent-fixture",
+            "promptContext": {"messages": ["Continue"], "historyReplay": replay == 1},
+        }), false).await;
+        assert_eq!(frame(&mut lines).await["ev"], "ready");
+        assert_eq!(frame(&mut lines).await["ev"], "text");
+        assert_eq!(frame(&mut lines).await["status"], "finished");
+        finish(&mut child, stdin).await;
+        let store =
+            std::fs::read_to_string(fixture.dir.path().join("state/by-agent/agent-fixture"))
+                .unwrap();
+        let root = std::path::Path::new(store.trim());
+        let log = std::fs::read_to_string(root.join("prompts.ndjson")).unwrap();
+        let prompts: Vec<String> = log
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(prompts.len(), 2, "the shim must not retry automatically");
+        assert_eq!(prompts[1].matches(original).count(), 1);
+        assert_eq!(
+            prompts[1].matches(copied).count(),
+            usize::from(replay != 0)
+        );
+        if replay == 1 {
+            assert_eq!(
+                prompts[1], next,
+                "engine replay must not be wrapped in another replay"
+            );
+        }
+        let receipt: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(root.join(".zeron-user-receipt.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            receipt["messages"],
+            serde_json::json!([original, "Continue"])
+        );
+        let (mut child, stdin, mut lines) = fixture.start("Next explicit request", true).await;
+        assert_eq!(frame(&mut lines).await["ev"], "ready");
+        assert_eq!(frame(&mut lines).await["ev"], "text");
+        assert_eq!(frame(&mut lines).await["status"], "finished");
+        finish(&mut child, stdin).await;
+        let log = std::fs::read_to_string(root.join("prompts.ndjson")).unwrap();
+        let last: String = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+        assert_eq!(last, "Next explicit request", "checkpointed history must not recur");
+    }
+}
+
+#[tokio::test]
 async fn corrupt_interrupted_receipt_fails_before_sending_a_contextless_prompt() {
     let fixture = SessionFixture::new();
     let (mut child, stdin, mut lines) = fixture.start("normal", false).await;

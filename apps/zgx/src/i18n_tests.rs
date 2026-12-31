@@ -394,3 +394,17 @@ ui.contribute {
         "expected plugin to render Linux file manager label:\n{tree}"
     );
 }
+
+#[test]
+fn side_chat_words_do_not_offer_a_second_fork_launcher() {
+    for name in ["en.json", "zh-Hans.json"] {
+        let words = catalog(name);
+        assert!(!words.values().any(|text| text.contains("Fork chat")), "{name}");
+        for key in ["ds.session_lanes.fork", "panel.empty.fork", "chat.lane_tab.forking", "chat.lane_tab.couldnt_fork"] {
+            assert!(!words.contains_key(key), "{name}: {key}");
+        }
+        for key in ["chat.zeron_commands.side", "chat.lane_tab.knows", "chat.lane_tab.blank_device", "chat.lane_tab.blank_project", "ds.transcript.add_to_chat", "ds.transcript.ask_side"] {
+            assert!(words.contains_key(key), "{name}: {key}");
+        }
+    }
+}

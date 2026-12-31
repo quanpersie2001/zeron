@@ -316,9 +316,9 @@ fun SessionScreen(
                         overflow,
                         { overflow = false },
                         listOf(
-                            listOf(
+                            listOfNotNull(
                                 MenuAction("New side chat", ZIcons.SideChats) { newSideChat() },
-                                MenuAction("Fork into side chat", ZIcons.Fork) { fork() },
+                                if (canForkSideChat(row)) MenuAction("Fork into side chat", ZIcons.Fork) { fork() } else null,
                                 MenuAction("Terminal", ZIcons.Terminal) { openTerminal() },
                             ),
                             listOfNotNull(

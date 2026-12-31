@@ -37,7 +37,7 @@ export type Session = {
 	rank: number?,
 	project: string?,
 	elsewhere: boolean?,
-	working_side_chats: number?,
+	working_child_threads: number?,
 }
 export type PullRequest = { number: number, state: ("open" | "merged" | "closed" | "draft")?, title: string? }
 export type Project = { id: string, name: string, hue: string?, src: string?, emoji: string?, icon: string?, empty: boolean?, unused: boolean?, sessions: { Session } }
@@ -1362,7 +1362,7 @@ return ui.component(function(props: Props): Node
 			return folded:get()[kid_key] ~= true
 		end
 		local function folded_status(): status.Kind?
-			return pressing(kid_sessions(kid_set())) or (if (cur().working_side_chats or 0) > 0 then "working" else nil)
+			return pressing(kid_sessions(kid_set())) or (if (cur().working_child_threads or 0) > 0 then "working" else nil)
 		end
 		local kid_chevron: Node? = nil
 		local kid_count: Node? = nil
@@ -1454,7 +1454,7 @@ return ui.component(function(props: Props): Node
 					kid_chevron,
 					subagents_pill(function(): number
 						if kid_set() ~= nil then
-							return if kids_open() then cur().working_side_chats or 0 else 0
+							return if kids_open() then cur().working_child_threads or 0 else 0
 						end
 						return cur().subagents or 0
 					end),

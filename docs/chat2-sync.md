@@ -63,6 +63,16 @@ Stops new whales being born. No protocol changes; additive on the existing s2 ro
   redaction as the tail (`zeron_doc::command_output_end`). Commands only; a chat
   whose journal is gone answers that the output isn't kept.
 
+Transcript entries may carry optional `turn { openedBy, outcome }` metadata:
+`openedBy` names the opening user entry; `outcome` is `completed`, `errored` or
+`interrupted`. Legacy turn marks are inferred when transcripts are emitted, not
+written back into old documents. A user entry's optional `contextOmitted` counts
+messages left out of the agent's context replay, not removed from the transcript.
+Provider turn checkpoints are stored locally in `<chat>.checkpoints` beside the
+run journal, only for completed turns with a checkpoint ID (not native subagents).
+They are not yet used to open or fork provider sessions and are separate from
+chat2 sync checkpoint blobs.
+
 **A2. Output sidecar.** *[PARKED 2026-08-10 (v0.1.30): product call — no R2
 uploads for now. The fold keeps small outputs inline (≤160 chars,
 fence-stripped) and summarizes big ones; full text survives only in the

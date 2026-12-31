@@ -111,7 +111,7 @@ test("Activity: a chat waiting on its subagents stays among Working, its row the
 	app:right_click(`{SIDE} >> role:button "Write the docs"`)
 	settle(app)
 	expect(app:has('"Stop waiting"')).to_be(false)
-	app:click('"Stop subagents"')
+	app:click('"Stop child threads"')
 	settle(app)
 	expect(app:state("calls")).to_contain("stop:a2")
 end)

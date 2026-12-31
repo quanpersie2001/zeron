@@ -49,8 +49,8 @@ fn workspace_rail_official_overlay_headless_integration() {
         }
     })
     .unwrap();
-    // Sixteen capture/render, eight Transcript/side-chat, three model picker and the five overlay tests below.
-    assert_eq!(report.outcomes.len(), 32, "{report:?}");
+    // Eighteen capture/render, eight Transcript/side-chat, three model picker and the five overlay tests below.
+    assert_eq!(report.outcomes.len(), 34, "{report:?}");
     assert_eq!(report.failed(), 0, "{report:?}");
 }
 
@@ -72,8 +72,9 @@ fn workspace_rail_overlay_tests() {
 /// What every template Zeron ships must do alike: the default interface's own tests, over each.
 #[test]
 fn every_official_template_passes_the_shared_feature_tests() {
-    const SHARED: [&str; 2] = ["sidebar_kids_shell.test.luau", "hidden_models.test.luau"];
+    const SHARED: [&str; 11] = ["sidebar_kids_shell.test.luau", "hidden_models.test.luau", "child_threads.test.luau", "side_chat_create.test.luau", "side_handoff.test.luau", "lane_close_lifecycle.test.luau", "zeron_commands.test.luau", "branching.test.luau", "command_discovery.test.luau", "history_error.test.luau", "send_error.test.luau"];
     let tests = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui/tests");
+    let mut failures = Vec::new();
     for official in crate::plugins::official::OFFICIAL {
         let root = tempfile::tempdir().unwrap();
         let ui = laid(root.path(), official.id);
@@ -81,15 +82,20 @@ fn every_official_template_passes_the_shared_feature_tests() {
         for name in SHARED {
             std::fs::copy(tests.join(name), ui.join("tests").join(name)).unwrap();
         }
-        let report = zgx_script::test_runner::run(&ui, None, |outcome| {
+        match zgx_script::test_runner::run(&ui, None, |outcome| {
             if let Some(failure) = &outcome.failure {
-                eprintln!("{}: {}: {failure}", official.id, outcome.name);
+                failures.push(format!("{}: {}: {failure}", official.id, outcome.name));
             }
-        })
-        .unwrap();
-        assert!(!report.outcomes.is_empty(), "{}: no tests ran", official.id);
-        assert_eq!(report.failed(), 0, "{}: {report:?}", official.id);
+        }) {
+            Ok(report) => {
+                if report.outcomes.is_empty() {
+                    failures.push(format!("{}: test runner: no tests ran", official.id));
+                }
+            }
+            Err(error) => failures.push(format!("{}: test runner: {error}", official.id)),
+        }
     }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]
@@ -674,5 +680,64 @@ ui.contribute { target = ".session-title", after = ui.div { w = 4, h = 4 } }
                 "plugins={beside}: the popup's panel isn't the card"
             );
         }
+    }
+}
+
+#[test]
+fn branch_errors_from_host_promises_keep_their_reason_in_every_template() {
+    let state = |app: &TestApp, key: &str| {
+        app.host.states().into_iter().find(|(name, _)| name == key).unwrap().1
+    };
+    for official in crate::plugins::official::OFFICIAL {
+        let root = tempfile::tempdir().unwrap();
+        let ui = laid(root.path(), official.id);
+        for (message, expected) in [
+            ("old_host", "Update Zeron on this chat's computer to branch it."),
+            ("Engine refused", "Engine refused"),
+        ] {
+            let mut app = TestApp::new(|runtime| {
+                let host = ScriptHost::new(runtime, ui.join("branching_fixture.luau"));
+                host.async_action("test.reject_history", move |_| async move { Err(message.to_owned()) });
+                host
+            });
+            app.ui.scene.borrow_mut().resize(1000., 800.);
+            app.frames(30);
+            assert!(app.host.run_command("host_error"));
+            app.hover("\"The finished answer\"");
+            app.frames(20);
+            app.click("role:button \"More actions\"");
+            app.frames(12);
+            app.click("role:menuitem \"Branch in new chat\"");
+            assert!(app.wait_until(|a| !matches!(state(a, "branch_notice"), Value::Nil)));
+            assert_eq!(state(&app, "branch_error_type"), Value::from("userdata"));
+            let notice = state(&app, "branch_notice");
+            assert_eq!(notice.field("title"), Some(&Value::from("Couldn't branch this chat")));
+            assert_eq!(notice.field("body"), Some(&Value::from(expected)), "{}: {message}", official.id);
+            assert_eq!(state(&app, "branch_opened"), Value::from("source"));
+            assert_eq!(app.error(), None);
+        }
+    }
+}
+
+#[test]
+fn side_first_send_errors_from_host_promises_keep_their_reason_in_every_template() {
+    for official in crate::plugins::official::OFFICIAL {
+        let root = tempfile::tempdir().unwrap();
+        let ui = laid(root.path(), official.id);
+        let mut app = TestApp::new(|runtime| {
+            let host = ScriptHost::new(runtime, ui.join("lanes_fixture.luau"));
+            host.async_action("test.reject_history", |_| async { Err("Cannot read the checkpoint".to_owned()) });
+            host
+        });
+        app.ui.scene.borrow_mut().resize(1600., 1100.);
+        app.frames(30);
+        assert!(app.host.run_command("host_error"));
+        app.click("#session-lanes >> role:button \"Side chat\"");
+        app.frames(30);
+        app.fill(".side-chat-tab >> role:textbox", "keep this side draft");
+        app.key(zgx::input::Key::Enter);
+        assert!(app.wait_until(|a| a.texts().iter().any(|text| text.contains("Cannot read the checkpoint"))), "{}", official.id);
+        assert!(app.text(".side-chat-tab >> role:textbox").contains("keep this side draft"));
+        assert_eq!(app.error(), None);
     }
 }

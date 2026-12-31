@@ -65,6 +65,18 @@ pub fn summarize_tool_output(text: &str) -> Option<String> {
 pub const COMMAND_TAIL_MAX_LINES: usize = 10;
 pub const COMMAND_TAIL_MAX_BYTES: usize = 1024;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ForkKind {
+    Side,
+    Branch,
+}
+
+fn lenient_fork_kind<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<ForkKind>, D::Error> {
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(value.and_then(|value| serde_json::from_value(value).ok()))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandTail {
     pub text: String,
@@ -281,6 +293,12 @@ pub enum MessagePart {
         id: String,
         source_chat_id: String,
         source_title: String,
+        #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient_fork_kind")]
+        fork_kind: Option<ForkKind>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        through_entry_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        running_request: Option<String>,
     },
     #[serde(rename_all = "camelCase")]
     Switch {
@@ -349,8 +367,12 @@ impl MessagePart {
             MessagePart::Fork {
                 source_chat_id,
                 source_title,
+                through_entry_id,
+                running_request,
                 ..
-            } => source_chat_id.len() + source_title.len(),
+            } => source_chat_id.len() + source_title.len()
+                + through_entry_id.as_ref().map_or(0, String::len)
+                + running_request.as_ref().map_or(0, String::len),
             MessagePart::Switch { from, to, .. } => from.len() + to.len(),
         }
     }
@@ -670,6 +692,7 @@ pub fn fold_event_into_parts(out: &mut Vec<MessagePart>, event: &AgentEvent) {
         | AgentEvent::Usage { .. }
         | AgentEvent::PlanUsage { .. }
         | AgentEvent::ContextUsage { .. }
+        | AgentEvent::Checkpoint { .. }
         | AgentEvent::AvailableCommands { .. }
         | AgentEvent::UserMessage { .. } => {}
     }

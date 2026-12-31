@@ -513,6 +513,46 @@ impl TurnWire {
 }
 
 #[tokio::test]
+async fn checkpoint_is_the_last_new_main_assistant_in_both_protocols() {
+    for v2 in [false, true] {
+        let mut wire = TurnWire::start_proto(false, v2).await;
+        first_prompt(&mut wire, v2).await;
+        if v2 {
+            wire.v2("session.execution.started", json!({"sessionID":"fixture"}));
+        } else {
+            wire.status("busy");
+        }
+        for (session, id) in [("fixture", "first"), ("fixture", "last"), ("child", "child-answer"), ("fixture", "first")] {
+            if v2 {
+                wire.v2("session.step.started", json!({"sessionID":session,"assistantMessageID":id}));
+            } else {
+                wire.bus.send(json!({"type":"message.updated","properties":{"info":{"sessionID":session,"id":id,"role":"assistant"}}})).unwrap();
+            }
+        }
+        if v2 {
+            wire.v2("session.execution.succeeded", json!({"sessionID":"fixture"}));
+        } else {
+            wire.status("idle");
+            wire.idle();
+        }
+        let checkpoints = tokio::time::timeout(Duration::from_secs(5), async {
+            let mut ids = Vec::new();
+            loop {
+                match wire.events.recv().await.unwrap().unwrap() {
+                    AgentEvent::Checkpoint { id } => ids.push(id),
+                    AgentEvent::Done { status, .. } => {
+                        assert_eq!(status, DoneStatus::Completed);
+                        return ids;
+                    }
+                    _ => {}
+                }
+            }
+        }).await.unwrap();
+        assert_eq!(checkpoints, ["last"]);
+    }
+}
+
+#[tokio::test]
 async fn completed_turn_keeps_mailbox_alive_for_the_next_queued_request() {
     let mut wire = TurnWire::start_config(
         false,

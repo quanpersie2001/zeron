@@ -537,7 +537,7 @@ function M.tab_menu(tab: Tab): { any }
 	if tab.kind ~= "side_chat" or not tab.chat or not lanes_card then
 		return {}
 	end
-	if lanes_card.unsent:peek()[tab.chat] ~= nil or lanes_card.forks:peek()[tab.chat] ~= nil then
+	if lanes_card.unsent:peek()[tab.chat] ~= nil then
 		return {}
 	end
 	local sidebar: any = (require :: any)("@app/screens/shell/boundary").load("@app/screens/shell/sidebar")
@@ -633,13 +633,16 @@ M.Panel = ui.component(function(props: Props): Node
 	end)
 	local function close_now(k: string, id: string)
 		local tab = state.find(k, id)
+		if tab and tab.kind == "side_chat" and tab.chat and lanes_card then
+			lanes_card.handoff:set_key(tab.chat, nil)
+		end
 		state.close(k, id)
 		if tab and tab.kind == "terminal" and Terminal and Terminal.close then
 			Terminal.close(tab)
 		elseif tab and tab.kind == "browser" and Browser then
 			Browser.close(tab)
 		elseif tab and (tab.kind == "side_chat" or tab.kind == "subagent") and lanes_card then
-			lanes_card.watch(tab.id, nil)
+			lanes_card.close(tab.id)
 		elseif tab and tab.kind == "files" then
 			Files.close_tab(id)
 		elseif tab and tab.kind == "file" then
@@ -720,7 +723,11 @@ M.Panel = ui.component(function(props: Props): Node
 					return ui.image { src = path, w = 14, h = 14, fit = "contain", rounded = "$radius.sm" }
 				end)
 			elseif tab.kind == "plugin" then Icon { name = (tab.icon or "widget") :: any, size = 14 }
-			elseif (tab.kind == "side_chat" or tab.kind == "subagent") and Lanes then Icon { name = Lanes.icon(tab) :: any, size = 14 }
+			elseif (tab.kind == "side_chat" or tab.kind == "subagent") and Lanes then ui.presence(function(): string
+				return if Lanes then Lanes.icon(tab) else "side-chat"
+			end, function(name: string): Node
+				return Icon { name = name :: any, size = 14 }
+			end)
 			else ui.presence(function(): string
 				if tab.kind == "files" then
 					local path = Files.tab_file(tab.id)
@@ -837,7 +844,7 @@ M.Panel = ui.component(function(props: Props): Node
 							payload.root = if target then target.root else nil
 						end
 					elseif tab.kind == "side_chat" and tab.chat and lanes_card
-						and lanes_card.unsent:peek()[tab.chat] == nil and lanes_card.forks:peek()[tab.chat] == nil then
+						and lanes_card.unsent:peek()[tab.chat] == nil then
 						payload.session = tab.chat
 					end
 					return payload
@@ -1153,8 +1160,8 @@ M.Panel = ui.component(function(props: Props): Node
 				state.open(k, "terminal", { title = title, run = run })
 			end,
 			new_side_chat = if lanes_card then lanes_card.new_side_chat else nil,
-			fork = if lanes_card then lanes_card.fork else nil,
 			side = if lanes_card then lanes_card.side else nil,
+			child_threads = if lanes_card then lanes_card.child_threads else nil,
 			subagents = if lanes_card then lanes_card.subagents else nil,
 			open_side = if lanes_card
 				then function(session_id: string, child: any)

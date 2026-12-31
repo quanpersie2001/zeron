@@ -224,6 +224,8 @@ impl Rig {
                 status: Some(MessageStatus::Complete),
                 continuation_of: None,
                 duration_ms: None,
+                turn: None,
+                context_omitted: None,
             })
             .unwrap();
         self.turn(harness, prompt, message_id).await
@@ -572,7 +574,7 @@ async fn rows_from_before_the_owner_tag_resume_and_are_tagged_from_the_journal()
 }
 
 #[tokio::test]
-async fn replayed_history_is_capped_to_the_newest_messages() {
+async fn replayed_history_keeps_the_first_request_and_the_newest_messages() {
     let rig = rig(None);
     let doc = rig.core.doc_host.open("main").unwrap();
     let big = "x".repeat(7_000);
@@ -585,6 +587,8 @@ async fn replayed_history_is_capped_to_the_newest_messages() {
         doc.doc()
             .push_message(&SessionMessageEntry {
                 duration_ms: None,
+                turn: None,
+                context_omitted: None,
                 id: id.clone(),
                 role,
                 parts: vec![MessagePart::Text {
@@ -613,10 +617,11 @@ async fn replayed_history_is_capped_to_the_newest_messages() {
         "newest message survives"
     );
     assert!(
-        !received.prompt.contains("msg-0 "),
-        "oldest message is dropped"
+        received.prompt.contains("msg-0 "),
+        "first request survives"
     );
-    assert!(received.prompt.contains("earlier messages omitted"));
+    assert!(received.prompt.contains("messages between the first request"));
+    assert!(received.prompt.contains("read_chat tool, chat id main"));
 }
 
 #[tokio::test]
@@ -747,12 +752,17 @@ async fn a_switched_side_chat_counts_only_its_own_seams() {
                 id: "fork:main".into(),
                 source_chat_id: "parent".into(),
                 source_title: "Parent".into(),
+                fork_kind: None,
+                through_entry_id: None,
+                running_request: None,
             },
         ),
     ] {
         doc.doc()
             .push_message(&SessionMessageEntry {
                 duration_ms: None,
+                turn: None,
+                context_omitted: None,
                 id: id.into(),
                 role: MessageRole::System,
                 parts: vec![part],

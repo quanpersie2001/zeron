@@ -253,6 +253,8 @@ fn message(id: &str, role: MessageRole, device: &str, text: &str) -> SessionMess
         status: Some(zeron_doc::MessageStatus::Complete),
         continuation_of: None,
         duration_ms: None,
+        turn: None,
+        context_omitted: None,
     }
 }
 
