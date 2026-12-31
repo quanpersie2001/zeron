@@ -1132,3 +1132,23 @@ async fn unmarked_child_keeps_its_registered_checkout_on_any_branch() {
     assert!(rig.stage.cwds.lock().unwrap().iter().all(|(_, cwd)| Path::new(cwd) == checkout));
     rig.core.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deletion_cleans_a_safe_child_checkout_but_archiving_keeps_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let repo = work.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "base"]);
+    let rig = isolated(dir.path(), work.path(), &repo).await;
+    let id = iso_run(&rig, &repo, "go", true);
+    rig.until("child ran", |r| status(r, &id) == zeron_doc::SessionCommandStatus::Applied).await;
+    let cwd = rig.core.workspace.chat("kid").unwrap().unwrap().cwd.unwrap();
+    rig.core.workspace.set_chat_archived("kid", true).unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(Path::new(&cwd).is_dir());
+    assert!(rig.core.workspace.delete_chat("kid").unwrap());
+    rig.until("deleted child's clean checkout removed", |_| !Path::new(&cwd).exists()).await;
+    rig.core.shutdown().await;
+}

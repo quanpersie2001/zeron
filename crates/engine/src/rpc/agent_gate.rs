@@ -1092,6 +1092,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_remote_parents_cwd_does_not_authorize_a_local_projectless_child() {
+        let (_temp, core) = core().await;
+        let dir = tempfile::tempdir().unwrap();
+        core.workspace.create_chat_hosted("remote-parent", None, Some("other-device"), None,
+            None, Some(dir.path().to_string_lossy().into_owned()), None, None).unwrap();
+        let parent = core.workspace.chat("remote-parent").unwrap().unwrap();
+        let mut params = create_child(&core.device_id, "local-child", "remote-parent", dir.path().to_str().unwrap());
+        assert!(core.rpc_service().check_child_cwd(&mut params, &parent).is_err());
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn a_projectless_parent_may_use_its_scratch_folder() {
         let (_temp, core) = core().await;
         chat(

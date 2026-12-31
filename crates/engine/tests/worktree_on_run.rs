@@ -196,6 +196,7 @@ async fn check_worktree_setup_and_reuse(use_project_symlink: bool, test_setup: b
     git(&repo_dir, &["add", "."]);
     git(&repo_dir, &["commit", "-m", "init"]);
     git(&repo_dir, &["tag", "main"]);
+    git(&repo_dir, &["tag", "refs/heads/main"]);
     git(&repo_dir, &["-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "--allow-empty", "-m", "advance branch"]);
     std::fs::write(repo_dir.join("local-only.txt"), "keep my original checkout").unwrap();
     let repo_path = repo_dir.to_string_lossy().to_string();
@@ -1187,7 +1188,7 @@ async fn a_failed_ownership_stamp_keeps_and_reports_the_allocated_checkout() {
     core.workspace.create_chat_hosted(CHAT, Some("space"), Some(&core.device_id), None, None, None, None, None).unwrap();
     for message in ["first", "retry"] {
         let command = core.doc_host.queue_command(CHAT, run_payload(message, &repo.to_string_lossy(), Some("space"))).unwrap();
-        wait_for(|| command_state(&core, CHAT, &command).is_some_and(|(s, _)| s == SessionCommandStatus::Rejected), "ownership refusal").await;
+        wait_for(|| command_state(&core, CHAT, &command).is_some_and(|(s, _)| s == SessionCommandStatus::Applied), "checkout runs despite a missing deletion mark").await;
     }
     let chat = core.workspace.chat(CHAT).unwrap().unwrap();
     let allocated = PathBuf::from(chat.cwd.unwrap());
@@ -1195,6 +1196,6 @@ async fn a_failed_ownership_stamp_keeps_and_reports_the_allocated_checkout() {
     assert_ne!(allocated, repo);
     assert!(allocated.is_dir());
     assert_eq!(std::fs::read_dir(allocated.parent().unwrap()).unwrap().count(), 1);
-    assert!(cwds.lock().unwrap().is_empty());
+    assert_eq!(cwds.lock().unwrap().len(), 2);
     core.shutdown().await;
 }

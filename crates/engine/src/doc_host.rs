@@ -6394,6 +6394,7 @@ impl DocHost {
             self.resolve_command(&handle, &entry.id, *status, resolution.as_deref());
         }
         lock(&self.inner.executing).remove(&entry.id);
+        self.inner.command_changes.send_modify(|v| *v = v.wrapping_add(1));
         result
     }
 
@@ -7066,6 +7067,7 @@ impl DocHost {
                         tracing::error!(chat = %handle.chat_id, error = %err,
                             "processed-ledger write failed; halting drain");
                         lock(&self.inner.executing).remove(&entry.id);
+        self.inner.command_changes.send_modify(|v| *v = v.wrapping_add(1));
                         return;
                     }
                     tracing::warn!(chat = %handle.chat_id, command = %entry.id,
@@ -7078,6 +7080,7 @@ impl DocHost {
                         Some("attachments never arrived"),
                     );
                     lock(&self.inner.executing).remove(&entry.id);
+        self.inner.command_changes.send_modify(|v| *v = v.wrapping_add(1));
                     continue;
                 }
             }
@@ -7088,6 +7091,7 @@ impl DocHost {
             if let Err(err) = self.inner.store.mark_processed(&entry.id) {
                 tracing::error!(chat = %handle.chat_id, error = %err, "processed-ledger write failed; halting drain");
                 lock(&self.inner.executing).remove(&entry.id);
+        self.inner.command_changes.send_modify(|v| *v = v.wrapping_add(1));
                 return;
             }
             match disposition {
@@ -7117,6 +7121,7 @@ impl DocHost {
                 }
             }
             lock(&self.inner.executing).remove(&entry.id);
+        self.inner.command_changes.send_modify(|v| *v = v.wrapping_add(1));
         }
     }
 
@@ -7769,6 +7774,17 @@ impl DocHost {
             .repos
             .get()
             .ok_or_else(|| EngineError::Other("repos engine not wired".into()))?;
+        if let Some(chat) = self.workspace().and_then(|ws| ws.chat(chat_id).ok().flatten())
+            && let Some(cwd) = chat.cwd
+            && crate::workspace_host::linked_worktree_root(Path::new(&cwd)).is_some()
+            && crate::workspace_host::git_common_dir(Path::new(&cwd))
+                == crate::workspace_host::git_common_dir(Path::new(&repo_path))
+            && !crate::host_paths::same_path_identity(Path::new(&cwd), Path::new(&repo_path))
+            && !chat.space_id.as_deref().and_then(|id| self.workspace()?.space(id).ok().flatten())
+                .is_some_and(|space| crate::host_paths::same_path_identity(Path::new(&cwd), Path::new(&space.path)))
+        {
+            return Ok((cwd, None));
+        }
         let (worktree, preparation_error) = repos
             .allocate_worktree(std::path::Path::new(&repo_path), &spec.base)
             .await.map_err(|error| {
@@ -7801,7 +7817,7 @@ impl DocHost {
         }.await;
         if let Err(error) = stamp {
             tracing::warn!(chat = %chat_id, path = %worktree.path, %error, "allocated worktree kept; ownership stamp needs repair");
-            return Err(EngineError::RunRefused(ISOLATED_CHECKOUT_RETAINED.into()));
+            // Ownership is a deletion guard, never a requirement for execution.
         }
         if preparation_error.is_some() {
             return Err(EngineError::CheckoutRetained(worktree.path.clone()));
