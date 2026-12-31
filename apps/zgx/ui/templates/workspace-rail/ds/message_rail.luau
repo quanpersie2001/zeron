@@ -24,7 +24,7 @@ local CLOSE_MS = 120
 local M = {}
 local probe_rows: { [string]: { [string]: { before: any?, after: any? } } } = {}
 local function probe_tick(owner: string): State<number>
-	return ui.state(`message_rail.probes{owner}`, 0)
+	return ui.state(`message_rail.places{owner}`, 0)
 end
 
 M.Probe = ui.component(function(props: { edge: string, message: string, name: string? }): Node
