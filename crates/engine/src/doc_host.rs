@@ -787,7 +787,21 @@ fn inferred_turn_marks<'a, E: std::borrow::Borrow<SessionMessageEntry>>(
     let unsettled_remote = running.is_none() && entries.iter().rev()
         .find(|entry| entry.borrow().role == MessageRole::Assistant)
         .is_some_and(|entry| entry.borrow().status == Some(MessageStatus::Streaming));
-    let turns = zeron_doc::turns(entries, running);
+    // Walk marked spans without constructing the full turn reader's range tree.
+    // A later marked opener is the evidence needed to infer an older-build gap.
+    let needs_inference = !has_marks || {
+        let mut active = std::collections::HashSet::new();
+        let mut later_boundary = false;
+        entries.iter().rev().any(|entry| {
+            let entry = entry.borrow();
+            if let Some(mark) = &entry.turn { active.insert(mark.opened_by.as_str()); }
+            let gap = later_boundary && active.is_empty() && entry.role == MessageRole::Assistant
+                && entry.turn.is_none();
+            if active.remove(entry.id.as_str()) { later_boundary = true; }
+            gap
+        })
+    };
+    let turns = if needs_inference { zeron_doc::turns(entries, running) } else { Vec::new() };
     turns.into_iter().filter_map(move |turn| {
         if (!has_marks && unsettled_remote
             && !remote_settled.is_some_and(|ids| ids.contains(&turn.last_id)))

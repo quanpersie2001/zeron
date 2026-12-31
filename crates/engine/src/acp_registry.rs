@@ -142,18 +142,32 @@ pub(crate) fn import_env_files(launches: &AgentLaunches) {
 
 
 fn backup_env_file(file: &Path) -> std::io::Result<PathBuf> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600))?;
-    }
+    let is_link = std::fs::symlink_metadata(file)?.file_type().is_symlink();
     let mut backup = file.with_file_name("env.old");
     let mut n = 0;
     while backup.symlink_metadata().is_ok() {
         n += 1;
         backup = file.with_file_name(format!("env.old.{n}"));
     }
-    std::fs::rename(file, &backup)?;
+    if is_link {
+        // Copy bytes, not the link; never chmod or mutate its shared target.
+        use std::io::Write;
+        let bytes = std::fs::read(file)?;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)] {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        options.open(&backup)?.write_all(&bytes)?;
+        std::fs::remove_file(file)?;
+    } else {
+        #[cfg(unix)] {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600))?;
+        }
+        std::fs::rename(file, &backup)?;
+    }
     Ok(backup)
 }
 
@@ -836,6 +850,24 @@ impl AcpRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn env_symlink_backup_keeps_bytes_without_changing_its_target() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("shared");
+        let file = dir.path().join("env");
+        std::fs::write(&target, "KEY=original\n").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
+        symlink(&target, &file).unwrap();
+        let backup = backup_env_file(&file).unwrap();
+        assert!(!std::fs::symlink_metadata(&backup).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::metadata(&backup).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o644);
+        std::fs::write(&target, "KEY=later\n").unwrap();
+        assert_eq!(std::fs::read_to_string(backup).unwrap(), "KEY=original\n");
+    }
 
     #[test]
     fn unsaved_variables_are_explained_in_words() {

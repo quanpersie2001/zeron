@@ -4533,3 +4533,30 @@ async fn a_muse_folder_keeps_the_other_tools_settings() {
     assert_eq!(read(account.join("muse/settings.json")), "configured");
     assert!(!account.join("muse/auth.json").exists());
 }
+
+#[tokio::test]
+async fn an_independent_verified_config_login_can_refresh_a_pin() {
+    let _table = crate::agent_launch::test_table();
+    let server = MockServer::start(|_, _, _| (401, String::new())).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let (accounts, config) = configured_accounts(tmp.path(), mocked(&server.base));
+    write(&config.claude_config_file, r#"{"oauthAccount":{"accountUuid":"u-a"}}"#);
+    write(&config.claude_creds_file(), r#"{"claudeAiOauth":{"refreshToken":"machine-token"}}"#);
+    let other = tmp.path().join("own");
+    write(&other.join(".claude.json"), r#"{"oauthAccount":{"accountUuid":"u-b"}}"#);
+    set_config_dir(HarnessId::ClaudeCode, &other);
+    let id = save_claude_slot(&accounts, "u-a", "independent-token");
+    let mut slot = accounts.read_slot(HarnessId::ClaudeCode, &id).unwrap();
+    slot.source_fingerprint = Some(CONFIG_FOLDER_LOGIN.into());
+    slot.credentials_verified = true;
+    accounts.write_slot(&slot).unwrap();
+    assert!(!accounts.refresh_held_by_machine_default(&slot).await);
+    let _ = accounts.pin_run(HarnessId::ClaudeCode, &id).await;
+    assert_eq!(server.hits("POST /v1/oauth/token"), 1);
+    // A marker without verification, and a verified shared token, stay blocked.
+    slot.credentials_verified = false;
+    assert!(accounts.refresh_held_by_machine_default(&slot).await);
+    slot.credentials_verified = true;
+    slot.credentials["claudeAiOauth"]["refreshToken"] = serde_json::json!("machine-token");
+    assert!(accounts.refresh_held_by_machine_default(&slot).await);
+}

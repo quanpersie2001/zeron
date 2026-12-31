@@ -235,7 +235,7 @@ impl DeviceLogin {
                         if method == "account/loginCompleted" =>
                     {
                         let message = params.get("message").and_then(Value::as_str).map(crate::redacted_log_text);
-                        tracing::info!(target: "zeron_harness::muse", outcome = %crate::redacted_log_text(&params.get("outcome").unwrap_or(&Value::Null).to_string()), ?message, "Muse sign-in completed");
+                        tracing::info!(target: "zeron_harness::muse", outcome = %crate::redacted_log_text(&params.get("outcome").unwrap_or(&serde_json::Value::Null).to_string()), ?message, "Muse sign-in completed");
                         return Ok(params);
                     }
                     Ok(Inbound::Notification { method, .. }) => {

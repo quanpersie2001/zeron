@@ -47,10 +47,11 @@ impl Client {
         chat_id: &str,
         url: &str,
     ) -> (Option<String>, Option<zeron_proto::PreviewService>) {
-        if let Some(hostname) = preview_host(url) {
-            if let Some(service) = direct.service_for_hostname(hostname) {
-                return (Some(service.device_id.clone()), Some(service));
-            }
+        if let Some(service) = named_preview(url, |hostname| direct.service_for_hostname(hostname)) {
+            return match service {
+                Some(service) => (Some(service.device_id.clone()), Some(service)),
+                None => (None, None),
+            };
         }
         let Some(port) = zeron_proto::links::web::loopback_port(url) else {
             return (None, None);
@@ -87,7 +88,16 @@ fn decide(
     })
 }
 
-fn preview_host(url: &str) -> Option<&str> {
+// Some(None) is an explicit preview host that no longer exists: do not
+// send its path/query to another service merely because the port matches.
+fn named_preview(
+    url: &str,
+    lookup: impl FnOnce(&str) -> Option<zeron_proto::PreviewService>,
+) -> Option<Option<zeron_proto::PreviewService>> {
+    preview_host(url).map(|hostname| lookup(&hostname))
+}
+
+fn preview_host(url: &str) -> Option<String> {
     let rest = url.split_once("://").map(|(_, rest)| rest).unwrap_or(url);
     let authority = rest.split(['/', '?', '#']).next()?;
     let host = match authority.rsplit_once('@') {
@@ -101,7 +111,7 @@ fn preview_host(url: &str) -> Option<&str> {
     };
     let host = host.trim_end_matches('.');
     let lowercase = host.to_ascii_lowercase();
-    zeron_preview::catalog::valid_hostname(&lowercase).then_some(host)
+    zeron_preview::catalog::valid_hostname(&lowercase).then_some(lowercase)
 }
 
 fn rewrite(url: &str, hostname: &str, proxy_port: u16) -> String {
@@ -152,6 +162,19 @@ mod tests {
         }
     }
 
+
+    #[test]
+    fn named_previews_normalize_case_and_never_fall_back_to_a_port() {
+        let selected = named_preview("http://MacBook.My-App.localhost:3000/private?key=x", |host| {
+            assert_eq!(host, "macbook.my-app.localhost");
+            Some(service())
+        });
+        assert_eq!(selected.unwrap().unwrap().device_id, "laptop");
+        let missing = named_preview("http://gone.my-app.localhost:3000/private", |_| None);
+        assert!(matches!(missing, Some(None)));
+        assert_eq!(decide(None, true, None, 4199, "http://gone.my-app.localhost:3000/private"), Err(PreviewError::NoService));
+        assert!(named_preview("http://localhost:3000", |_| panic!("not a named preview")).is_none());
+    }
 
     #[test]
     fn an_unknown_device_or_url_is_no_service() {
@@ -220,15 +243,15 @@ mod tests {
     fn preview_host_accepts_only_three_label_localhost_names() {
         assert_eq!(
             preview_host("http://macbook.my-app.localhost:7331/x"),
-            Some("macbook.my-app.localhost")
+            Some("macbook.my-app.localhost".into())
         );
         assert_eq!(
             preview_host("http://macbook.my-app.localhost./"),
-            Some("macbook.my-app.localhost")
+            Some("macbook.my-app.localhost".into())
         );
         assert_eq!(
             preview_host("https://MacBook.My-App.localhost"),
-            Some("MacBook.My-App.localhost")
+            Some("macbook.my-app.localhost".into())
         );
         for url in [
             "http://localhost:3000",

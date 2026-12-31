@@ -154,7 +154,12 @@ impl TitleGenerator {
         })?;
         if !eligible { return Ok(()); }
         let Some(cwd) = expected.cwd.as_deref() else { return Ok(()) };
-        let renamed = Repos::apply_worktree_rename(std::path::Path::new(cwd), current, target)?;
+        let renamed = Repos::apply_worktree_rename_if(std::path::Path::new(cwd), current, target, || {
+            workspace.with_current_chat(&expected.id, expected, |doc, chat| {
+                Ok(chat.branch == expected.branch && doc.chat_needs_title(&chat.id)
+                    && !checkout_shared_with(&doc.read_chats()?, &chat))
+            }).unwrap_or(false)
+        })?;
         workspace.with_current_chat(&expected.id, expected, |doc, chat| {
             if chat.branch == expected.branch && Some(renamed.as_str()) != chat.branch.as_deref() {
                 doc.set_chat_branch(&chat.id, &renamed)?;
