@@ -172,17 +172,22 @@ fn git(cwd: &std::path::Path, args: &[&str]) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn run_with_worktree_spec_materializes_on_host_and_reuses() {
-    check_worktree_setup_and_reuse(false, true).await;
+    check_worktree_setup_and_reuse(false, true, false).await;
     #[cfg(unix)]
-    check_worktree_setup_and_reuse(true, true).await;
+    check_worktree_setup_and_reuse(true, true, false).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn worktree_location_supports_native_path_aliases() {
-    check_worktree_setup_and_reuse(false, false).await;
+    check_worktree_setup_and_reuse(false, false, false).await;
 }
 
-async fn check_worktree_setup_and_reuse(use_project_symlink: bool, test_setup: bool) {
+#[tokio::test(flavor = "multi_thread")]
+async fn a_registered_separate_git_dir_still_runs_project_setup() {
+    check_worktree_setup_and_reuse(false, true, true).await;
+}
+
+async fn check_worktree_setup_and_reuse(use_project_symlink: bool, test_setup: bool, separate: bool) {
     let tmp = tempfile::tempdir().unwrap();
     let tmp_path = tmp.path().canonicalize().unwrap();
     let worktrees_root = tmp_path.join("Worktrees con espacios 日本語");
@@ -198,6 +203,11 @@ async fn check_worktree_setup_and_reuse(use_project_symlink: bool, test_setup: b
     git(&repo_dir, &["tag", "main"]);
     git(&repo_dir, &["tag", "refs/heads/main"]);
     git(&repo_dir, &["-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "--allow-empty", "-m", "advance branch"]);
+    if separate {
+        let metadata = tmp_path.join("metadata");
+        git(&repo_dir, &["init", "--separate-git-dir", metadata.to_str().unwrap()]);
+        git(&repo_dir, &["config", "core.worktree", repo_dir.to_str().unwrap()]);
+    }
     std::fs::write(repo_dir.join("local-only.txt"), "keep my original checkout").unwrap();
     let repo_path = repo_dir.to_string_lossy().to_string();
     #[cfg(unix)]
@@ -279,12 +289,13 @@ async fn check_worktree_setup_and_reuse(use_project_symlink: bool, test_setup: b
         .rename_chat(CHAT, "Pre-titled")
         .expect("rename chat");
 
+    let mut first_payload = run_payload("msg-wt-1", &repo_path, Some("space-worktree-run"));
+    if separate && let SessionCommandPayload::Run { request, .. } = &mut first_payload {
+        request.worktree.as_mut().unwrap().repo_path = tmp_path.join("metadata").to_string_lossy().into_owned();
+    }
     let first_command = core
         .doc_host
-        .queue_command(
-            CHAT,
-            run_payload("msg-wt-1", &repo_path, Some("space-worktree-run")),
-        )
+        .queue_command(CHAT, first_payload)
         .expect("queue run command");
     wait_for(|| complete_assistant_count(&core) == 1, "first turn").await;
 
@@ -370,7 +381,7 @@ async fn check_worktree_setup_and_reuse(use_project_symlink: bool, test_setup: b
         second_cwd, first_cwd,
         "a second Run with the spec must reuse the chat's worktree"
     );
-    let minted = std::fs::read_dir(worktrees_root.join("repo"))
+    let minted = std::fs::read_dir(worktrees_root.join(if separate { "metadata" } else { "repo" }))
         .map(|entries| entries.count())
         .unwrap_or(0);
     assert_eq!(minted, 1, "exactly one worktree minted for the chat");
