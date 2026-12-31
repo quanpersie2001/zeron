@@ -275,21 +275,20 @@ async fn check_worktree_setup_and_reuse(use_project_symlink: bool, test_setup: b
     }
 
     if test_setup {
-    client
-        .call(
-            zeron_rpc::methods::MUTATE,
-            serde_json::json!({
-                "op": "createChat",
-                "chatId": CHAT,
-                "deviceId": core.device_id,
-            }),
-        )
-        .await
-        .expect("createChat");
-    core.workspace
-        .rename_chat(CHAT, "Pre-titled")
-        .expect("rename chat");
-
+        client
+            .call(
+                zeron_rpc::methods::MUTATE,
+                serde_json::json!({
+                    "op": "createChat",
+                    "chatId": CHAT,
+                    "deviceId": core.device_id,
+                }),
+            )
+            .await
+            .expect("createChat");
+        core.workspace
+            .rename_chat(CHAT, "Pre-titled")
+            .expect("rename chat");
     } else {
         assert!(core.workspace.chat(CHAT).unwrap().is_none());
     }
