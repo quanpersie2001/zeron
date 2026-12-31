@@ -1179,6 +1179,10 @@ async fn a_failed_ownership_stamp_keeps_and_reports_the_allocated_checkout() {
     let registry = HarnessRegistry::new();
     registry.register(Arc::new(RecordingHarness { cwds: cwds.clone() }));
     let core = EngineCore::assemble(&root.join("data"), Arc::new(registry), HarnessId::Mock, None).unwrap();
+    core.repos.set_worktree_settings(zeron_proto::WorktreeSettings {
+        use_custom_directory: true,
+        custom_directory: Some(root.join("worktrees").to_string_lossy().into_owned()),
+    }).await.unwrap();
     core.workspace.create_space("space", &core.device_id, &repo.to_string_lossy(), None, true).unwrap();
     core.workspace.create_chat_hosted(CHAT, Some("space"), Some(&core.device_id), None, None, None, None, None).unwrap();
     for message in ["first", "retry"] {
