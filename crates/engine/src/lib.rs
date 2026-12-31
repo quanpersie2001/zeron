@@ -296,6 +296,7 @@ impl EngineCore {
                 local_only: matches!(profile.scope(), WorkspaceScope::Local),
             },
         )?;
+        workspace.set_repos(repos.clone());
         doc_host.set_workspace(workspace.clone());
         if runner::is_cloud_platform() {
             let workspace = workspace.clone();

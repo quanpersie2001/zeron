@@ -250,6 +250,7 @@ impl Repos {
             cmd.current_dir(cwd);
         }
         cmd.args(args);
+        cmd.kill_on_drop(true);
         cmd.stdin(std::process::Stdio::null());
         cmd
     }
@@ -1544,6 +1545,64 @@ impl Repos {
         current_branch()
     }
 
+    /// Best-effort disposal, deliberately separate from the person's force-delete API.
+    pub(crate) async fn cleanup_deleted_child_worktree(
+        &self, path: &Path, owner: &str, unshared: impl Fn() -> bool,
+    ) -> Result<bool, EngineError> {
+        let path = std::fs::canonicalize(path)?;
+        let root = std::fs::canonicalize(self.inner.worktrees.root())?;
+        if path == root || !path.starts_with(&root) { return Ok(false); }
+        let Some(repo) = crate::workspace_host::linked_worktree_root(&path) else { return Ok(false) };
+        let repo = Path::new(&repo);
+        if !self.worktree_paths(repo).await?.iter().any(|registered| {
+            crate::host_paths::same_path_identity(registered, &path)
+        }) { return Ok(false); }
+        let head = self.git_head_path(&path).await?;
+        let metadata = head.parent().ok_or_else(|| EngineError::Other("Missing worktree metadata".into()))?;
+        if std::fs::read_to_string(metadata.join("zeron-chat")).ok().as_deref() != Some(owner)
+            || ["locked", "index.lock", "HEAD.lock", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD",
+                "BISECT_LOG", "rebase-merge", "rebase-apply", "sequencer"]
+                .iter().any(|name| metadata.join(name).exists())
+        { return Ok(false); }
+        if !self.git(&["status", "--porcelain", "--untracked-files=all", "--ignored=matching"], Some(&path)).await?.is_empty() {
+            return Ok(false);
+        }
+        let branch = self.current_branch(&path).await?;
+        if !branch.starts_with("zeron/") { return Ok(false); }
+        let mut bases = Vec::new();
+        if let Ok(base) = std::fs::read_to_string(metadata.join("zeron-base")) {
+            if base.starts_with("refs/heads/") { bases.push(base); }
+        }
+        if let Ok(default) = self.git(&["symbolic-ref", "refs/remotes/origin/HEAD"], Some(repo)).await {
+            if default.starts_with("refs/remotes/") { bases.push(default); }
+        }
+        let mut merged = false;
+        for base in bases {
+            let base = match self.git(&["show-ref", "--verify", "--hash", &base], Some(&path)).await {
+                Ok(base) => base,
+                Err(_) => continue,
+            };
+            if self.git(&["merge-base", "--is-ancestor", "HEAD", &base], Some(&path)).await.is_ok() {
+                merged = true;
+                break;
+            }
+        }
+        if !merged || !unshared() { return Ok(false); }
+        self.git(&["worktree", "remove", &path.to_string_lossy()], Some(repo)).await?;
+        self.git(&["branch", "-d", "--", &branch], Some(repo)).await?;
+        Ok(true)
+    }
+
+    pub(crate) async fn stamp_worktree_base(&self, path: &Path, base: &str) -> Result<(), EngineError> {
+        let reference = if base.starts_with("refs/heads/") { base.to_owned() } else { format!("refs/heads/{base}") };
+        // Old/unverifiable origins need no migration: their checkout is simply retained.
+        if self.git(&["show-ref", "--verify", &reference], Some(path)).await.is_ok() {
+            let head = self.git_head_path(path).await?;
+            std::fs::write(head.with_file_name("zeron-base"), reference)?;
+        }
+        Ok(())
+    }
+
     pub async fn delete_worktree(
         &self,
         repo_path: &Path,
@@ -2463,6 +2522,61 @@ mod tests {
     }
 
     use super::*;
+
+    #[tokio::test]
+    async fn deleted_child_cleanup_requires_every_safety_condition() {
+        for case in ["clean", "missing-mark", "wrong-mark", "unregistered", "outside-root", "shared",
+            "changed", "staged", "untracked", "ignored", "operation", "locked", "foreign-branch", "unmerged", "unknown-origin", "default-merged"] {
+            let dir = tempfile::tempdir().unwrap();
+            let repo = dir.path().join("repo");
+            std::fs::create_dir(&repo).unwrap();
+            let repos = Repos::new(&dir.path().join("data"), "test");
+            repos.set_worktree_settings(zeron_proto::WorktreeSettings {
+                use_custom_directory: true,
+                custom_directory: Some(dir.path().join("worktrees").to_string_lossy().into_owned()),
+            }).await.unwrap();
+            repos.git(&["init", "-q", "-b", "main"], Some(&repo)).await.unwrap();
+            std::fs::write(repo.join("tracked"), "base").unwrap();
+            std::fs::write(repo.join(".gitignore"), "ignored\n").unwrap();
+            repos.git(&["add", "."], Some(&repo)).await.unwrap();
+            repos.git(&["-c", "user.name=Test", "-c", "user.email=t@example.test", "commit", "-qm", "base"], Some(&repo)).await.unwrap();
+            let wt = repos.create_worktree(&repo, "main").await.unwrap();
+            let mut path = PathBuf::from(&wt.path);
+            if case == "outside-root" {
+                let outside = dir.path().join("outside");
+                repos.git(&["worktree", "move", path.to_str().unwrap(), outside.to_str().unwrap()], Some(&repo)).await.unwrap();
+                path = outside;
+            }
+            let head = repos.git_head_path(&path).await.unwrap();
+            std::fs::write(head.with_file_name("zeron-chat"), if case == "wrong-mark" { "another" } else { "child" }).unwrap();
+            repos.stamp_worktree_base(&path, "main").await.unwrap();
+            match case {
+                "missing-mark" => std::fs::remove_file(head.with_file_name("zeron-chat")).unwrap(),
+                "unregistered" => std::fs::remove_file(head.with_file_name("gitdir")).unwrap(),
+                "changed" => std::fs::write(path.join("tracked"), "changed").unwrap(),
+                "staged" => { std::fs::write(path.join("tracked"), "changed").unwrap(); repos.git(&["add", "tracked"], Some(&path)).await.unwrap(); }
+                "untracked" => std::fs::write(path.join("untracked"), "keep").unwrap(),
+                "ignored" => std::fs::write(path.join("ignored"), "keep").unwrap(),
+                "operation" => std::fs::write(head.with_file_name("CHERRY_PICK_HEAD"), "operation").unwrap(),
+                "locked" => std::fs::write(head.with_file_name("locked"), "keep").unwrap(),
+                "foreign-branch" => { repos.git(&["branch", "-m", "personal"], Some(&path)).await.unwrap(); }
+                "unmerged" => { repos.git(&["-c", "user.name=Test", "-c", "user.email=t@example.test", "commit", "--allow-empty", "-qm", "own work"], Some(&path)).await.unwrap(); }
+                "unknown-origin" | "default-merged" => {
+                    std::fs::remove_file(head.with_file_name("zeron-base")).unwrap();
+                    if case == "default-merged" {
+                        repos.git(&["update-ref", "refs/remotes/origin/main", "HEAD"], Some(&repo)).await.unwrap();
+                        repos.git(&["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"], Some(&repo)).await.unwrap();
+                    }
+                }
+                _ => {}
+            }
+            let removed = repos.cleanup_deleted_child_worktree(&path, "child", || case != "shared").await.unwrap();
+            let expected = matches!(case, "clean" | "default-merged");
+            assert_eq!(removed, expected, "{case}");
+            assert_eq!(path.exists(), !expected, "{case}");
+            if expected { assert!(!repos.branch_exists(&repo, &wt.branch).await); }
+        }
+    }
 
     #[tokio::test]
     async fn prepared_worktree_rename_rechecks_head_before_mutating() {

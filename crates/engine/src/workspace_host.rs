@@ -128,6 +128,7 @@ impl KeyedLocks {
 struct WorkspaceHostInner {
     store: Arc<DocsStore>,
     history_creates: KeyedLocks,
+    repos: std::sync::OnceLock<crate::repos::Repos>,
     checkout_changes: KeyedLocks,
     config: WorkspaceHostConfig,
     reg: Arc<Mutex<RegistryDoc>>,
@@ -321,6 +322,7 @@ impl WorkspaceHost {
             inner: Arc::new(WorkspaceHostInner {
                 store,
                 history_creates: KeyedLocks::default(),
+                repos: std::sync::OnceLock::new(),
                 checkout_changes: KeyedLocks::default(),
                 config,
                 reg: Arc::new(Mutex::new(doc)),
@@ -1368,10 +1370,43 @@ impl WorkspaceHost {
         Ok(self.mutate(|doc| doc.set_chat_config(chat_id, config))?)
     }
 
+    pub(crate) fn set_repos(&self, repos: crate::repos::Repos) {
+        let _ = self.inner.repos.set(repos);
+    }
+
     pub fn delete_chat(&self, chat_id: &str) -> Result<bool, EngineError> {
         let changing = self.history_create_lock(chat_id);
         let _changing = lock(&changing);
-        Ok(self.mutate(|doc| doc.delete_chat(chat_id))?)
+        let chat = self.chat(chat_id)?;
+        let deleted = self.mutate(|doc| doc.delete_chat(chat_id))?;
+        if deleted
+            && let Some(chat) = chat
+            && chat.device_id == self.device_id()
+            && chat.child_kind == Some(zeron_proto::ChildKind::Subagent)
+            && let Some(cwd) = chat.cwd
+            && let Some(repos) = self.inner.repos.get().cloned()
+        {
+            let workspace = self.clone();
+            let id = chat.id;
+            // No registry lock or deletion result depends on filesystem cleanup.
+            tokio::spawn(async move {
+                let path = std::path::PathBuf::from(&cwd);
+                let result = tokio::time::timeout(std::time::Duration::from_secs(20),
+                    repos.cleanup_deleted_child_worktree(&path, &id, || {
+                        workspace.chat_deleted(&id) && workspace.read_chats().is_ok_and(|chats| {
+                            !chats.iter().filter_map(|chat| chat.cwd.as_deref())
+                                .any(|cwd| std::fs::canonicalize(cwd).ok().zip(std::fs::canonicalize(&path).ok())
+                                    .is_some_and(|(cwd, path)| cwd.starts_with(path)))
+                        })
+                    })).await;
+                match result {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(error)) => tracing::warn!(chat = %id, path = %cwd, %error, "deleted child's checkout kept or partially cleaned up"),
+                    Err(_) => tracing::warn!(chat = %id, path = %cwd, "deleted child's checkout cleanup timed out"),
+                }
+            });
+        }
+        Ok(deleted)
     }
 
     pub fn rename_device(&self, device_id: &str, name: &str) -> Result<bool, EngineError> {
