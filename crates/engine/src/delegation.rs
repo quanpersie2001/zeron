@@ -466,12 +466,14 @@ impl Supervisor {
         let mut chats = self.workspace.watch_chats();
         let mut changed = self.tasks.inner.changed.subscribe();
         let mut wake = zeron_sync::wake::subscribe();
+        let mut commands = self.doc_host.watch_command_changes();
         let mut known: HashSet<String> = HashSet::new();
         self.redeliver().await;
         loop {
             let sessions = rows.borrow_and_update().clone();
             let chat_rows = chats.borrow_and_update().clone();
             changed.borrow_and_update();
+            commands.borrow_and_update();
             let next = self.look(&sessions, &chat_rows).await;
             let parents = self.tasks.parents();
             for parent in known.union(&parents) {
@@ -492,6 +494,7 @@ impl Supervisor {
                 }
             };
             tokio::select! {
+                changed = commands.changed() => if changed.is_err() { return },
                 changed = rows.changed() => if changed.is_err() { return },
                 changed = chats.changed() => if changed.is_err() { return },
                 changed = changed.changed() => if changed.is_err() { return },
@@ -554,15 +557,13 @@ impl Supervisor {
                 continue;
             }
             let Some(status) = evidence(&task, row_of(sessions, &task), now) else {
-                // A first Run can fail before there is a session row to watch.
-                let failure = self.doc_host.open(&task.child_chat_id).ok()
-                    .and_then(|handle| handle.doc().read_commands().ok())
-                    .and_then(|commands| crate::doc_host::failed_delegated_send(&commands, &task.message_id));
-                if let Some(reason) = failure {
+                let row = row_of(sessions, &task);
+                let resuming = row.is_some_and(|row| row.status == zeron_proto::SessionStatus::Working
+                    || row.last_turn_outcome.as_ref().is_some_and(|outcome| outcome.resumes));
+                if !resuming
+                    && let Some(reason) = self.doc_host.delegated_send_failure(&task.child_chat_id, &task.message_id)
+                {
                     self.settle(&task.task_id, DelegatedStatus::Failed, Some(reason.into()));
-                } else {
-                    let tick = self.tasks.timing().tick;
-                    next = Some(next.map_or(tick, |due| due.min(tick)));
                 }
                 continue;
             };

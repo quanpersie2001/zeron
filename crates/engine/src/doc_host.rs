@@ -151,9 +151,7 @@ fn send_message_id(command: &SessionCommandEntry) -> Option<&str> {
 }
 
 pub(crate) fn failed_delegated_send(commands: &[SessionCommandEntry], message: &str) -> Option<&'static str> {
-    let attempts: Vec<_> = commands.iter().filter(|entry| matches!(
-        &entry.payload, SessionCommandPayload::Run { message_id, .. } if message_id == message
-    )).collect();
+    let attempts: Vec<_> = commands.iter().filter(|entry| send_message_id(entry) == Some(message)).collect();
     if attempts.iter().any(|entry| matches!(entry.status,
         SessionCommandStatus::Pending | SessionCommandStatus::Applied)) {
         return None;
@@ -206,7 +204,17 @@ mod command_resolution_tests {
                 assert!(failed_delegated_send(&[entry.clone(), retry], "task").is_none());
             }
         }
-        assert!(!failed_delegated_send(&[entry], "task").unwrap().contains("private"));
+        assert!(!failed_delegated_send(&[entry.clone()], "task").unwrap().contains("private"));
+        entry.payload = SessionCommandPayload::Steer {
+            prompt: "go".into(), message_id: Some("task".into()),
+        };
+        for status in [SessionCommandStatus::Rejected, SessionCommandStatus::Expired] {
+            entry.status = status;
+            assert!(failed_delegated_send(&[entry.clone()], "task").is_some());
+            let mut retry = entry.clone();
+            retry.status = SessionCommandStatus::Pending;
+            assert!(failed_delegated_send(&[entry.clone(), retry], "task").is_none());
+        }
     }
 
     #[test]
@@ -510,6 +518,7 @@ struct DocHostInner {
     connectivity_grace: Mutex<DegradeGrace>,
     executing: Mutex<HashSet<String>>,
     retry_delivery_gate: Mutex<()>,
+    command_changes: watch::Sender<u64>,
     links: OnceLock<Arc<zeron_rpc::LinkCache>>,
     http: reqwest::Client,
     held_active: Mutex<HashSet<String>>,
@@ -2138,6 +2147,7 @@ impl DocHost {
                 connectivity_grace: Mutex::new(DegradeGrace::default()),
                 executing: Mutex::new(HashSet::new()),
                 retry_delivery_gate: Mutex::new(()),
+                command_changes: watch::channel(0).0,
                 links: OnceLock::new(),
                 http: reqwest::Client::builder()
                     .pool_max_idle_per_host(2)
@@ -2672,6 +2682,29 @@ impl DocHost {
         false
     }
 
+    pub(crate) fn watch_command_changes(&self) -> watch::Receiver<u64> {
+        self.inner.command_changes.subscribe()
+    }
+
+    pub(crate) fn delegated_send_failure(&self, chat_id: &str, message: &str) -> Option<&'static str> {
+        let _retry = lock(&self.inner.retry_delivery_gate);
+        if self.held_message_ids(chat_id).iter().any(|id| id == message) {
+            return None;
+        }
+        let handle = lock(&self.inner.handles).get(chat_id).cloned()?;
+        if lock(&handle.held_sends).contains_key(message)
+            || handle.doc.read_entries_shared().ok()?.iter().any(|entry| entry.id == message)
+        {
+            return None;
+        }
+        let commands = handle.doc.read_commands().ok()?;
+        if commands.iter().any(|entry| send_message_id(entry) == Some(message)
+            && lock(&self.inner.executing).contains(&entry.id)) {
+            return None;
+        }
+        failed_delegated_send(&commands, message)
+    }
+
     pub fn open_local(&self, chat_id: &str) -> Result<Arc<ChatDocHandle>, EngineError> {
         if chat_id.is_empty() {
             return Err(EngineError::Other("a chat needs an id".into()));
@@ -2849,6 +2882,7 @@ impl DocHost {
         let history = transcript_history.clone();
         let watched = messages_tx.clone();
         let weak_doc = Arc::downgrade(&doc);
+        let command_changes = self.inner.command_changes.clone();
         let sub = doc.doc().subscribe_root(Arc::new(move |diff| {
             if watched.receiver_count() > 0 {
                 if let Some(doc) = weak_doc.upgrade() {
@@ -2861,6 +2895,10 @@ impl DocHost {
                 persistence.dirty(false);
             }
             changed_tx.send_modify(|v| *v = v.wrapping_add(1));
+            if diff.events.iter().any(|event| matches!(event.path.first(),
+                Some((_, loro::Index::Key(key))) if key.as_str() == "commands")) {
+                command_changes.send_modify(|v| *v = v.wrapping_add(1));
+            }
         }));
         let initial_queue = doc.read_queue().unwrap_or_default();
         let recovered_queue_pending = !initial_queue.is_empty();
@@ -6208,14 +6246,6 @@ impl DocHost {
             }
         }
         for old in latest_dead.values() {
-            if old.status == SessionCommandStatus::Pending {
-                let why = if ending(old) {
-                    "its time ran out while it waited — superseded by retry"
-                } else {
-                    "interrupted before completion — superseded by retry"
-                };
-                self.resolve_command(&handle, &old.id, SessionCommandStatus::Rejected, Some(why));
-            }
             let now = now_ms();
             let mut payload = old.payload.clone();
             if let SessionCommandPayload::Run { request, .. } = &mut payload {
@@ -6238,9 +6268,20 @@ impl DocHost {
                 "retry re-issues a dead send attempt");
             let transfers = command_transfers(&reissue);
             if self.hold_reissue(chat_id, &reissue, &transfers)? {
+                // Leave the original pending until the held replacement lands.
                 continue;
             }
+            // Publish the replacement before ending the old attempt. Even a
+            // peer observing between commits still sees a pending send.
             handle.doc.queue_command(&reissue)?;
+            if old.status == SessionCommandStatus::Pending {
+                let why = if ending(old) {
+                    "its time ran out while it waited — superseded by retry"
+                } else {
+                    "interrupted before completion — superseded by retry"
+                };
+                self.resolve_command(&handle, &old.id, SessionCommandStatus::Rejected, Some(why));
+            }
             self.spawn_command_delivery(chat_id, reissue, transfers);
         }
         if tokio::runtime::Handle::try_current().is_ok() {
