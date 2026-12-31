@@ -6914,27 +6914,6 @@ fn settle(
     marked
 }
 
-fn note_turn_checkpoint(
-    journal: &RunJournal,
-    chat_id: &str,
-    harness: HarnessId,
-    session: &Option<(String, String)>,
-    entry_id: String,
-    checkpoint: String,
-) {
-    let Some((session_id, cwd)) = session.as_ref().filter(|(id, _)| !id.is_empty()) else { return };
-    let checkpoint = crate::run_journal::TurnCheckpoint {
-        entry_id,
-        harness,
-        session_id: session_id.clone(),
-        cwd: cwd.clone(),
-        checkpoint,
-    };
-    if let Err(err) = journal.note_checkpoint(chat_id, &checkpoint) {
-        tracing::warn!(chat = %chat_id, error = %err, "turn checkpoint write failed");
-    }
-}
-
 struct RunResumeState {
     opened_by: Arc<Mutex<Option<String>>>,
     idle: bool,
@@ -7099,8 +7078,6 @@ async fn drive_run(
         tail: None,
         continued: false,
     });
-    let mut pending_checkpoint = None;
-    let mut settled = None;
     let mut last_opener = open_turn.as_ref().map(|turn| turn.opened_by.clone());
     let device_id = inner.device_id.clone();
     let harness_id = harness.id();
@@ -7978,8 +7955,6 @@ async fn drive_run(
                     last_waiting = waiting_on.borrow_and_update().clone();
                     self_continued_turn = true;
                     if open_turn.is_none() && let Some(opener) = &last_opener {
-                        pending_checkpoint = None;
-                        settled = None;
                         inner.journal.note_turn_opener(&chat_id, opener);
                         open_turn = Some(OpenTurn { opened_by: opener.clone(), tail: None, continued: true });
                         *lock(&resume_state.opened_by) = Some(opener.clone());
@@ -8358,11 +8333,7 @@ async fn drive_run(
                         }
                         inner.note_message(&chat_id, &folded_text(&folded));
                     }
-                    settled = settle(&inner, &chat_id, doc_ref, &mut open_turn, &resume_state.opened_by, TurnOutcome::Completed);
-                    if let (Some(entry_id), Some(checkpoint)) = (settled.clone(), pending_checkpoint.take()) {
-                        note_turn_checkpoint(&inner.journal, &chat_id, harness_id, &run_session, entry_id, checkpoint);
-                        settled = None;
-                    }
+                    settle(&inner, &chat_id, doc_ref, &mut open_turn, &resume_state.opened_by, TurnOutcome::Completed);
                     exec_correlator.finalize_turn(&inner.journal, &chat_id, cli_grant_active);
                     folded.clear();
                     dirty = false;
@@ -8694,14 +8665,8 @@ async fn drive_run(
             }
             continue;
         }
-        if let AgentEvent::Checkpoint { id } = &event {
-            if !id.is_empty() {
-                if open_turn.is_some() {
-                    pending_checkpoint = Some(id.clone());
-                } else if let Some(entry_id) = settled.take() {
-                    note_turn_checkpoint(&inner.journal, &chat_id, harness_id, &run_session, entry_id, id.clone());
-                }
-            }
+        // Checkpoints have no consumer. Older harnesses may still emit them.
+        if matches!(&event, AgentEvent::Checkpoint { .. }) {
             continue;
         }
         let turn_was_active = idle_since.is_none();
@@ -8728,8 +8693,6 @@ async fn drive_run(
                 last_waiting = waiting_on.borrow_and_update().clone();
                 self_continued_turn = true;
                 if open_turn.is_none() && let Some(opener) = &last_opener {
-                    pending_checkpoint = None;
-                    settled = None;
                     inner.journal.note_turn_opener(&chat_id, opener);
                     open_turn = Some(OpenTurn { opened_by: opener.clone(), tail: None, continued: true });
                     *lock(&resume_state.opened_by) = Some(opener.clone());
@@ -9182,8 +9145,6 @@ async fn drive_run(
                 } else {
                     inner.journal.note_turn_opener(&chat_id, &confirmed.message_id);
                     last_opener = Some(confirmed.message_id.clone());
-                    pending_checkpoint = None;
-                    settled = None;
                     open_turn = Some(OpenTurn {
                         opened_by: confirmed.message_id.clone(),
                         tail: None,
@@ -9191,8 +9152,6 @@ async fn drive_run(
                     });
                 }
             } else if open_turn.is_none() && let Some(opener) = &last_opener {
-                pending_checkpoint = None;
-                settled = None;
                 inner.journal.note_turn_opener(&chat_id, opener);
                 open_turn = Some(OpenTurn { opened_by: opener.clone(), tail: None, continued: true });
             }
@@ -9565,20 +9524,11 @@ async fn drive_run(
                 });
             }
             if open_turn.is_some() {
-                settled = settle(&inner, &chat_id, doc_ref, &mut open_turn, &resume_state.opened_by, match status {
+                settle(&inner, &chat_id, doc_ref, &mut open_turn, &resume_state.opened_by, match status {
                     DoneStatus::Completed => TurnOutcome::Completed,
                     DoneStatus::Errored => TurnOutcome::Errored,
                     DoneStatus::Interrupted => TurnOutcome::Interrupted,
                 });
-            }
-            if *status == DoneStatus::Completed {
-                if let (Some(entry_id), Some(checkpoint)) = (settled.clone(), pending_checkpoint.take()) {
-                    note_turn_checkpoint(&inner.journal, &chat_id, harness_id, &run_session, entry_id, checkpoint);
-                    settled = None;
-                }
-            } else {
-                pending_checkpoint = None;
-                settled = None;
             }
             if !open_tools.is_empty() {
                 open_tools.clear();
