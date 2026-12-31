@@ -1684,14 +1684,15 @@ mod round3 {
             let root = tempfile::tempdir().unwrap();
             let ui = composed(root.path());
             let mut app = open(&ui, "Answer plain message");
-            let a = texts(&app, "Answer")[0];
+            let a = texts(&app, "Followup")[0];
             drag(&mut app, (a.x+2., a.y+10.), (a.x+60., a.y+10.));
             app.click("role:button \"Add to chat\""); wait(&mut app);
             app.key(Key::Enter); wait(&mut app);
             let a = texts(&app, "Answer")[0];
             let b = texts(&app, "Followup")[0];
-            let (a,b) = ((a.x+30., a.y+10.), (b.x+70., b.y+10.));
+            let (a,b) = ((a.x+30., a.y+10.), (b.x+140., b.y+10.));
             if reverse { drag(&mut app, b, a); } else { drag(&mut app, a, b); }
+            assert!(app.find("role:button \"Ask in side chat\"").is_some(), "selected {:?}; {}", app.ui.selected_text(), app.tree());
             app.click("role:button \"Ask in side chat\""); wait(&mut app);
             let q = got(&app);
             assert_eq!(q.field("msg_id"), Some(&Value::Str("a1".into())), "{q:?}");
