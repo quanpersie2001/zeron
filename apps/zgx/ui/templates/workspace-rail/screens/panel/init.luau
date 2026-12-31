@@ -1212,13 +1212,11 @@ M.Panel = ui.component(function(props: Props): Node
 
 	local strip_offset = strip_offset_now
 	local strip_for = key:peek()
-	local strip_wanted: number? = strip_offset:peek()
 	ui.effect(function()
 		local k = key:get()
 		if k ~= strip_for then
 			strip_for = k
-			strip_wanted = if k then strip_offsets:peek()[k] or 0 else 0
-			strip_offset:set(strip_wanted :: number)
+			strip_offset:set(if k then strip_offsets:peek()[k] or 0 else 0)
 		end
 	end)
 	ui.effect(function()
