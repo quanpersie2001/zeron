@@ -145,6 +145,24 @@ fn send_message_id(command: &SessionCommandEntry) -> Option<&str> {
     }
 }
 
+pub(crate) fn failed_delegated_send(commands: &[SessionCommandEntry], message: &str) -> Option<&'static str> {
+    let attempts: Vec<_> = commands.iter().filter(|entry| matches!(
+        &entry.payload, SessionCommandPayload::Run { message_id, .. } if message_id == message
+    )).collect();
+    if attempts.iter().any(|entry| matches!(entry.status,
+        SessionCommandStatus::Pending | SessionCommandStatus::Applied)) {
+        return None;
+    }
+    let entry = attempts.into_iter().max_by_key(|entry| entry.issued_at)?;
+    let fallback = match entry.status {
+        SessionCommandStatus::Rejected => "The child's first run was rejected before it could start.",
+        SessionCommandStatus::Expired => "The child's first run expired before it could start.",
+        SessionCommandStatus::Superseded => "The child's first run was superseded before it could start.",
+        _ => return None,
+    };
+    Some(entry.resolution.as_deref().and_then(public_command_resolution).unwrap_or(fallback))
+}
+
 fn command_error_resolution(entry: &SessionCommandEntry, error: EngineError) -> Option<String> {
     if !matches!(
         entry.payload,
@@ -162,6 +180,28 @@ fn command_error_resolution(entry: &SessionCommandEntry, error: EngineError) -> 
 #[cfg(test)]
 mod command_resolution_tests {
     use super::*;
+
+    #[test]
+    fn failed_first_run_ignores_older_messages_and_live_retries() {
+        let mut entry: SessionCommandEntry = serde_json::from_value(serde_json::json!({
+            "id":"first", "payload":{"kind":"run", "messageId":"task",
+                "request":{"prompt":"go", "cwd":"/tmp", "sandbox":"read-only"}},
+            "issuedBy":"device", "issuedAt":1, "status":"rejected", "resolution":"private diagnostic"
+        })).unwrap();
+        for status in [SessionCommandStatus::Rejected, SessionCommandStatus::Expired, SessionCommandStatus::Superseded] {
+            entry.status = status;
+            assert!(failed_delegated_send(&[entry.clone()], "task").is_some());
+            assert!(failed_delegated_send(&[entry.clone()], "other-task").is_none());
+            for live in [SessionCommandStatus::Pending, SessionCommandStatus::Applied] {
+                let mut retry = entry.clone();
+                retry.id = "retry".into();
+                retry.issued_at = 2;
+                retry.status = live;
+                assert!(failed_delegated_send(&[entry.clone(), retry], "task").is_none());
+            }
+        }
+        assert!(!failed_delegated_send(&[entry], "task").unwrap().contains("private"));
+    }
 
     #[test]
     fn send_errors_preserve_fixed_refusals_and_redact_diagnostics() {

@@ -554,6 +554,16 @@ impl Supervisor {
                 continue;
             }
             let Some(status) = evidence(&task, row_of(sessions, &task), now) else {
+                // A first Run can fail before there is a session row to watch.
+                let failure = self.doc_host.open(&task.child_chat_id).ok()
+                    .and_then(|handle| handle.doc().read_commands().ok())
+                    .and_then(|commands| crate::doc_host::failed_delegated_send(&commands, &task.message_id));
+                if let Some(reason) = failure {
+                    self.settle(&task.task_id, DelegatedStatus::Failed, Some(reason.into()));
+                } else {
+                    let tick = self.tasks.timing().tick;
+                    next = Some(next.map_or(tick, |due| due.min(tick)));
+                }
                 continue;
             };
             if status.is_settled() {

@@ -905,3 +905,30 @@ async fn a_side_chat_is_never_a_task() {
     assert_eq!(rig.stage.prompts.lock().unwrap().len(), parent_prompts + 2);
     rig.core.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn audit_failed_worktree_leaves_parent_waiting() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let repo = work.path().join("unborn");
+    std::fs::create_dir(&repo).unwrap();
+    // A project just `git init`ed: on a branch, no commit yet.
+    assert!(std::process::Command::new("git").args(["init", "-q", "-b", "main"]).current_dir(&repo).status().unwrap().success());
+    let rig = Rig::new(dir.path(), true);
+    rig.core.workspace.create_space("space-unborn", &rig.core.device_id, &repo.display().to_string(), None, true).unwrap();
+    rig.core.workspace.create_chat_hosted("kid", Some("space-unborn"), Some(&rig.core.device_id), None,
+        Some(config(HarnessId::Codex)), None, Some("parent".into()), Some(ChildKind::Subagent)).unwrap();
+    rig.parent_working().await;
+    let message_id = uuid::Uuid::new_v4().to_string();
+    rig.rpc(methods::REGISTER_DELEGATED_TASK, json!({ "chatId": "parent", "childChatId": "kid", "messageId": message_id, "title": "kid", "completionWake": "always" })).await.unwrap();
+    let mut request = run_request(HarnessId::Codex, "do it");
+    request.cwd = repo.display().to_string();
+    request.worktree = Some(zeron_proto::WorktreeSpec { repo_path: repo.display().to_string(), base: "main".into(), space_id: Some("space-unborn".into()) });
+    rig.core.doc_host.queue_command("kid", SessionCommandPayload::Run { request, message_id }).unwrap();
+    rig.parent_parked().await;
+    rig.until("a rejected first run wakes its parent", |r| !r.wakes().is_empty()).await;
+    let commands = rig.core.doc_host.open("kid").unwrap().doc().read_commands().unwrap();
+    assert_eq!(commands[0].status, zeron_doc::SessionCommandStatus::Rejected);
+    assert_eq!(rig.wakes()[0].0.tasks[0].status, DelegatedStatus::Failed);
+    rig.core.shutdown().await;
+}
