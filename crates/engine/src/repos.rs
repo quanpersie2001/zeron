@@ -250,7 +250,6 @@ impl Repos {
             cmd.current_dir(cwd);
         }
         cmd.args(args);
-        cmd.kill_on_drop(true);
         cmd.stdin(std::process::Stdio::null());
         cmd
     }
