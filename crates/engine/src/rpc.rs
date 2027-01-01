@@ -3434,7 +3434,7 @@ impl EngineRpc {
                     .flatten()
                     .map(zeron_proto::view::single_line)
                     .find(|t| !t.trim().is_empty())
-                    .unwrap_or_else(|| "Child thread".into());
+                    .unwrap_or_else(|| "Child chat".into());
                 let task = self
                     .sessions
                     .delegations()
@@ -4580,7 +4580,7 @@ impl RpcService for EngineRpc {
                     .map_err(|e| RpcError::Failed(e.to_string()))?
                     .is_none()
                 {
-                    return Err(RpcError::Failed("Project session not found".into()));
+                    return Err(RpcError::Failed("Project chat not found".into()));
                 }
                 let previews = self
                     .previews

@@ -993,7 +993,7 @@ impl Client {
 
     fn check_side_source(source: &Chat) -> Result<()> {
         if source.child_kind == Some(zeron_proto::ChildKind::Subagent) {
-            return Err(ClientError::InvalidArgument("A child thread has no side chats".into()));
+            return Err(ClientError::InvalidArgument("A child chat has no side chats".into()));
         }
         Ok(())
     }
@@ -2042,7 +2042,7 @@ mod tests {
             Ok(())
         }).unwrap();
         let before = client.inner.workspace.state().0.chats.len();
-        let rejected = ClientError::InvalidArgument("A child thread has no side chats".into());
+        let rejected = ClientError::InvalidArgument("A child chat has no side chats".into());
         for capable in [false, true] {
             client.inner.registry_write(|doc| {
                 let mut device = doc.read_devices()?.into_iter().find(|d| d.id == "dev-mac").unwrap();

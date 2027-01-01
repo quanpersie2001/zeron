@@ -540,7 +540,7 @@ impl HarnessRegistry {
 
     pub fn set_enabled(&self, id: HarnessId, on: bool) -> Result<(), String> {
         if !self.slots().contains_key(&id) {
-            return Err(format!("unknown harness {id:?}"));
+            return Err(format!("unknown provider {id:?}"));
         }
         if on && !auto_enabled(id) {
             return Err(format!("{id:?} cannot be enabled from Settings"));
@@ -556,7 +556,7 @@ impl HarnessRegistry {
             }
             (false, true) => {
                 if enabled.len() == 1 {
-                    return Err("cannot disable the last enabled harness".into());
+                    return Err("cannot disable the last enabled provider".into());
                 }
                 let mut prefs = self.prefs();
                 prefs.disabled.push(id);
@@ -596,10 +596,10 @@ impl HarnessRegistry {
     pub fn set_title_settings(&self, mut settings: TitleSettings) -> Result<(), String> {
         if let Some(id) = settings.harness {
             if !zeron_harness::supports_titles(id) || !self.enabled_set().contains(&id) {
-                return Err("Choose an enabled harness that supports title generation".into());
+                return Err("Choose an enabled provider that supports title generation".into());
             }
         } else if settings.model.is_some() {
-            return Err("Choose a title harness before choosing a model".into());
+            return Err("Choose a title provider before choosing a model".into());
         }
         settings.model = settings.model.filter(|model| !model.trim().is_empty());
         self.prefs().titles = settings;

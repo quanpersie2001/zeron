@@ -329,7 +329,7 @@ impl Notifier {
             {
                 let title = chat
                     .and_then(|chat| chat.title.clone())
-                    .unwrap_or_else(|| "New session".into());
+                    .unwrap_or_else(|| "New chat".into());
                 match ping {
                     Ping::Done if status.indicator == Indicator::Working => {}
                     Ping::Done => {

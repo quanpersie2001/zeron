@@ -1597,7 +1597,7 @@ impl HarnessUpdateCoordinator {
             .snapshot()
             .into_iter()
             .find(|status| status.harness == harness)
-            .ok_or_else(|| "unknown harness".to_string())?;
+            .ok_or_else(|| "unknown provider".to_string())?;
         let retry = current.phase == HarnessUpdatePhase::Failed
             && current
                 .error
@@ -1609,7 +1609,7 @@ impl HarnessUpdateCoordinator {
                 HarnessUpdatePhase::Available | HarnessUpdatePhase::ManualActionRequired
             )
         {
-            return Err("no applicable harness update".into());
+            return Err("no applicable provider update".into());
         }
         if !current.can_apply {
             return Err("this provider requires a manual update".into());
