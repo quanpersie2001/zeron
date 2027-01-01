@@ -1936,7 +1936,7 @@
         "update_needed": "需要 CLI {version} 或更高版本。",
         "update_agent": "更新",
         "update_required_title": "模型需要更新 CLI",
-        "update_required_note": "更新此代理的 CLI 后，才能选择这些模型。",
+        "update_required_note": "更新此智能体的 CLI 后，才能选择这些模型。",
         "errors": {
           "empty": "请输入模型 ID。",
           "too_long": "这个 ID 太长了。",
@@ -2635,8 +2635,8 @@
       "list_section": "动态",
       "working": {
         "label": "将进行中的对话收进“进行中”",
-        "description": "代理运行时，或在等待会唤醒它的后台任务时，对话移入“进行中”；完成或需要你时，回到列表顶部。",
-        "terms": "运行 代理 分组"
+        "description": "智能体运行时，或在等待会唤醒它的后台任务时，对话移入“进行中”；完成或需要你时，回到列表顶部。",
+        "terms": "运行 智能体 代理 分组"
       },
       "sleep": {
         "label": "休眠",
@@ -3916,9 +3916,9 @@
       "import": "导入",
       "import_named": "导入 {name}",
       "side_chats": "侧边对话",
-      "subagents": "子代理",
+      "subagents": "子智能体",
       "open_side": "打开侧边对话 {title}",
-      "open_subagent": "打开子代理 {title}",
+      "open_subagent": "打开子智能体 {title}",
       "working_first": "进行中的优先",
       "mark_all_read": "将已完成的全部标为已读",
       "new_side_in": "在 {name} 中新建侧边对话",
@@ -4529,7 +4529,7 @@
       "install_title": "安装 {name}？",
       "keep_title": "保留 {name}？",
       "keep_trust": "仅在信任其来源时保留",
-      "keep_body": "这个模板由代理创建、修改或切换而来，或在你上次保留后又有改动。保留之前它只是预览。保留后，它将拥有 Zeron 的全部能力。",
+      "keep_body": "这个模板由智能体创建、修改或切换而来，或在你上次保留后又有改动。保留之前它只是预览。保留后，它将拥有 Zeron 的全部能力。",
       "keep_files": "{n, plural, other {# 个文件}}，以当前内容为准",
       "keep_files_detail": "如果它们再次改动，Zeron 会再次询问。",
       "keep": "保留",
