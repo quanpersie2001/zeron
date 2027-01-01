@@ -65,7 +65,7 @@ instructions in the stored prompt for agents.
 | --- | --- |
 | `kind: "chat"` | Standalone session, visible in the left **Sessions** sidebar; no `parentChatId` is written. |
 | `kind: "subagent"` | Delegated child of the explicit `parent` or origin chat. Requires one of those. |
-| Kind omitted, origin or parent supplied | Child thread, preserving the previous default. |
+| Kind omitted, origin or parent supplied | Child chat, preserving the previous default. |
 | Kind omitted, no origin or parent | Standalone, preserving terminal usage. |
 
 Agents cannot create side chats: only the person opens them in Zeron.
@@ -128,7 +128,7 @@ the MCP child when the Pi session shuts down.
 Title runs never carry it. A run with no served port (embedded engine that
 lost the bind) gets no Zeron tools rather than a dead server.
 
-### Side chats, branches and child threads
+### Side chats, branches and child chats
 
 `CreateFromHistory { chatId, sourceChatId, mode, throughEntryId? }` runs on
 the source host, which must advertise `chat-history-v1`. Both modes copy a
@@ -138,7 +138,7 @@ and start without a provider session or a running turn:
 - `mode: "side"` copies through the latest completed turn. With none, it copies
   no messages. If the source is running, it records the unfinished request as
   background, not as a completed answer. A side chat's side chat is a sibling;
-  child threads cannot open side chats.
+  child chats cannot open side chats.
 - `mode: "branch"` requires `throughEntryId`, the final entry of a completed
   turn. It creates an independent top-level chat, even from a side chat or child
   thread. The source may still be running. Cloud sources are not supported.
@@ -164,7 +164,7 @@ their `subagentRef`. A system `fork` part records `sourceChatId`, `sourceTitle`,
 creation request still requires it. The desktop draws an origin line only for
 `forkKind: "branch"`, not for side or legacy untyped forks. Branches live in the
 sidebar independently of the source. Side chats and
-**Child threads** have a parent and open beside it; only child threads are
+**Child chats** have a parent and open beside it; only child chats are
 delegated work. Provider-native **Subagents** remain transcript spawn chips.
 
 Delegation is one level deep, including direct RPC calls: neither the calling
@@ -175,7 +175,7 @@ fully synced cannot create chats or register delegated work; retry once sync
 catches up. A selected parent with unsynced parent metadata is also refused.
 The voice orchestrator retains its calling-chat exception.
 
-Agents may archive or restore child threads and standalone chats, but not side
+Agents may archive or restore child chats and standalone chats, but not side
 chats (including legacy children without `childKind`) or branches. Branches are
 identified by a `forkKind: "branch"` marker when hosted on this device. For a
 remote chat whose document cannot be read locally, the existing archive behavior
@@ -508,7 +508,7 @@ shows an omission notice from the user entry's `contextOmitted` count.
 A side chat's introduction tells the agent to answer the person's question, not
 continue or redo the main task unless asked. It includes the main conversation's
 unfinished request when present. Branches continue the copied conversation;
-child threads opening a fresh session use recovery wording, not side-chat wording.
+child chats opening a fresh session use recovery wording, not side-chat wording.
 Copied history is delivered once per provider session; `forkHistorySession`
 records which session received it. A native slash command sent first gets no
 replay and does not mark history delivered; the next ordinary message still
@@ -518,7 +518,7 @@ session fork is used yet.
 
 ## Delegating in the background
 
-For delegated child threads, `create_chat` with a prompt and `send_message`
+For delegated child chats, `create_chat` with a prompt and `send_message`
 return a `taskId` at once (`mode: "wait"` blocks), the parent ends its turn into Waiting, and the engine wakes it with
 the results. An agent then works with its own children; other chats need `peer: true`. See
 [Delegating in the background](delegation.md). Explicit waits are also available.

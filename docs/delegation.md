@@ -4,7 +4,7 @@ A chat hands work to child chats, on any provider and any of the person's device
 the parent's device watches the children, the parent reads **Waiting**, and it is woken once with what settled. Nothing
 in it needs a live runtime or a blocking tool call, so it works the same for every harness.
 
-The UI calls a delegated chat a **Child thread**. **Subagent** means a provider's
+The UI calls a delegated chat a **Child chat**. **Subagent** means a provider's
 own child agent (Claude, Codex, and so on). The wire value stays `kind: "subagent"`.
 Only the person opens side chats. Agents cannot create them, and sending to a
 side chat does not register delegated work.
@@ -14,7 +14,7 @@ supervisor), `crates/engine/src/sessions.rs` (the holdback), `crates/mcp/src/too
 
 ## Who has it
 
-Background delegation is always enabled for Zeron child threads (devices advertise `async-delegation-v1`).
+Background delegation is always enabled for Zeron child chats (devices advertise `async-delegation-v1`).
 A run is told at launch (`ZERON_ASYNC_DELEGATION`: `parent`, or `child` for a delegated chat).
 
 ## Tasks
@@ -75,14 +75,14 @@ waits on, and for how long, is on its hover card.
 
 A child's question wakes a waiting parent after 5 s, with its request id for `respond_to_input`; answered or dismissed
 first, the wake is dropped. An approval is never an agent's to give here. Both show on the child's row in the
-parent's Child threads tray (an approval with Allow once and Deny, a short question with its options to press), whose rows come first and whose tab and pill wear the ask, and on the parent's own
+parent's Child chats tray (an approval with Allow once and Deny, a short question with its options to press), whose rows come first and whose tab and pill wear the ask, and on the parent's own
 row in the sidebar. Nothing opens itself.
 
 ## Stop
 
 Stop on a parent (working or waiting), or archiving it, interrupts its open children wherever they run, disposes their
 results, and closes the cohort: anything that turn still tries to start is refused. A waiting parent stopped this way
-reads stopped, not finished. Each child also has its own Stop in the Child threads tray.
+reads stopped, not finished. Each child also has its own Stop in the Child chats tray.
 
 ## Reaching other chats
 
