@@ -444,16 +444,10 @@ async fn claim_resolves_a_worktree_cwd_to_the_repo_root_space() {
     let repo = tempfile::tempdir().unwrap();
     let root = repo.path().join("proj");
     let wt = repo.path().join("clever-ember");
-    std::fs::create_dir_all(root.join(".git/worktrees/clever-ember")).unwrap();
-    std::fs::create_dir_all(&wt).unwrap();
-    std::fs::write(
-        wt.join(".git"),
-        format!(
-            "gitdir: {}\n",
-            root.join(".git/worktrees/clever-ember").display()
-        ),
-    )
-    .unwrap();
+    std::fs::create_dir(&root).unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    git(&root, &["commit", "-q", "--allow-empty", "-m", "base"]);
+    git(&root, &["worktree", "add", "-q", "-b", "child", wt.to_str().unwrap()]);
 
     client
         .call(
@@ -1082,4 +1076,25 @@ async fn remove_device_retires_an_away_device_everywhere_and_refuses_the_rest() 
     drop(link);
     a.shutdown().await;
     b.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn claim_uses_a_bare_repositorys_worktree_as_the_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let root = work.path().canonicalize().unwrap();
+    git(&root, &["init", "-q", "-b", "main", "seed"]);
+    git(&root.join("seed"), &["commit", "-q", "--allow-empty", "-m", "b"]);
+    std::fs::create_dir(root.join("proj")).unwrap();
+    git(&root, &["clone", "-q", "--bare", "seed", "proj/.bare"]);
+    git(&root.join("proj/.bare"), &["worktree", "add", "-q", "../main", "main"]);
+    let core = assemble(dir.path(), "dev-a");
+    core.workspace.claim_chat("c", Some(root.join("proj/main").to_str().unwrap())).unwrap();
+    let c = core.workspace.chat("c").unwrap().unwrap();
+    let s = core.workspace.space(c.space_id.as_deref().unwrap()).unwrap().unwrap();
+    assert_eq!(std::path::Path::new(&s.path), root.join("proj/main"));
+    assert!(core.workspace.create_space("bare-project", &core.device_id,
+        root.join("proj/.bare").to_str().unwrap(), None, true).is_err());
+    assert!(core.workspace.add_local_project(&root.join("proj/.bare"), None, None).is_err());
+    core.shutdown().await;
 }
