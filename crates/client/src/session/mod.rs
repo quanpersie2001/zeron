@@ -573,7 +573,7 @@ impl SessionCore {
             revision: 0,
             title: row
                 .as_ref()
-                .map_or_else(|| "New session".into(), |r| r.title.clone()),
+                .map_or_else(|| "New chat".into(), |r| r.title.clone()),
             host: HostInfo {
                 device_id: host_id.clone(),
                 name: device.map(|d| d.name.clone()),
@@ -752,7 +752,7 @@ fn empty_composer(chat_id: &str) -> ComposerState {
     ComposerState {
         chat_id: chat_id.to_owned(),
         revision: 0,
-        title: "New session".into(),
+        title: "New chat".into(),
         host: HostInfo {
             device_id: String::new(),
             name: None,

@@ -665,7 +665,7 @@ impl ClaudeHarness {
             .map(|c| c.key())
             .ok_or_else(|| {
                 HarnessError::Protocol(
-                    "Harness credentials changed during model discovery; retry".into(),
+                    "Provider credentials changed during model discovery; retry".into(),
                 )
             })
     }
@@ -697,7 +697,7 @@ impl ClaudeHarness {
             .map_err(|_| {
                 HarnessError::from(crate::CatalogFailure {
                     code: crate::CatalogFailureCode::Timeout,
-                    message: "Harness model discovery timed out".into(),
+                    message: "Provider model discovery timed out".into(),
                 })
             })??;
         let models = catalog::with_discovered_models_for(

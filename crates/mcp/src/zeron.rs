@@ -344,7 +344,7 @@ impl Zeron {
         let value = self
             .call(methods::LIST_HARNESSES, params.clone())
             .await
-            .with_context(|| format!("harness catalog on device {}", device.unwrap_or("local")))?;
+            .with_context(|| format!("provider catalog on device {}", device.unwrap_or("local")))?;
         let mut harnesses: Vec<HarnessInfo> = serde_json::from_value(value).with_context(|| {
             format!(
                 "ListHarnesses: unexpected catalog on device {}",

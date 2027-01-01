@@ -580,7 +580,7 @@ impl Agents {
             "models" => {
                 need(MODELS_READ, "see your agents' models")?;
                 let harness = provider_arg(&args, "harness")?
-                    .ok_or_else(|| Refused::new(reason::BAD_CALL, "Say which harness's models"))?;
+                    .ok_or_else(|| Refused::new(reason::BAD_CALL, "Say which provider's models (`harness`)"))?;
                 let models = self.read_models(harness).await?;
                 Ok(json!(models.iter().map(model_row).collect::<Vec<_>>()))
             }
@@ -615,7 +615,7 @@ impl Agents {
             "set_default_model" => {
                 need(MODELS_SET, "change your chats' models")?;
                 let harness = provider_arg(&args, "harness")?
-                    .ok_or_else(|| Refused::new(reason::BAD_CALL, "Say which harness's default"))?;
+                    .ok_or_else(|| Refused::new(reason::BAD_CALL, "Say which provider's default (`harness`)"))?;
                 let model = args.get("model").and_then(Json::as_str).unwrap_or_default().to_owned();
                 let models = self.read_models(harness).await?;
                 let found = models
@@ -1000,7 +1000,7 @@ impl Agents {
             Some(h) => h,
             None => host
                 .default_harness()
-                .ok_or_else(|| Refused::new(reason::BAD_CALL, "Say which harness the chat runs"))?,
+                .ok_or_else(|| Refused::new(reason::BAD_CALL, "Say which provider (`harness`) the chat runs"))?,
         };
         let asked_model = args.get("model").and_then(Json::as_str).filter(|m| !m.is_empty());
         let asked_effort = args.get("effort").and_then(Json::as_str).filter(|e| !e.is_empty());

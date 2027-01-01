@@ -1493,7 +1493,7 @@ impl EngineRpc {
             }));
         }
         let space_id =
-            space_id.ok_or_else(|| RpcError::Failed("Cloud sessions run in a project.".into()))?;
+            space_id.ok_or_else(|| RpcError::Failed("Cloud chats run in a project.".into()))?;
         let space = self
             .workspace
             .space(space_id)
