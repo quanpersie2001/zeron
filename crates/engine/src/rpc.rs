@@ -327,6 +327,15 @@ struct UpdateDelegatedParams {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TakeOverParams {
+    chat_id: String,
+    from: String,
+    #[serde(default)]
+    children: Option<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct NoteHandedParams {
     chat_id: String,
@@ -2415,11 +2424,15 @@ impl EngineRpc {
                     .ok()
                     .flatten()
                     .is_some_and(|chat| zeron_proto::is_cloud_device(&chat.device_id, ""));
-                let children = chat_descendants(
-                    &self.workspace.read_chats().unwrap_or_default(),
-                    &chat_id,
-                    on_cloud,
-                );
+                // A moved Child chat is its new Parent chat's, whatever its row says yet.
+                let moves = self.sessions.delegations();
+                let mut chats = self.workspace.read_chats().unwrap_or_default();
+                for chat in &mut chats {
+                    if let Some(parent) = moves.parent_by_move(&chat.id) {
+                        chat.parent_chat_id = Some(parent);
+                    }
+                }
+                let children = chat_descendants(&chats, &chat_id, on_cloud);
                 let cloud_children: Vec<String> = children
                     .iter()
                     .filter(|(_, cloud)| *cloud)
@@ -3490,6 +3503,17 @@ impl EngineRpc {
                 );
                 RpcReply::value(&serde_json::json!({ "ok": ok }))
             }
+            methods::TAKE_OVER_CHILDREN => {
+                let p: TakeOverParams = parse_params(params)?;
+                let report = crate::takeover::TakeOvers {
+                    workspace: &self.workspace,
+                    doc_host: &self.doc_host,
+                    tasks: self.sessions.delegations(),
+                }
+                .take_over(&p.chat_id, &p.from, p.children.as_deref())
+                .map_err(|error| RpcError::Failed(error.to_string()))?;
+                RpcReply::value(&report)
+            }
             methods::LIST_DELEGATED_TASKS => {
                 let p: StopWaitingParams = parse_params(params)?;
                 let sessions = self.workspace.merged_sessions(&self.sessions.watch_sessions());
@@ -4400,7 +4424,8 @@ impl RpcService for EngineRpc {
             | methods::NOTE_HANDED
             | methods::LIST_DELEGATED_TASKS
             | methods::GET_ASYNC_DELEGATION
-            | methods::SET_ASYNC_DELEGATION => self.delegation(method, params),
+            | methods::SET_ASYNC_DELEGATION
+            | methods::TAKE_OVER_CHILDREN => self.delegation(method, params),
             methods::STOP_WAITING => {
                 let p: StopWaitingParams = parse_params(params)?;
                 let stopped = self.sessions.stop_waiting(&p.chat_id);

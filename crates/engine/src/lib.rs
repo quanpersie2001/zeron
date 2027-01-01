@@ -43,6 +43,7 @@ pub mod cloud_disk;
 pub mod commands;
 pub mod commit_credit;
 pub mod delegation;
+pub(crate) mod takeover;
 pub mod credentials;
 pub mod deferred;
 pub mod desktop_notify;

@@ -6,10 +6,11 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use zeron_doc::{MessagePart, MessageRole, MessageStatus, SessionCommandPayload};
+use zeron_proto::delegation::take_over::codes;
 use zeron_proto::{
     Chat, CohortDisposition, CompletionWake, DelegatedInput, DelegatedStatus, DelegatedTask, DelegatedTaskView,
-    DelegationBaseline, DelegationMode, DeliveryState, DoneStatus, HarnessId, Session, SessionStatus, WaitingKind,
-    WaitingOn, WakeItem, WakeKind, WakeNotice, delegation,
+    DelegationBaseline, DelegationMode, DeliveryState, DoneStatus, HarnessId, MovedTask, Session, SessionStatus,
+    TakeOverError, TakeOverMove, WaitingKind, WaitingOn, WakeItem, WakeKind, WakeNotice, delegation,
 };
 
 use crate::doc_host::DocHost;
@@ -22,6 +23,8 @@ const KEEP_PER_PARENT: usize = 100;
 const HOLDS_MACHINE: chrono::Duration = chrono::Duration::minutes(30);
 const QUESTION_RETRY: Duration = Duration::from_millis(500);
 const MAX_WAKE_TRIES: u32 = 8;
+/// Finished moves kept for the record; unfinished ones are never dropped.
+const KEEP_MOVES: usize = 50;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Timing {
@@ -64,6 +67,30 @@ pub struct NewTask {
 struct State {
     tasks: Vec<DelegatedTask>,
     stopped: Vec<(String, String)>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    moves: Vec<TakeOverMove>,
+    /// A moved Child chat whose folder came from a Parent chat it no longer
+    /// has, with that folder: it keeps working there.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    folders: Vec<(String, String)>,
+}
+
+/// What a move changes. Which tasks move is decided under the ledger's lock.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct MovePlan {
+    pub from: String,
+    pub to: String,
+    pub children: Vec<String>,
+    /// Messages in the old Parent chat that opened a turn which completed.
+    pub completed: HashSet<String>,
+    /// Messages the old Parent chat's transcript holds.
+    pub present: HashSet<String>,
+    /// Child chats with an open question the new Parent chat is told of now,
+    /// with its request id.
+    pub questions: Vec<(String, String)>,
+    /// Child chats whose folder derives from the old Parent chat's, with
+    /// that folder.
+    pub folders: Vec<(String, String)>,
 }
 
 #[derive(Clone)]
@@ -81,6 +108,9 @@ struct Store {
     backoff: Mutex<HashMap<String, (u32, tokio::time::Instant)>>,
     asked: Mutex<HashMap<String, tokio::time::Instant>>,
     last_live: Mutex<HashMap<String, DateTime<Utc>>>,
+    halt_after_commit: std::sync::atomic::AtomicBool,
+    held_wakes: tokio::sync::watch::Sender<HashSet<String>>,
+    commit_gate: (Mutex<(bool, bool)>, std::sync::Condvar),
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -116,6 +146,9 @@ impl Delegations {
                 backoff: Mutex::default(),
                 asked: Mutex::default(),
                 last_live: Mutex::default(),
+                halt_after_commit: std::sync::atomic::AtomicBool::new(false),
+                held_wakes: tokio::sync::watch::channel(HashSet::new()).0,
+                commit_gate: (Mutex::new((false, false)), std::sync::Condvar::new()),
             }),
         }
     }
@@ -165,9 +198,21 @@ impl Delegations {
             if state.stopped.contains(&turn) {
                 return Err("This turn was stopped: it starts no more work".to_owned());
             }
+            if let Some(moved) = state.moves.iter().rev().find(|m| m.children.contains(&new.child_chat_id))
+                && moved.to != new.parent_chat_id
+            {
+                return Err(format!(
+                    "That Child chat now belongs to the chat {}, which receives its results: send it work from there",
+                    moved.to
+                ));
+            }
             let now = Utc::now();
             for old in state.tasks.iter_mut().filter(|t| {
-                t.parent_chat_id == new.parent_chat_id && t.child_chat_id == new.child_chat_id && t.holds_parent()
+                t.parent_chat_id == new.parent_chat_id
+                    && t.child_chat_id == new.child_chat_id
+                    && t.holds_parent()
+                    // A result that came with a take-over is still owed.
+                    && !(t.turn_chat_id.is_some() && t.status.is_settled())
             }) {
                 old.delivery_state = DeliveryState::Disposed;
                 old.updated_at = now;
@@ -198,6 +243,8 @@ impl Delegations {
                 settled_at: None,
                 result: None,
                 input: None,
+                turn_chat_id: None,
+                may_have_seen: false,
             };
             state.tasks.push(task.clone());
             Ok(task)
@@ -219,7 +266,7 @@ impl Delegations {
         self.of_parent(parent)
             .into_iter()
             .map(|task| DelegatedTaskView {
-                cohort: if stopped.contains(&(task.parent_chat_id.clone(), task.parent_turn_id.clone())) {
+                cohort: if stopped.iter().any(|(chat, turn)| (chat.as_str(), turn.as_str()) == task.cohort()) {
                     CohortDisposition::Stopped
                 } else {
                     CohortDisposition::Open
@@ -233,13 +280,17 @@ impl Delegations {
             .collect()
     }
 
-    fn owned(&self, parent: &str, task_id: &str) -> Option<DelegatedTask> {
-        self.of_parent(parent).into_iter().find(|t| t.task_id == task_id)
+    /// Changes a task only while it is still `parent`'s, under one lock.
+    fn update_owned<T>(&self, parent: &str, task_id: &str, change: impl FnOnce(&mut DelegatedTask) -> T) -> Option<T> {
+        self.update(|state| {
+            let task = state.tasks.iter_mut().find(|t| t.task_id == task_id && t.parent_chat_id == parent)?;
+            task.updated_at = Utc::now();
+            Some(change(task))
+        })
     }
 
     pub fn cancel(&self, parent: &str, task_id: &str) -> Option<DelegatedTask> {
-        self.owned(parent, task_id)?;
-        self.update_task(task_id, |task| {
+        self.update_owned(parent, task_id, |task| {
             let before = task.clone();
             if !task.status.is_settled() {
                 task.status = DelegatedStatus::Cancelled;
@@ -251,34 +302,29 @@ impl Delegations {
     }
 
     pub fn discard(&self, parent: &str, task_id: &str) -> bool {
-        self.owned(parent, task_id).is_some()
-            && self.update(|state| {
-                let before = state.tasks.len();
-                state.tasks.retain(|t| t.task_id != task_id);
-                state.tasks.len() != before
-            })
+        self.update(|state| {
+            let before = state.tasks.len();
+            state.tasks.retain(|t| t.task_id != task_id || t.parent_chat_id != parent);
+            state.tasks.len() != before
+        })
     }
 
     pub fn make_async(&self, parent: &str, task_id: &str) -> bool {
-        self.owned(parent, task_id).is_some()
-            && self
-                .update_task(task_id, |task| task.mode = DelegationMode::Async)
-                .is_some()
+        self.update_owned(parent, task_id, |task| task.mode = DelegationMode::Async)
+            .is_some()
     }
 
     pub fn acknowledge(&self, parent: &str, task_id: &str, status: Option<DelegatedStatus>) -> bool {
-        self.owned(parent, task_id).is_some()
-            && self
-                .update_task(task_id, |task| {
-                    if !task.status.is_settled() {
-                        task.status = status.filter(|s| s.is_settled()).unwrap_or(DelegatedStatus::Completed);
-                        task.settled_at = Some(Utc::now());
-                    }
-                    if task.delivery_state == DeliveryState::Pending {
-                        task.delivery_state = DeliveryState::Acknowledged;
-                    }
-                })
-                .is_some()
+        self.update_owned(parent, task_id, |task| {
+            if !task.status.is_settled() {
+                task.status = status.filter(|s| s.is_settled()).unwrap_or(DelegatedStatus::Completed);
+                task.settled_at = Some(Utc::now());
+            }
+            if task.delivery_state == DeliveryState::Pending {
+                task.delivery_state = DeliveryState::Acknowledged;
+            }
+        })
+        .is_some()
     }
 
     pub fn stop_parent(&self, parent: &str, current_turn: Option<&str>) -> Vec<DelegatedTask> {
@@ -292,14 +338,16 @@ impl Delegations {
         }
         self.update(|state| {
             let now = Utc::now();
-            let mut turns: HashSet<String> = current_turn.map(str::to_owned).into_iter().collect();
+            let mut turns: HashSet<(String, String)> =
+                current_turn.map(|turn| (parent.to_owned(), turn.to_owned())).into_iter().collect();
             let mut open = Vec::new();
             for task in state
                 .tasks
                 .iter_mut()
                 .filter(|t| t.parent_chat_id == parent && t.holds_parent())
             {
-                turns.insert(task.parent_turn_id.clone());
+                let (chat, turn) = task.cohort();
+                turns.insert((chat.to_owned(), turn.to_owned()));
                 if task.is_open() {
                     open.push(task.clone());
                     task.status = DelegatedStatus::Cancelled;
@@ -308,8 +356,7 @@ impl Delegations {
                 task.delivery_state = DeliveryState::Disposed;
                 task.updated_at = now;
             }
-            for turn in turns {
-                let key = (parent.to_owned(), turn);
+            for key in turns {
                 if !state.stopped.contains(&key) {
                     state.stopped.push(key);
                 }
@@ -375,6 +422,246 @@ impl Delegations {
             .collect::<HashSet<_>>()
             .len()
     }
+
+    /// Moves the chosen Child chats: every task of theirs that is still the
+    /// old Parent chat's changes Parent chat, and the record of it is saved,
+    /// or nothing changes at all.
+    pub(crate) fn commit_move(&self, plan: MovePlan) -> Result<TakeOverMove, TakeOverError> {
+        let record = {
+            let mut state = lock(&self.inner.state);
+            let mut next = state.clone();
+            let now = Utc::now();
+            let id = uuid::Uuid::new_v4().to_string();
+            // The tool that moved them told the new Parent chat these questions.
+            let told = format!("takeover-{id}");
+            let mut tasks = Vec::new();
+            for task in next
+                .tasks
+                .iter_mut()
+                .filter(|t| t.parent_chat_id == plan.from && plan.children.contains(&t.child_chat_id))
+            {
+                task.turn_chat_id.get_or_insert_with(|| plan.from.clone());
+                task.parent_chat_id = plan.to.clone();
+                task.updated_at = now;
+                match (task.delivery_state, task.delivery_message_id.clone()) {
+                    (DeliveryState::Delivered, _) => {
+                        // Still on its way to the old Parent chat, which may
+                        // be reading it right now.
+                        task.delivery_state = DeliveryState::Pending;
+                        task.delivery_message_id = None;
+                        task.may_have_seen = true;
+                    }
+                    (DeliveryState::Acknowledged, Some(message)) if task.status.is_settled() => {
+                        if !plan.completed.contains(&message) {
+                            task.delivery_state = DeliveryState::Pending;
+                            task.may_have_seen = plan.present.contains(&message);
+                        }
+                        // Consumed there: a later move can't see that chat's
+                        // transcript, so no message id is left to check.
+                        task.delivery_message_id = None;
+                    }
+                    _ => {}
+                }
+                let question = plan.questions.iter().find(|(child, _)| *child == task.child_chat_id);
+                if task.is_open()
+                    && let Some((_, request_id)) = question
+                {
+                    task.input = Some(DelegatedInput { request_id: request_id.clone(), message_id: Some(told.clone()) });
+                } else if let Some(input) = task.input.as_mut() {
+                    input.message_id = None;
+                }
+                tasks.push(MovedTask {
+                    task_id: task.task_id.clone(),
+                    child_chat_id: task.child_chat_id.clone(),
+                    may_have_seen: task.may_have_seen && task.delivery_state == DeliveryState::Pending,
+                });
+            }
+            for (child, folder) in &plan.folders {
+                if !next.folders.iter().any(|(c, _)| c == child) {
+                    next.folders.push((child.clone(), folder.clone()));
+                }
+            }
+            let record = TakeOverMove {
+                id,
+                from: plan.from.clone(),
+                to: plan.to.clone(),
+                children: plan.children.clone(),
+                tasks,
+                at: now,
+                rows_done: false,
+            };
+            next.moves.push(record.clone());
+            prune(&mut next);
+            save_checked(&self.inner.path, &next).map_err(|error| {
+                tracing::error!(%error, "a move of Child chats wasn't saved, so nothing moved");
+                TakeOverError::new(
+                    codes::STORAGE_FAILURE,
+                    format!("Zeron couldn't save the move, so nothing moved: {error}. Try again."),
+                )
+            })?;
+            *state = next;
+            record
+        };
+        {
+            let mut asked = lock(&self.inner.asked);
+            for task in &record.tasks {
+                asked.remove(&task.task_id);
+            }
+        }
+        self.inner.changed.send_modify(|n| *n += 1);
+        Ok(record)
+    }
+
+    /// A wake found or missing after a restart, for the task as it was read:
+    /// a task that moved or was sent again since is left alone.
+    fn settle_redelivery(&self, read: &DelegatedTask, there: bool) {
+        self.update(|state| {
+            let Some(task) = state.tasks.iter_mut().find(|t| {
+                t.task_id == read.task_id
+                    && t.parent_chat_id == read.parent_chat_id
+                    && t.delivery_state == DeliveryState::Delivered
+                    && t.delivery_message_id == read.delivery_message_id
+            }) else {
+                return;
+            };
+            task.updated_at = Utc::now();
+            task.delivery_state = if there { DeliveryState::Acknowledged } else { DeliveryState::Pending };
+        });
+    }
+
+    /// Whether every task of a wake is still `parent`'s and still its.
+    fn still_this_wake(&self, parent: &str, kind: WakeKind, message_id: &str, tasks: &[DelegatedTask]) -> bool {
+        let state = lock(&self.inner.state);
+        tasks.iter().all(|picked| {
+            state.tasks.iter().any(|t| {
+                t.task_id == picked.task_id
+                    && t.parent_chat_id == parent
+                    && match kind {
+                        WakeKind::Results => t.delivery_message_id.as_deref() == Some(message_id),
+                        WakeKind::Question => {
+                            t.input.as_ref().and_then(|i| i.message_id.as_deref()) == Some(message_id)
+                        }
+                    }
+            })
+        })
+    }
+
+    /// Puts what a withdrawn wake still stood for back to be sent again.
+    fn withdraw_wake(&self, parent: &str, message_id: &str, tasks: &[DelegatedTask]) {
+        self.update(|state| {
+            for task in state
+                .tasks
+                .iter_mut()
+                .filter(|t| t.parent_chat_id == parent && tasks.iter().any(|p| p.task_id == t.task_id))
+            {
+                if task.delivery_message_id.as_deref() == Some(message_id) {
+                    task.delivery_state = DeliveryState::Pending;
+                    task.delivery_message_id = None;
+                }
+                if let Some(input) = task.input.as_mut()
+                    && input.message_id.as_deref() == Some(message_id)
+                {
+                    input.message_id = None;
+                }
+            }
+        });
+    }
+
+    /// Holds take-overs just before they commit, to make two of them overlap.
+    #[doc(hidden)]
+    pub fn hold_commits(&self, hold: bool) {
+        *lock(&self.inner.commit_gate.0) = (hold, false);
+        self.inner.commit_gate.1.notify_all();
+    }
+
+    /// Whether a take-over is waiting at the hold.
+    #[doc(hidden)]
+    pub fn commit_held(&self) -> bool {
+        lock(&self.inner.commit_gate.0).1
+    }
+
+    pub(crate) fn wait_commit_gate(&self) {
+        let (gate, moved) = &self.inner.commit_gate;
+        let mut state = lock(gate);
+        while state.0 {
+            state.1 = true;
+            state = moved.wait(state).unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    /// Stops a move after its record is saved, as a crash there would.
+    #[doc(hidden)]
+    pub fn halt_after_commit(&self, halt: bool) {
+        self.inner.halt_after_commit.store(halt, std::sync::atomic::Ordering::Release);
+    }
+
+    pub(crate) fn halts_after_commit(&self) -> bool {
+        self.inner.halt_after_commit.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Holds a chat's wakes after they're marked and before they're sent.
+    #[doc(hidden)]
+    pub fn hold_wakes(&self, chat: &str, hold: bool) {
+        self.inner.held_wakes.send_modify(|held| {
+            if hold {
+                held.insert(chat.to_owned());
+            } else {
+                held.remove(chat);
+            }
+        });
+    }
+
+    pub fn moves(&self) -> Vec<TakeOverMove> {
+        lock(&self.inner.state).moves.clone()
+    }
+
+    pub(crate) fn update_move(&self, id: &str, change: impl FnOnce(&mut TakeOverMove)) {
+        self.update(|state| {
+            if let Some(record) = state.moves.iter_mut().find(|m| m.id == id) {
+                change(record);
+            }
+        });
+    }
+
+    /// The folder a moved Child chat keeps working in, from its old Parent chat.
+    pub(crate) fn kept_folder(&self, child: &str) -> Option<String> {
+        lock(&self.inner.state)
+            .folders
+            .iter()
+            .find(|(c, _)| c == child)
+            .map(|(_, folder)| folder.clone())
+    }
+
+    /// A Child chat's Parent chat by its latest move, which wins over a row
+    /// that hasn't caught up yet.
+    pub fn parent_by_move(&self, child: &str) -> Option<String> {
+        lock(&self.inner.state)
+            .moves
+            .iter()
+            .rev()
+            .find(|m| m.children.iter().any(|c| c == child))
+            .map(|m| m.to.clone())
+    }
+}
+
+/// A write that reaches the disk before it counts, for a change that mustn't
+/// be lost or half made.
+fn save_checked(path: &Path, state: &State) -> std::io::Result<()> {
+    use std::io::Write;
+    let bytes = serde_json::to_vec(state).map_err(std::io::Error::other)?;
+    let tmp = path.with_extension("json.tmp");
+    {
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+    }
+    std::fs::rename(&tmp, path)?;
+    if let Some(dir) = path.parent()
+        && let Ok(dir) = std::fs::File::open(dir)
+    {
+        let _ = dir.sync_all();
+    }
+    Ok(())
 }
 
 fn prune(state: &mut State) {
@@ -398,6 +685,14 @@ fn prune(state: &mut State) {
     if len > 500 {
         state.stopped.drain(..len - 500);
     }
+    let mut extra = state.moves.iter().filter(|m| m.rows_done).count().saturating_sub(KEEP_MOVES);
+    state.moves.retain(|m| {
+        if extra > 0 && m.rows_done {
+            extra -= 1;
+            return false;
+        }
+        true
+    });
 }
 
 fn row_of<'a>(sessions: &'a [Session], task: &DelegatedTask) -> Option<&'a Session> {
@@ -477,6 +772,10 @@ impl Supervisor {
             }
         }
         self.redeliver().await;
+        // Every move: a row marked done may not have reached the disk.
+        for record in self.tasks.moves() {
+            crate::takeover::finish(&self.workspace, &self.tasks, &record);
+        }
         let mut send_revision = None;
         loop {
             let sessions = rows.borrow_and_update().clone();
@@ -528,19 +827,18 @@ impl Supervisor {
                 .ok()
                 .and_then(|handle| handle.doc().read_entries_shared().ok())
                 .is_some_and(|entries| entries.iter().any(|e| e.id == message));
-            self.tasks.update_task(&task.task_id, |task| {
-                task.delivery_state = if there {
-                    DeliveryState::Acknowledged
-                } else {
-                    DeliveryState::Pending
-                };
-            });
+            self.tasks.settle_redelivery(&task, there);
         }
     }
 
     async fn look(&self, sessions: &[Session], chats: &[Chat], inspect_sends: bool) -> Option<Duration> {
         let now = Utc::now();
         let mut next: Option<Duration> = None;
+        if !self.tasks.halts_after_commit() {
+            for record in self.tasks.moves().into_iter().filter(|m| !m.rows_done) {
+                crate::takeover::finish(&self.workspace, &self.tasks, &record);
+            }
+        }
         for parent in self.tasks.parents() {
             let archived = chats.iter().find(|c| c.id == parent).is_some_and(|c| c.archived);
             if archived || self.workspace.chat_deleted(&parent) {
@@ -720,17 +1018,15 @@ impl Supervisor {
             .into_iter()
             .filter(|t| t.parent_chat_id == parent)
             .collect();
-        let open_turns: HashSet<&str> = held
+        let open_turns: HashSet<(&str, &str)> = held
             .iter()
             .filter(|t| t.is_open())
-            .map(|t| t.parent_turn_id.as_str())
+            .map(DelegatedTask::cohort)
             .collect();
         let results: Vec<DelegatedTask> = held
             .iter()
             .filter(|t| t.status.is_settled() && t.delivery_state == DeliveryState::Pending)
-            .filter(|t| {
-                t.completion_wake == CompletionWake::Always || !open_turns.contains(t.parent_turn_id.as_str())
-            })
+            .filter(|t| t.completion_wake == CompletionWake::Always || !open_turns.contains(&t.cohort()))
             .cloned()
             .collect();
         if !results.is_empty() {
@@ -784,6 +1080,8 @@ impl Supervisor {
         let text = delegation::wake_message(&notice, &body);
         for task in &tasks {
             self.tasks.update_task(&task.task_id, |task| match kind {
+                // Moved to another Parent chat since it was picked.
+                _ if task.parent_chat_id != parent => {}
                 WakeKind::Results => {
                     task.delivery_state = DeliveryState::Delivered;
                     task.delivery_message_id = Some(message_id.clone());
@@ -798,6 +1096,16 @@ impl Supervisor {
         let this = self.clone();
         let parent = parent.to_owned();
         self.doc_host.spawn_worker(async move {
+            let mut held = this.tasks.inner.held_wakes.subscribe();
+            let _ = held.wait_for(|held| !held.contains(&parent)).await;
+            if !this.tasks.still_this_wake(&parent, kind, &message_id, &tasks) {
+                // Part of it moved to another Parent chat: send none of it,
+                // and let a new wake carry what is still this chat's.
+                this.tasks.withdraw_wake(&parent, &message_id, &tasks);
+                lock(&this.tasks.inner.waking).remove(&parent);
+                this.tasks.inner.changed.send_modify(|n| *n += 1);
+                return;
+            }
             let sent = this.doc_host.deliver_wake(&parent, &message_id, &text).await;
             let sent = match sent {
                 Ok(true) => true,
@@ -821,16 +1129,28 @@ impl Supervisor {
                 lock(&this.tasks.inner.backoff).remove(&parent);
             }
             for task in &tasks {
-                this.tasks.update_task(&task.task_id, |task| match kind {
-                    WakeKind::Results if task.delivery_state != DeliveryState::Delivered => {}
-                    WakeKind::Results if sent => task.delivery_state = DeliveryState::Acknowledged,
-                    WakeKind::Results => {
-                        task.delivery_state = DeliveryState::Pending;
-                        task.delivery_message_id = None;
+                // Only what this wake still stands for: a task that moved to
+                // another Parent chat, or was sent again since, isn't its.
+                this.tasks.update_task(&task.task_id, |task| {
+                    if task.parent_chat_id != parent {
+                        return;
                     }
-                    WakeKind::Question => {
-                        if !sent && let Some(input) = task.input.as_mut() {
-                            input.message_id = None;
+                    match kind {
+                        WakeKind::Results
+                            if task.delivery_state != DeliveryState::Delivered
+                                || task.delivery_message_id.as_deref() != Some(message_id.as_str()) => {}
+                        WakeKind::Results if sent => task.delivery_state = DeliveryState::Acknowledged,
+                        WakeKind::Results => {
+                            task.delivery_state = DeliveryState::Pending;
+                            task.delivery_message_id = None;
+                        }
+                        WakeKind::Question => {
+                            if !sent
+                                && let Some(input) = task.input.as_mut()
+                                && input.message_id.as_deref() == Some(message_id.as_str())
+                            {
+                                input.message_id = None;
+                            }
                         }
                     }
                 });
@@ -885,6 +1205,11 @@ fn results_body(tasks: &[DelegatedTask], open: &[&DelegatedTask]) -> String {
             None => body.push_str("(No reply could be read. Use read_chat on that chat.)"),
         }
         body.push_str("\n</result>\n");
+        if task.may_have_seen {
+            body.push_str(
+                "(The Parent chat this Child chat moved from may already have seen this result, but no turn of it finished with it.)\n",
+            );
+        }
     }
     if open.is_empty() {
         body.push_str("\nNothing you delegated is still running. Carry on, and finish with your reply to the person.");
@@ -984,7 +1309,7 @@ fn read_reply(doc_host: &DocHost, task: &DelegatedTask) -> Reply {
     }
 }
 
-fn open_question(doc_host: &DocHost, chat: &str) -> Option<(String, Vec<zeron_proto::UserInputQuestion>)> {
+pub(crate) fn open_question(doc_host: &DocHost, chat: &str) -> Option<(String, Vec<zeron_proto::UserInputQuestion>)> {
     let entries = doc_host.open(chat).ok()?.doc().read_entries_shared().ok()?;
     entries.iter().rev().flat_map(|e| e.parts.iter().rev()).find_map(|part| match part {
         MessagePart::Input {
@@ -1195,6 +1520,222 @@ mod tests {
             now - HOLDS_MACHINE - chrono::Duration::seconds(1),
         );
         assert_eq!(store.parents_expecting(now), 0);
+    }
+
+    fn plan(children: &[&str]) -> MovePlan {
+        MovePlan {
+            from: "parent".into(),
+            to: "other".into(),
+            children: children.iter().map(|c| (*c).to_owned()).collect(),
+            completed: HashSet::from(["wake-done".to_owned()]),
+            present: HashSet::from(["wake-done".to_owned(), "wake-failed".to_owned()]),
+            questions: Vec::new(),
+            folders: Vec::new(),
+        }
+    }
+
+    fn settle_as(store: &Delegations, id: &str, delivery: DeliveryState, message: Option<&str>) {
+        store.update_task(id, |t| {
+            t.status = DelegatedStatus::Completed;
+            t.delivery_state = delivery;
+            t.delivery_message_id = message.map(str::to_owned);
+        });
+    }
+
+    #[test]
+    fn a_move_takes_every_task_of_the_chosen_children_and_owes_only_what_no_turn_finished_with() {
+        let (dir, store) = store();
+        let running = store.register(new_task("a", "t1")).unwrap();
+        let sending = store.register(new_task("b", "t1")).unwrap();
+        let done = store.register(new_task("c", "t1")).unwrap();
+        let failed = store.register(new_task("d", "t1")).unwrap();
+        let waited = store.register(new_task("e", "t1")).unwrap();
+        let stays = store.register(new_task("f", "t1")).unwrap();
+        settle_as(&store, &sending.task_id, DeliveryState::Delivered, Some("wake-now"));
+        settle_as(&store, &done.task_id, DeliveryState::Acknowledged, Some("wake-done"));
+        settle_as(&store, &failed.task_id, DeliveryState::Acknowledged, Some("wake-failed"));
+        settle_as(&store, &waited.task_id, DeliveryState::Acknowledged, None);
+        let record = store.commit_move(plan(&["a", "b", "c", "d", "e"])).unwrap();
+        assert_eq!(record.tasks.len(), 5);
+        assert!(!record.rows_done);
+        let by = |id: &str| {
+            Delegations::open(dir.path()).of_parent("other").into_iter().find(|t| t.task_id == id).unwrap()
+        };
+        assert_eq!(by(&running.task_id).cohort(), ("parent", "t1"), "it keeps the turn it came from");
+        let sent = by(&sending.task_id);
+        assert_eq!((sent.delivery_state, sent.may_have_seen), (DeliveryState::Pending, true));
+        assert_eq!(sent.delivery_message_id, None);
+        assert_eq!(by(&done.task_id).delivery_state, DeliveryState::Acknowledged, "a finished turn had it");
+        let owed = by(&failed.task_id);
+        assert_eq!((owed.delivery_state, owed.may_have_seen), (DeliveryState::Pending, true));
+        assert_eq!(by(&waited.task_id).delivery_state, DeliveryState::Acknowledged, "read through a wait tool");
+        assert_eq!(store.of_parent("parent").len(), 1);
+        assert_eq!(store.of_parent("parent")[0].task_id, stays.task_id);
+        let seen: Vec<bool> = record.tasks.iter().map(|t| t.may_have_seen).collect();
+        assert_eq!(seen, [false, true, false, true, false]);
+    }
+
+    #[test]
+    fn a_question_the_take_over_reported_is_told_and_one_it_didnt_is_asked_again() {
+        let (_dir, store) = store();
+        let reported = store.register(new_task("a", "t1")).unwrap();
+        let other = store.register(new_task("b", "t1")).unwrap();
+        for (task, request) in [(&reported, "q-a"), (&other, "q-b")] {
+            store.update_task(&task.task_id, |t| {
+                t.status = DelegatedStatus::AwaitingInput;
+                t.input = Some(DelegatedInput { request_id: request.into(), message_id: Some("told-parent".into()) });
+            });
+        }
+        let record = store.commit_move(MovePlan { questions: vec![("a".into(), "q-a2".into())], ..plan(&["a", "b"]) }).unwrap();
+        let moved = store.of_parent("other");
+        let input = |id: &str| moved.iter().find(|t| t.task_id == id).unwrap().input.clone().unwrap();
+        assert_eq!(input(&reported.task_id).request_id, "q-a2");
+        assert_eq!(input(&reported.task_id).message_id, Some(format!("takeover-{}", record.id)));
+        assert_eq!(input(&other.task_id).message_id, None, "the new Parent chat is asked");
+    }
+
+    #[test]
+    fn what_was_disposed_or_cancelled_moves_but_never_comes_back() {
+        let (_dir, store) = store();
+        let old = store.register(new_task("a", "t1")).unwrap();
+        store.register(new_task("a", "t2")).unwrap();
+        let cancelled = store.register(new_task("b", "t1")).unwrap();
+        store.cancel("parent", &cancelled.task_id).unwrap();
+        store.commit_move(plan(&["a", "b"])).unwrap();
+        let moved = store.of_parent("other");
+        let find = |id: &str| moved.iter().find(|t| t.task_id == id).unwrap();
+        assert_eq!(find(&old.task_id).delivery_state, DeliveryState::Disposed);
+        assert_eq!(find(&cancelled.task_id).delivery_state, DeliveryState::Acknowledged);
+        assert_eq!(find(&cancelled.task_id).status, DelegatedStatus::Cancelled);
+    }
+
+    #[test]
+    fn a_move_that_isnt_saved_changes_nothing() {
+        let (dir, store) = store();
+        let task = store.register(new_task("a", "t1")).unwrap();
+        let tmp = dir.path().join("delegated-tasks.json.tmp");
+        std::fs::create_dir(&tmp).unwrap();
+        let refused = store.commit_move(plan(&["a"])).unwrap_err();
+        assert_eq!(refused.code, codes::STORAGE_FAILURE);
+        assert_eq!(store.of_parent("parent")[0].task_id, task.task_id);
+        assert!(store.of_parent("other").is_empty() && store.moves().is_empty());
+        std::fs::remove_dir(&tmp).unwrap();
+        store.commit_move(plan(&["a"])).unwrap();
+        assert_eq!(Delegations::open(dir.path()).of_parent("other").len(), 1);
+    }
+
+    #[test]
+    fn a_moved_child_starts_no_work_for_the_parent_it_left() {
+        let (_dir, store) = store();
+        store.register(new_task("a", "t1")).unwrap();
+        store.commit_move(plan(&["a"])).unwrap();
+        let refused = store.register(new_task("a", "t2")).unwrap_err();
+        assert!(refused.contains("now belongs to the chat other"), "names who has it: {refused}");
+        store
+            .register(NewTask { parent_chat_id: "other".into(), ..new_task("a", "t9") })
+            .expect("its new Parent chat sends it work");
+        let id = store.of_parent("other")[0].task_id.clone();
+        assert!(store.cancel("parent", &id).is_none(), "the old Parent chat acts on it no more");
+        assert!(!store.acknowledge("parent", &id, None));
+    }
+
+    #[test]
+    fn an_old_ledger_loads_and_a_new_one_stays_plain_json() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("delegated-tasks.json"),
+            serde_json::to_vec(&serde_json::json!({ "tasks": [{
+                "taskId": "t", "parentChatId": "parent", "parentTurnId": "m", "childChatId": "a",
+                "targetDeviceId": "mac", "messageId": "x", "harness": "codex", "title": "T",
+                "mode": "async", "status": "running",
+                "createdAt": "2026-01-01T00:00:00Z", "updatedAt": "2026-01-01T00:00:00Z",
+            }], "stopped": [] }))
+            .unwrap(),
+        )
+        .unwrap();
+        let store = Delegations::open(dir.path());
+        assert_eq!(store.of_parent("parent")[0].cohort(), ("parent", "m"));
+        store.commit_move(plan(&["a"])).unwrap();
+        let raw: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.path().join("delegated-tasks.json")).unwrap()).unwrap();
+        // What an engine without take-over reads: the same task, under its new Parent chat.
+        let task: DelegatedTask = serde_json::from_value(raw["tasks"][0].clone()).unwrap();
+        assert_eq!(task.parent_chat_id, "other");
+        assert_eq!(raw["tasks"][0]["turnChatId"], "parent");
+        assert!(raw["moves"].is_array());
+    }
+
+    #[test]
+    fn finished_moves_are_bounded_and_unfinished_ones_kept() {
+        let (_dir, store) = store();
+        store.register(new_task("a", "t1")).unwrap();
+        let unfinished = store.commit_move(plan(&["a"])).unwrap();
+        for n in 0..KEEP_MOVES + 5 {
+            store.update(|state| {
+                state.moves.push(TakeOverMove { id: format!("m{n}"), rows_done: true, ..unfinished.clone() });
+            });
+        }
+        let moves = store.moves();
+        assert_eq!(moves.len(), KEEP_MOVES + 1);
+        assert_eq!(moves[0].id, unfinished.id);
+        assert_eq!(moves.last().unwrap().id, format!("m{}", KEEP_MOVES + 4));
+    }
+
+    #[test]
+    fn fix04_a_result_the_old_parent_finished_with_stays_consumed_through_later_moves() {
+        let (_dir, store) = store();
+        let done = store.register(new_task("a", "t1")).unwrap();
+        settle_as(&store, &done.task_id, DeliveryState::Acknowledged, Some("wake-done"));
+        store.commit_move(plan(&["a"])).unwrap();
+        // The next chat's transcript never held the old one's wake.
+        store
+            .commit_move(MovePlan { from: "other".into(), to: "third".into(), completed: HashSet::new(), ..plan(&["a"]) })
+            .unwrap();
+        assert_eq!(store.of_parent("third")[0].delivery_state, DeliveryState::Acknowledged);
+    }
+
+    #[test]
+    fn fix05_a_restart_recheck_leaves_a_task_that_moved_since_it_was_read() {
+        let (_dir, store) = store();
+        let task = store.register(new_task("a", "t1")).unwrap();
+        settle_as(&store, &task.task_id, DeliveryState::Delivered, Some("wake-old"));
+        let read = store.of_parent("parent")[0].clone();
+        store.commit_move(plan(&["a"])).unwrap();
+        store.settle_redelivery(&read, true);
+        let now = store.of_parent("other")[0].clone();
+        assert_eq!(now.delivery_state, DeliveryState::Pending, "still owed to the new Parent chat");
+        assert!(store.cancel("parent", &task.task_id).is_none());
+        assert!(!store.discard("parent", &task.task_id) && !store.make_async("parent", &task.task_id));
+        assert_eq!(store.of_parent("other").len(), 1);
+    }
+
+    #[test]
+    fn fix06_a_follow_up_keeps_a_result_that_came_with_a_take_over() {
+        let (_dir, store) = store();
+        let task = store.register(new_task("a", "t1")).unwrap();
+        settle_as(&store, &task.task_id, DeliveryState::Pending, None);
+        store.commit_move(plan(&["a"])).unwrap();
+        store.register(NewTask { parent_chat_id: "other".into(), ..new_task("a", "t2") }).unwrap();
+        let kept = store.of_parent("other").into_iter().find(|t| t.task_id == task.task_id).unwrap();
+        assert_eq!(kept.delivery_state, DeliveryState::Pending);
+        // Unmoved, a follow-up still supersedes, as before.
+        let own = store.register(NewTask { parent_chat_id: "other".into(), ..new_task("b", "t2") }).unwrap();
+        settle_as(&store, &own.task_id, DeliveryState::Pending, None);
+        store.register(NewTask { parent_chat_id: "other".into(), ..new_task("b", "t3") }).unwrap();
+        let own = store.of_parent("other").into_iter().find(|t| t.task_id == own.task_id).unwrap();
+        assert_eq!(own.delivery_state, DeliveryState::Disposed);
+    }
+
+    #[test]
+    fn fix13_stopping_the_new_parent_closes_the_turn_a_task_came_from_not_its_own() {
+        let (_dir, store) = store();
+        store.register(new_task("a", "start")).unwrap();
+        store.commit_move(plan(&["a"])).unwrap();
+        store.stop_parent("other", None);
+        store
+            .register(NewTask { parent_chat_id: "other".into(), ..new_task("b", "start") })
+            .expect("the new Parent chat's own start turn wasn't stopped");
+        assert_eq!(store.views("other", &[]).iter().filter(|v| v.cohort == CohortDisposition::Stopped).count(), 1);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

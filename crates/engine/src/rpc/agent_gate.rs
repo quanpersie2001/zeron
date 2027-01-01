@@ -227,6 +227,7 @@ impl EngineRpc {
                 | methods::UPDATE_DELEGATED_TASK
                 | methods::NOTE_HANDED
                 | methods::LIST_DELEGATED_TASKS
+                | methods::TAKE_OVER_CHILDREN
         ) {
             let Some(chat) = chat else {
                 return Err(refused("Only an agent running in a Zeron chat waits on its work"));

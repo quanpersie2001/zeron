@@ -659,6 +659,10 @@ impl SessionsEngine {
             .clone()
     }
 
+    pub(crate) fn delegations_if_set(&self) -> Option<crate::delegation::Delegations> {
+        self.inner.delegations.get().cloned()
+    }
+
     pub(crate) fn note_handed(&self, chat_id: &str, handed: AgentEvent) -> bool {
         self.turn_in_flight(chat_id) && self.inject_event(chat_id, handed)
     }

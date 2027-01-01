@@ -171,6 +171,8 @@ pub mod methods {
     pub const NOTE_HANDED: &str = "NoteHanded";
     pub const UPDATE_DELEGATED_TASK: &str = "UpdateDelegatedTask";
     pub const LIST_DELEGATED_TASKS: &str = "ListDelegatedTasks";
+    /// A top-level chat takes over another chat's Child chats, at the person's word.
+    pub const TAKE_OVER_CHILDREN: &str = "TakeOverChildren";
     /// Legacy compatibility RPCs for pre-upgrade clients; background delegation is always on.
     pub const GET_ASYNC_DELEGATION: &str = "GetAsyncDelegation";
     pub const SET_ASYNC_DELEGATION: &str = "SetAsyncDelegation";
@@ -432,6 +434,7 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::UPDATE_DELEGATED_TASK
             | methods::NOTE_HANDED
             | methods::LIST_DELEGATED_TASKS
+            | methods::TAKE_OVER_CHILDREN
             | methods::RUN_COMMAND
             | methods::READ_COMMAND_OUTPUT
             | methods::STOP_COMMAND
@@ -648,6 +651,12 @@ mod tests {
             assert!(peer_refused(method, &serde_json::Value::Null), "{method}");
             assert!(!agent_allowed(method), "{method}");
         }
+    }
+
+    #[test]
+    fn an_agent_takes_over_child_chats_for_its_own_chat_only() {
+        assert!(agent_allowed(methods::TAKE_OVER_CHILDREN));
+        assert!(crate::server::CALLING_CHAT_METHODS.contains(&methods::TAKE_OVER_CHILDREN));
     }
 
     #[test]

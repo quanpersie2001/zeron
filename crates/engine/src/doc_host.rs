@@ -6951,9 +6951,12 @@ impl DocHost {
             space.as_ref(),
             chat.cwd.as_deref(),
             &self.scratch_root(),
-            chat.parent_chat_id.as_deref().and_then(|id| workspace.chat(id).ok().flatten())
-                .as_ref().filter(|parent| parent.device_id == self.device_id())
-                .and_then(|parent| parent.cwd.as_deref()),
+            // A moved Child chat keeps the folder it had from its old Parent chat.
+            self.sessions().and_then(|s| s.delegations_if_set()).and_then(|d| d.kept_folder(chat_id))
+                .or_else(|| chat.parent_chat_id.as_deref().and_then(|id| workspace.chat(id).ok().flatten())
+                    .filter(|parent| parent.device_id == self.device_id())
+                    .and_then(|parent| parent.cwd))
+                .as_deref(),
         ) {
             return Err(self.delegated_run_refusal(space.as_ref(), false));
         }
