@@ -238,7 +238,7 @@ async fn every_agent_starts_the_way_its_settings_say() {
             );
             let error = failure(&*harness(id, &dir, None), &dir, BTreeMap::new()).await;
             let expected = format!(
-                "{} can't be run. Change it in Settings › Providers › {label}.",
+                "{} can't be run. Change it in Settings › Harnesses › {label}.",
                 missing.display()
             );
             assert!(error.contains(&expected), "{id:?}: {error}");

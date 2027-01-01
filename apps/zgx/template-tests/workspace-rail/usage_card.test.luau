@@ -33,7 +33,7 @@ test("workspace rail usage: the card goes as its ring is clicked, and is back on
 end)
 
 
-test("workspace rail usage: each window keeps its reset while Providers targets another device", function()
+test("workspace rail usage: each window keeps its reset while Harnesses targets another device", function()
 	local app = mount("usage_card_fixture.luau")
 	app:resize(900, 800)
 	app:frames(20)

@@ -137,7 +137,7 @@ fn an_executable_override_keeps_the_distribution_arguments_and_environment() {
     let error = reg::launch(agent).unwrap_err().to_string();
     assert!(
         error.contains(&format!(
-            "{} can't be run. Change it in Settings › Providers › Override Test.",
+            "{} can't be run. Change it in Settings › Harnesses › Override Test.",
             missing.display()
         )),
         "{error}"

@@ -430,7 +430,7 @@ final class OnboardingViewController: UIViewController {
             if !self.cloudWithheld {
                 lines += [
                     ("GitHub", self.cloud.githubConnected ? "Connected" : "Not yet · Settings → Cloud"),
-                    ("Cloud agents", agents.isEmpty ? "Not yet · Settings → Providers" : Self.join(agents)),
+                    ("Cloud agents", agents.isEmpty ? "Not yet · Settings → Harnesses" : Self.join(agents)),
                 ]
             }
             for (ix, (label, value)) in lines.enumerated() {

@@ -489,7 +489,7 @@ fn update_plan(
     context: PlanContext<'_>,
 ) -> Result<UpdatePlan, String> {
     if context.custom_binary {
-        return Err("This copy is set in Settings › Providers. Update it yourself, or clear the path.".into());
+        return Err("This copy is set in Settings › Harnesses. Update it yourself, or clear the path.".into());
     }
     if let Some(agent) = harness.registry() {
         return if !crate::acp_registry::from_registry(agent) {
@@ -568,7 +568,7 @@ fn update_plan(
     {
         return Ok(UpdatePlan::AntigravityArchive);
     }
-    Err("this provider requires a manual update".into())
+    Err("this harness requires a manual update".into())
 }
 
 #[cfg(test)]
@@ -1597,7 +1597,7 @@ impl HarnessUpdateCoordinator {
             .snapshot()
             .into_iter()
             .find(|status| status.harness == harness)
-            .ok_or_else(|| "unknown provider".to_string())?;
+            .ok_or_else(|| "unknown harness".to_string())?;
         let retry = current.phase == HarnessUpdatePhase::Failed
             && current
                 .error
@@ -1609,10 +1609,10 @@ impl HarnessUpdateCoordinator {
                 HarnessUpdatePhase::Available | HarnessUpdatePhase::ManualActionRequired
             )
         {
-            return Err("no applicable provider update".into());
+            return Err("no applicable harness update".into());
         }
         if !current.can_apply {
-            return Err("this provider requires a manual update".into());
+            return Err("this harness requires a manual update".into());
         }
         if let Some(latest) = current.latest_version.as_deref()
             && let Some(held) = lock(&self.inner.compatibility).verdict(harness, latest)
@@ -5658,7 +5658,7 @@ esac
     #[cfg(unix)]
     #[test]
     fn a_custom_binary_is_not_updated_by_a_path_guess() {
-        const CUSTOM: &str = "This copy is set in Settings › Providers. Update it yourself, or clear the path.";
+        const CUSTOM: &str = "This copy is set in Settings › Harnesses. Update it yourself, or clear the path.";
         let custom = super::PlanContext {
             custom_binary: true,
             ..Default::default()

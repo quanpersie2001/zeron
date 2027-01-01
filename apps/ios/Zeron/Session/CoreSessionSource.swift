@@ -290,9 +290,9 @@ final class CoreSessionSource: SessionSource {
         }
         #endif
         let note: String? = canSwitchProvider ? nil
-            : turnRunning ? "You can switch provider when this turn ends."
+            : turnRunning ? "You can switch harness when this turn ends."
             : hostSwitchesProviders ? nil
-            : "This computer needs a newer Zeron to switch provider."
+            : "This computer needs a newer Zeron to switch harness."
         let host = row.isCloud ? (name: "Cloud", symbol: "cloud") : (name: app?.deviceName(hostDevice) ?? "This computer", symbol: "desktopcomputer")
         let current = row.model ?? defaultModel(for: row)?.id
         return ModelPickerViewController.sheet(tabs: tabs, harness: harness, model: current, host: host, note: note) { [weak self] pickedHarness, model in

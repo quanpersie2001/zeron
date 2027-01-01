@@ -189,7 +189,7 @@ final class MoreViewController: UIViewController, UICollectionViewDelegate {
             Row(id: "account", title: app.accountName, subtitle: app.accountDetail, symbol: "person.crop.circle", accessory: .none),
         ])
         s.appendSections(["Agents"])
-        var agents = [Row(id: "providers", title: "Providers", subtitle: "Agents and their accounts on each device", symbol: "cpu")]
+        var agents = [Row(id: "providers", title: "Harnesses", subtitle: "Agents and their accounts on each device", symbol: "cpu")]
         let demoCloud = app.isDemo && ProcessInfo.processInfo.arguments.contains("-cloud")
         if (!app.isDemo && app.cloud.available) || demoCloud {
             let cloud = app.cloud

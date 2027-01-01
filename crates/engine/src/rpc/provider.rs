@@ -27,11 +27,11 @@ impl EngineRpc {
             zeron_rpc::Caller::Local => "cli".to_owned(),
             zeron_rpc::Caller::Agent { chat } => chat.unwrap_or_else(|| "agent".into()),
             zeron_rpc::Caller::Peer { .. } => {
-                return Err(RpcError::Failed("Change this device's providers on the device itself.".into()));
+                return Err(RpcError::Failed("Change this device's harnesses on the device itself.".into()));
             }
         };
         let Request { provider, target_device_id: device, change } = serde_json::from_value(params)
-            .map_err(|_| RpcError::BadParams("Unknown provider or malformed provider change.".into()))?;
+            .map_err(|_| RpcError::BadParams("Unknown harness or malformed harness change.".into()))?;
         let (field, patch) = change.into_patch();
         let params = json!({"harness": provider, "targetDeviceId": device, "patch": patch});
         let reply = match device.as_deref().filter(|id| *id != self.doc_host.device_id()) {

@@ -469,9 +469,9 @@ private fun SessionModelPicker(client: CoreClient, c: ComposerState, row: Sessio
             others.filter { it.first != harness }.map { (h, l) -> ModelPickerTab(h, l, "Your next message continues this chat with $l.") { rowsFor(h) } }
         val note = when {
             canSwitch -> null
-            c.live.turnRunning -> "You can switch provider when this turn ends."
+            c.live.turnRunning -> "You can switch harness when this turn ends."
             hostSwitches -> null
-            else -> "This computer needs a newer Zeron to switch provider."
+            else -> "This computer needs a newer Zeron to switch harness."
         }
         ModelPickerSheet(
             tabs,

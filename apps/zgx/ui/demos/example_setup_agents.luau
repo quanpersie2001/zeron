@@ -81,7 +81,7 @@ end
 return {
 	id = "ex_setup_agents",
 	title = "Your agents",
-	about = "This device's last numbered setup step, on Settings → Providers' own cards: each agent with its version and switch, its accounts with plan and usage, and Add account at its foot, so several can be connected here as in Settings. A sign-in waiting or failed in the foot's row; looking, none installed (install one, or skip), an install under way, and this Mac couldn't be checked. The list scrolls under a title that holds still.",
+	about = "This device's last numbered setup step, on Settings → Harnesses' own cards: each agent with its version and switch, its accounts with plan and usage, and Add account at its foot, so several can be connected here as in Settings. A sign-in waiting or failed in the foot's row; looking, none installed (install one, or skip), an install under way, and this Mac couldn't be checked. The list scrolls under a title that holds still.",
 	demo = function()
 		ui.effect(function()
 			local s = shown:get()

@@ -1,4 +1,4 @@
--- Settings → Providers → an agent's Runtime tab: how Zeron starts it on the chosen device
+-- Settings → Harnesses → an agent's Runtime tab: how Zeron starts it on the chosen device
 
 local host = require("@app/screens/settings/host")
 local ds = require("@ds")

@@ -26,7 +26,7 @@ local function open_with_models(): any
 	app:command("settings_stub.sign_in")
 	app:command("shell.settings")
 	app:frames(20)
-	app:click(`{NAV} >> role:tab "Providers"`)
+	app:click(`{NAV} >> role:tab "Harnesses"`)
 	app:frames(30)
 	return app
 end
@@ -55,7 +55,7 @@ local function choose_device(app: any, label: string)
 	app:frames(30)
 end
 
-test("Providers' fallback model is opt-in, device-scoped, and saved through the versioned engine setting", function()
+test("Harnesses' fallback model is opt-in, device-scoped, and saved through the versioned engine setting", function()
 	local app = open_with_models()
 	expect(app:has(`{PAGE} >> "Fallback model"`)).to_be(true)
 	expect(app:has(`{PAGE} >> "Off"`)).to_be(true)
@@ -84,7 +84,7 @@ test("Providers' fallback model is opt-in, device-scoped, and saved through the 
 	expect(app:error()).to_be(nil)
 end)
 
-test("Providers hides the fallback model row on Cloud", function()
+test("Harnesses hides the fallback model row on Cloud", function()
 	local app = open_with_models()
 	app:command("cloud_stub.offer")
 	choose_device(app, "Cloud")
