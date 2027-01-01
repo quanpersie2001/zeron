@@ -118,8 +118,8 @@
       "collapse_finished": "Collapse {n} finished subagents",
       "expand_finished": "Expand {n} finished subagents",
       "finished": "{n} finished",
-      "child_threads": "Child threads",
-      "open_child_thread": "Open child thread {title}"
+      "child_threads": "Child chats",
+      "open_child_thread": "Open child chat {title}"
     },
     "session_card": {
       "ago": "{when} ago",
@@ -448,20 +448,20 @@
         "label": "Pull request {n}, {state, select, open {open} merged {merged} closed {closed} other {draft}}"
       },
       "subagents_running": "{n, plural, one {# agent running} other {# agents running}}",
-      "session_name": "Session name",
+      "session_name": "Chat name",
       "archive": "Archive",
       "unarchive": "Unarchive",
-      "session_actions": "Session actions",
+      "session_actions": "Chat actions",
       "projects": "Projects",
       "devices": "Devices",
-      "sessions": "Sessions",
+      "sessions": "Chats",
       "new_chat_in": "New chat in {name}",
       "new_chat_in_on": "New chat in {name} on {device}",
       "new_chat": "New chat",
       "search": "Search",
       "pinned": "Pinned",
       "drop_to_pin": "Drop here to pin",
-      "drop_sessions": "Drop sessions here",
+      "drop_sessions": "Drop chats here",
       "archived": "Archived",
       "section_options": "Section options",
       "rename": "Rename",
@@ -499,7 +499,7 @@
         "activity": "Activity",
         "activity_settings": "Activity settings…"
       },
-      "empty": "No sessions yet",
+      "empty": "No chats yet",
       "resize": "Resize sidebar",
       "show_less": "Show less",
       "empty_projects_word": "Empty",
@@ -780,8 +780,8 @@
       "delegated": {
         "stopped": "Stopped",
         "open_chat": "Open {title}",
-        "delegating": "{n, plural, one {Delegating to a child thread} other {Delegating to # child threads}}",
-        "delegated": "{n, plural, one {Delegated to a child thread} other {Delegated to # child threads}}",
+        "delegating": "{n, plural, one {Delegating to a child chat} other {Delegating to # child chats}}",
+        "delegated": "{n, plural, one {Delegated to a child chat} other {Delegated to # child chats}}",
         "starting": "{n, plural, one {Starting a chat} other {Starting # chats}}",
         "started": "{n, plural, one {Started a chat} other {Started # chats}}",
         "messaging": "{n, plural, one {Messaging a chat} other {Messaging # chats}}",
@@ -791,7 +791,7 @@
         "needs_approval": "Needs approval",
         "asks": "Has a question",
         "failed": "Failed",
-        "untitled": "Child thread"
+        "untitled": "Child chat"
       },
       "add_to_chat": "Add to chat",
       "ask_side": "Ask in side chat",
@@ -914,8 +914,8 @@
       "hide_finished": "Hide {n} finished",
       "queued_messages": "Queued messages",
       "queued": "Queued",
-      "child_threads": "Child threads",
-      "agents_mixed": "Subagents and child threads"
+      "child_threads": "Child chats",
+      "agents_mixed": "Subagents and child chats"
     },
     "composer_mentions": {
       "files": "Files",
@@ -1069,7 +1069,7 @@
     "command_palette": {
       "scope": {
         "all": "All",
-        "sessions": "Sessions",
+        "sessions": "Chats",
         "commands": "Commands",
         "files": "Files",
         "settings": "Settings"
@@ -1081,7 +1081,7 @@
       "back_from": "Back from {title}",
       "back_tip": "Back  ⌫",
       "search": "Search",
-      "placeholder": "Search sessions, commands and settings…",
+      "placeholder": "Search chats, commands and settings…",
       "next_scope": "Next scope",
       "show_all_n": "Show all {n} {what}",
       "archived": "Archived",
@@ -1254,10 +1254,10 @@
         "terms": "web link url browser tab panel zeron external"
       },
       "thread_naming": {
-        "label": "Thread naming",
-        "terms": "titles rename sessions model",
-        "session_agent": "Session agent",
-        "auto": "Each thread is named by its own agent.",
+        "label": "Chat naming",
+        "terms": "titles rename sessions chats threads model",
+        "session_agent": "Chat agent",
+        "auto": "Each chat is named by its own agent.",
         "model": "A small model keeps titles fast and cheap."
       },
       "git": "Git",
@@ -1399,7 +1399,7 @@
       },
       "wallpaper": {
         "label": "Wallpaper",
-        "terms": "background image picture new thread plugin scene",
+        "terms": "background image picture new thread new chat plugin scene",
         "none": "None",
         "none_description": "A new chat opens on the window itself.",
         "image_description": "A picture of your own.",
@@ -1473,7 +1473,7 @@
         "description": "None while Zeron is the app you're in."
       },
       "sounds": {
-        "label": "Session sounds",
+        "label": "Chat sounds",
         "terms": "audio chime mute"
       },
       "sound_done": {
@@ -1499,7 +1499,7 @@
     "files": {
       "title": "Files",
       "terms": "editor autosave wrap hidden",
-      "description": "How files are edited and listed in a session's files.",
+      "description": "How files are edited and listed in a chat's files.",
       "editor": "Editor",
       "tree": "Tree",
       "autosave": {
@@ -1577,13 +1577,13 @@
       },
       "destination": {
         "label": "Destination",
-        "terms": "session composer",
-        "last_description": "Use the open session, or return to the last session used for an Appshot.",
-        "new_description": "Stage captures in a new-session composer, keeping existing drafts intact.",
-        "automatic_description": "Use the open session, or the new-session composer when no session is open.",
+        "terms": "session chat composer",
+        "last_description": "Use the open chat, or return to the last chat used for an Appshot.",
+        "new_description": "Stage captures in a new-chat composer, keeping existing drafts intact.",
+        "automatic_description": "Use the open chat, or the new-chat composer when no chat is open.",
         "automatic": "Automatic",
-        "last": "Last session",
-        "new": "New session"
+        "last": "Last chat",
+        "new": "New chat"
       },
       "capture": {
         "label": "Window capture",
@@ -1599,8 +1599,8 @@
       }
     },
     "providers": {
-      "title": "Providers",
-      "terms": "harnesses agents cli claude code codex cursor devin grok hermes pi opencode antigravity muse omp oh my pi install enable disable accounts sign in login",
+      "title": "Harnesses",
+      "terms": "providers harnesses agents cli claude code codex cursor devin grok hermes pi opencode antigravity muse omp oh my pi install enable disable accounts sign in login",
       "agent_settings": "Agent settings",
       "runtime": {
         "tabs": "Agent settings sections",
@@ -1688,7 +1688,7 @@
       "native_subagents": {
         "label": "Native subagents",
         "terms": "subagent delegate side chats tasks spawn",
-        "description": "Off, it delegates through child threads."
+        "description": "Off, it delegates through child chats."
       },
       "code_mode": {
         "label": "Code mode",
@@ -1800,8 +1800,8 @@
         "add": "Add to {device}",
         "adding_hint": "This can take a minute.",
         "added_title": "{name} is ready",
-        "added_body": "It's in your providers on {device}, switched on.",
-        "open_providers": "Open Providers",
+        "added_body": "It's in your harnesses on {device}, switched on.",
+        "open_providers": "Open Harnesses",
         "failed_title": "Couldn't add {name}",
         "failed_offline": "Zeron can't reach {device}. Nothing was changed.",
         "failed_body": "{reason}. Nothing was changed on {device}.",
@@ -1821,7 +1821,7 @@
           "terms": "custom local command own agent",
           "description": "One you built, or one that isn't in the registry yet. It runs on {device}, speaking the Agent Client Protocol.",
           "name": "Name",
-          "name_hint": "How it shows in your providers and the composer.",
+          "name_hint": "How it shows in your harnesses and the composer.",
           "name_placeholder": "Halcyon agent",
           "command": "Command",
           "command_hint": "The program and its arguments, as you'd run them in a terminal.",
@@ -1988,9 +1988,9 @@
       "last_seen": "Last seen {ago}",
       "couldnt_rename": "Couldn't rename it",
       "try_later": "Try again in a moment.",
-      "description": "The computers your sessions sync across.",
+      "description": "The computers your chats sync across.",
       "empty_title": "No devices yet",
-      "empty_body": "Sign in to sync your sessions across your devices.",
+      "empty_body": "Sign in to sync your chats across your devices.",
       "this_device": "This device",
       "rename": "Rename",
       "remove_one": {
@@ -2002,7 +2002,7 @@
       "remove": "Remove…",
       "remove_online": "Online now. Quit Zeron on it first.",
       "remove_title": "Remove “{name}”?",
-      "remove_body": "It disappears from your devices everywhere. Its sessions and projects stay, so you can still read them, and nothing on the computer itself is deleted. If Zeron opens on it again, it comes back.",
+      "remove_body": "It disappears from your devices everywhere. Its chats and projects stay, so you can still read them, and nothing on the computer itself is deleted. If Zeron opens on it again, it comes back.",
       "remove_confirm": "Remove device",
       "couldnt_remove": "Couldn't remove it",
       "online_now": "It's online now. Quit Zeron on it, then try again.",
@@ -2010,11 +2010,11 @@
     },
     "projects": {
       "title": "Projects",
-      "description": "The folders your sessions work in, on each of your devices.",
+      "description": "The folders your chats work in, on each of your devices.",
       "terms": "projects folders repositories repos rename remove delete forget finder file manager explorer icon emoji color picture",
       "yours": {
         "label": "Your projects",
-        "terms": "folders paths devices sessions"
+        "terms": "folders paths devices sessions chats"
       },
       "rename_one": {
         "label": "Rename a project",
@@ -2029,8 +2029,8 @@
       "cloud": "Cloud",
       "device_gone": "A removed device",
       "its_device": "its device",
-      "sessions": "{n, plural, one {# session} other {# sessions}}",
-      "no_sessions": "No sessions",
+      "sessions": "{n, plural, one {# chat} other {# chats}}",
+      "no_sessions": "No chats",
       "more_for": "More for {name}",
       "name_of": "Name for {name}",
       "rename": "Rename",
@@ -2040,8 +2040,8 @@
       "show": "Show in {platform, select, linux {File Manager} windows {Explorer} other {Finder}}",
       "remove": "Remove…",
       "remove_title": "Remove “{name}”?",
-      "remove_sessions": "{n, plural, one {Its session is deleted for good, on every device.} other {Its # sessions are deleted for good, on every device.}}",
-      "remove_none": "It has no sessions.",
+      "remove_sessions": "{n, plural, one {Its chat is deleted for good, on every device.} other {Its # chats are deleted for good, on every device.}}",
+      "remove_none": "It has no chats.",
       "remove_running": "{n, plural, one {One of them is running now and is stopped first.} other {# of them are running now and are stopped first.}}",
       "remove_running_only": "It's running now and is stopped first.",
       "remove_keeps_folder": "The folder {path} stays on {device} with all its files. Zeron just forgets it.",
@@ -2051,7 +2051,7 @@
       "couldnt_rename": "Couldn't rename it",
       "couldnt_show": "Couldn't show the folder",
       "empty_title": "No projects yet",
-      "empty_body": "Add a folder on one of your devices to start sessions in it.",
+      "empty_body": "Add a folder on one of your devices to start chats in it.",
       "nothing_found": "No projects match",
       "nothing_found_body": "Try another name or folder.",
       "offline_title": "Can't show your projects"
@@ -2215,28 +2215,28 @@
     },
     "archived": {
       "title": "Archived",
-      "description": "{n, plural, one {# session, hidden from the sidebar until restored.} other {# sessions, hidden from the sidebar until restored.}}",
+      "description": "{n, plural, one {# chat, hidden from the sidebar until restored.} other {# chats, hidden from the sidebar until restored.}}",
       "description_none": "Hidden from the sidebar until restored.",
       "empty_title": "Nothing archived",
-      "empty_body": "Archive a session from its menu in the sidebar.",
-      "search": "Search archived sessions",
-      "none_match": "No archived sessions match “{q}”",
+      "empty_body": "Archive a chat from its menu in the sidebar.",
+      "search": "Search archived chats",
+      "none_match": "No archived chats match “{q}”",
       "group": {
         "today": "Today",
         "yesterday": "Yesterday",
         "week": "This week",
         "earlier": "Earlier"
       },
-      "untitled": "Untitled session",
+      "untitled": "Untitled chat",
       "restore": "Restore to sidebar",
       "delete_one": "Delete…",
       "delete_all": "Delete all",
-      "delete_all_title": "Delete all archived sessions?",
-      "sessions": "{n, plural, one {# archived session} other {# archived sessions}}",
+      "delete_all_title": "Delete all archived chats?",
+      "sessions": "{n, plural, one {# archived chat} other {# archived chats}}",
       "its_machine": " and its Cloud machine",
       "machines": "{n, plural, one {, and # Cloud machine,} other {, and # Cloud machines,}}",
       "delete_all_body": "{what} will be permanently deleted. This can’t be undone.",
-      "couldnt_delete": "{n, plural, one {Couldn’t delete # archived session. Try again.} other {Couldn’t delete # archived sessions. Try again.}}",
+      "couldnt_delete": "{n, plural, one {Couldn’t delete # archived chat. Try again.} other {Couldn’t delete # archived chats. Try again.}}",
       "show_more": "Show more"
     },
     "shell": {
@@ -2470,9 +2470,9 @@
         "label": "Signed in as",
         "terms": "email address mail account organization sync",
         "not_signed_in": "Not signed in",
-        "local": "Sessions stay on this computer.",
-        "org": "In {org}. Your sessions sync across your devices.",
-        "sync": "Your sessions sync across your devices."
+        "local": "Chats stay on this computer.",
+        "org": "In {org}. Your chats sync across your devices.",
+        "sync": "Your chats sync across your devices."
       },
       "card": {
         "label": "Member card",
@@ -2491,7 +2491,7 @@
         "busy": "Signing out…",
         "description": "This computer stops syncing until you sign in again.",
         "confirm_title": "Sign out of Zeron?",
-        "confirm_body": "Your sessions stay in your account. On this computer, setup opens again."
+        "confirm_body": "Your chats stay in your account. On this computer, setup opens again."
       },
       "delete": {
         "label": "Delete account",
@@ -2523,7 +2523,7 @@
         "name_description": "How your team sees you, beside every chat you share.",
         "card": "Your member card",
         "card_description": "Numbered by when you joined, with an address of your own.",
-        "sessions": "Your sessions, everywhere",
+        "sessions": "Your chats, everywhere",
         "sessions_description": "Pick up any chat on your phone or another computer.",
         "sign_in": "Sign in"
       },
@@ -2734,8 +2734,8 @@
     "mcp": {
       "title": "MCP",
       "terms": "mcp servers model context protocol tools connectors integrations oauth vault linear notion sentry stripe vercel",
-      "description_synced": "Tools your agents can use in every chat, with any provider. Sign-ins sync to your devices and Cloud with Zeron Vault.",
-      "description_local": "Tools your agents can use in every chat, with any provider. Kept on this device; sign in to Zeron to sync them to your other devices.",
+      "description_synced": "Tools your agents can use in every chat, with any harness. Sign-ins sync to your devices and Cloud with Zeron Vault.",
+      "description_local": "Tools your agents can use in every chat, with any harness. Kept on this device; sign in to Zeron to sync them to your other devices.",
       "servers": {
         "title": "Your servers",
         "terms": "connected servers accounts sign in sign out enable disable work personal"
@@ -2950,7 +2950,7 @@
         },
         "list_sep": ", ",
         "list_last": "{rest} and {last}",
-        "notice": "{by} is showing {list} sessions only",
+        "notice": "{by} is showing {list} chats only",
         "show_all": "Show all"
       },
       "project_filter": {
@@ -2975,7 +2975,7 @@
         "link_not_ready": "Conversation link is not ready yet",
         "codex_link": "Codex conversation link",
         "harness_session_id": "Harness session ID",
-        "session_id": "Session ID",
+        "session_id": "Chat ID",
         "pin": "Pin",
         "unpin": "Unpin",
         "move_to": "Move to",
@@ -2992,9 +2992,9 @@
         "remove_title": "Remove project?",
         "this_project": "this project",
         "its_device": "its device",
-        "removing_where": "Choose where to remove “{name}”. Its sessions there are permanently deleted. This can’t be undone.",
-        "checkout": "{n, plural, one {# session} other {# sessions}} · {path}",
-        "removing": "Removing “{name}” permanently deletes {n, plural, one {its # session} other {its # sessions}} on {device}. This can’t be undone.",
+        "removing_where": "Choose where to remove “{name}”. Its chats there are permanently deleted. This can’t be undone.",
+        "checkout": "{n, plural, one {# chat} other {# chats}} · {path}",
+        "removing": "Removing “{name}” permanently deletes {n, plural, one {its # chat} other {its # chats}} on {device}. This can’t be undone.",
         "couldnt_remove": "Couldn't remove the project",
         "edit": {
           "title": "Edit project",
@@ -3048,19 +3048,19 @@
         }
       },
       "session": {
-        "new_session": "New session",
+        "new_session": "New chat",
         "will_delete": "“{title}” will be permanently deleted. This can’t be undone.",
-        "will_delete_some": "{n, plural, one {# session} other {# sessions}} will be permanently deleted. This can’t be undone.",
+        "will_delete_some": "{n, plural, one {# chat} other {# chats}} will be permanently deleted. This can’t be undone.",
         "will_delete_with": "{will} {also}",
         "also_deletes_side": "{n, plural, one {This also deletes {of, plural, one {its} other {their}} side chat.} other {This also deletes {of, plural, one {its} other {their}} # side chats.}}",
-        "also_deletes_subagents": "{n, plural, one {This also deletes {of, plural, one {its} other {their}} child thread.} other {This also deletes {of, plural, one {its} other {their}} # child threads.}}",
-        "also_deletes_both": "This also deletes {of, plural, one {its} other {their}} {subagents, plural, one {# child thread} other {# child threads}} and {sides, plural, one {# side chat} other {# side chats}}.",
-        "delete_title": "Delete session?",
-        "delete_title_some": "{n, plural, one {Delete # session?} other {Delete # sessions?}}",
+        "also_deletes_subagents": "{n, plural, one {This also deletes {of, plural, one {its} other {their}} child chat.} other {This also deletes {of, plural, one {its} other {their}} # child chats.}}",
+        "also_deletes_both": "This also deletes {of, plural, one {its} other {their}} {subagents, plural, one {# child chat} other {# child chats}} and {sides, plural, one {# side chat} other {# side chats}}.",
+        "delete_title": "Delete chat?",
+        "delete_title_some": "{n, plural, one {Delete # chat?} other {Delete # chats?}}",
         "couldnt_delete": "Couldn’t delete “{title}”",
-        "rename_title": "Rename session",
+        "rename_title": "Rename chat",
         "name": "Name",
-        "name_placeholder": "Session name"
+        "name_placeholder": "Chat name"
       }
     },
     "boundary": {
@@ -3070,7 +3070,7 @@
       },
       "screen": {
         "update_notice": "The update notice",
-        "session_page": "The session page",
+        "session_page": "The chat page",
         "new_chat_page": "The new chat page",
         "composer": "The composer",
         "panel": "The panel",
@@ -3086,8 +3086,8 @@
       }
     },
     "title_bar": {
-      "hide_details": "Hide session details",
-      "show_details": "Show session details",
+      "hide_details": "Hide chat details",
+      "show_details": "Show chat details",
       "panel": "Panel",
       "panel_tooltip": "Panel  {key}"
     },
@@ -3100,8 +3100,8 @@
       "title": {
         "shell_new_chat": "New chat",
         "shell_new_project": "New project",
-        "shell_archive": "Archive session",
-        "shell_pin": "Pin or unpin this session",
+        "shell_archive": "Archive chat",
+        "shell_pin": "Pin or unpin this chat",
         "shell_model_picker": "Choose model",
         "shell_toggle_sidebar": "Toggle sidebar",
         "shell_toggle_files": "Toggle panel",
@@ -3111,9 +3111,9 @@
         "panel_new_browser_tab": "New Browser Tab",
         "panel_focus_address": "Open Location",
         "panel_reload_page": "Reload Page",
-        "shell_next_session": "Next session",
-        "shell_previous_session": "Previous session",
-        "session_n": "Session {i}",
+        "shell_next_session": "Next chat",
+        "shell_previous_session": "Previous chat",
+        "session_n": "Chat {i}",
         "shell_palette": "Search",
         "shell_check_updates": "Check for Updates…",
         "shell_settings": "Settings",
@@ -3125,14 +3125,14 @@
         "shell_focus_composer": "Focus composer"
       },
       "group": {
-        "sessions": "Sessions",
+        "sessions": "Chats",
         "panels": "Panels",
         "go": "Go",
         "app": "App"
       }
     },
     "palette": {
-      "sessions": "Sessions",
+      "sessions": "Chats",
       "open": "Open",
       "unarchive": "Unarchive",
       "new_chat_in": "New chat in…",
@@ -3159,12 +3159,12 @@
       "actions": "Actions",
       "new_project": "New project",
       "toggle_sidebar": "Toggle sidebar",
-      "archive_session": "Archive session",
+      "archive_session": "Archive chat",
       "settings": "Settings",
       "settings_page": "Settings: {title}",
       "go_to": "Go to",
       "frosted_glass": "Frosted glass",
-      "search": "Search sessions, commands and files…",
+      "search": "Search chats, commands and files…",
       "app": "App",
       "reload_zeron": "Reload Zeron",
       "reload_interface": "Reload interface",
@@ -3302,8 +3302,8 @@
       "wake_failed": "Couldn't wake this chat",
       "waiting_more": "{first} and {n} more",
       "waiting_on_chat": "Another chat",
-      "stop_delegated": "Stop child threads",
-      "stop_delegated_failed": "Couldn't stop the child threads"
+      "stop_delegated": "Stop child chats",
+      "stop_delegated_failed": "Couldn't stop the child chats"
     }
   },
   "onboarding": {
@@ -3457,8 +3457,8 @@
       "placeholder": "Ask the side chat…",
       "didnt_send": "Your message didn't send",
       "file_too_large": "That file is too large to upload (24 MB max).",
-      "child_thread": "Child thread",
-      "thread_placeholder": "Message this child thread…",
+      "child_thread": "Child chat",
+      "thread_placeholder": "Message this child chat…",
       "knows": "This side chat knows what's in {title}.",
       "blank_device": "Starts empty: it runs on another computer.",
       "blank_project": "Starts empty: it works in another project."
@@ -3736,8 +3736,8 @@
       "deny": "Deny",
       "answer": "Answer in its chat",
       "other": "Something else",
-      "failed": "Couldn't answer that child thread",
-      "stop_failed": "Couldn't stop that child thread"
+      "failed": "Couldn't answer that child chat",
+      "stop_failed": "Couldn't stop that child chat"
     },
     "branch": {
       "old_host": "Update Zeron on this chat's computer to branch it.",
@@ -3790,7 +3790,7 @@
     "escape_hint": "Escape moves to the file's tab",
     "nothing": {
       "title": "Nothing open",
-      "body": "Open a session to use its panel."
+      "body": "Open a chat to use its panel."
     },
     "close_question": {
       "title": "Close this tab?",
@@ -3798,8 +3798,8 @@
       "unsaved": "“{title}” has unsaved changes. Closing the tab lets them go."
     },
     "terminal": {
-      "no_session": "This tab has no session to run in.",
-      "offline": "Zeron can't reach this session's device right now.",
+      "no_session": "This tab has no chat to run in.",
+      "offline": "Zeron can't reach this chat's device right now.",
       "update": "Update Zeron to use terminals here.",
       "failed": "The terminal didn't open",
       "label": "Terminal"
@@ -3900,7 +3900,7 @@
       "credentials": "Use an address without an embedded username or password."
     },
     "home": {
-      "label": "Session home",
+      "label": "Chat home",
       "open": "Open",
       "unknown_device": "Unknown device",
       "away": "Away: it can't be reached now",
@@ -3953,8 +3953,8 @@
       "port_copied": "URL copied",
       "port_closed": "Closed",
       "previews_unavailable": "Local previews aren't available right now",
-      "child_threads": "Child threads",
-      "open_child_thread": "Open child thread {title}"
+      "child_threads": "Child chats",
+      "open_child_thread": "Open child chat {title}"
     },
     "host_file": {
       "outside": "Outside the chat's folder",
@@ -3983,7 +3983,7 @@
     },
     "unreachable": {
       "title": "Can't reach these files",
-      "body": "The device this session runs on isn't answering."
+      "body": "The device this chat runs on isn't answering."
     },
     "unreadable": {
       "title": "These files couldn't be read",
@@ -3991,14 +3991,14 @@
     },
     "none": {
       "title": "No files here",
-      "body": "Open a session in a project to see its files."
+      "body": "Open a chat in a project to see its files."
     },
     "broken": {
       "title": "Files didn't load",
       "body": "Save the file again once it's fixed, and they come back here as they were."
     },
     "workspace": {
-      "offline": "Zeron can't reach this session's device right now.",
+      "offline": "Zeron can't reach this chat's device right now.",
       "unreadable_text": "It isn't text Zeron can read.",
       "not_remade": "{name} couldn't be made again",
       "not_saved": "{name} couldn't be saved",
@@ -4120,7 +4120,7 @@
           "title": "See your name, username and picture"
         },
         "sessions_read": {
-          "title": "See your sessions' titles and status"
+          "title": "See your chats' titles and status"
         },
         "messages_read": {
           "title": "Read messages in the open chat"
@@ -4650,7 +4650,7 @@
     },
     "model_switch": {
       "model_title": "Switch model?",
-      "provider_title": "Switch provider?",
+      "provider_title": "Switch harness?",
       "model_lead": "Your next response will be slower and use more tokens",
       "provider_lead": "{to} starts from a text copy of this chat",
       "model_body": "Switching to {to} means the full history gets re-read on your next message. Changing models mid-conversation may degrade performance.",
@@ -4658,7 +4658,7 @@
       "provider_body": "{to_agent} has never seen this chat. The {from_agent} session is closed; on your next message the conversation so far is handed to {to_agent} as plain text. Tool results, open files and {from_agent}'s cache are not carried over.",
       "yes": "Yes, switch to {to}",
       "model_note": "Model changed from {from} to {to}.",
-      "provider_note": "Provider changed from {from_agent} to {to_agent}."
+      "provider_note": "Harness changed from {from_agent} to {to_agent}."
     },
     "cloud_group": "Cloud · {name}",
     "message_rail": {

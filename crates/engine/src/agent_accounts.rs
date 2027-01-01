@@ -8355,7 +8355,7 @@ mod tests {
             .to_string();
         for error in [start, direct, capture] {
             assert!(error.contains(&format!("{} can't be run", missing.display())));
-            assert!(error.contains("Settings › Providers › Codex"));
+            assert!(error.contains("Settings › Harnesses › Codex"));
             assert!(!error.contains("was not found on this device"));
         }
         assert_eq!(installs.load(std::sync::atomic::Ordering::SeqCst), 0);

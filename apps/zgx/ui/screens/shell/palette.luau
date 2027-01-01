@@ -387,12 +387,12 @@ local function root(): { Item }
 			section = locale.s("shell.palette.actions"),
 			icon = "pen-new-square",
 			shortcut = "cmd+n",
-			keywords = "session start",
+			keywords = "session chat start",
 			run = function()
 				route.new_chat()
 			end,
 		},
-		{ id = "a-new-in", label = locale.s("shell.palette.new_chat_in"), section = locale.s("shell.palette.actions"), icon = "folder", keywords = "project session start", page = projects_page },
+		{ id = "a-new-in", label = locale.s("shell.palette.new_chat_in"), section = locale.s("shell.palette.actions"), icon = "folder", keywords = "project session chat start", page = projects_page },
 		{
 			id = "a-project",
 			label = locale.s("shell.palette.new_project"),

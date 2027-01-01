@@ -448,20 +448,20 @@
         "label": "拉取请求 {n}，{state, select, open {打开} merged {已合并} closed {已关闭} other {草稿}}"
       },
       "subagents_running": "{n, plural, other {# 个智能体运行中}}",
-      "session_name": "会话名称",
+      "session_name": "对话名称",
       "archive": "归档",
       "unarchive": "取消归档",
-      "session_actions": "会话操作",
+      "session_actions": "对话操作",
       "projects": "项目",
       "devices": "设备",
-      "sessions": "会话",
+      "sessions": "对话",
       "new_chat_in": "在 {name} 中新建对话",
       "new_chat_in_on": "在 {device} 上的 {name} 中新建对话",
       "new_chat": "新建对话",
       "search": "搜索",
       "pinned": "已置顶",
       "drop_to_pin": "拖到此处以置顶",
-      "drop_sessions": "将会话拖到此处",
+      "drop_sessions": "将对话拖到此处",
       "archived": "已归档",
       "section_options": "分区选项",
       "rename": "重命名",
@@ -480,7 +480,7 @@
         "created": "创建时间",
         "branch": "分支",
         "pr": "拉取请求",
-        "harness": "提供方",
+        "harness": "Harness",
         "project_icon": "项目图标",
         "location": "位置",
         "project_filter": "项目筛选",
@@ -492,14 +492,14 @@
         "compact": "紧凑",
         "create_section": "创建分区",
         "kids": "子对话",
-        "keep_active": "折叠时显示活跃会话",
+        "keep_active": "折叠时显示活跃对话",
         "devices_first": "设备优先",
         "projects_first": "项目优先",
         "empty_projects": "空项目",
         "activity": "动态",
         "activity_settings": "动态设置…"
       },
-      "empty": "暂无会话",
+      "empty": "暂无对话",
       "resize": "调整侧边栏大小",
       "show_less": "显示更少",
       "empty_projects_word": "空项目",
@@ -1039,7 +1039,7 @@
       "open_page": "再次打开页面",
       "signed_in": "已登录 {name}",
       "signed_in_as": "已登录为 {who}。",
-      "signed_in_hint": "它的聊天使用此登录。",
+      "signed_in_hint": "它的对话使用此登录。",
       "sign_out": "退出登录",
       "code_check": "请确认此代码与打开的页面上的代码一致，然后在页面上确认。",
       "use_key": "使用 {method}",
@@ -1069,7 +1069,7 @@
     "command_palette": {
       "scope": {
         "all": "全部",
-        "sessions": "会话",
+        "sessions": "对话",
         "commands": "命令",
         "files": "文件",
         "settings": "设置"
@@ -1081,7 +1081,7 @@
       "back_from": "从{title}返回",
       "back_tip": "返回  ⌫",
       "search": "搜索",
-      "placeholder": "搜索会话、命令和设置…",
+      "placeholder": "搜索对话、命令和设置…",
       "next_scope": "下一个范围",
       "show_all_n": "显示全部 {n} 个{what}",
       "archived": "已归档",
@@ -1122,7 +1122,7 @@
       "copy_path": "拷贝路径",
       "reveal": "在{platform, select, linux {文件管理器} windows {资源管理器} other {访达}}中显示",
       "copied_link": "已拷贝链接",
-      "link_not_ready": "此聊天的链接尚未就绪",
+      "link_not_ready": "此对话的链接尚未就绪",
       "looking": "正在查找…",
       "nothing": "没有可打开的内容",
       "open_preview": "打开预览",
@@ -1255,8 +1255,8 @@
       },
       "thread_naming": {
         "label": "对话命名",
-        "terms": "标题 重命名 会话 模型 titles rename sessions model",
-        "session_agent": "会话智能体",
+        "terms": "标题 重命名 会话 对话 模型 titles rename sessions chats threads model",
+        "session_agent": "对话智能体",
         "auto": "每个对话由其智能体命名。",
         "model": "使用小型模型快速、低成本地生成标题。"
       },
@@ -1399,7 +1399,7 @@
       },
       "wallpaper": {
         "label": "墙纸",
-        "terms": "背景 图像 图片 新建对话 插件 场景 background image picture new thread plugin scene",
+        "terms": "背景 图像 图片 新建对话 插件 场景 background image picture new thread new chat plugin scene",
         "none": "无",
         "none_description": "新建对话直接显示窗口本身。",
         "image_description": "你自己的图片。",
@@ -1473,7 +1473,7 @@
         "description": "使用 Zeron 时不显示通知。"
       },
       "sounds": {
-        "label": "会话声音",
+        "label": "对话声音",
         "terms": "音频 提示音 静音 audio chime mute"
       },
       "sound_done": {
@@ -1499,7 +1499,7 @@
     "files": {
       "title": "文件",
       "terms": "编辑器 自动保存 换行 隐藏 editor autosave wrap hidden",
-      "description": "会话中文件的编辑和显示方式。",
+      "description": "对话中文件的编辑和显示方式。",
       "editor": "编辑器",
       "tree": "文件树",
       "autosave": {
@@ -1577,13 +1577,13 @@
       },
       "destination": {
         "label": "目标位置",
-        "terms": "会话 输入框 session composer",
-        "last_description": "使用已打开的会话，或返回上次用于 Appshot 的会话。",
-        "new_description": "在新会话的输入框中将截取内容设为待提交，保留现有草稿。",
-        "automatic_description": "使用已打开的会话；没有打开的会话时使用新会话输入框。",
+        "terms": "会话 对话 输入框 session chat composer",
+        "last_description": "使用已打开的对话，或返回上次用于 Appshot 的对话。",
+        "new_description": "在新对话的输入框中将截取内容设为待提交，保留现有草稿。",
+        "automatic_description": "使用已打开的对话；没有打开的对话时使用新对话输入框。",
         "automatic": "自动",
-        "last": "上次会话",
-        "new": "新建会话"
+        "last": "上次对话",
+        "new": "新建对话"
       },
       "capture": {
         "label": "窗口截取",
@@ -1599,8 +1599,8 @@
       }
     },
     "providers": {
-      "title": "提供方",
-      "terms": "提供方 智能体 命令行 安装 启用 停用 账户 登录 harnesses agents cli claude code codex cursor devin grok hermes pi opencode antigravity muse omp oh my pi install enable disable accounts sign in login",
+      "title": "Harness",
+      "terms": "提供方 智能体 命令行 安装 启用 停用 账户 登录 providers harnesses agents cli claude code codex cursor devin grok hermes pi opencode antigravity muse omp oh my pi install enable disable accounts sign in login",
       "agent_settings": "智能体设置",
       "runtime": {
         "tabs": "智能体设置分区",
@@ -1736,10 +1736,10 @@
       "rename": {
         "label": "名称",
         "terms": "重命名 显示名称 智能体 rename display name agent",
-        "description": "仅更改显示名称。它的 id 保持不变，因此聊天、模型选择和启动设置仍属于它。",
+        "description": "仅更改显示名称。它的 id 保持不变，因此对话、模型选择和启动设置仍属于它。",
         "action": "重命名",
         "title": "重命名 {name}",
-        "body": "仅更改 Zeron 中显示的名称。它的命令、设置、账户和聊天仍属于同一个智能体。",
+        "body": "仅更改 Zeron 中显示的名称。它的命令、设置、账户和对话仍属于同一个智能体。",
         "field": "名称",
         "placeholder": "Halcyon 智能体"
       },
@@ -1800,8 +1800,8 @@
         "add": "添加到 {device}",
         "adding_hint": "这可能需要一分钟。",
         "added_title": "{name} 已就绪",
-        "added_body": "它已出现在 {device} 的提供方中，并已开启。",
-        "open_providers": "打开提供方",
+        "added_body": "它已出现在 {device} 的 Harness 中，并已开启。",
+        "open_providers": "打开 Harness",
         "failed_title": "无法添加 {name}",
         "failed_offline": "Zeron 无法连接到 {device}。未做任何更改。",
         "failed_body": "{reason}。{device} 上未做任何更改。",
@@ -1821,7 +1821,7 @@
           "terms": "自定义 本地 命令 custom local command own agent",
           "description": "你自己构建的，或尚未收录在注册表中的智能体。它在 {device} 上运行，使用 Agent Client Protocol。",
           "name": "名称",
-          "name_hint": "在提供方和输入框中显示的名称。",
+          "name_hint": "在 Harness 和输入框中显示的名称。",
           "name_placeholder": "Halcyon 智能体",
           "command": "命令",
           "command_hint": "程序及其参数，与在终端中运行时相同。",
@@ -1882,10 +1882,10 @@
         "loading": "正在加载模型…",
         "label": "用量回退",
         "row_label": "回退模型",
-        "description": "当默认模型的用量耗尽时，选择全新聊天要使用的模型。",
+        "description": "当默认模型的用量耗尽时，选择全新对话要使用的模型。",
         "row_description": "除非你选择模型，否则保持关闭。仅此设备上的新草稿会使用；Zeron 会先提供可切换的其他账户。",
         "off": "关闭",
-        "terms": "用量 回退 配额 限制 耗尽 默认 模型 账户 新聊天 usage fallback quota limit exhausted default model account new chat",
+        "terms": "用量 回退 配额 限制 耗尽 默认 模型 账户 新聊天 对话 usage fallback quota limit exhausted default model account new chat",
         "outdated": "请更新 {device} 上的 Zeron 以选择回退模型。",
         "couldnt_load": "无法加载回退模型选择。",
         "couldnt_save": "无法保存回退模型",
@@ -1936,7 +1936,7 @@
         "update_needed": "需要 CLI {version} 或更高版本。",
         "update_agent": "更新",
         "update_required_title": "模型需要更新 CLI",
-        "update_required_note": "更新此代理的 CLI 后，才能选择这些模型。",
+        "update_required_note": "更新此智能体的 CLI 后，才能选择这些模型。",
         "errors": {
           "empty": "请输入模型 ID。",
           "too_long": "这个 ID 太长了。",
@@ -1988,9 +1988,9 @@
       "last_seen": "上次在线：{ago}",
       "couldnt_rename": "无法重命名",
       "try_later": "请稍后重试。",
-      "description": "同步会话的电脑。",
+      "description": "同步对话的电脑。",
       "empty_title": "暂无设备",
-      "empty_body": "登录以在设备间同步会话。",
+      "empty_body": "登录以在设备间同步对话。",
       "this_device": "此设备",
       "rename": "重命名",
       "remove_one": {
@@ -2002,7 +2002,7 @@
       "remove": "移除…",
       "remove_online": "当前在线。请先在该设备上退出 Zeron。",
       "remove_title": "移除“{name}”？",
-      "remove_body": "它会从你所有设备的列表中消失。它的会话和项目会保留，你仍可查看，该电脑上的任何内容都不会被删除。如果再次在它上面打开 Zeron，它会重新出现。",
+      "remove_body": "它会从你所有设备的列表中消失。它的对话和项目会保留，你仍可查看，该电脑上的任何内容都不会被删除。如果再次在它上面打开 Zeron，它会重新出现。",
       "remove_confirm": "移除设备",
       "couldnt_remove": "无法移除",
       "online_now": "它当前在线。请在该设备上退出 Zeron 后重试。",
@@ -2010,11 +2010,11 @@
     },
     "projects": {
       "title": "项目",
-      "description": "你的会话所在的文件夹，按设备列出。",
+      "description": "你的对话所在的文件夹，按设备列出。",
       "terms": "项目 文件夹 仓库 重命名 移除 删除 访达 文件管理器 资源管理器 projects folders repositories repos rename remove delete forget finder file manager explorer 图标 表情 颜色 icon emoji color picture",
       "yours": {
         "label": "你的项目",
-        "terms": "文件夹 路径 设备 会话 folders paths devices sessions"
+        "terms": "文件夹 路径 设备 会话 对话 folders paths devices sessions chats"
       },
       "rename_one": {
         "label": "重命名项目",
@@ -2029,8 +2029,8 @@
       "cloud": "Cloud",
       "device_gone": "已移除的设备",
       "its_device": "其设备",
-      "sessions": "{n, plural, other {# 个会话}}",
-      "no_sessions": "没有会话",
+      "sessions": "{n, plural, other {# 个对话}}",
+      "no_sessions": "没有对话",
       "more_for": "{name}的更多选项",
       "name_of": "{name}的名称",
       "rename": "重命名",
@@ -2040,8 +2040,8 @@
       "show": "在{platform, select, linux {文件管理器} windows {资源管理器} other {访达}}中显示",
       "remove": "移除…",
       "remove_title": "移除“{name}”？",
-      "remove_sessions": "{n, plural, other {它的 # 个会话将在所有设备上被永久删除。}}",
-      "remove_none": "它没有会话。",
+      "remove_sessions": "{n, plural, other {它的 # 个对话将在所有设备上被永久删除。}}",
+      "remove_none": "它没有对话。",
       "remove_running": "{n, plural, other {其中 # 个正在运行，会先被停止。}}",
       "remove_running_only": "它正在运行，会先被停止。",
       "remove_keeps_folder": "文件夹 {path} 及其中所有文件会保留在 {device} 上，Zeron 只是不再记录它。",
@@ -2051,7 +2051,7 @@
       "couldnt_rename": "无法重命名",
       "couldnt_show": "无法显示该文件夹",
       "empty_title": "暂无项目",
-      "empty_body": "在你的某台设备上添加一个文件夹，即可在其中开始会话。",
+      "empty_body": "在你的某台设备上添加一个文件夹，即可在其中开始对话。",
       "nothing_found": "没有匹配的项目",
       "nothing_found_body": "试试其他名称或文件夹。",
       "offline_title": "无法显示你的项目"
@@ -2215,28 +2215,28 @@
     },
     "archived": {
       "title": "已归档",
-      "description": "{n, plural, other {# 个会话，恢复前不会显示在侧边栏中。}}",
+      "description": "{n, plural, other {# 个对话，恢复前不会显示在侧边栏中。}}",
       "description_none": "恢复前不会显示在侧边栏中。",
-      "empty_title": "没有已归档的会话",
-      "empty_body": "在侧边栏中的会话菜单中归档会话。",
-      "search": "搜索已归档的会话",
-      "none_match": "没有与“{q}”匹配的已归档会话",
+      "empty_title": "没有已归档的对话",
+      "empty_body": "在侧边栏中的对话菜单中归档对话。",
+      "search": "搜索已归档的对话",
+      "none_match": "没有与“{q}”匹配的已归档对话",
       "group": {
         "today": "今天",
         "yesterday": "昨天",
         "week": "本周",
         "earlier": "更早"
       },
-      "untitled": "未命名会话",
+      "untitled": "未命名对话",
       "restore": "恢复到侧边栏",
       "delete_one": "删除…",
       "delete_all": "全部删除",
-      "delete_all_title": "删除所有已归档的会话？",
-      "sessions": "{n, plural, other {# 个已归档的会话}}",
+      "delete_all_title": "删除所有已归档的对话？",
+      "sessions": "{n, plural, other {# 个已归档的对话}}",
       "its_machine": "及其 Cloud 机器",
       "machines": "{n, plural, other {，以及 # 台 Cloud 机器，}}",
       "delete_all_body": "{what}将被永久删除。此操作无法撤销。",
-      "couldnt_delete": "{n, plural, other {有 # 个已归档的会话无法删除。请重试。}}",
+      "couldnt_delete": "{n, plural, other {有 # 个已归档的对话无法删除。请重试。}}",
       "show_more": "显示更多"
     },
     "shell": {
@@ -2470,9 +2470,9 @@
         "label": "登录身份",
         "terms": "电子邮件 地址 邮件 账户 组织 同步 email address mail account organization sync",
         "not_signed_in": "未登录",
-        "local": "会话保留在此电脑上。",
-        "org": "属于 {org}。你的会话会在所有设备间同步。",
-        "sync": "你的会话会在所有设备间同步。"
+        "local": "对话保留在此电脑上。",
+        "org": "属于 {org}。你的对话会在所有设备间同步。",
+        "sync": "你的对话会在所有设备间同步。"
       },
       "card": {
         "label": "会员卡",
@@ -2491,7 +2491,7 @@
         "busy": "正在退出登录…",
         "description": "此电脑将停止同步，直到你重新登录。",
         "confirm_title": "退出登录 Zeron？",
-        "confirm_body": "你的会话会保留在账户中。此电脑上将重新打开设置流程。"
+        "confirm_body": "你的对话会保留在账户中。此电脑上将重新打开设置流程。"
       },
       "delete": {
         "label": "删除账户",
@@ -2523,7 +2523,7 @@
         "name_description": "让团队成员在你分享的每个对话旁看到你。",
         "card": "你的会员卡",
         "card_description": "按加入时间编号，拥有专属地址。",
-        "sessions": "随处可用的会话",
+        "sessions": "随处可用的对话",
         "sessions_description": "在手机或另一台电脑上接着聊。",
         "sign_in": "登录"
       },
@@ -2626,7 +2626,7 @@
     "activity": {
       "title": "动态",
       "terms": "动态 收件箱 侧边栏 进行中 休眠 稍后 归档 自动归档 闲置",
-      "description": "把需要你处理的会话放在一个列表里，最新的在最上面。进行中、休眠和已归档的会话收起在列表末尾。",
+      "description": "把需要你处理的对话放在一个列表里，最新的在最上面。进行中、休眠和已归档的对话收起在列表末尾。",
       "view": {
         "label": "动态侧边栏",
         "description": "以动态方式显示侧边栏，而不是按项目或设备分组。也可以在侧边栏的 … 菜单中开启。",
@@ -2634,19 +2634,19 @@
       },
       "list_section": "动态",
       "working": {
-        "label": "将进行中的会话收进“进行中”",
-        "description": "代理运行时，或在等待会唤醒它的后台任务时，会话移入“进行中”；完成或需要你时，回到列表顶部。",
-        "terms": "运行 代理 分组"
+        "label": "将进行中的对话收进“进行中”",
+        "description": "智能体运行时，或在等待会唤醒它的后台任务时，对话移入“进行中”；完成或需要你时，回到列表顶部。",
+        "terms": "运行 智能体 代理 分组"
       },
       "sleep": {
         "label": "休眠",
-        "description": "右键点击会话并选择“休眠”，它会在所有设备上进入“已休眠”直到你选的时间。如果它向你提问、需要批准或失败，会提前唤醒并回到顶部。",
+        "description": "右键点击对话并选择“休眠”，它会在所有设备上进入“已休眠”直到你选的时间。如果它向你提问、需要批准或失败，会提前唤醒并回到顶部。",
         "terms": "稍后 提醒 唤醒"
       },
       "archive_section": "归档",
       "archive_after": {
-        "label": "归档闲置会话",
-        "description": "在这段时间内没有新动态的会话会移入“已归档”。已置顶、进行中、休眠以及等待你处理的会话不受影响。",
+        "label": "归档闲置对话",
+        "description": "在这段时间内没有新动态的对话会移入“已归档”。已置顶、进行中、休眠以及等待你处理的对话不受影响。",
         "terms": "自动 归档 闲置 旧 清理",
         "never": "从不",
         "days": "{n, plural, other {# 天后}}"
@@ -2734,8 +2734,8 @@
     "mcp": {
       "title": "MCP",
       "terms": "mcp 服务器 模型上下文协议 工具 连接器 集成 oauth 保险库 linear notion sentry stripe vercel",
-      "description_synced": "你的智能体可在每个对话、任何提供方中使用这些工具。登录信息通过 Zeron Vault 同步到你的设备和 Cloud。",
-      "description_local": "你的智能体可在每个对话、任何提供方中使用这些工具。仅保存在此设备上；登录 Zeron 即可同步到你的其他设备。",
+      "description_synced": "你的智能体可在每个对话、任何 Harness 中使用这些工具。登录信息通过 Zeron Vault 同步到你的设备和 Cloud。",
+      "description_local": "你的智能体可在每个对话、任何 Harness 中使用这些工具。仅保存在此设备上；登录 Zeron 即可同步到你的其他设备。",
       "servers": {
         "title": "你的服务器",
         "terms": "已连接 服务器 账号 登录 退出 启用 停用 工作 个人"
@@ -2950,7 +2950,7 @@
         },
         "list_sep": "、",
         "list_last": "{rest}和{last}",
-        "notice": "{by}仅显示{list}的会话",
+        "notice": "{by}仅显示{list}的对话",
         "show_all": "显示全部"
       },
       "project_filter": {
@@ -2974,8 +2974,8 @@
         "zeron_link": "Zeron 对话链接",
         "link_not_ready": "对话链接尚未就绪",
         "codex_link": "Codex 对话链接",
-        "harness_session_id": "提供方会话 ID",
-        "session_id": "会话 ID",
+        "harness_session_id": "Harness 会话 ID",
+        "session_id": "对话 ID",
         "pin": "置顶",
         "unpin": "取消置顶",
         "move_to": "移至",
@@ -2992,9 +2992,9 @@
         "remove_title": "移除项目？",
         "this_project": "此项目",
         "its_device": "其设备",
-        "removing_where": "选择要从哪些设备移除“{name}”。这些设备上的会话将被永久删除。此操作无法撤销。",
-        "checkout": "{n, plural, other {# 个会话}} · {path}",
-        "removing": "移除“{name}”会永久删除 {device} 上的{n, plural, other {# 个会话}}。此操作无法撤销。",
+        "removing_where": "选择要从哪些设备移除“{name}”。这些设备上的对话将被永久删除。此操作无法撤销。",
+        "checkout": "{n, plural, other {# 个对话}} · {path}",
+        "removing": "移除“{name}”会永久删除 {device} 上的{n, plural, other {# 个对话}}。此操作无法撤销。",
         "couldnt_remove": "无法移除项目",
         "edit": {
           "title": "编辑项目",
@@ -3048,19 +3048,19 @@
         }
       },
       "session": {
-        "new_session": "新建会话",
+        "new_session": "新建对话",
         "will_delete": "“{title}”将被永久删除。此操作无法撤销。",
-        "will_delete_some": "{n, plural, other {# 个会话}}将被永久删除。此操作无法撤销。",
+        "will_delete_some": "{n, plural, other {# 个对话}}将被永久删除。此操作无法撤销。",
         "will_delete_with": "{will}{also}",
         "also_deletes_side": "{n, plural, other {{of, plural, =1 {它的} other {它们的}} # 个侧边对话也会一并删除。}}",
         "also_deletes_subagents": "{n, plural, other {{of, plural, =1 {它的} other {它们的}} # 个子对话也会一并删除。}}",
         "also_deletes_both": "{of, plural, =1 {它的} other {它们的}} {subagents, plural, other {# 个子对话}}和 {sides, plural, other {# 个侧边对话}}也会一并删除。",
-        "delete_title": "删除会话？",
-        "delete_title_some": "{n, plural, other {删除 # 个会话？}}",
+        "delete_title": "删除对话？",
+        "delete_title_some": "{n, plural, other {删除 # 个对话？}}",
         "couldnt_delete": "无法删除“{title}”",
-        "rename_title": "重命名会话",
+        "rename_title": "重命名对话",
         "name": "名称",
-        "name_placeholder": "会话名称"
+        "name_placeholder": "对话名称"
       }
     },
     "boundary": {
@@ -3070,7 +3070,7 @@
       },
       "screen": {
         "update_notice": "更新通知",
-        "session_page": "会话页面",
+        "session_page": "对话页面",
         "new_chat_page": "新建对话页面",
         "composer": "输入框",
         "panel": "面板",
@@ -3086,8 +3086,8 @@
       }
     },
     "title_bar": {
-      "hide_details": "隐藏会话详情",
-      "show_details": "显示会话详情",
+      "hide_details": "隐藏对话详情",
+      "show_details": "显示对话详情",
       "panel": "面板",
       "panel_tooltip": "面板  {key}"
     },
@@ -3100,8 +3100,8 @@
       "title": {
         "shell_new_chat": "新建对话",
         "shell_new_project": "新建项目",
-        "shell_archive": "归档会话",
-        "shell_pin": "置顶或取消置顶此会话",
+        "shell_archive": "归档对话",
+        "shell_pin": "置顶或取消置顶此对话",
         "shell_model_picker": "选择模型",
         "shell_toggle_sidebar": "切换侧边栏",
         "shell_toggle_files": "切换面板",
@@ -3111,9 +3111,9 @@
         "panel_new_browser_tab": "新建浏览器标签页",
         "panel_focus_address": "打开位置",
         "panel_reload_page": "重新载入页面",
-        "shell_next_session": "下一个会话",
-        "shell_previous_session": "上一个会话",
-        "session_n": "会话 {i}",
+        "shell_next_session": "下一个对话",
+        "shell_previous_session": "上一个对话",
+        "session_n": "对话 {i}",
         "shell_palette": "搜索",
         "shell_check_updates": "检查更新…",
         "shell_settings": "设置",
@@ -3125,14 +3125,14 @@
         "shell_focus_composer": "聚焦输入框"
       },
       "group": {
-        "sessions": "会话",
+        "sessions": "对话",
         "panels": "面板",
         "go": "前往",
         "app": "应用"
       }
     },
     "palette": {
-      "sessions": "会话",
+      "sessions": "对话",
       "open": "打开",
       "unarchive": "取消归档",
       "new_chat_in": "在以下位置新建对话…",
@@ -3159,12 +3159,12 @@
       "actions": "操作",
       "new_project": "新建项目",
       "toggle_sidebar": "切换侧边栏",
-      "archive_session": "归档会话",
+      "archive_session": "归档对话",
       "settings": "设置",
       "settings_page": "设置：{title}",
       "go_to": "前往",
       "frosted_glass": "磨砂玻璃",
-      "search": "搜索会话、命令和文件…",
+      "search": "搜索对话、命令和文件…",
       "app": "应用",
       "reload_zeron": "重新启动 Zeron",
       "reload_interface": "重新加载界面",
@@ -3251,13 +3251,13 @@
       "offline": "离线",
       "on_that_device": "请在该设备上更新",
       "plan_agents": "智能体会等正在运行的任务完成",
-      "plan_chats": "{n, plural, other {将停止 # 个运行中的聊天。重新启动后会继续}}",
+      "plan_chats": "{n, plural, other {将停止 # 个运行中的对话。重新启动后会继续}}",
       "plan_here": "为此设备下载 Zeron，然后请你重新启动",
       "preparing": "正在准备…",
       "ready": "{version} 已就绪。重新启动以完成",
       "restart": "重新启动",
       "retry": "重试更新",
-      "stops_chats": "{n, plural, other {将停止 # 个运行中的聊天，之后会继续}}",
+      "stops_chats": "{n, plural, other {将停止 # 个运行中的对话，之后会继续}}",
       "this_device": "此设备",
       "title": "更新",
       "update": "更新",
@@ -3293,13 +3293,13 @@
         "next_week": "下周",
         "custom": "自定义…",
         "custom_title": "休眠至",
-        "failed": "无法让此会话休眠",
-        "needs_update": "此会话所在设备上的 Zeron 需要更新才能使用休眠。",
+        "failed": "无法让此对话休眠",
+        "needs_update": "此对话所在设备上的 Zeron 需要更新才能使用休眠。",
         "until_when": "{date}（{day}）{time}"
       },
       "stop_waiting": "停止等待",
       "stop_waiting_failed": "无法停止等待",
-      "wake_failed": "无法唤醒此会话",
+      "wake_failed": "无法唤醒此对话",
       "waiting_more": "{first} 等另外 {n} 个",
       "waiting_on_chat": "另一个对话",
       "stop_delegated": "停止子对话",
@@ -3790,7 +3790,7 @@
     "escape_hint": "按 Escape 前往文件所在的标签页",
     "nothing": {
       "title": "没有打开的项目",
-      "body": "打开会话以使用其面板。"
+      "body": "打开对话以使用其面板。"
     },
     "close_question": {
       "title": "关闭此标签页？",
@@ -3798,8 +3798,8 @@
       "unsaved": "“{title}”有未保存的更改。关闭标签页会舍弃这些更改。"
     },
     "terminal": {
-      "no_session": "此标签页没有可供运行的会话。",
-      "offline": "Zeron 暂时无法连接到此会话的设备。",
+      "no_session": "此标签页没有可供运行的对话。",
+      "offline": "Zeron 暂时无法连接到此对话的设备。",
       "update": "更新 Zeron 以在此使用终端。",
       "failed": "终端未能打开",
       "label": "终端"
@@ -3900,7 +3900,7 @@
       "credentials": "请使用不含用户名或密码的地址。"
     },
     "home": {
-      "label": "会话主页",
+      "label": "对话主页",
       "open": "打开",
       "unknown_device": "未知设备",
       "away": "离线：暂时无法连接",
@@ -3916,9 +3916,9 @@
       "import": "导入",
       "import_named": "导入 {name}",
       "side_chats": "侧边对话",
-      "subagents": "子代理",
+      "subagents": "子智能体",
       "open_side": "打开侧边对话 {title}",
-      "open_subagent": "打开子代理 {title}",
+      "open_subagent": "打开子智能体 {title}",
       "working_first": "进行中的优先",
       "mark_all_read": "将已完成的全部标为已读",
       "new_side_in": "在 {name} 中新建侧边对话",
@@ -3957,7 +3957,7 @@
       "open_child_thread": "打开子对话 {title}"
     },
     "host_file": {
-      "outside": "不在聊天文件夹内",
+      "outside": "不在对话文件夹内",
       "other_device": "在另一台设备上",
       "not_found": "该文件已不存在。",
       "blocked": "这是 Zeron 自己的文件，因此不予显示。",
@@ -3965,7 +3965,7 @@
       "not_file": "它不是普通文件，没有可读的内容。",
       "changed": "读取期间文件一直在变化。请重试。",
       "garbled": "文件内容读取有误。",
-      "no_root": "不知道此聊天的文件夹，因此找不到该文件。",
+      "no_root": "不知道此对话的文件夹，因此找不到该文件。",
       "download": "下载"
     }
   },
@@ -3983,7 +3983,7 @@
     },
     "unreachable": {
       "title": "无法连接到这些文件",
-      "body": "运行此会话的设备没有响应。"
+      "body": "运行此对话的设备没有响应。"
     },
     "unreadable": {
       "title": "无法读取这些文件",
@@ -3991,14 +3991,14 @@
     },
     "none": {
       "title": "这里没有文件",
-      "body": "打开项目中的会话以查看其文件。"
+      "body": "打开项目中的对话以查看其文件。"
     },
     "broken": {
       "title": "文件未能载入",
       "body": "修复后再次保存文件，即可在此恢复原状。"
     },
     "workspace": {
-      "offline": "Zeron 暂时无法连接到此会话的设备。",
+      "offline": "Zeron 暂时无法连接到此对话的设备。",
       "unreadable_text": "这不是 Zeron 可读取的文本。",
       "not_remade": "无法重新创建 {name}",
       "not_saved": "无法保存 {name}",
@@ -4120,7 +4120,7 @@
           "title": "查看你的姓名、用户名和照片"
         },
         "sessions_read": {
-          "title": "查看你的会话标题和状态"
+          "title": "查看你的对话标题和状态"
         },
         "messages_read": {
           "title": "读取当前对话中的消息"
@@ -4189,7 +4189,7 @@
         },
         "draft": {
           "title": "读取你在消息输入框中输入的内容，并可暂存",
-          "detail": "它能在你发送前看到你在任意聊天中输入的文字，也能把草稿暂时取走、稍后放回。它不会替你发送。"
+          "detail": "它能在你发送前看到你在任意对话中输入的文字，也能把草稿暂时取走、稍后放回。它不会替你发送。"
         },
         "network": {
           "title": "连接互联网",
@@ -4529,7 +4529,7 @@
       "install_title": "安装 {name}？",
       "keep_title": "保留 {name}？",
       "keep_trust": "仅在信任其来源时保留",
-      "keep_body": "这个模板由代理创建、修改或切换而来，或在你上次保留后又有改动。保留之前它只是预览。保留后，它将拥有 Zeron 的全部能力。",
+      "keep_body": "这个模板由智能体创建、修改或切换而来，或在你上次保留后又有改动。保留之前它只是预览。保留后，它将拥有 Zeron 的全部能力。",
       "keep_files": "{n, plural, other {# 个文件}}，以当前内容为准",
       "keep_files_detail": "如果它们再次改动，Zeron 会再次询问。",
       "keep": "保留",
@@ -4620,7 +4620,7 @@
     },
     "prompts": "{n} 条提问",
     "restore_split": "恢复分栏视图",
-    "chat": "聊天",
+    "chat": "对话",
     "csv": {
       "bad_line": "第 {n} 行 CSV 格式有误，因此显示源文件。",
       "table": "{name}，表格视图"
@@ -4650,15 +4650,15 @@
     },
     "model_switch": {
       "model_title": "切换模型？",
-      "provider_title": "切换提供方？",
+      "provider_title": "切换 Harness？",
       "model_lead": "下次回复会更慢，并使用更多 token",
-      "provider_lead": "{to} 将从此聊天的文本副本开始",
-      "model_body": "切换到 {to} 后，下次发送消息时将重新读取全部历史。聊天中途切换模型可能降低性能。",
-      "codex_body": "聊天中途切换模型会降低性能，上下文可能自动压缩。",
-      "provider_body": "{to_agent} 尚未读取此聊天。{from_agent} 的会话将关闭；下次发送消息时，现有对话将以纯文本交给 {to_agent}。工具结果、打开的文件和缓存不会转移。",
+      "provider_lead": "{to} 将从此对话的文本副本开始",
+      "model_body": "切换到 {to} 后，下次发送消息时将重新读取全部历史。对话中途切换模型可能降低性能。",
+      "codex_body": "对话中途切换模型会降低性能，上下文可能自动压缩。",
+      "provider_body": "{to_agent} 尚未读取此对话。{from_agent} 的会话将关闭；下次发送消息时，现有对话将以纯文本交给 {to_agent}。工具结果、打开的文件和缓存不会转移。",
       "yes": "是，切换到 {to}",
       "model_note": "模型已从 {from} 切换到 {to}。",
-      "provider_note": "提供方已从 {from_agent} 切换到 {to_agent}。"
+      "provider_note": "Harness 已从 {from_agent} 切换到 {to_agent}。"
     },
     "cloud_group": "云端 · {name}",
     "message_rail": {

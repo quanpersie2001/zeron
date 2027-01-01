@@ -470,7 +470,7 @@ fn build_row(chat: &Chat, rc: &RowContext<'_>, cx: &DeriveContext<'_>) -> Arc<Se
     let mut row = SessionRow {
         id: chat.id.clone(),
         revision: 0,
-        title: title.unwrap_or("New session").to_owned(),
+        title: title.unwrap_or("New chat").to_owned(),
         has_title: title.is_some(),
         preview: chat
             .last_message_preview

@@ -8647,7 +8647,7 @@ mod tests {
         assert_eq!(*log.borrow(), ["config landed", "message"]);
 
         for error in [
-            "Wait for the current turn to finish before switching provider",
+            "Wait for the current turn to finish before switching harness",
             "The chat hasn't synced to this computer yet. Try again.",
         ] {
             let went = Rc::new(std::cell::Cell::new(false));

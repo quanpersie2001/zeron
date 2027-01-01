@@ -155,7 +155,7 @@ fn catalog() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "list_harnesses",
-            description: "Agent harnesses (claude-code, codex, cursor, …) on the chosen device (local when omitted). `connected` = installed, enabled and not known to be signed out: those are the providers you can delegate to, whichever provider you are. `signedIn` is null when the login state is unknown.",
+            description: "Agent harnesses (claude-code, codex, cursor, …) on the chosen device (local when omitted). `connected` = installed, enabled and not known to be signed out: those are the harnesses you can delegate to, whichever harness you are. `signedIn` is null when the login state is unknown.",
             input_schema: json!({ "type": "object", "properties": { "device": device_schema() } }),
         },
         ToolDef {
@@ -191,15 +191,15 @@ fn catalog() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "create_chat",
-            description: "Create a child of your chat to delegate work to (kind subagent, the default when you speak from a chat or pass parent: listed under that chat's child threads and in its transcript's subagent block), or a standalone session (kind chat, no parent). Any connected provider works (see list_harnesses), whichever provider you run on. Delegation is one level deep: a chat that has a parent cannot create chats. With cloud, the chat runs on a Cloud machine of its own (any built-in agent), from a Cloud chat or a project with a GitHub repository. Select a project and/or device; catalogs are validated on that host. A delegated child's cwd must be its space's checkout or a worktree of that repository; isolation \"worktree\" needs a prompt in the same request. Optionally send a first prompt and wait for the reply. For parallel delegation use create_chats, or launch with wait=false and wait only after all chats have started.",
+            description: "Create a child of your chat to delegate work to (kind subagent, the default when you speak from a chat or pass parent: listed under that chat's child chats and in its transcript's subagent block), or a standalone chat (kind chat, no parent). Any connected harness works (see list_harnesses), whichever harness you run on. Delegation is one level deep: a chat that has a parent cannot create chats. With cloud, the chat runs on a Cloud machine of its own (any built-in agent), from a Cloud chat or a project with a GitHub repository. Select a project and/or device; catalogs are validated on that host. A delegated child's cwd must be its space's checkout or a worktree of that repository; isolation \"worktree\" needs a prompt in the same request. Optionally send a first prompt and wait for the reply. For parallel delegation use create_chats, or launch with wait=false and wait only after all chats have started.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "kind": { "type": "string", "enum": ["subagent", "chat"], "description": "subagent (default with a parent or origin chat): delegated work, listed under the parent's child threads. chat: standalone, no parent allowed. Omitted: subagent with a parent/origin, chat otherwise." },
+                    "kind": { "type": "string", "enum": ["subagent", "chat"], "description": "subagent (default with a parent or origin chat): delegated work, listed under the parent's child chats. chat: standalone, no parent allowed. Omitted: subagent with a parent/origin, chat otherwise." },
                     "project": { "type": "string", "description": "Project id, path, or name. Belongs to a specific device; when device is supplied, search only there. Optional." },
                     "device": { "type": "string", "description": "Host device (id or name). With project, it must own that project. Without either, use the local engine." },
                     "parent": { "type": "string", "description": "Parent chat to record (id, prefix, or title). Defaults to the chat you are speaking from." },
-                    "harness": { "type": "string", "description": "Harness id (see list_harnesses with the chosen device). Prefers a connected provider, claude-code first." },
+                    "harness": { "type": "string", "description": "Harness id (see list_harnesses with the chosen device). Prefers a connected harness, claude-code first." },
                     "model": { "type": "string", "description": "Model id from list_models on the chosen device. Omit to use this chat's model when the harness is the same and the device offers it, else the harness default." },
                     "reasoning": { "type": "string", "description": "Reasoning level the model supports (e.g. low, medium, high, max)." },
                     "sandbox": { "type": "string", "enum": ["read-only", "workspace-write", "danger-full-access"], "default": "workspace-write", "description": "Never wider than the sandbox of the chat you are speaking from: more is lowered to it (accessCapped)." },
@@ -268,7 +268,7 @@ fn catalog() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "archive_chat",
-            description: "Archive a chat (hide it from the active sidebar list); pass archived=false to restore. Agents may tidy up child threads and standalone chats, but only the person archives or restores side chats and branches.",
+            description: "Archive a chat (hide it from the active sidebar list); pass archived=false to restore. Agents may tidy up child chats and standalone chats, but only the person archives or restores side chats and branches.",
             input_schema: chat_key_schema(json!({
                 "archived": { "type": "boolean", "default": true }
             })),
@@ -1741,7 +1741,7 @@ impl Tools {
     async fn create_chat(&self, args: CreateChatArgs, index: usize) -> anyhow::Result<Value> {
         anyhow::ensure!(
             args.kind != Some(ChatKind::Side),
-            "kind side is not available to agents: only the person opens side chats. Use kind \"subagent\" to delegate work, or kind \"chat\" for a standalone session."
+            "kind side is not available to agents: only the person opens side chats. Use kind \"subagent\" to delegate work, or kind \"chat\" for a standalone chat."
         );
         let explicit_parent = args
             .parent
@@ -1793,7 +1793,7 @@ impl Tools {
             let parent = self.zeron.resolve_chat(parent).await?;
             anyhow::ensure!(
                 parent.parent_chat_id.is_none(),
-                "{} is itself a delegated chat: only top-level chats have child threads.",
+                "{} is itself a delegated chat: only top-level chats have child chats.",
                 parent.title.as_deref().unwrap_or(&parent.id)
             );
             parent_chat = Some(parent);
@@ -2293,7 +2293,7 @@ impl Tools {
         self.ensure_within_reach(&chat, args.peer).await?;
         anyhow::ensure!(
             chat.parent_chat_id.is_none() || chat.child_kind == Some(zeron_proto::ChildKind::Subagent),
-            "Only the person archives or restores side chats and branches. Agents may archive child threads."
+            "Only the person archives or restores side chats and branches. Agents may archive child chats."
         );
         // The engine checks branch markers at mutation time, without streaming history over MCP.
         let archived = args.archived.unwrap_or(true);

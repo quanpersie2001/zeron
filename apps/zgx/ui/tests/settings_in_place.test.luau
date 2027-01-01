@@ -51,7 +51,7 @@ end
 
 test("the pages list under Personal, Devices and Organization", function()
 	local app = open()
-	for _, label in { "Personal", "Devices", "Organization", "General", "Appearance", "Notifications", "Account", "Providers", "Members" } do
+	for _, label in { "Personal", "Devices", "Organization", "General", "Appearance", "Notifications", "Account", "Harnesses", "Members" } do
 		expect(app:has(`{NAV} >> "{label}"`)).to_be(true)
 	end
 	expect(app:has(`{NAV} >> "Profile"`)).to_be(false)
@@ -221,13 +221,13 @@ test("each heading shows once, its pages under it, ahead of Archived", function(
 	expect(headings).to_be(1)
 	expect(at("Personal") < at("General")).to_be(true)
 	expect(at("Account") < at("Devices")).to_be(true)
-	expect(at("Providers") < at("Organization")).to_be(true)
+	expect(at("Harnesses") < at("Organization")).to_be(true)
 	expect(at("Organization") < at("Members")).to_be(true)
 	expect(at("Members") < at("Archived")).to_be(true)
 end)
 
-test("Providers shows another device's agents when it's chosen", function()
-	local app = open("Providers")
+test("Harnesses shows another device's agents when it's chosen", function()
+	local app = open("Harnesses")
 	expect(asked(app, "agents.load")).to_be(true)
 	expect(shows(app, PAGE, "Claude Code")).to_be(true)
 	app:click(`{PAGE} >> role:button "Device"`)
@@ -387,7 +387,7 @@ test("Shortcuts lists the shell's shortcuts under their groups, each with its ke
 	for _, title in { "New chat", "Search", "Settings" } do
 		expect(shows(app, PAGE, title)).to_be(true)
 	end
-	expect(shows(app, PAGE, "Sessions")).to_be(true)
+	expect(shows(app, PAGE, "Chats")).to_be(true)
 end)
 
 test("Appearance's conversation width is a slider kept as set, within production's range", function()
@@ -532,7 +532,7 @@ test("updating the engine says so, then that it runs the new version; the app's 
 end)
 
 test("an agent's settings page shows that agent's rows", function()
-	local app = open("Providers")
+	local app = open("Harnesses")
 	app:click(`{PAGE} >> role:button "Claude Code settings"`)
 	app:frames(30)
 	expect(app:has(`{PAGE} >> role:heading "Claude Code"`)).to_be(true)
@@ -541,23 +541,23 @@ test("an agent's settings page shows that agent's rows", function()
 	expect(shows(app, PAGE, "Hide Codex's own MCP servers")).to_be(false)
 end)
 
-test("the gear opens the agent's page, and Back returns to Providers", function()
-	local app = open("Providers")
+test("the gear opens the agent's page, and Back returns to Harnesses", function()
+	local app = open("Harnesses")
 	app:click(`{PAGE} >> role:button "Claude Code settings"`)
 	app:frames(30)
 	expect(app:has(`{PAGE} >> role:heading "Claude Code"`)).to_be(true)
-	app:click(`{PAGE} >> "Providers"`)
+	app:click(`{PAGE} >> "Harnesses"`)
 	app:frames(30)
-	expect(app:has(`{PAGE} >> role:heading "Providers"`)).to_be(true)
+	expect(app:has(`{PAGE} >> role:heading "Harnesses"`)).to_be(true)
 	expect(shows(app, PAGE, "Claude Code")).to_be(true)
 end)
 
 test("opening an agent's settings again asks its engine again", function()
-	local app = open("Providers")
+	local app = open("Harnesses")
 	app:click(`{PAGE} >> role:button "Claude Code settings"`)
 	app:frames(30)
 	local before = call_count(app, "settings.engine:GetNativeSubagents")
-	app:click(`{PAGE} >> "Providers"`)
+	app:click(`{PAGE} >> "Harnesses"`)
 	app:frames(30)
 	app:click(`{PAGE} >> role:button "Claude Code settings"`)
 	app:frames(30)
@@ -565,7 +565,7 @@ test("opening an agent's settings again asks its engine again", function()
 end)
 
 test("switching device stays on the agent's settings page and reloads it", function()
-	local app = open("Providers")
+	local app = open("Harnesses")
 	app:click(`{PAGE} >> role:button "Claude Code settings"`)
 	app:frames(30)
 	local before = call_count(app, "settings.engine:GetNativeSubagents")
@@ -576,12 +576,12 @@ test("switching device stays on the agent's settings page and reloads it", funct
 	expect(asked(app, "agents.target:box")).to_be(true)
 	expect(call_count(app, "settings.engine:GetNativeSubagents")).to_be(before + 1)
 	expect(shows(app, PAGE, "This agent isn't on devbox")).to_be(true)
-	expect(app:has(`{PAGE} >> "Providers"`)).to_be(true)
+	expect(app:has(`{PAGE} >> "Harnesses"`)).to_be(true)
 	expect(app:error()).to_be_nil()
 end)
 
 test("an agent's settings turn its $ skills and / commands on and off, kept for the composer by agent", function()
-	local app = open("Providers")
+	local app = open("Harnesses")
 	app:click(`{PAGE} >> role:button "Claude Code settings"`)
 	app:frames(10)
 	expect(app:has(`{PAGE} >> role:switch "Use $ for skills"`)).to_be(true)
@@ -601,7 +601,7 @@ test("an agent's settings turn its $ skills and / commands on and off, kept for 
 end)
 
 test("a sign-in that asks for a code takes it pasted back, and the account arrives; Cancel gives it up", function()
-	local app = open("Providers")
+	local app = open("Harnesses")
 	app:click(`{PAGE} >> role:button "Connect a Claude Code account"`)
 	app:frames(10)
 	expect(shows(app, PAGE, "Paste the authorization code")).to_be(true)
@@ -622,7 +622,7 @@ test("a sign-in that asks for a code takes it pasted back, and the account arriv
 end)
 
 test("an account whose window is used up says when it starts over, in this computer's time", function()
-	local app = open("Providers")
+	local app = open("Harnesses")
 	local now = os.time()
 	local at = now + 2 * 3600
 	local t = os.date("*t", at) :: any
@@ -1033,14 +1033,14 @@ test("Shortcuts shows the Appshot hotkey while Appshots are on, as set, and send
 	expect(shows(app, PAGE, "Capture Appshots")).to_be(true)
 end)
 
-test("Providers stands on the page's middle, as General does", function()
+test("Harnesses stands on the page's middle, as General does", function()
 	local app = open("General")
 	app:resize(1400, 900)
 	app:frames(30)
 	local gx = box(app, `{PAGE} >> role:heading "General"`)
-	app:click(`{NAV} >> role:tab "Providers"`)
+	app:click(`{NAV} >> role:tab "Harnesses"`)
 	app:frames(40)
-	local px = box(app, `{PAGE} >> role:heading "Providers"`)
+	local px = box(app, `{PAGE} >> role:heading "Harnesses"`)
 	expect(gx > 0).to_be(true)
 	expect(math.abs(px - gx) < 1).to_be(true)
 end)

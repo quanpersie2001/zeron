@@ -1,4 +1,4 @@
--- Settings → Providers → an agent's Models tab: which of its models the pickers offer on the shown device, which one new chats start on, custom models and their order
+-- Settings → Harnesses → an agent's Models tab: which of its models the pickers offer on the shown device, which one new chats start on, custom models and their order
 
 local host = require("@app/screens/settings/host")
 local ds = require("@ds")

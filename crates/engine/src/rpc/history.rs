@@ -166,7 +166,7 @@ impl EngineRpc {
         }
         match p.mode {
             Mode::Side if source.child_kind == Some(ChildKind::Subagent) => {
-                return Err(RpcError::Failed("A child thread has no side chats".into()));
+                return Err(RpcError::Failed("A child chat has no side chats".into()));
             }
             Mode::Branch => {
                 if zeron_proto::is_cloud_device(&source.device_id, "") {
@@ -190,7 +190,7 @@ impl EngineRpc {
             (target, title, Vec::new())
         } else {
             let source_title = source.title.clone().or_else(|| source.last_message_preview.clone())
-                .unwrap_or_else(|| "New session".into());
+                .unwrap_or_else(|| "New chat".into());
             let source_doc = self.doc_host.open(&source.id).map_err(failed)?;
             let (running, entries) = self.sessions.with_running_turn(&source.id, |opener| {
                 (opener.map(str::to_owned), source_doc.doc().read_entries_shared())

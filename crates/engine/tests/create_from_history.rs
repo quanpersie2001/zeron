@@ -326,7 +326,7 @@ async fn a_child_thread_has_no_side_chats() {
     child.parent_chat_id = Some("parent".into());
     child.child_kind = Some(ChildKind::Subagent);
     core.workspace.import_chat_row(&child).unwrap();
-    assert!(create(&core, "side", "child", "side", None).await.unwrap_err().contains("A child thread has no side chats"));
+    assert!(create(&core, "side", "child", "side", None).await.unwrap_err().contains("A child chat has no side chats"));
     assert!(core.workspace.chat("side").unwrap().is_none());
     assert!(!core.doc_host.sync_statuses().iter().any(|(id, _)| id == "side"));
     core.shutdown().await;

@@ -1197,11 +1197,11 @@ test("panel home lists child threads separately from side chats", function()
 	app:command("child_thread")
 	app:command("panel_home")
 	app:frames(30)
-	expect(app:has('#panel-home-threads >> "Child threads"')).to_be(true)
-	expect(app:has('#panel-home-thread-list >> role:button "Open child thread Audit the parser"')).to_be(true)
+	expect(app:has('#panel-home-threads >> "Child chats"')).to_be(true)
+	expect(app:has('#panel-home-thread-list >> role:button "Open child chat Audit the parser"')).to_be(true)
 	expect(app:has('#panel-home-side-list >> role:button "Open side chat Audit the parser"')).to_be(false)
 	expect(app:has('#panel-home-side-list >> role:button "Open side chat New side chat"')).to_be(true)
-	app:click('#panel-home-thread-list >> role:button "Open child thread Audit the parser"')
+	app:click('#panel-home-thread-list >> role:button "Open child chat Audit the parser"')
 	app:frames(30)
 	expect(tostring(app:state("calls"))).to_contain("watch:side-a")
 	expect(app:error()).to_be(nil)
@@ -1216,7 +1216,7 @@ for _, thread in { false, true } do
 		app:command("panel_home")
 		app:frames(30)
 		local title = if thread then "Audit the parser" else "Looking at the tests"
-		local kind = if thread then "child thread" else "side chat"
+		local kind = if thread then "child chat" else "side chat"
 		local list = if thread then "#panel-home-thread-list" else "#panel-home-side-list"
 		local row = `{list} >> role:button "Open {kind} {title}"`
 		for _, status in { "working", "waiting", "running", "idle", "working", "done" } do
@@ -1253,7 +1253,7 @@ for _, thread in { false, true } do
 		app:set_state("sidebar.view", { organize = "project" })
 		app:frames(30)
 		local list = if thread then "#panel-home-thread-list" else "#panel-home-side-list"
-		local kind = if thread then "child thread" else "side chat"
+		local kind = if thread then "child chat" else "side chat"
 		expect(table.concat(groups(app, list), ",")).to_be("zephyr,Chats")
 		app:click(`{list} >> role:button "zephyr"`)
 		app:frames(20)

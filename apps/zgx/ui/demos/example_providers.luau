@@ -7,7 +7,7 @@ local shown = ui.state("ex_pv_state", "ready")
 return {
 	id = "ex_providers",
 	title = "Providers",
-	about = "Settings → Providers: the agents on a device, each with the accounts it signs in with, how much of each plan is used, and the way to add or switch one; a sign-in under way and one that failed, in place; Codex's banked resets offered where a limit is hit; each agent's settings from its card; the agents still to install. And what shows while the device is checked, and when it can't be.",
+	about = "Settings → Harnesses: the agents on a device, each with the accounts it signs in with, how much of each plan is used, and the way to add or switch one; a sign-in under way and one that failed, in place; Codex's banked resets offered where a limit is hit; each agent's settings from its card; the agents still to install. And what shows while the device is checked, and when it can't be.",
 	demo = function()
 		local function body(key: string): Node
 			if key == "loading" then

@@ -33,7 +33,7 @@ pub fn install(host: &ScriptHost) {
     });
     host.async_action("home.run_action", |arg| { let allowed = crate::plugins::preview::refuse("home.run_action"); async move { allowed?;
         let space = field(&arg, "space").ok_or("no project")?;
-        let chat = field(&arg, "chat").ok_or("no session")?;
+        let chat = field(&arg, "chat").ok_or("no chat")?;
         let id = field(&arg, "id").ok_or("no action")?;
         let params = json!({ "spaceId": space, "chatId": chat, "actionId": id, "cols": 80, "rows": 24 });
         let run = call("RunProjectAction", params, &arg).await?;

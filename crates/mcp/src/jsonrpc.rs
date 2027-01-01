@@ -14,7 +14,7 @@ const LATEST_PROTOCOL: &str = "2025-06-18";
 const INSTRUCTIONS: &str = "\
 Zeron runs coding agents in chats, each on a device and optionally in a project there. \
 These tools find devices, projects, harnesses, models and chats; create chats to delegate \
-work to, on any connected provider (not only your own); and message, wait on, read and \
+work to, on any connected harness (not only your own); and message, wait on, read and \
 answer them, on any of the person's devices. `run_command` runs shell commands on any online \
 device as your own shell tool does here. To work in a folder that isn't a project yet, look it \
 up with `find_folders` and add it with `add_project`, on any of those devices. Chats are named \

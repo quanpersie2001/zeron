@@ -209,7 +209,7 @@ fn no_cloud_sign_in(harness: HarnessId, provider: Option<&str>) -> RpcError {
     let name = provider_name(harness);
     if cloud_login_options(harness).is_empty() {
         return RpcError::Failed(format!(
-            "{name} on Cloud uses API keys — add one in Settings → Providers → Cloud."
+            "{name} on Cloud uses API keys — add one in Settings → Harnesses → Cloud."
         ));
     }
     let what = provider

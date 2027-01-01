@@ -87,7 +87,7 @@ zeron.place {
 
 Adding (`before`, `after`) needs `ui.add`. Anything marked `hook = false` (or private) is never reachable, whatever the selector: the account and sign-out, approvals, allowing plugins, deleting files, and the like.
 
-**What it reads: ids, then records.** A place gives ids (`session = <id>`), and `zeron.context(name)` turns one into the record of it this plugin was allowed: fields it wasn't allowed are absent, never an error. `zeron.need(name)` is the same, except where there's none: the node draws nothing there, and Settings → Plugins says why ("Session status needs a session, but it's in the title bar").
+**What it reads: ids, then records.** A place gives ids (`session = <id>`), and `zeron.context(name)` turns one into the record of it this plugin was allowed: fields it wasn't allowed are absent, never an error. `zeron.need(name)` is the same, except where there's none: the node draws nothing there, and Settings → Plugins says why ("Session status needs a chat, but it's in the title bar").
 
 | Grant | Adds |
 |---|---|

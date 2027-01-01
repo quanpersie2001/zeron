@@ -5291,9 +5291,9 @@ impl Inner {
             .as_ref()
             .is_some_and(|(_, kind, _)| *kind != Some(zeron_doc::ForkKind::Branch));
         let mut intro = if watermark.is_some() {
-            "While you were away, this conversation continued with a different AI provider. The messages you missed are below; answer the final request as the continuation of the whole conversation. Tool calls listed below ran on the other provider — do not assume their state is still live.".to_owned()
+            "While you were away, this conversation continued with a different agent harness. The messages you missed are below; answer the final request as the continuation of the whole conversation. Tool calls listed below ran on the other harness — do not assume their state is still live.".to_owned()
         } else if switched {
-            "This conversation was started with a different AI provider and you are now taking over. The earlier messages are below as context; answer the final request as the continuation of that conversation. Tool calls listed below ran on the previous provider — do not assume their state is still live.".to_owned()
+            "This conversation was started with a different agent harness and you are now taking over. The earlier messages are below as context; answer the final request as the continuation of that conversation. Tool calls listed below ran on the previous harness — do not assume their state is still live.".to_owned()
         } else if let Some((title, kind, _)) = &seam {
             if *kind == Some(zeron_doc::ForkKind::Branch) {
                 format!("You are continuing a conversation branched from \"{title}\". The conversation so far is below as context; answer the final request as its direct continuation. Tool calls listed below already ran there — do not assume their state is still live.")

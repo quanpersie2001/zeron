@@ -46,7 +46,7 @@ async fn invocations(arg: Value, local: Rc<RefCell<Option<String>>>) -> Result<V
     } else if !path.is_empty() {
         params.insert("path".into(), Json::String(path));
     } else {
-        return Err("no session or project".into());
+        return Err("no chat or project".into());
     }
     let device = text(target.field("device"));
     if !device.is_empty() && local_device(&local).await.is_none_or(|here| here != device) {

@@ -24,8 +24,8 @@ originating chat in the environment:
 | `ZERON_DEVICE_ID`       | That chat's host device.                                 |
 | `ZERON_SIDE_CHATS_ONLY` | `1`: the agent has no subagent tools of its own (below). |
 
-`ZERON_SIDE_CHATS_ONLY=1`: the host device turned the provider's native
-subagents off (Settings → Providers), so `initialize` tells the agent to
+`ZERON_SIDE_CHATS_ONLY=1`: the host device turned the harness's native
+subagents off (Settings → Harnesses), so `initialize` tells the agent to
 delegate with `create_chats`. Never set for a chat that has a parent, nor
 for one whose host doesn't know its parent yet.
 
@@ -63,9 +63,9 @@ instructions in the stored prompt for agents.
 
 | Input | Placement |
 | --- | --- |
-| `kind: "chat"` | Standalone session, visible in the left **Sessions** sidebar; no `parentChatId` is written. |
+| `kind: "chat"` | Standalone chat, visible in the left **Chats** sidebar; no `parentChatId` is written. |
 | `kind: "subagent"` | Delegated child of the explicit `parent` or origin chat. Requires one of those. |
-| Kind omitted, origin or parent supplied | Child thread, preserving the previous default. |
+| Kind omitted, origin or parent supplied | Child chat, preserving the previous default. |
 | Kind omitted, no origin or parent | Standalone, preserving terminal usage. |
 
 Agents cannot create side chats: only the person opens them in Zeron.
@@ -73,13 +73,13 @@ Agents cannot create side chats: only the person opens them in Zeron.
 `kind: "subagent"` without an origin/parent, and unknown kinds fail before any writes. Empty `parent` uses the default.
 The creation result includes the effective `kind`, `chatId`, `deviceId`,
 `project` and `parentChatId`. Children persist `childKind: "subagent"`;
-standalone sessions have no child kind.
+standalone chats have no child kind.
 
 Children record `Chat.parent_chat_id` (proto) ⇄ `parentChatId` on the registry
-row (`Mutate createChat { parentChatId? }`). Any chat may delegate to any provider.
+row (`Mutate createChat { parentChatId? }`). Any chat may delegate to any harness.
 Delegation is one level deep: a chat that has a parent creates no chats at all,
 and a new chat's parent (the origin, or an explicit `parent`) must be top-level.
-Standalone sessions have no parent.
+Standalone chats have no parent.
 
 `cloud: true` runs the child on a Cloud machine of its own (Codex or Claude
 Code), cloning the project's GitHub repository; from a Cloud chat, the parent's
@@ -128,20 +128,20 @@ the MCP child when the Pi session shuts down.
 Title runs never carry it. A run with no served port (embedded engine that
 lost the bind) gets no Zeron tools rather than a dead server.
 
-### Side chats, branches and child threads
+### Side chats, branches and child chats
 
 `CreateFromHistory { chatId, sourceChatId, mode, throughEntryId? }` runs on
 the source host, which must advertise `chat-history-v1`. Both modes copy a
 snapshot, inherit the source's host, folder, checkout and agent configuration,
-and start without a provider session or a running turn:
+and start without a harness session or a running turn:
 
 - `mode: "side"` copies through the latest completed turn. With none, it copies
   no messages. If the source is running, it records the unfinished request as
   background, not as a completed answer. A side chat's side chat is a sibling;
-  child threads cannot open side chats.
+  child chats cannot open side chats.
 - `mode: "branch"` requires `throughEntryId`, the final entry of a completed
   turn. It creates an independent top-level chat, even from a side chat or child
-  thread. The source may still be running. Cloud sources are not supported.
+  chat. The source may still be running. Cloud sources are not supported.
 
 Repeating the same target `chatId` with matching source, mode and (for a branch)
 boundary returns the existing chat, not another copy, even after the source is
@@ -164,8 +164,8 @@ their `subagentRef`. A system `fork` part records `sourceChatId`, `sourceTitle`,
 creation request still requires it. The desktop draws an origin line only for
 `forkKind: "branch"`, not for side or legacy untyped forks. Branches live in the
 sidebar independently of the source. Side chats and
-**Child threads** have a parent and open beside it; only child threads are
-delegated work. Provider-native **Subagents** remain transcript spawn chips.
+**Child chats** have a parent and open beside it; only child chats are
+delegated work. Harness-native **Subagents** remain transcript spawn chips.
 
 Delegation is one level deep, including direct RPC calls: neither the calling
 chat nor the selected parent may already have a parent, even when `createChat`
@@ -175,7 +175,7 @@ fully synced cannot create chats or register delegated work; retry once sync
 catches up. A selected parent with unsynced parent metadata is also refused.
 The voice orchestrator retains its calling-chat exception.
 
-Agents may archive or restore child threads and standalone chats, but not side
+Agents may archive or restore child chats and standalone chats, but not side
 chats (including legacy children without `childKind`) or branches. Branches are
 identified by a `forkKind: "branch"` marker when hosted on this device. For a
 remote chat whose document cannot be read locally, the existing archive behavior
@@ -188,8 +188,8 @@ still change normally; a child with its own worktree may rename its branch.
 
 The desktop opens a side-chat draft with **Side chat** or `/side`.
 `/side <question>` opens the side chat and sends the question immediately,
-including the composer's attachments. If the provider has its own `side` command,
-`/side` belongs to the provider and Zeron's command is `/zeron:side` (with the
+including the composer's attachments. If the harness has its own `side` command,
+`/side` belongs to the harness and Zeron's command is `/zeron:side` (with the
 same optional question). A draft creates the chat and captures context only on
 the first send. **Branch in new chat**, on a completed answer, creates and opens
 the branch immediately without sending. A side chat's **Add to chat** quotes its
@@ -241,7 +241,7 @@ transcript" RPC); a snapshot is "subscribe, take the first item, drop" — drop
 cancels server-side, exactly what the sidebar does on attach.
 
 `send_message` mode `auto` starts idle chats and steers working chats through
-their live mailbox without interrupting tools or child processes. Providers
+their live mailbox without interrupting tools or child processes. Harnesses
 consume it at their next supported input boundary. Only explicit `queue` mode
 creates a held queue row. `awaitingInput` refuses and points at
 `respond_to_input`. Quiet, long-running turns still receive steering; the host
@@ -262,7 +262,7 @@ burst to finish within the original turn. Set `ZERON_TEST_BURST=6` to reproduce 
 six-message burst; select an inexpensive model with `ZERON_TEST_MODEL` and the
 harness with `ZERON_TEST_HARNESS`. Codex is checked for child survival during
 the active tool: its runtime cleans up background jobs on normal tool completion
-even without steering. Other providers also check a job that outlives that tool.
+even without steering. Other harnesses also check a job that outlives that tool.
 
 For conversational redirection, run `cargo run -p zeron-harness --example
 cursor_steering_probe -- gemini-3-flash`. It sends six bare digits during streamed
@@ -404,14 +404,14 @@ or paths are errors with candidate ids and devices; use ids from discovery.
 
 Before writing, creation checks the chosen engine's harness catalog, chooses
 its connected default (Claude Code when connected, otherwise the first connected
-non-mock harness, falling back to an available provider), and validates any
+non-mock harness, falling back to an available harness), and validates any
 explicit model against that host's catalog.
 An explicit harness must be offered, installed and enabled. Catalog failures,
 including model lookup failures, are returned with the device id; there is no
 fallback to the local catalog. A successful remote query checks reachability;
 `lastSeenAt` alone does not establish that an engine is online.
 
-Discover and launch a standalone session:
+Discover and launch a standalone chat:
 
 ```text
 list_devices {}
@@ -458,28 +458,28 @@ assistant response to arrive within the **same timeout**. A previous response
 is never substituted for a missing response to a new send. An unfinished
 transcript or missing response at the deadline returns `timedOut`.
 
-## Delegating across providers
+## Delegating across harnesses
 
 The `zeron` server is injected into every real harness (table above), and
-`create_chat` takes any `harness`, so every provider agent can hand work to any
+`create_chat` takes any `harness`, so every harness agent can hand work to any
 other: Claude Code → Codex and the reverse, or to Cursor, OpenCode, and so on.
-`list_harnesses` marks each provider:
+`list_harnesses` marks each harness:
 
 - `available` — installed and enabled on this device.
 - `signedIn` — whether a login for it is present on the selected host
   (`ListAgentAccounts`), or `null` when that could not be determined.
 - `connected` — available and not known to be signed out. This is what a
   delegating agent should choose from; `create_chat` without a `harness` also
-  prefers a connected provider (claude-code first).
+  prefers a connected harness (claude-code first).
 
 `signedIn` is advisory: credential detection does not see every source (an API
 key in the environment, say), so only an explicit `false` counts against a
-provider. `create_chat` still creates the chat but returns a `warning` when the
-chosen provider looks signed out, rather than refusing.
+harness. `create_chat` still creates the chat but returns a `warning` when the
+chosen harness looks signed out, rather than refusing.
 
-## Switching a chat's provider
+## Switching a chat's harness
 
-A chat is not tied to the provider it started on. Picking another provider in
+A chat is not tied to the harness it started on. Picking another harness in
 the composer (or `Mutate setChatConfig` with a different `harness`) moves the
 conversation between turns; it is refused while a turn is running.
 
@@ -490,14 +490,14 @@ conversation between turns; it is refused while a turn is running.
   journal on first use.
 - On the first run after a switch the host writes a `switch` part (a system
   entry: `from`, `to` display names) into the transcript, sets the session doc's
-  `providerSwitched` flag, and hands the new provider's fresh session the prior
+  `providerSwitched` flag, and hands the new harness's fresh session the prior
   conversation once (`Inner::fork_history_prompt`). Later turns resume that
   session without replaying the same history.
-- Switching back resumes the saved provider session when available and sends
+- Switching back resumes the saved harness session when available and sends
   only the messages it missed, using its `seen` marker. A fresh session gets the
   prior conversation instead.
 
-Side chats, branches, provider switches and session recovery share the transcript
+Side chats, branches, harness switches and session recovery share the transcript
 builder. Its replay budget is 80,000 serialized bytes, with each message clipped
 to 8,000 characters and each included tool output to 600. When over budget it
 keeps the first user request and fills the rest from the newest messages. The
@@ -508,17 +508,17 @@ shows an omission notice from the user entry's `contextOmitted` count.
 A side chat's introduction tells the agent to answer the person's question, not
 continue or redo the main task unless asked. It includes the main conversation's
 unfinished request when present. Branches continue the copied conversation;
-child threads opening a fresh session use recovery wording, not side-chat wording.
-Copied history is delivered once per provider session; `forkHistorySession`
+child chats opening a fresh session use recovery wording, not side-chat wording.
+Copied history is delivered once per harness session; `forkHistorySession`
 records which session received it. A native slash command sent first gets no
 replay and does not mark history delivered; the next ordinary message still
-receives the owed context. Provider `seen` markers do not advance while that
+receives the owed context. Harness `seen` markers do not advance while that
 history is owed. Checkpoints are stored only; no native
 session fork is used yet.
 
 ## Delegating in the background
 
-For delegated child threads, `create_chat` with a prompt and `send_message`
+For delegated child chats, `create_chat` with a prompt and `send_message`
 return a `taskId` at once (`mode: "wait"` blocks), the parent ends its turn into Waiting, and the engine wakes it with
 the results. An agent then works with its own children; other chats need `peer: true`. See
 [Delegating in the background](delegation.md). Explicit waits are also available.
@@ -599,7 +599,7 @@ project, an origin coordinator and a scripted `codex` adapter (`smoke-1`) return
 `pong`. Discover its ids with the list tools, create `kind: "chat"` with a prompt
 and `wait: true`, then check `read_chat`, `send_message` and a mixed batch. The
 profile is removed on exit. This checks MCP dispatch and engine execution without
-changing your running app's sessions or requiring provider credentials.
+changing your running app's sessions or requiring harness credentials.
 
 The `mcp_standalone_session_executes_on_the_selected_device` test in
 `device_routing` additionally runs two engines with a shared registry and device

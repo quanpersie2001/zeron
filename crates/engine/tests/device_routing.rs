@@ -3377,7 +3377,7 @@ async fn per_provider_accounts_are_managed_on_the_device_that_runs_the_agent() {
             )
             .await
             .expect_err("Cloud's keys go to its vault");
-        assert!(refused.to_string().contains("Providers → Cloud"), "{cloud}: {refused}");
+        assert!(refused.to_string().contains("Harnesses → Cloud"), "{cloud}: {refused}");
     }
     let before = seen.lock().unwrap().len();
     let refused = client

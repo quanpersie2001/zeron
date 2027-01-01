@@ -1493,7 +1493,7 @@ impl EngineRpc {
             }));
         }
         let space_id =
-            space_id.ok_or_else(|| RpcError::Failed("Cloud sessions run in a project.".into()))?;
+            space_id.ok_or_else(|| RpcError::Failed("Cloud chats run in a project.".into()))?;
         let space = self
             .workspace
             .space(space_id)
@@ -2389,12 +2389,12 @@ impl EngineRpc {
                     .is_some_and(|current| current.harness != config.harness);
                 if switching && self.sessions.turn_in_flight(&chat_id) {
                     return Err(RpcError::Failed(
-                        "Wait for the current turn to finish before switching provider".into(),
+                        "Wait for the current turn to finish before switching harness".into(),
                     ));
                 }
                 if switching && !self.host_switches_providers(&chat_id) {
                     return Err(RpcError::Failed(
-                        "This chat's computer needs a newer Zeron to switch provider".into(),
+                        "This chat's computer needs a newer Zeron to switch harness".into(),
                     ));
                 }
                 self.voice.retire_chat(&chat_id);
@@ -2701,7 +2701,7 @@ fn warm_signed_out(
 }
 
 const CLOUD_KEYS_IN_VAULT: &str =
-    "Cloud keeps API keys in its vault — add one in Settings → Providers → Cloud.";
+    "Cloud keeps API keys in its vault — add one in Settings → Harnesses → Cloud.";
 
 fn older_key_engine(error: RpcError) -> RpcError {
     if error.to_string().contains("only answered over this device's local IPC") {
@@ -3434,7 +3434,7 @@ impl EngineRpc {
                     .flatten()
                     .map(zeron_proto::view::single_line)
                     .find(|t| !t.trim().is_empty())
-                    .unwrap_or_else(|| "Child thread".into());
+                    .unwrap_or_else(|| "Child chat".into());
                 let task = self
                     .sessions
                     .delegations()
@@ -4246,7 +4246,7 @@ impl RpcService for EngineRpc {
                         .is_some_and(|current| current.harness != cfg.harness);
                     if switching && !self.host_switches_providers(&p.chat_id) {
                         return Err(RpcError::Failed(
-                            "This chat's computer needs a newer Zeron to switch provider".into(),
+                            "This chat's computer needs a newer Zeron to switch harness".into(),
                         ));
                     }
                 }
@@ -4580,7 +4580,7 @@ impl RpcService for EngineRpc {
                     .map_err(|e| RpcError::Failed(e.to_string()))?
                     .is_none()
                 {
-                    return Err(RpcError::Failed("Project session not found".into()));
+                    return Err(RpcError::Failed("Project chat not found".into()));
                 }
                 let previews = self
                     .previews

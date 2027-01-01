@@ -398,7 +398,7 @@ fn provider_arg(args: &Json, key: &str) -> Result<Option<HarnessId>, Refused> {
         None => Ok(None),
         Some(slug) => HarnessId::from_slug(slug)
             .map(Some)
-            .ok_or_else(|| Refused::new(reason::NOT_FOUND, format!("There's no provider \"{slug}\""))),
+            .ok_or_else(|| Refused::new(reason::NOT_FOUND, format!("There's no harness \"{slug}\""))),
     }
 }
 
@@ -883,11 +883,11 @@ impl Agents {
         let mut config = chat
             .config
             .clone()
-            .ok_or_else(|| Refused::new(reason::NOT_FOUND, "That chat hasn't chosen a provider yet"))?;
+            .ok_or_else(|| Refused::new(reason::NOT_FOUND, "That chat hasn't chosen a harness yet"))?;
         if let Some(asked) = args.get("provider").and_then(Json::as_str)
             && asked != config.harness.as_str()
         {
-            return Err(Refused::new(reason::BAD_CALL, "A plugin changes a chat's model on its own provider only"));
+            return Err(Refused::new(reason::BAD_CALL, "A plugin changes a chat's model on its own harness only"));
         }
         let models = self.read_models(config.harness).await?;
         let model_id = args
@@ -944,7 +944,7 @@ impl Agents {
         }
         let chat = self.chat(args)?;
         if chat.config.is_none() {
-            return Err(Refused::new(reason::NOT_FOUND, "That chat hasn't chosen a provider yet"));
+            return Err(Refused::new(reason::NOT_FOUND, "That chat hasn't chosen a harness yet"));
         }
         let attachments: Vec<String> = args
             .get("attachments")

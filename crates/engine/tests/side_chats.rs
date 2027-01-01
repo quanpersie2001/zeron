@@ -381,7 +381,7 @@ async fn forking_a_side_chat_can_land_as_a_sibling_under_the_main_chat() {
             _ => None,
         })
         .collect();
-    assert_eq!(seams, ["New session", "Side quest"]);
+    assert_eq!(seams, ["New chat", "Side quest"]);
     let nested = client
         .call_as::<zeron_proto::Chat>(
             methods::FORK_SIDE_CHAT,

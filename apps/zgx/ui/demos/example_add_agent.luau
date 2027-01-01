@@ -6,7 +6,7 @@ local shown = ui.state("ex_add_state", "browse")
 return {
 	id = "ex_add_agent",
 	title = "Add an agent",
-	about = "Settings → Providers → Add an agent: the registry's agents searched, each read before it is added (its maker, version, license, source, what adding it takes on the device), the add in place, done or failed; and a form for an agent of your own.",
+	about = "Settings → Harnesses → Add an agent: the registry's agents searched, each read before it is added (its maker, version, license, source, what adding it takes on the device), the add in place, done or failed; and a form for an agent of your own.",
 	demo = function()
 		ui.effect(function()
 			local s = shown:get()

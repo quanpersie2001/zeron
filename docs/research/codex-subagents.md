@@ -58,7 +58,7 @@ merges that map into its `-c` overrides (`load_with_cli_overrides` in
 `features.multi_agent_v2` takes precedence over `agents.enabled`
 (`codex-rs/core/config.schema.json`).
 
-Zeron doesn't offer the native subagents switch (Settings → Providers) for
+Zeron doesn't offer the native subagents switch (Settings → Harnesses) for
 Codex, though: a thread keeps the multi-agent mode it ran with. A thread
 started with agents off records `disabled` in its session meta
 (`codex-rs/core/src/session/session.rs`), each turn records its mode

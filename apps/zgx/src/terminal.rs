@@ -90,7 +90,7 @@ async fn open_params(target: &Value) -> Result<Map<String, Json>, String> {
             params.insert("cwd".into(), Json::String(root));
         }
     } else {
-        return Err("no session or project".into());
+        return Err("no chat or project".into());
     }
     if let Some(device) = crate::files::route_to(opt_text(target.field("device"))).await {
         params.insert("targetDeviceId".into(), Json::String(device));
@@ -559,7 +559,7 @@ pub fn bridge(args: &[String]) -> i32 {
                 }
                 Err(why) => {
                     leave_claim(claim, &format!("error: {why}"));
-                    let shown = if why == "offline" { "Zeron can't reach this session's device right now.".to_owned() } else { why };
+                    let shown = if why == "offline" { "Zeron can't reach this chat's device right now.".to_owned() } else { why };
                     print!("\r\n{shown}\r\n");
                     let _ = std::io::stdout().flush();
                     return 1;

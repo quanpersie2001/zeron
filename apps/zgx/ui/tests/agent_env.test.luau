@@ -261,7 +261,7 @@ local function open_settings(): any
 	app:command("settings_stub.sign_in")
 	app:command("shell.settings")
 	app:frames(20)
-	app:click(`{SETTINGS_NAV} >> role:tab "Providers"`)
+	app:click(`{SETTINGS_NAV} >> role:tab "Harnesses"`)
 	app:frames(30)
 	return app
 end
@@ -548,7 +548,7 @@ test("runtime variable list follows the agent", function()
 	put_shell_agents(app, { shell_agent("claude-code", "Claude Code", "claude"), shell_agent("pi", "Pi", "pi") })
 	open_runtime(app, "Claude Code")
 	expect(shows(app, SETTINGS_PAGE, "PLAIN")).to_be(true)
-	app:click(`{SETTINGS_PAGE} >> "Providers"`)
+	app:click(`{SETTINGS_PAGE} >> "Harnesses"`)
 	app:frames(30)
 	open_runtime(app, "Pi")
 	expect(shows(app, SETTINGS_PAGE, "PI_TOKEN")).to_be(true)

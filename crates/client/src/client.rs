@@ -993,7 +993,7 @@ impl Client {
 
     fn check_side_source(source: &Chat) -> Result<()> {
         if source.child_kind == Some(zeron_proto::ChildKind::Subagent) {
-            return Err(ClientError::InvalidArgument("A child thread has no side chats".into()));
+            return Err(ClientError::InvalidArgument("A child chat has no side chats".into()));
         }
         Ok(())
     }
@@ -1104,7 +1104,7 @@ impl Client {
                 .provider_switch
         {
             return Err(ClientError::Unsupported(
-                "This chat's computer needs a newer Zeron to switch provider.".into(),
+                "This chat's computer needs a newer Zeron to switch harness.".into(),
             ));
         }
         self.chat_write(chat_id, |doc| doc.set_chat_config(chat_id, config))
@@ -2042,7 +2042,7 @@ mod tests {
             Ok(())
         }).unwrap();
         let before = client.inner.workspace.state().0.chats.len();
-        let rejected = ClientError::InvalidArgument("A child thread has no side chats".into());
+        let rejected = ClientError::InvalidArgument("A child chat has no side chats".into());
         for capable in [false, true] {
             client.inner.registry_write(|doc| {
                 let mut device = doc.read_devices()?.into_iter().find(|d| d.id == "dev-mac").unwrap();

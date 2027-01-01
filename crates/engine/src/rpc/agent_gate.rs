@@ -182,7 +182,7 @@ impl EngineRpc {
     }
 
     fn check_agent_archive(&self, target: &Chat) -> Result<(), RpcError> {
-        let protected = || refused("Only the person archives or restores side chats and branches. Agents may archive child threads.");
+        let protected = || refused("Only the person archives or restores side chats and branches. Agents may archive child chats.");
         if target.parent_chat_id.is_some() {
             if target.child_kind != Some(zeron_proto::ChildKind::Subagent) {
                 return Err(protected());
@@ -265,7 +265,7 @@ impl EngineRpc {
             });
             if !full {
                 return Err(refused(
-                    "A command runs as the person, unconfined: only a chat with full access runs one or changes a provider. Ask the person to give this chat full access, or to run it themselves",
+                    "A command runs as the person, unconfined: only a chat with full access runs one or changes a harness. Ask the person to give this chat full access, or to run it themselves",
                 ));
             }
             if let Some(chat) = chat
@@ -326,10 +326,10 @@ impl EngineRpc {
                         let (parent, unknown) = self.chat_and_parent_unknown(id)?;
                         let parent = parent.ok_or_else(|| refused("The parent chat is unknown"))?;
                         if unknown {
-                            return Err(refused("The parent chat isn't fully synced to this device yet, so it can't have child threads: try again in a moment"));
+                            return Err(refused("The parent chat isn't fully synced to this device yet, so it can't have child chats: try again in a moment"));
                         }
                         if parent.parent_chat_id.is_some() {
-                            return Err(refused("That chat is itself a delegated chat: only top-level chats have child threads."));
+                            return Err(refused("That chat is itself a delegated chat: only top-level chats have child chats."));
                         }
                         self.check_child_cwd(&mut params, &parent)?;
                     }
