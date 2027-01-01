@@ -63,7 +63,7 @@ instructions in the stored prompt for agents.
 
 | Input | Placement |
 | --- | --- |
-| `kind: "chat"` | Standalone session, visible in the left **Sessions** sidebar; no `parentChatId` is written. |
+| `kind: "chat"` | Standalone chat, visible in the left **Chats** sidebar; no `parentChatId` is written. |
 | `kind: "subagent"` | Delegated child of the explicit `parent` or origin chat. Requires one of those. |
 | Kind omitted, origin or parent supplied | Child chat, preserving the previous default. |
 | Kind omitted, no origin or parent | Standalone, preserving terminal usage. |
@@ -73,13 +73,13 @@ Agents cannot create side chats: only the person opens them in Zeron.
 `kind: "subagent"` without an origin/parent, and unknown kinds fail before any writes. Empty `parent` uses the default.
 The creation result includes the effective `kind`, `chatId`, `deviceId`,
 `project` and `parentChatId`. Children persist `childKind: "subagent"`;
-standalone sessions have no child kind.
+standalone chats have no child kind.
 
 Children record `Chat.parent_chat_id` (proto) ⇄ `parentChatId` on the registry
 row (`Mutate createChat { parentChatId? }`). Any chat may delegate to any provider.
 Delegation is one level deep: a chat that has a parent creates no chats at all,
 and a new chat's parent (the origin, or an explicit `parent`) must be top-level.
-Standalone sessions have no parent.
+Standalone chats have no parent.
 
 `cloud: true` runs the child on a Cloud machine of its own (Codex or Claude
 Code), cloning the project's GitHub repository; from a Cloud chat, the parent's
@@ -141,7 +141,7 @@ and start without a provider session or a running turn:
   child chats cannot open side chats.
 - `mode: "branch"` requires `throughEntryId`, the final entry of a completed
   turn. It creates an independent top-level chat, even from a side chat or child
-  thread. The source may still be running. Cloud sources are not supported.
+  chat. The source may still be running. Cloud sources are not supported.
 
 Repeating the same target `chatId` with matching source, mode and (for a branch)
 boundary returns the existing chat, not another copy, even after the source is
@@ -411,7 +411,7 @@ including model lookup failures, are returned with the device id; there is no
 fallback to the local catalog. A successful remote query checks reachability;
 `lastSeenAt` alone does not establish that an engine is online.
 
-Discover and launch a standalone session:
+Discover and launch a standalone chat:
 
 ```text
 list_devices {}
