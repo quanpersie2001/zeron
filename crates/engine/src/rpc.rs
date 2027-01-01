@@ -3399,8 +3399,79 @@ impl crate::remote_terminals::Relay for EngineRpc {
 }
 
 impl EngineRpc {
+    fn take_over_children(&self, to: &str, from: &str) -> anyhow::Result<serde_json::Value> {
+        use crate::delegation::{clip, current_turn, open_question};
+        use serde_json::json;
+        use zeron_proto::{Chat, ChildKind, SessionStatus, cap_access};
+
+        anyhow::ensure!(from != to, "The source and calling chat must be different.");
+        let devices = self.workspace.read_devices()?;
+        let cloud = |chat: &Chat| zeron_proto::cloud::is_cloud_device(&chat.device_id,
+            devices.iter().find(|d| d.id == chat.device_id).map_or("", |d| d.platform.as_str()));
+        let mut parents = Vec::new();
+        for id in [from, to] {
+            let (chat, unknown) = self.workspace.chat_and_parent_unknown(id)?;
+            let chat = chat.filter(|_| !unknown)
+                .ok_or_else(|| anyhow::anyhow!("Chat {id} isn't known on this computer."))?;
+            anyhow::ensure!(chat.parent_chat_id.is_none(), "Chat {id} must be a top-level chat.");
+            anyhow::ensure!(!zeron_proto::voice::is_orchestrator_chat(id), "Voice chat {id} can't take part.");
+            anyhow::ensure!(!cloud(&chat), "Chat {id} is on Cloud.");
+            anyhow::ensure!(chat.device_id == self.workspace.device_id(), "Chat {id} isn't on this computer.");
+            parents.push(chat);
+        }
+        let (from, to) = (&parents[0], &parents[1]);
+        anyhow::ensure!(!to.archived, "The calling chat is archived.");
+        let ceiling = self.calling(&to.id, Some(to)).ceiling.unwrap();
+        let children: Vec<_> = self.workspace.read_chats()?.into_iter().filter(|chat| {
+            chat.parent_chat_id.as_deref() == Some(&from.id)
+                && chat.child_kind == Some(ChildKind::Subagent) && !chat.archived
+        }).collect();
+        for child in &children {
+            anyhow::ensure!(!cloud(child), "Child chat {} is on Cloud.", child.id);
+            let allowed = child.config.as_ref().is_some_and(|config| {
+                config.unrecognized_sandbox.is_none() && !cap_access((config.sandbox, config.access), ceiling).2
+            });
+            anyhow::ensure!(allowed, "Child chat {} may do more than the calling chat is allowed to.", child.id);
+        }
+        let questions = children.iter().filter_map(|child| {
+            open_question(&self.doc_host, &child.id).map(|q| (child.id.clone(), q))
+        }).collect();
+        let latest = self.sessions.delegations().reparent(
+            from, to, &children, &questions, &current_turn(&self.doc_host, &to.id),
+        );
+        for child in &children {
+            self.workspace.set_chat_parent(&child.id, &to.id)?;
+        }
+        let sessions = self.workspace.merged_sessions(&self.sessions.watch_sessions());
+        Ok(json!({ "from": from.id, "children": children.iter().map(|child| {
+            let task = latest.get(&child.id);
+            let status = task.map(|t| json!(t.status)).unwrap_or_else(|| {
+                json!(sessions.iter().find(|s| s.chat_id == child.id).map_or(SessionStatus::Idle, |s| s.status))
+            });
+            let question = questions.get(&child.id);
+            let approval = question.is_some_and(|(_, qs)| zeron_proto::is_approval(qs));
+            json!({
+                "id": child.id, "title": child.title, "status": status,
+                "result": task.and_then(|t| t.result.as_deref()).map(clip),
+                "question": question.filter(|_| !approval).map(|(id, qs)| json!({ "requestId": id, "questions": qs })),
+                "awaitingApproval": approval,
+            })
+        }).collect::<Vec<_>>() }))
+    }
+
     fn delegation(&self, method: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
         match method {
+            methods::TAKE_OVER_CHILDREN => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    chat_id: String,
+                    from: String,
+                }
+                let p: Params = parse_params(params)?;
+                self.take_over_children(&p.chat_id, &p.from)
+                    .map(RpcReply::Value).map_err(|e| RpcError::Failed(e.to_string()))
+            }
             methods::REGISTER_DELEGATED_TASK => {
                 let p: RegisterDelegatedParams = parse_params(params)?;
                 let (parent, parent_unknown) = self.workspace.chat_and_parent_unknown(&p.chat_id)
@@ -4400,7 +4471,8 @@ impl RpcService for EngineRpc {
             | methods::NOTE_HANDED
             | methods::LIST_DELEGATED_TASKS
             | methods::GET_ASYNC_DELEGATION
-            | methods::SET_ASYNC_DELEGATION => self.delegation(method, params),
+            | methods::SET_ASYNC_DELEGATION
+            | methods::TAKE_OVER_CHILDREN => self.delegation(method, params),
             methods::STOP_WAITING => {
                 let p: StopWaitingParams = parse_params(params)?;
                 let stopped = self.sessions.stop_waiting(&p.chat_id);

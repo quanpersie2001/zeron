@@ -129,7 +129,7 @@ impl EngineRpc {
         }
     }
 
-    fn calling(&self, chat_id: &str, chat: Option<&Chat>) -> Calling {
+    pub(super) fn calling(&self, chat_id: &str, chat: Option<&Chat>) -> Calling {
         let ceiling = if zeron_proto::voice::is_orchestrator_chat(chat_id) {
             None
         } else {
@@ -227,6 +227,7 @@ impl EngineRpc {
                 | methods::UPDATE_DELEGATED_TASK
                 | methods::NOTE_HANDED
                 | methods::LIST_DELEGATED_TASKS
+                | methods::TAKE_OVER_CHILDREN
         ) {
             let Some(chat) = chat else {
                 return Err(refused("Only an agent running in a Zeron chat waits on its work"));

@@ -64,6 +64,8 @@ pub struct NewTask {
 struct State {
     tasks: Vec<DelegatedTask>,
     stopped: Vec<(String, String)>,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    folders: HashMap<String, String>,
 }
 
 #[derive(Clone)]
@@ -202,6 +204,53 @@ impl Delegations {
             state.tasks.push(task.clone());
             Ok(task)
         })
+    }
+
+    pub(crate) fn reparent(
+        &self,
+        from: &Chat,
+        to: &Chat,
+        children: &[Chat],
+        questions: &HashMap<String, (String, Vec<zeron_proto::UserInputQuestion>)>,
+        turn: &str,
+    ) -> HashMap<String, DelegatedTask> {
+        self.update(|state| {
+            let mut latest = HashMap::new();
+            for child in children {
+                if child.space_id.is_none()
+                    && child.device_id == from.device_id
+                    && let Some(cwd) = child.cwd.as_deref()
+                    && !crate::workspace_host::home_cwd(cwd)
+                    && !zeron_proto::projectless::is_scratch_cwd(cwd)
+                    && from.cwd.as_deref().is_some_and(|parent| {
+                        crate::host_paths::same_path_identity(Path::new(cwd), Path::new(parent))
+                    })
+                {
+                    state.folders.entry(child.id.clone()).or_insert_with(|| cwd.to_owned());
+                }
+                for task in state.tasks.iter_mut().filter(|t| {
+                    t.parent_chat_id == from.id && t.child_chat_id == child.id
+                }) {
+                    task.parent_chat_id = to.id.clone();
+                    if task.status.is_settled() && task.holds_parent() {
+                        task.delivery_state = DeliveryState::Acknowledged;
+                    }
+                    if let Some((request, questions)) = questions.get(&child.id)
+                        && !zeron_proto::is_approval(questions)
+                    {
+                        task.input = Some(DelegatedInput {
+                            request_id: request.clone(), message_id: Some(turn.to_owned()),
+                        });
+                    }
+                    latest.insert(child.id.clone(), task.clone());
+                }
+            }
+            latest
+        })
+    }
+
+    pub(crate) fn kept_folder(&self, child: &str) -> Option<String> {
+        lock(&self.inner.state).folders.get(child).cloned()
     }
 
     pub fn of_parent(&self, parent: &str) -> Vec<DelegatedTask> {
@@ -930,7 +979,7 @@ fn questions_body(doc_host: &DocHost, tasks: &[DelegatedTask]) -> String {
     body
 }
 
-fn clip(text: &str) -> String {
+pub(crate) fn clip(text: &str) -> String {
     if text.chars().count() <= RESULT_LIMIT {
         return text.to_owned();
     }
@@ -984,7 +1033,7 @@ fn read_reply(doc_host: &DocHost, task: &DelegatedTask) -> Reply {
     }
 }
 
-fn open_question(doc_host: &DocHost, chat: &str) -> Option<(String, Vec<zeron_proto::UserInputQuestion>)> {
+pub(crate) fn open_question(doc_host: &DocHost, chat: &str) -> Option<(String, Vec<zeron_proto::UserInputQuestion>)> {
     let entries = doc_host.open(chat).ok()?.doc().read_entries_shared().ok()?;
     entries.iter().rev().flat_map(|e| e.parts.iter().rev()).find_map(|part| match part {
         MessagePart::Input {

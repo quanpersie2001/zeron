@@ -59,12 +59,17 @@ fn done(status: DoneStatus, error: Option<String>) -> AgentEvent {
     }
 }
 
+fn message_body(prompt: &str) -> &str {
+    zeron_proto::agent_messages::agent_message_sender(prompt).map_or(prompt, |(_, body)| body)
+}
+
 async fn play(
     stage: &Stage,
     prompt: &str,
     tx: &mpsc::Sender<Result<AgentEvent, HarnessError>>,
     controls: &mut RunControls,
 ) -> bool {
+    let prompt = message_body(prompt);
     stage.prompts.lock().unwrap().push(prompt.to_owned());
     let mut reply = format!("ok {}", prompt.chars().take(12).collect::<String>());
     if let Some(name) = prompt.strip_prefix("hold ") {
@@ -136,7 +141,7 @@ impl Harness for Scripted {
         request: RunRequest,
         mut controls: RunControls,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
-        self.stage.cwds.lock().unwrap().push((request.prompt.clone(), request.cwd.clone()));
+        self.stage.cwds.lock().unwrap().push((message_body(&request.prompt).to_owned(), request.cwd.clone()));
         let (tx, rx) = mpsc::channel(16);
         let (stage, persistent) = (self.stage.clone(), self.persistent);
         tokio::spawn(async move {
@@ -366,7 +371,11 @@ impl Rig {
     }
 
     fn wakes(&self) -> Vec<(WakeNotice, String)> {
-        self.entries("parent")
+        self.wakes_at("parent")
+    }
+
+    fn wakes_at(&self, chat: &str) -> Vec<(WakeNotice, String)> {
+        self.entries(chat)
             .iter()
             .filter(|e| e.role == MessageRole::User)
             .filter_map(|e| match &e.parts[0] {
@@ -1267,5 +1276,175 @@ async fn check_command_only_failure(restart: bool) {
     rig.until("command-only rejection settles", |r| r.core.sessions.delegations().of_parent("parent")[0].status == DelegatedStatus::Failed).await;
     rig.until("command-only rejection wakes", |r| r.wakes().len() == 1).await;
     assert!(!rig.wakes()[0].1.contains("private diagnostic"));
+    rig.core.shutdown().await;
+}
+
+impl Rig {
+    fn destination(&self) -> zeron_mcp::Tools {
+        self.core.workspace.create_chat(
+            "new-parent", None, Some(&self.core.device_id), Some(config(HarnessId::Mock)),
+            Some(std::env::temp_dir().display().to_string()),
+        ).unwrap();
+        self.core.workspace.rename_chat("parent", "Release prep").unwrap();
+        self.tools("new-parent")
+    }
+
+    /// Agents read the published chat list, which follows a change a moment later.
+    async fn listed_here(&self, child: &str) {
+        self.until("the chat list shows the move", |r| {
+            r.core.workspace.watch_chats().borrow().iter()
+                .any(|c| c.id == child && c.parent_chat_id.as_deref() == Some("new-parent"))
+        }).await;
+    }
+
+    fn tools(&self, chat: &str) -> zeron_mcp::Tools {
+        zeron_mcp::Tools::new(Arc::new(zeron_mcp::Zeron::with_client(
+            zeron_rpc::memory_client(zeron_rpc::agent_service(self.core.rpc_service(), chat.into())),
+            zeron_mcp::Origin {
+                chat_id: Some(chat.into()), delegation: zeron_mcp::Delegation::Parent, ..Default::default()
+            },
+        )))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn children_report_here() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path(), true);
+    let tools = rig.destination();
+    for id in ["running", "asking", "approval", "idle", "side", "branch", "archived"] {
+        rig.child(id, HarnessId::Codex, &rig.core.device_id);
+    }
+    for (id, kind) in [("side", Some(ChildKind::Side)), ("branch", None)] {
+        let mut row = rig.core.workspace.chat(id).unwrap().unwrap();
+        row.child_kind = kind;
+        rig.core.workspace.import_chat_row(&row).unwrap();
+    }
+    rig.core.workspace.set_chat_archived("archived", true).unwrap();
+    rig.parent_working().await;
+    rig.delegate("running", HarnessId::Codex, "hold running", "always").await;
+    rig.delegate("asking", HarnessId::Codex, "ask", "always").await;
+    rig.delegate("approval", HarnessId::Codex, "approve", "always").await;
+    rig.until("children ask", |r| {
+        ["asking", "approval"].iter().all(|id| {
+            r.status_of(id) == Some(SessionStatus::AwaitingInput)
+                && r.entries(id).iter().flat_map(|e| &e.parts).any(|p| matches!(p, MessagePart::Input { .. }))
+        })
+    }).await;
+    let reply = tools.call("take_over_children", json!({"from":"Release prep"})).await.unwrap();
+    assert_eq!(reply["from"], "parent");
+    assert_eq!(reply["children"].as_array().unwrap().len(), 4);
+    let approval = reply["children"].as_array().unwrap().iter().find(|c| c["id"] == "approval").unwrap();
+    assert_eq!(approval["awaitingApproval"], true);
+    assert!(approval["question"].is_null());
+    let asking = reply["children"].as_array().unwrap().iter().find(|c| c["id"] == "asking").unwrap();
+    let question = &asking["question"];
+    assert_eq!(question["questions"][0]["question"], "Which branch?");
+    assert_eq!(question["questions"][0]["options"], json!(["main", "next"]));
+    rig.listed_here("asking").await;
+    rig.listed_here("idle").await;
+    tools.call("respond_to_input", json!({
+        "chat":"asking", "request_id":question["requestId"],
+        "answers":[{"question_id":question["questions"][0]["id"], "labels":["next"]}]
+    })).await.unwrap();
+    assert!(rig.tools("parent").call("send_message", json!({"chat":"idle", "text":"more"})).await.is_err());
+    assert_eq!(tools.call("take_over_children", json!({"from":"parent"})).await.unwrap()["children"], json!([]));
+    for id in ["side", "branch", "archived"] {
+        assert_eq!(rig.core.workspace.chat(id).unwrap().unwrap().parent_chat_id.as_deref(), Some("parent"));
+    }
+    rig.stage.open("running");
+    rig.until("both report here", |r| {
+        r.wakes_at("new-parent").iter().flat_map(|(n, _)| &n.tasks)
+            .filter(|t| t.status == DelegatedStatus::Completed).count() == 2
+    }).await;
+    assert!(rig.wakes_at("new-parent").iter().any(|(_, body)| body.contains("answered next")));
+    assert!(rig.wakes().is_empty());
+    assert_eq!(rig.stage.prompts.lock().unwrap().iter()
+        .filter(|p| p.as_str() == "ask" || p.as_str() == "hold running").count(), 2);
+    rig.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pending_result_survives_followup() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path(), true);
+    let tools = rig.destination();
+    rig.child("kid", HarnessId::Codex, &rig.core.device_id);
+    rig.child("idle", HarnessId::Codex, &rig.core.device_id);
+    rig.parent_working().await;
+    rig.delegate("kid", HarnessId::Codex, "first answer", "always").await;
+    rig.until("the result is saved", |r| {
+        r.core.sessions.delegations().of_parent("parent").iter()
+            .any(|t| t.result.as_deref() == Some("ok first answer") && t.status.is_settled())
+    }).await;
+    let reply = tools.call("take_over_children", json!({"from":"parent"})).await.unwrap();
+    assert_eq!(reply["children"].as_array().unwrap().len(), 2);
+    assert!(reply["children"].as_array().unwrap().iter().any(|c| c["result"] == "ok first answer"));
+    assert_eq!(rig.core.sessions.delegations().of_parent("new-parent")[0].delivery_state, DeliveryState::Acknowledged);
+    rig.listed_here("kid").await;
+    tools.call("send_message", json!({"chat":"kid", "text":"hold followup"})).await.unwrap();
+    rig.stage.open("followup");
+    rig.until("new work reports here", |r| {
+        r.wakes_at("new-parent").iter().any(|(_, body)| body.contains("result followup"))
+    }).await;
+    assert!(!rig.wakes_at("new-parent").iter().any(|(_, body)| body.contains("ok first answer")));
+    rig.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn keeps_inherited_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path(), true);
+    let tools = rig.destination();
+    rig.core.workspace.set_chat_cwd("parent", folder.path().to_str().unwrap()).unwrap();
+    let created = rig.tools("parent").call("create_chat",
+        json!({"harness":"opencode", "prompt":"hold folder"})).await.unwrap();
+    let child = created["chatId"].as_str().unwrap();
+    let row = rig.core.workspace.chat(child).unwrap().unwrap();
+    assert!(row.space_id.is_none());
+    assert_eq!(row.cwd.as_deref(), folder.path().to_str());
+    rig.until("inherited work runs", |r| r.status_of(child) == Some(SessionStatus::Working)).await;
+    tools.call("take_over_children", json!({"from":"parent"})).await.unwrap();
+    rig.rpc(methods::MUTATE, json!({"op":"deleteChat", "chatId":"parent"})).await.unwrap();
+    assert!(rig.core.workspace.chat(child).unwrap().is_some());
+    rig.stage.open("folder");
+    rig.until("the child finishes", |r| r.status_of(child) == Some(SessionStatus::Idle)).await;
+    tools.call("send_message", json!({"chat":child,"text":"folder followup"})).await.unwrap();
+    rig.until("a follow-up runs in the inherited folder", |r| {
+        r.stage.cwds.lock().unwrap().iter()
+            .any(|(prompt, cwd)| prompt == "folder followup" && cwd == folder.path().to_str().unwrap())
+    }).await;
+    rig.until("the follow-up reports here", |r| {
+        r.wakes_at("new-parent").iter().any(|(_, body)| body.contains("ok folder follo"))
+    }).await;
+    rig.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn respects_access() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path(), true);
+    let tools = rig.destination();
+    rig.child("allowed", HarnessId::Codex, &rig.core.device_id);
+    rig.child("stronger", HarnessId::Codex, &rig.core.device_id);
+    let mut narrow = config(HarnessId::Mock);
+    narrow.access = AccessMode::Supervised;
+    rig.core.workspace.set_chat_config("new-parent", &narrow).unwrap();
+    narrow.harness = HarnessId::Codex;
+    rig.core.workspace.set_chat_config("allowed", &narrow).unwrap();
+    let service = zeron_rpc::agent_service(rig.core.rpc_service(), "new-parent".into());
+    assert!(zeron_rpc::memory_client(service).call(methods::TAKE_OVER_CHILDREN,
+        json!({"chatId":"parent", "from":"new-parent"})).await.is_err());
+    for id in ["allowed", "stronger"] {
+        rig.delegate(id, HarnessId::Codex, &format!("hold {id}"), "always").await;
+    }
+    let error = tools.call("take_over_children", json!({"from":"parent"})).await.unwrap_err();
+    assert!(error.contains("stronger"), "{error}");
+    assert_eq!(rig.core.sessions.delegations().of_parent("parent").len(), 2);
+    assert!(rig.core.sessions.delegations().of_parent("new-parent").is_empty());
+    for id in ["allowed", "stronger"] {
+        assert_eq!(rig.core.workspace.chat(id).unwrap().unwrap().parent_chat_id.as_deref(), Some("parent"));
+    }
     rig.core.shutdown().await;
 }

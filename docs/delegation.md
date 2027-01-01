@@ -95,3 +95,10 @@ the same cases. Reading chats is open.
 
 A child asked for no access mode gets the broadest of its harness's modes no wider than its parent's. A mode asked for
 and not supported is refused.
+
+## Taking over child chats
+
+When the person asks to take over a chat, call `take_over_children` with `{"from":"Release prep"}`.
+Both parent chats must be on this computer; all direct, unarchived child chats move if their permissions fit.
+Finished results come in the reply; running children report here automatically. Read the source with `read_chat` for context.
+Answer open questions with `respond_to_input`; approvals stay with the person. The new parent controls follow-ups.

@@ -605,3 +605,5 @@ The `mcp_standalone_session_executes_on_the_selected_device` test in
 `device_routing` additionally runs two engines with a shared registry and device
 relay, verifies execution on the selected host (and absence of execution on the
 caller), and retrieves responses through MCP.
+
+`take_over_children {"from":"Release prep"}` acts on the calling chat only. See [Taking over child chats](delegation.md#taking-over-child-chats).

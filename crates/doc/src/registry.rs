@@ -1785,6 +1785,14 @@ impl RegistryDoc {
         Ok(true)
     }
 
+    pub fn set_chat_parent(&mut self, chat_id: &str, parent: &str) -> Result<bool, DocError> {
+        if !self.row_exists(KIND_CHATS, chat_id) {
+            return Ok(false);
+        }
+        self.write(KIND_CHATS, chat_id, OpKind::Update, fields([("parentChatId", json!(parent))]));
+        Ok(true)
+    }
+
     pub fn set_chat_host(&mut self, chat_id: &str, device_id: &str) -> Result<bool, DocError> {
         if !self.row_exists(KIND_CHATS, chat_id) {
             return Ok(false);

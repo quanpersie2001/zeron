@@ -8,6 +8,12 @@ use crate::zeron::{Delegation, short};
 
 pub(super) const TASK_STATUS: &str = "task_status";
 pub(super) const CANCEL_TASK: &str = "cancel_task";
+pub(super) const TAKE_OVER_CHILDREN: &str = "take_over_children";
+
+#[derive(Deserialize)]
+pub(super) struct TakeOverArgs {
+    from: String,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -120,6 +126,13 @@ pub(super) fn adapt(tools: &mut Vec<ToolDef>, delegation: Delegation) {
     }
     if parent {
         tools.push(ToolDef {
+            name: TAKE_OVER_CHILDREN,
+            description: "Only when the person asks: take over a chat's child chats. Running children report here automatically. Read the source with read_chat for context; answer open questions with respond_to_input. Approvals stay with the person.",
+            input_schema: json!({ "type": "object", "properties": {
+                "from": { "type": "string", "description": "Source chat id, unique prefix or title." }
+            }, "required": ["from"] }),
+        });
+        tools.push(ToolDef {
             name: TASK_STATUS,
             description: "The work you delegated: each task's child chat, device, agent and status (queued, running, awaitingInput, completed, failed, cancelled), and whether its device can be reached now. You don't need it to get results: they wake you.",
             input_schema: json!({ "type": "object", "properties": {
@@ -137,6 +150,13 @@ pub(super) fn adapt(tools: &mut Vec<ToolDef>, delegation: Delegation) {
 }
 
 impl Tools {
+    pub(super) async fn take_over_children(&self, args: TakeOverArgs) -> anyhow::Result<Value> {
+        let from = self.zeron.resolve_chat(&args.from).await?;
+        self.zeron
+            .call(methods::TAKE_OVER_CHILDREN, json!({ "chatId": self.origin_chat(), "from": from.id }))
+            .await
+    }
+
     fn origin_chat(&self) -> Option<&str> {
         self.zeron.origin().chat_id.as_deref()
     }

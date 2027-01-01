@@ -200,7 +200,7 @@ pub(crate) struct AgentGuard {
     pub(crate) pinned: bool,
 }
 
-const CALLING_CHAT_METHODS: [&str; 7] = [
+const CALLING_CHAT_METHODS: [&str; 8] = [
     crate::methods::PUBLISH_VISUAL,
     crate::methods::PUBLISH_IMAGE,
     crate::methods::AWAIT_BACKGROUND,
@@ -208,6 +208,7 @@ const CALLING_CHAT_METHODS: [&str; 7] = [
     crate::methods::UPDATE_DELEGATED_TASK,
     crate::methods::NOTE_HANDED,
     crate::methods::LIST_DELEGATED_TASKS,
+    crate::methods::TAKE_OVER_CHILDREN,
 ];
 
 pub fn agent_service(inner: Arc<dyn RpcService>, chat: String) -> Arc<dyn RpcService> {
