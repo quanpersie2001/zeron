@@ -231,6 +231,7 @@ name (default: the local engine's device).
 | `archive_chat`     | `Mutate setChatArchived`                                  |
 | `task_status`      | `ListDelegatedTasks` (background delegation only)          |
 | `cancel_task`      | `UpdateDelegatedTask cancel` (background delegation only)  |
+| `take_over_children` | `TakeOverChildren {chatId, from, children?}` into the calling chat only (top-level chats, background delegation only) |
 | `show_visual`      | `PublishVisual {chatId, title, script, assets}` (origin chat only; pass `guide: true` for the full Luau API reference) |
 | `show_image`       | `PublishImage {chatId, name, data}` (origin chat only; the file base64, read by the MCP server from the agent's cwd) |
 | `mcp_tools`        | Engine-hosted `McpClientPool` discovery: list/search tools or fetch one tool's full `inputSchema` (fallback when shell CLI isn't used) |
@@ -522,6 +523,27 @@ For delegated child chats, `create_chat` with a prompt and `send_message`
 return a `taskId` at once (`mode: "wait"` blocks), the parent ends its turn into Waiting, and the engine wakes it with
 the results. An agent then works with its own children; other chats need `peer: true`. See
 [Delegating in the background](delegation.md). Explicit waits are also available.
+
+## Taking over Child chats
+
+When the person asks a top-level chat to take over another chat (one out of
+quota, say), its agent calls:
+
+```json
+{"from": "<the other chat: id, id prefix or exact title>", "children": ["<optional: only these Child chats>"]}
+```
+
+The engine pins the destination to the calling chat, so an agent can't move Child chats anywhere else. Without
+`children` it takes every Child chat of `from` that isn't archived (or is, with a result due), idle ones included; all of them move, or none
+does. The move is immediate. The reply lists `from` and `to`, each Child chat (`chat_id`, `title`, `device_id`,
+`status`, its `assignments` with `task_id`, a short quote of what it was `asked` and `status`, an open `question`
+with its `request_id` and `questions` (`question_id`, `question`, `options`), `awaits_approval`), the results still `due` (with `may_have_seen` for those the old Parent
+chat may already have seen), and a note: due results arrive by themselves after this turn, questions in the reply
+are answered with `respond_to_input`, and the old chat's history is read with `read_chat`. Questions in the reply
+count as told, so they don't wake the chat again. Calling it again reports the same Child chats with
+`already_moved: true` and changes nothing. Refusals read `CODE: message` (codes in
+`zeron_proto::delegation::take_over::codes`). The description says to use it only when the person asks. What a
+move does is in [Delegating in the background](delegation.md#taking-over-child-chats).
 
 ## Parallel child chats
 
