@@ -983,6 +983,14 @@ impl Rig {
         self.tools("new-parent")
     }
 
+    /// Agents read the published chat list, which follows a change a moment later.
+    async fn listed_here(&self, child: &str) {
+        self.until("the chat list shows the move", |r| {
+            r.core.workspace.watch_chats().borrow().iter()
+                .any(|c| c.id == child && c.parent_chat_id.as_deref() == Some("new-parent"))
+        }).await;
+    }
+
     fn tools(&self, chat: &str) -> zeron_mcp::Tools {
         zeron_mcp::Tools::new(Arc::new(zeron_mcp::Zeron::with_client(
             zeron_rpc::memory_client(zeron_rpc::agent_service(self.core.rpc_service(), chat.into())),
@@ -1012,7 +1020,10 @@ async fn children_report_here() {
     rig.delegate("asking", HarnessId::Codex, "ask", "always").await;
     rig.delegate("approval", HarnessId::Codex, "approve", "always").await;
     rig.until("children ask", |r| {
-        ["asking", "approval"].iter().all(|id| r.status_of(id) == Some(SessionStatus::AwaitingInput))
+        ["asking", "approval"].iter().all(|id| {
+            r.status_of(id) == Some(SessionStatus::AwaitingInput)
+                && r.entries(id).iter().flat_map(|e| &e.parts).any(|p| matches!(p, MessagePart::Input { .. }))
+        })
     }).await;
     let reply = tools.call("take_over_children", json!({"from":"Release prep"})).await.unwrap();
     assert_eq!(reply["from"], "parent");
@@ -1024,6 +1035,8 @@ async fn children_report_here() {
     let question = &asking["question"];
     assert_eq!(question["questions"][0]["question"], "Which branch?");
     assert_eq!(question["questions"][0]["options"], json!(["main", "next"]));
+    rig.listed_here("asking").await;
+    rig.listed_here("idle").await;
     tools.call("respond_to_input", json!({
         "chat":"asking", "request_id":question["requestId"],
         "answers":[{"question_id":question["questions"][0]["id"], "labels":["next"]}]
@@ -1062,6 +1075,7 @@ async fn pending_result_survives_followup() {
     assert_eq!(reply["children"].as_array().unwrap().len(), 2);
     assert!(reply["children"].as_array().unwrap().iter().any(|c| c["result"] == "ok first answer"));
     assert_eq!(rig.core.sessions.delegations().of_parent("new-parent")[0].delivery_state, DeliveryState::Acknowledged);
+    rig.listed_here("kid").await;
     tools.call("send_message", json!({"chat":"kid", "text":"hold followup"})).await.unwrap();
     rig.stage.open("followup");
     rig.until("new work reports here", |r| {
