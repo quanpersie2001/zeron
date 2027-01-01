@@ -1785,18 +1785,11 @@ impl RegistryDoc {
         Ok(true)
     }
 
-    /// Names a Child chat's new Parent chat, and nothing else: a deleted or
-    /// unknown chat is left alone rather than written back.
-    pub fn set_chat_parent(&mut self, chat_id: &str, parent_chat_id: &str) -> Result<bool, DocError> {
-        if !self.row_exists(KIND_CHATS, chat_id) || self.chat_deleted(chat_id) {
+    pub fn set_chat_parent(&mut self, chat_id: &str, parent: &str) -> Result<bool, DocError> {
+        if !self.row_exists(KIND_CHATS, chat_id) {
             return Ok(false);
         }
-        self.update_changed(
-            KIND_CHATS,
-            chat_id,
-            fields([(CHAT_PARENT, json!(parent_chat_id))]),
-            same_value,
-        );
+        self.write(KIND_CHATS, chat_id, OpKind::Update, fields([("parentChatId", json!(parent))]));
         Ok(true)
     }
 

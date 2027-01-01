@@ -659,8 +659,8 @@ impl SessionsEngine {
             .clone()
     }
 
-    pub(crate) fn delegations_if_set(&self) -> Option<crate::delegation::Delegations> {
-        self.inner.delegations.get().cloned()
+    pub(crate) fn inherited_child_folder(&self, child: &str) -> Option<String> {
+        self.inner.delegations.get()?.kept_folder(child)
     }
 
     pub(crate) fn note_handed(&self, chat_id: &str, handed: AgentEvent) -> bool {

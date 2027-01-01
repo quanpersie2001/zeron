@@ -129,7 +129,7 @@ impl EngineRpc {
         }
     }
 
-    fn calling(&self, chat_id: &str, chat: Option<&Chat>) -> Calling {
+    pub(super) fn calling(&self, chat_id: &str, chat: Option<&Chat>) -> Calling {
         let ceiling = if zeron_proto::voice::is_orchestrator_chat(chat_id) {
             None
         } else {

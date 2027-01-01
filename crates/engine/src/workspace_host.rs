@@ -1286,8 +1286,8 @@ impl WorkspaceHost {
         Ok(self.mutate(|doc| doc.set_chat_activity(chat_id, last_message_at, created_at))?)
     }
 
-    pub fn set_chat_parent(&self, chat_id: &str, parent_chat_id: &str) -> Result<bool, EngineError> {
-        Ok(self.mutate(|doc| doc.set_chat_parent(chat_id, parent_chat_id))?)
+    pub fn set_chat_parent(&self, chat_id: &str, parent: &str) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| doc.set_chat_parent(chat_id, parent))?)
     }
 
     pub fn set_chat_host(&self, chat_id: &str, device_id: &str) -> Result<bool, EngineError> {

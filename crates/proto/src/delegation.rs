@@ -102,27 +102,11 @@ pub struct DelegatedTask {
     pub result: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<DelegatedInput>,
-    /// The chat whose turn `parent_turn_id` names, once the task moved to
-    /// another Parent chat. Missing means `parent_chat_id`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub turn_chat_id: Option<String>,
-    /// The result may already have reached the Parent chat it moved from.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub may_have_seen: bool,
 }
 
 impl DelegatedTask {
     pub fn is_open(&self) -> bool {
         !self.status.is_settled() && self.delivery_state != DeliveryState::Disposed
-    }
-
-    /// The group a task's `wake: "all"` waits with: the turn that started it,
-    /// in the chat that turn belongs to.
-    pub fn cohort(&self) -> (&str, &str) {
-        (
-            self.turn_chat_id.as_deref().unwrap_or(&self.parent_chat_id),
-            &self.parent_turn_id,
-        )
     }
 
     pub fn holds_parent(&self) -> bool {
@@ -140,160 +124,6 @@ pub struct DelegatedTaskView {
     pub task: DelegatedTask,
     pub cohort: CohortDisposition,
     pub unreachable: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TakeOverError {
-    /// One of `take_over::codes`.
-    pub code: String,
-    pub message: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub chat_ids: Vec<String>,
-}
-
-pub mod take_over {
-    pub mod codes {
-        pub const UNKNOWN_CHAT: &str = "UNKNOWN_CHAT";
-        pub const NOT_TOP_LEVEL: &str = "NOT_TOP_LEVEL";
-        pub const ARCHIVED: &str = "ARCHIVED";
-        pub const SAME_CHAT: &str = "SAME_CHAT";
-        pub const OTHER_ENGINE: &str = "OTHER_ENGINE";
-        pub const NOT_A_CHILD: &str = "NOT_A_CHILD";
-        pub const WRONG_KIND: &str = "WRONG_KIND";
-        pub const CLOUD: &str = "CLOUD";
-        pub const NARROWER_ACCESS: &str = "NARROWER_ACCESS";
-        pub const NOTHING_TO_MOVE: &str = "NOTHING_TO_MOVE";
-        pub const STORAGE_FAILURE: &str = "STORAGE_FAILURE";
-    }
-}
-
-impl TakeOverError {
-    pub fn new(code: &str, message: impl Into<String>) -> Self {
-        Self {
-            code: code.to_owned(),
-            message: message.into(),
-            chat_ids: Vec::new(),
-        }
-    }
-
-    pub fn about(mut self, chat_ids: impl IntoIterator<Item = String>) -> Self {
-        self.chat_ids.extend(chat_ids);
-        self
-    }
-}
-
-impl std::fmt::Display for TakeOverError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}: {}", self.code, self.message)
-    }
-}
-
-/// One task of a moved Child chat, as the ledger recorded it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MovedTask {
-    pub task_id: String,
-    pub child_chat_id: String,
-    /// Its result goes to the new Parent chat, and the old one may have seen it.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub may_have_seen: bool,
-}
-
-/// Child chats moved from one Parent chat to another, as the ledger keeps it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TakeOverMove {
-    pub id: String,
-    pub from: String,
-    pub to: String,
-    pub children: Vec<String>,
-    #[serde(default)]
-    pub tasks: Vec<MovedTask>,
-    pub at: DateTime<Utc>,
-    /// The Child chats' rows name the new Parent chat.
-    #[serde(default)]
-    pub rows_done: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TakeOverChat {
-    pub chat_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub title: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TakeOverAssignment {
-    pub task_id: String,
-    /// The first words of what it was asked, when the Child chat's transcript has them.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub asked: Option<String>,
-    pub status: DelegatedStatus,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TakeOverQuestion {
-    pub request_id: String,
-    pub questions: Vec<TakeOverAsk>,
-}
-
-/// One question of an open request, as respond_to_input answers it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TakeOverAsk {
-    pub question_id: String,
-    pub question: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub options: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TakeOverChild {
-    pub chat_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub title: Option<String>,
-    pub device_id: String,
-    /// Its latest task's status; missing when it never had one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub status: Option<DelegatedStatus>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub assignments: Vec<TakeOverAssignment>,
-    /// Its open question, now the new Parent chat's to answer. Told here, so
-    /// no wake asks it again.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub question: Option<TakeOverQuestion>,
-    /// It waits on an approval, which stays with the person.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub awaits_approval: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DueResult {
-    pub task_id: String,
-    pub child_chat_id: String,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub may_have_seen: bool,
-}
-
-/// What `TakeOverChildren` did: the Child chats now the caller's, the results
-/// still due to it (they come by the ordinary wake), and whether an earlier
-/// call had already moved them.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TakeOverReport {
-    pub from: TakeOverChat,
-    pub to: TakeOverChat,
-    pub children: Vec<TakeOverChild>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub due: Vec<DueResult>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub already_moved: bool,
 }
 
 const PREFIX: &str = "[Zeron delegated ";

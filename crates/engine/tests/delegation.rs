@@ -26,8 +26,6 @@ struct Stage {
     gates: Mutex<HashMap<String, watch::Sender<bool>>>,
     prompts: Mutex<Vec<String>>,
     cwds: Mutex<Vec<(String, String)>>,
-    /// A wake with results ends in an error, as a Parent chat out of quota.
-    fail_wakes: std::sync::atomic::AtomicBool,
 }
 
 impl Stage {
@@ -61,17 +59,18 @@ fn done(status: DoneStatus, error: Option<String>) -> AgentEvent {
     }
 }
 
+fn message_body(prompt: &str) -> &str {
+    zeron_proto::agent_messages::agent_message_sender(prompt).map_or(prompt, |(_, body)| body)
+}
+
 async fn play(
     stage: &Stage,
     prompt: &str,
     tx: &mpsc::Sender<Result<AgentEvent, HarnessError>>,
     controls: &mut RunControls,
 ) -> bool {
+    let prompt = message_body(prompt);
     stage.prompts.lock().unwrap().push(prompt.to_owned());
-    if prompt.starts_with("[Zeron delegated results") && stage.fail_wakes.load(std::sync::atomic::Ordering::SeqCst) {
-        let _ = tx.send(Ok(done(DoneStatus::Errored, Some("usage limit reached".into())))).await;
-        return false;
-    }
     let mut reply = format!("ok {}", prompt.chars().take(12).collect::<String>());
     if let Some(name) = prompt.strip_prefix("hold ") {
         let mut gate = stage.gate(name);
@@ -83,10 +82,6 @@ async fn play(
             }
         }
         reply = format!("result {name}");
-        if name.starts_with("fail") {
-            let _ = tx.send(Ok(done(DoneStatus::Errored, Some("usage limit reached".into())))).await;
-            return false;
-        }
     }
     if prompt.starts_with("ask") || prompt.starts_with("approve") {
         let question = UserInputQuestion {
@@ -146,7 +141,7 @@ impl Harness for Scripted {
         request: RunRequest,
         mut controls: RunControls,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
-        self.stage.cwds.lock().unwrap().push((request.prompt.clone(), request.cwd.clone()));
+        self.stage.cwds.lock().unwrap().push((message_body(&request.prompt).to_owned(), request.cwd.clone()));
         let (tx, rx) = mpsc::channel(16);
         let (stage, persistent) = (self.stage.clone(), self.persistent);
         tokio::spawn(async move {
@@ -295,10 +290,6 @@ impl Rig {
     }
 
     fn child(&self, id: &str, harness: HarnessId, device: &str) {
-        self.child_of("parent", id, harness, device);
-    }
-
-    fn child_of(&self, parent: &str, id: &str, harness: HarnessId, device: &str) {
         self.core
             .workspace
             .create_chat_hosted(
@@ -308,17 +299,9 @@ impl Rig {
                 None,
                 Some(config(harness)),
                 Some(std::env::temp_dir().display().to_string()),
-                Some(parent.into()),
+                Some("parent".into()),
                 Some(ChildKind::Subagent),
             )
-            .unwrap();
-    }
-
-    /// Another top-level chat, one that can take over Child chats.
-    fn top(&self, id: &str, config: ChatConfig) {
-        self.core
-            .workspace
-            .create_chat(id, None, Some(&self.core.device_id), Some(config), Some(std::env::temp_dir().display().to_string()))
             .unwrap();
     }
 
@@ -345,15 +328,11 @@ impl Rig {
     }
 
     async fn delegate(&self, child: &str, harness: HarnessId, prompt: &str, wake: &str) -> String {
-        self.delegate_from("parent", child, harness, prompt, wake).await
-    }
-
-    async fn delegate_from(&self, parent: &str, child: &str, harness: HarnessId, prompt: &str, wake: &str) -> String {
         let message_id = uuid::Uuid::new_v4().to_string();
         let task = self
             .rpc(
                 methods::REGISTER_DELEGATED_TASK,
-                json!({ "chatId": parent, "childChatId": child, "messageId": message_id, "title": child, "completionWake": wake }),
+                json!({ "chatId": "parent", "childChatId": child, "messageId": message_id, "title": child, "completionWake": wake }),
             )
             .await
             .unwrap();
@@ -392,10 +371,10 @@ impl Rig {
     }
 
     fn wakes(&self) -> Vec<(WakeNotice, String)> {
-        self.wakes_of("parent")
+        self.wakes_at("parent")
     }
 
-    fn wakes_of(&self, chat: &str) -> Vec<(WakeNotice, String)> {
+    fn wakes_at(&self, chat: &str) -> Vec<(WakeNotice, String)> {
         self.entries(chat)
             .iter()
             .filter(|e| e.role == MessageRole::User)
@@ -441,30 +420,6 @@ impl Rig {
             row.status == SessionStatus::Idle && row.waiting.is_none() && row.last_completed_turn.is_some()
         })
         .await;
-    }
-
-    /// `to`'s agent takes over `from`'s Child chats, through the engine's gate.
-    async fn take_over(&self, to: &str, from: &str, children: Option<&[&str]>) -> Result<Value, String> {
-        zeron_rpc::memory_client(zeron_rpc::agent_service(self.core.rpc_service(), to.into()))
-            .call(methods::TAKE_OVER_CHILDREN, json!({ "chatId": to, "from": from, "children": children }))
-            .await
-            .map_err(|e| e.to_string())
-    }
-
-    fn parent_of(&self, chat: &str) -> Option<String> {
-        self.core.workspace.chat(chat).unwrap().unwrap().parent_chat_id
-    }
-
-    fn tasks_of(&self, parent: &str) -> Vec<zeron_proto::DelegatedTask> {
-        self.core.sessions.delegations().of_parent(parent)
-    }
-
-    fn results_in(&self, chat: &str, needle: &str) -> usize {
-        self.wakes_of(chat).iter().map(|(_, body)| body.matches(needle).count()).sum()
-    }
-
-    fn ran(&self, prompt: &str) -> usize {
-        self.stage.prompts.lock().unwrap().iter().filter(|p| *p == prompt).count()
     }
 
     fn never_completed(&self) {
@@ -1324,701 +1279,158 @@ async fn check_command_only_failure(restart: bool) {
     rig.core.shutdown().await;
 }
 
-// Taking over Child chats: docs/delegation.md, "Taking over Child chats".
-
-fn two_parents(dir: &Path) -> Rig {
-    let rig = Rig::new(dir, true);
-    rig.top("b", config(HarnessId::Mock));
-    rig
-}
-
-fn ids(report: &Value) -> Vec<String> {
-    report["children"].as_array().unwrap().iter().map(|c| c["chatId"].as_str().unwrap().to_owned()).collect()
-}
-
-fn child_in<'a>(report: &'a Value, id: &str) -> &'a Value {
-    report["children"].as_array().unwrap().iter().find(|c| c["chatId"] == id).unwrap()
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_parent_out_of_quota_hands_running_finished_and_asking_children_over() {
-    let dir = tempfile::tempdir().unwrap();
-    let rig = two_parents(dir.path());
-    let slow = Timing { coalesce: Duration::from_secs(600), question_grace: Duration::from_secs(600), ..fast() };
-    rig.core.sessions.delegations().set_timing(slow);
-    rig.child("c1", HarnessId::Codex, &rig.core.device_id);
-    rig.child("c2", HarnessId::Codex, &rig.core.device_id);
-    rig.child("c3", HarnessId::Opencode, &rig.core.device_id);
-    rig.send("parent", HarnessId::Mock, "hold fail-main");
-    rig.until("the parent works", |r| r.status_of("parent") == Some(SessionStatus::Working)).await;
-    rig.delegate("c1", HarnessId::Codex, "hold c1", "always").await;
-    rig.delegate("c2", HarnessId::Codex, "quick c2", "always").await;
-    rig.delegate("c3", HarnessId::Opencode, "ask", "always").await;
-    rig.stage.open("fail-main");
-    rig.until("the parent's turn fails and its children stand as they should", |r| {
-        let tasks = r.tasks_of("parent");
-        let of = |c: &str| tasks.iter().find(|t| t.child_chat_id == c).unwrap().clone();
-        r.status_of("parent") == Some(SessionStatus::Errored)
-            && of("c1").status == DelegatedStatus::Running
-            && of("c2").status == DelegatedStatus::Completed
-            && of("c2").result.is_some()
-            && of("c3").status == DelegatedStatus::AwaitingInput
-            && of("c3").input.is_some()
-    })
-    .await;
-    assert!(rig.wakes().is_empty());
-
-    let report = rig.take_over("b", "parent", None).await.unwrap();
-    assert_eq!(ids(&report), ["c1", "c2", "c3"]);
-    assert_eq!(child_in(&report, "c1")["status"], "running");
-    assert_eq!(child_in(&report, "c2")["assignments"][0]["asked"], "quick c2");
-    let asked = &child_in(&report, "c3")["question"];
-    assert_eq!(asked["questions"][0]["question"], "Which branch?");
-    let c2 = rig.tasks_of("b").into_iter().find(|t| t.child_chat_id == "c2").unwrap();
-    assert_eq!(report["due"], json!([{ "taskId": c2.task_id, "childChatId": "c2" }]));
-    for c in ["c1", "c2", "c3"] {
-        assert_eq!(rig.parent_of(c).as_deref(), Some("b"));
+impl Rig {
+    fn destination(&self) -> zeron_mcp::Tools {
+        self.core.workspace.create_chat(
+            "new-parent", None, Some(&self.core.device_id), Some(config(HarnessId::Mock)),
+            Some(std::env::temp_dir().display().to_string()),
+        ).unwrap();
+        self.core.workspace.rename_chat("parent", "Release prep").unwrap();
+        self.tools("new-parent")
     }
-    rig.core.sessions.delegations().set_timing(fast());
-    rig.until("c2's result reaches the new Parent chat", |r| r.results_in("b", "ok quick c2") == 1).await;
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert!(
-        rig.wakes_of("b").iter().all(|(n, _)| n.kind == WakeKind::Results),
-        "c3's question was told in the tool's reply: {:?}",
-        rig.wakes_of("b")
-    );
-    answer(&rig, "c3", "main").await;
-    rig.stage.open("c1");
-    rig.until("then what's left comes in", |r| {
-        r.results_in("b", "result c1") == 1 && r.results_in("b", "answered main") == 1
-    })
-    .await;
-    assert_eq!((rig.ran("hold c1"), rig.ran("quick c2"), rig.ran("ask")), (1, 1, 1), "no child ran again");
-    assert!(rig.wakes().is_empty(), "the old Parent chat is woken by none of it");
-    rig.core.shutdown().await;
-}
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_result_whose_turn_failed_goes_to_the_new_parent_marked_as_maybe_seen() {
-    let dir = tempfile::tempdir().unwrap();
-    let rig = two_parents(dir.path());
-    rig.child("c1", HarnessId::Codex, &rig.core.device_id);
-    rig.parent_working().await;
-    rig.delegate("c1", HarnessId::Codex, "hold c1", "always").await;
-    rig.parent_parked().await;
-    rig.stage.fail_wakes.store(true, std::sync::atomic::Ordering::SeqCst);
-    rig.stage.open("c1");
-    rig.until("the wake reaches the parent and its turn fails", |r| {
-        r.wakes().len() == 1
-            && r.tasks_of("parent")[0].delivery_state == DeliveryState::Acknowledged
-            && r.status_of("parent") == Some(SessionStatus::Errored)
-    })
-    .await;
-    rig.stage.fail_wakes.store(false, std::sync::atomic::Ordering::SeqCst);
-    let report = rig.take_over("b", "parent", None).await.unwrap();
-    assert_eq!(report["due"][0]["mayHaveSeen"], true, "{report}");
-    rig.until("it reaches the new Parent chat", |r| r.results_in("b", "result c1") == 1).await;
-    assert!(rig.wakes_of("b")[0].1.contains("may already have seen this result"));
-    rig.until("and is told there", |r| r.tasks_of("b")[0].delivery_state == DeliveryState::Acknowledged).await;
-    rig.core.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_result_the_old_parent_finished_with_isnt_sent_again() {
-    let dir = tempfile::tempdir().unwrap();
-    let rig = two_parents(dir.path());
-    rig.child("c1", HarnessId::Codex, &rig.core.device_id);
-    rig.parent_working().await;
-    rig.delegate("c1", HarnessId::Codex, "quick", "always").await;
-    rig.parent_parked().await;
-    rig.finished().await;
-    assert_eq!(rig.wakes().len(), 1);
-    let report = rig.take_over("b", "parent", None).await.unwrap();
-    assert_eq!(ids(&report), ["c1"], "an idle Child chat comes too");
-    assert!(report.get("due").is_none(), "{report}");
-    tokio::time::sleep(Duration::from_millis(600)).await;
-    assert!(rig.wakes_of("b").is_empty());
-    assert_eq!(rig.tasks_of("b")[0].delivery_state, DeliveryState::Acknowledged);
-    rig.core.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn stopping_archiving_and_deleting_the_old_parent_leave_moved_children_alone() {
-    let dir = tempfile::tempdir().unwrap();
-    let rig = two_parents(dir.path());
-    rig.child("c1", HarnessId::Codex, &rig.core.device_id);
-    rig.parent_working().await;
-    rig.delegate("c1", HarnessId::Codex, "hold c1", "always").await;
-    rig.until("c1 works", |r| r.status_of("c1") == Some(SessionStatus::Working)).await;
-    rig.parent_parked().await;
-    rig.take_over("b", "parent", None).await.unwrap();
-    rig.core.doc_host.queue_command("parent", SessionCommandPayload::Interrupt {}).unwrap();
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    rig.core.workspace.set_chat_archived("parent", true).unwrap();
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    rig.rpc(methods::MUTATE, json!({ "op": "deleteChat", "chatId": "parent" })).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert_eq!(rig.status_of("c1"), Some(SessionStatus::Working), "it goes on");
-    assert!(!rig.core.workspace.chat_deleted("c1"));
-    let commands = rig.core.doc_host.open("c1").unwrap().doc().read_commands().unwrap();
-    assert!(!commands.iter().any(|c| matches!(c.payload, SessionCommandPayload::Interrupt {})));
-    rig.stage.open("c1");
-    rig.until("its result reaches the new Parent chat", |r| r.results_in("b", "result c1") == 1).await;
-    rig.core.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_wake_on_its_way_to_the_old_parent_doesnt_mark_the_new_ones_ledger() {
-    let dir = tempfile::tempdir().unwrap();
-    let rig = two_parents(dir.path());
-    let tasks = rig.core.sessions.delegations();
-    rig.child("c1", HarnessId::Codex, &rig.core.device_id);
-    rig.parent_working().await;
-    rig.delegate("c1", HarnessId::Codex, "hold c1", "always").await;
-    rig.parent_parked().await;
-    tasks.hold_wakes("parent", true);
-    tasks.hold_wakes("b", true);
-    rig.stage.open("c1");
-    rig.until("a wake to the old Parent chat is under way", |r| {
-        r.tasks_of("parent").first().is_some_and(|t| t.delivery_state == DeliveryState::Delivered)
-    })
-    .await;
-    let old = rig.tasks_of("parent")[0].delivery_message_id.clone().unwrap();
-    rig.take_over("b", "parent", None).await.unwrap();
-    let handed = |r: &Rig| {
-        r.tasks_of("b").first().is_some_and(|t| {
-            t.delivery_state == DeliveryState::Delivered && t.delivery_message_id.as_ref().is_some_and(|m| *m != old)
-        })
-    };
-    rig.until("the new Parent chat's wake is under way", &handed).await;
-    tasks.hold_wakes("parent", false);
-    tokio::time::sleep(Duration::from_millis(400)).await;
-    assert!(rig.wakes().is_empty(), "the old wake isn't sent: what it held moved");
-    assert!(handed(&rig), "and it left the new Parent chat's ledger alone: {:?}", rig.tasks_of("b"));
-    tasks.hold_wakes("b", false);
-    rig.until("the new Parent chat receives it", |r| r.results_in("b", "result c1") == 1).await;
-    assert!(rig.wakes_of("b")[0].1.contains("may already have seen this result"));
-    rig.until("and it's told there", |r| r.tasks_of("b")[0].delivery_state == DeliveryState::Acknowledged).await;
-    rig.core.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn results_due_wait_for_the_turn_that_took_them_over() {
-    let dir = tempfile::tempdir().unwrap();
-    let rig = two_parents(dir.path());
-    rig.child("c1", HarnessId::Codex, &rig.core.device_id);
-    rig.parent_working().await;
-    rig.delegate("c1", HarnessId::Codex, "quick", "always").await;
-    rig.until("c1 is done", |r| r.tasks_of("parent")[0].status == DelegatedStatus::Completed).await;
-    rig.send("b", HarnessId::Mock, "hold b-work");
-    rig.until("the new Parent chat is in its turn", |r| r.status_of("b") == Some(SessionStatus::Working)).await;
-    let report = rig.take_over("b", "parent", None).await.unwrap();
-    assert_eq!(report["due"].as_array().unwrap().len(), 1);
-    tokio::time::sleep(Duration::from_millis(600)).await;
-    assert!(rig.wakes_of("b").is_empty(), "nothing cuts into its turn");
-    assert_eq!(rig.ran("hold b-work"), 1);
-    rig.stage.open("b-work");
-    rig.until("it's woken once its turn is over", |r| r.results_in("b", "ok quick") == 1).await;
-    rig.core.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_take_over_cut_off_after_its_record_is_finished_on_the_next_start() {
-    let dir = tempfile::tempdir().unwrap();
-    let rig = two_parents(dir.path());
-    let tasks = rig.core.sessions.delegations();
-    rig.child("c1", HarnessId::Codex, &rig.core.device_id);
-    rig.parent_working().await;
-    rig.delegate("c1", HarnessId::Codex, "quick", "always").await;
-    rig.until("c1 is done", |r| r.tasks_of("parent")[0].status == DelegatedStatus::Completed).await;
-    tasks.hold_wakes("b", true);
-    tasks.halt_after_commit(true);
-    rig.take_over("b", "parent", None).await.unwrap();
-    assert_eq!(rig.parent_of("c1").as_deref(), Some("parent"), "the rows weren't reached");
-    assert_eq!(rig.tasks_of("b").len(), 1, "the ledger was");
-    let stage = rig.stage.clone();
-    rig.core.shutdown().await;
-    drop(rig);
-
-    let rig = Rig::watch(assemble(dir.path(), &stage, true), stage);
-    rig.until("the rows are done", |r| r.parent_of("c1").as_deref() == Some("b")).await;
-    rig.until("the result is sent", |r| r.results_in("b", "ok quick") == 1).await;
-    tokio::time::sleep(Duration::from_millis(600)).await;
-    assert_eq!(rig.wakes_of("b").len(), 1, "once");
-    assert!(rig.wakes().is_empty());
-    assert!(rig.core.sessions.delegations().moves()[0].rows_done);
-    rig.core.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_take_over_the_ledger_couldnt_save_changes_nothing() {
-    let dir = tempfile::tempdir().unwrap();
-    let rig = two_parents(dir.path());
-    rig.child("c1", HarnessId::Codex, &rig.core.device_id);
-    rig.parent_working().await;
-    rig.delegate("c1", HarnessId::Codex, "quick", "always").await;
-    rig.until("c1 is done", |r| r.tasks_of("parent")[0].status == DelegatedStatus::Completed).await;
-    let blocker = find(dir.path(), "delegated-tasks.json").with_extension("json.tmp");
-    std::fs::create_dir(&blocker).unwrap();
-    let error = rig.take_over("b", "parent", None).await.unwrap_err();
-    assert!(error.contains("STORAGE_FAILURE") && error.contains("nothing moved"), "{error}");
-    assert_eq!(rig.tasks_of("parent").len(), 1);
-    assert!(rig.tasks_of("b").is_empty());
-    assert_eq!(rig.parent_of("c1").as_deref(), Some("parent"));
-    assert!(rig.core.sessions.delegations().moves().is_empty());
-    tokio::time::sleep(Duration::from_millis(400)).await;
-    assert!(rig.wakes_of("b").is_empty());
-    std::fs::remove_dir(&blocker).unwrap();
-    rig.take_over("b", "parent", None).await.expect("once it saves, it moves");
-    rig.until("then the result comes", |r| r.results_in("b", "ok quick") == 1).await;
-    rig.core.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn two_take_overs_of_one_child_have_one_winner_and_the_other_moves_nothing() {
-    let dir = tempfile::tempdir().unwrap();
-    let rig = two_parents(dir.path());
-    rig.top("b2", config(HarnessId::Mock));
-    rig.child("c1", HarnessId::Codex, &rig.core.device_id);
-    rig.child("c2", HarnessId::Codex, &rig.core.device_id);
-    rig.parent_working().await;
-    rig.delegate("c1", HarnessId::Codex, "hold c1", "always").await;
-    rig.delegate("c2", HarnessId::Codex, "hold c2", "always").await;
-    let tasks = rig.core.sessions.delegations();
-    let call = |to: &'static str, children: Value| {
-        let service = rig.core.rpc_service();
-        tokio::spawn(async move {
-            zeron_rpc::memory_client(zeron_rpc::agent_service(service, to.into()))
-                .call(methods::TAKE_OVER_CHILDREN, json!({ "chatId": to, "from": "parent", "children": children }))
-                .await
-                .map_err(|e| e.to_string())
-        })
-    };
-    tasks.hold_commits(true);
-    let first = call("b", json!(["c1"]));
-    rig.until("the first take-over is about to commit", |_| tasks.commit_held()).await;
-    let second = call("b2", json!(["c1", "c2"]));
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    tasks.hold_commits(false);
-    let (one, two) = (first.await.unwrap(), second.await.unwrap());
-    assert!(one.is_ok(), "{one:?}");
-    assert!(two.as_ref().is_err_and(|e| e.contains("NOT_A_CHILD")), "the overlapping one is refused: {two:?}");
-    assert_eq!(rig.parent_of("c1").as_deref(), Some("b"));
-    assert_eq!(rig.parent_of("c2").as_deref(), Some("parent"), "the loser moves none of its list");
-    assert_eq!(rig.tasks_of("parent").len(), 1);
-    assert_eq!(rig.core.sessions.delegations().moves().len(), 1);
-    rig.core.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn taken_back_the_first_parent_owns_it_again_and_alone_gets_the_result() {
-    let dir = tempfile::tempdir().unwrap();
-    let rig = two_parents(dir.path());
-    rig.child("c1", HarnessId::Codex, &rig.core.device_id);
-    rig.parent_working().await;
-    let task = rig.delegate("c1", HarnessId::Codex, "hold c1", "always").await;
-    rig.until("c1 works", |r| r.status_of("c1") == Some(SessionStatus::Working)).await;
-    rig.parent_parked().await;
-    rig.take_over("b", "parent", None).await.unwrap();
-    rig.until("the new Parent chat waits on it, and the old one no more", |r| {
-        let waits = |chat: &str| r.core.sessions.session_status(chat).and_then(|s| s.waiting);
-        waits("b").is_some_and(|w| w.on.iter().any(|on| on.child_chat_id.as_deref() == Some("c1")))
-            && waits("parent").is_none()
-    })
-    .await;
-    let refused = rig
-        .rpc(methods::UPDATE_DELEGATED_TASK, json!({ "chatId": "parent", "taskId": task, "action": "cancel" }))
-        .await
-        .unwrap();
-    assert_eq!(refused["ok"], false, "the old Parent chat lost it");
-    rig.rpc(methods::REGISTER_DELEGATED_TASK, json!({ "chatId": "parent", "childChatId": "c1", "messageId": "m" }))
-        .await
-        .unwrap_err();
-    rig.take_over("parent", "b", None).await.unwrap();
-    assert_eq!(rig.parent_of("c1").as_deref(), Some("parent"));
-    rig.stage.open("c1");
-    rig.until("the result reaches it", |r| r.results_in("parent", "result c1") == 1).await;
-    rig.delegate("c1", HarnessId::Codex, "second", "always").await;
-    rig.until("and so does the work it sends after", |r| r.results_in("parent", "ok second") == 1).await;
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert_eq!(rig.results_in("b", "result c1") + rig.results_in("b", "ok second"), 0);
-    assert_eq!(rig.results_in("parent", "result c1"), 1);
-    assert_eq!(rig.ran("hold c1"), 1);
-    rig.core.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_part_of_an_all_group_waits_only_with_what_its_parent_has() {
-    let dir = tempfile::tempdir().unwrap();
-    let rig = two_parents(dir.path());
-    for c in ["c1", "c2"] {
-        rig.child(c, HarnessId::Codex, &rig.core.device_id);
+    fn tools(&self, chat: &str) -> zeron_mcp::Tools {
+        zeron_mcp::Tools::new(Arc::new(zeron_mcp::Zeron::with_client(
+            zeron_rpc::memory_client(zeron_rpc::agent_service(self.core.rpc_service(), chat.into())),
+            zeron_mcp::Origin {
+                chat_id: Some(chat.into()), delegation: zeron_mcp::Delegation::Parent, ..Default::default()
+            },
+        )))
     }
-    rig.child_of("b", "kb", HarnessId::Codex, &rig.core.device_id);
-    // Neither chat has a message yet, so both groups are the turn "start".
-    rig.delegate_from("parent", "c1", HarnessId::Codex, "hold c1", "settledOnly").await;
-    rig.delegate_from("parent", "c2", HarnessId::Codex, "hold c2", "settledOnly").await;
-    rig.delegate_from("b", "kb", HarnessId::Codex, "hold kb", "settledOnly").await;
-    assert!(rig.tasks_of("parent").iter().chain(&rig.tasks_of("b")).all(|t| t.parent_turn_id == "start"));
-    rig.until("all run", |r| ["c1", "c2", "kb"].iter().all(|c| r.status_of(c) == Some(SessionStatus::Working))).await;
-    rig.take_over("b", "parent", Some(&["c1"])).await.unwrap();
-    rig.stage.open("c2");
-    rig.until("the old Parent chat's part is whole", |r| r.results_in("parent", "result c2") == 1).await;
-    assert_eq!(rig.wakes()[0].0.tasks.len(), 1);
-    rig.stage.open("c1");
-    rig.until("the moved part is whole on its own", |r| r.results_in("b", "result c1") == 1).await;
-    assert_eq!(rig.results_in("b", "result kb"), 0, "the new Parent chat's own group is another");
-    rig.stage.open("kb");
-    rig.until("its own group in turn", |r| r.results_in("b", "result kb") == 1).await;
-    rig.core.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_child_allowed_more_than_the_new_parent_refuses_the_whole_take_over() {
+async fn children_report_here() {
     let dir = tempfile::tempdir().unwrap();
     let rig = Rig::new(dir.path(), true);
-    let narrow = ChatConfig { sandbox: SandboxLevel::ReadOnly, access: AccessMode::Supervised, ..config(HarnessId::Mock) };
-    rig.top("b", narrow.clone());
-    rig.child("c1", HarnessId::Codex, &rig.core.device_id);
-    rig.core
-        .workspace
-        .create_chat_hosted(
-            "c2", Some("space-delegation"), Some(&rig.core.device_id), None,
-            Some(ChatConfig { harness: HarnessId::Codex, ..narrow }),
-            Some(std::env::temp_dir().display().to_string()), Some("parent".into()), Some(ChildKind::Subagent),
-        )
-        .unwrap();
-    rig.parent_working().await;
-    rig.delegate("c1", HarnessId::Codex, "hold c1", "always").await;
-    rig.delegate("c2", HarnessId::Codex, "hold c2", "always").await;
-    let error = rig.take_over("b", "parent", None).await.unwrap_err();
-    assert!(error.contains("NARROWER_ACCESS") && error.contains("c1") && error.contains("Nothing moved"), "{error}");
-    assert_eq!(rig.parent_of("c1").as_deref(), Some("parent"));
-    assert_eq!(rig.parent_of("c2").as_deref(), Some("parent"));
-    assert_eq!(rig.tasks_of("parent").len(), 2);
-    assert!(rig.core.sessions.delegations().moves().is_empty());
-    rig.take_over("b", "parent", Some(&["c2"])).await.expect("the one that fits moves");
-    assert_eq!(rig.parent_of("c2").as_deref(), Some("b"));
-    rig.core.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn calling_it_twice_reports_the_same_children_and_changes_nothing() {
-    let dir = tempfile::tempdir().unwrap();
-    let rig = two_parents(dir.path());
-    rig.top("b2", config(HarnessId::Mock));
-    rig.child("c1", HarnessId::Codex, &rig.core.device_id);
-    rig.child("c2", HarnessId::Codex, &rig.core.device_id);
-    rig.parent_working().await;
-    rig.delegate("c1", HarnessId::Codex, "hold c1", "always").await;
-    let agent = zeron_rpc::memory_client(zeron_rpc::agent_service(rig.core.rpc_service(), "b".into()));
-    agent
-        .call(methods::TAKE_OVER_CHILDREN, json!({ "chatId": "b2", "from": "parent" }))
-        .await
-        .expect_err("an agent takes over into its own chat only");
-    let first = rig.take_over("b", "parent", None).await.unwrap();
-    assert_eq!(ids(&first), ["c1", "c2"]);
-    assert!(first.get("alreadyMoved").is_none());
-    let task_ids = |r: &Rig| r.tasks_of("b").into_iter().map(|t| t.task_id).collect::<Vec<_>>();
-    let tasks = task_ids(&rig);
-    let again = rig.take_over("b", "parent", None).await.unwrap();
-    assert_eq!(ids(&again), ids(&first));
-    assert_eq!(again["alreadyMoved"], true);
-    let named = rig.take_over("b", "parent", Some(&["c2"])).await.unwrap();
-    assert_eq!((ids(&named), named["alreadyMoved"].clone()), (vec!["c2".to_owned()], json!(true)));
-    assert_eq!(rig.core.sessions.delegations().moves().len(), 1);
-    assert_eq!(task_ids(&rig), tasks);
-    assert_eq!(rig.tasks_of("parent").len(), 0);
-    rig.core.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_child_on_a_device_out_of_reach_moves_and_reports_to_the_new_parent_later() {
-    let dir = tempfile::tempdir().unwrap();
-    let rig = two_parents(dir.path());
-    rig.child("far", HarnessId::Codex, "other-device");
-    rig.parent_working().await;
-    rig.delegate("far", HarnessId::Codex, "hold far", "always").await;
-    rig.core.workspace.record_session(&remote_row("far", None, SessionStatus::Working));
-    rig.parent_parked().await;
-    rig.until("it runs over there", |r| r.tasks_of("parent")[0].status == DelegatedStatus::Running).await;
-    let mut quiet = remote_row("far", None, SessionStatus::Working);
-    quiet.updated_at -= chrono::Duration::hours(6);
-    rig.core.workspace.record_session(&quiet);
-    rig.take_over("b", "parent", None).await.unwrap();
-    assert_eq!(rig.parent_of("far").as_deref(), Some("b"));
-    // The network is back: its transcript syncs in, then its row.
-    let sent = rig.tasks_of("b")[0].message_id.clone();
-    let doc = rig.core.doc_host.open_local("far").unwrap();
-    for entry in [
-        json!({ "id": sent, "role": "user", "parts": [{ "kind": "text", "id": "t0", "text": "hold far" }],
-                "createdAt": 1, "deviceId": "other-device", "status": "complete" }),
-        json!({ "id": "far-reply", "role": "assistant", "parts": [{ "kind": "text", "id": "t1", "text": "far result" }],
-                "createdAt": 2, "deviceId": "other-device", "status": "complete" }),
-    ] {
-        doc.doc().push_message(&serde_json::from_value(entry).unwrap()).unwrap();
+    let tools = rig.destination();
+    for id in ["running", "asking", "approval", "idle", "side", "branch", "archived"] {
+        rig.child(id, HarnessId::Codex, &rig.core.device_id);
     }
-    rig.core.workspace.record_session(&remote_row("far", Some("turn-1"), SessionStatus::Idle));
-    rig.until("its reply reaches the new Parent chat", |r| r.results_in("b", "far result") == 1).await;
+    for (id, kind) in [("side", Some(ChildKind::Side)), ("branch", None)] {
+        let mut row = rig.core.workspace.chat(id).unwrap().unwrap();
+        row.child_kind = kind;
+        rig.core.workspace.import_chat_row(&row).unwrap();
+    }
+    rig.core.workspace.set_chat_archived("archived", true).unwrap();
+    rig.parent_working().await;
+    rig.delegate("running", HarnessId::Codex, "hold running", "always").await;
+    rig.delegate("asking", HarnessId::Codex, "ask", "always").await;
+    rig.delegate("approval", HarnessId::Codex, "approve", "always").await;
+    rig.until("children ask", |r| {
+        ["asking", "approval"].iter().all(|id| r.status_of(id) == Some(SessionStatus::AwaitingInput))
+    }).await;
+    let reply = tools.call("take_over_children", json!({"from":"Release prep"})).await.unwrap();
+    assert_eq!(reply["from"], "parent");
+    assert_eq!(reply["children"].as_array().unwrap().len(), 4);
+    let approval = reply["children"].as_array().unwrap().iter().find(|c| c["id"] == "approval").unwrap();
+    assert_eq!(approval["awaitingApproval"], true);
+    assert!(approval["question"].is_null());
+    let asking = reply["children"].as_array().unwrap().iter().find(|c| c["id"] == "asking").unwrap();
+    let question = &asking["question"];
+    assert_eq!(question["questions"][0]["question"], "Which branch?");
+    assert_eq!(question["questions"][0]["options"], json!(["main", "next"]));
+    tools.call("respond_to_input", json!({
+        "chat":"asking", "request_id":question["requestId"],
+        "answers":[{"question_id":question["questions"][0]["id"], "labels":["next"]}]
+    })).await.unwrap();
+    assert!(rig.tools("parent").call("send_message", json!({"chat":"idle", "text":"more"})).await.is_err());
+    assert_eq!(tools.call("take_over_children", json!({"from":"parent"})).await.unwrap()["children"], json!([]));
+    for id in ["side", "branch", "archived"] {
+        assert_eq!(rig.core.workspace.chat(id).unwrap().unwrap().parent_chat_id.as_deref(), Some("parent"));
+    }
+    rig.stage.open("running");
+    rig.until("both report here", |r| {
+        r.wakes_at("new-parent").iter().flat_map(|(n, _)| &n.tasks)
+            .filter(|t| t.status == DelegatedStatus::Completed).count() == 2
+    }).await;
+    assert!(rig.wakes_at("new-parent").iter().any(|(_, body)| body.contains("answered next")));
     assert!(rig.wakes().is_empty());
+    assert_eq!(rig.stage.prompts.lock().unwrap().iter()
+        .filter(|p| p.as_str() == "ask" || p.as_str() == "hold running").count(), 2);
     rig.core.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_new_parent_out_of_quota_hands_them_on_again() {
+async fn pending_result_survives_followup() {
     let dir = tempfile::tempdir().unwrap();
-    let rig = two_parents(dir.path());
-    rig.top("b2", config(HarnessId::Mock));
-    rig.child("c1", HarnessId::Codex, &rig.core.device_id);
-    rig.parent_working().await;
-    rig.delegate("c1", HarnessId::Codex, "hold c1", "always").await;
-    rig.parent_parked().await;
-    rig.take_over("b", "parent", None).await.unwrap();
-    rig.stage.fail_wakes.store(true, std::sync::atomic::Ordering::SeqCst);
-    rig.stage.open("c1");
-    rig.until("b receives the result and its turn fails", |r| {
-        r.results_in("b", "result c1") == 1
-            && r.tasks_of("b")[0].delivery_state == DeliveryState::Acknowledged
-            && r.status_of("b") == Some(SessionStatus::Errored)
-    })
-    .await;
-    rig.stage.fail_wakes.store(false, std::sync::atomic::Ordering::SeqCst);
-    let report = rig.take_over("b2", "b", None).await.unwrap();
-    assert_eq!(report["due"][0]["mayHaveSeen"], true, "{report}");
-    assert_eq!(rig.parent_of("c1").as_deref(), Some("b2"));
-    rig.until("the result reaches b2", |r| r.results_in("b2", "result c1") == 1).await;
-    tokio::time::sleep(Duration::from_millis(400)).await;
-    assert_eq!(rig.results_in("b", "result c1"), 1);
-    assert_eq!(rig.ran("hold c1"), 1);
-    rig.core.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_child_finishing_as_it_moves_reports_once_to_the_new_parent() {
-    for settled_first in [true, false] {
-        let dir = tempfile::tempdir().unwrap();
-        let rig = two_parents(dir.path());
-        rig.child("c1", HarnessId::Codex, &rig.core.device_id);
-        // The old Parent chat is busy: nothing of it is woken either way.
-        rig.parent_working().await;
-        rig.delegate("c1", HarnessId::Codex, "hold c1", "always").await;
-        rig.until("c1 works", |r| r.status_of("c1") == Some(SessionStatus::Working)).await;
-        let settled = |r: &Rig| r.core.sessions.delegations().of_parent("parent").iter().chain(&r.tasks_of("b"))
-            .any(|t| t.status == DelegatedStatus::Completed && t.result.is_some());
-        if settled_first {
-            rig.stage.open("c1");
-            rig.until("c1's result is in the ledger", settled).await;
-            rig.take_over("b", "parent", None).await.unwrap();
-        } else {
-            rig.take_over("b", "parent", None).await.unwrap();
-            rig.stage.open("c1");
-        }
-        rig.until("the result reaches the new Parent chat", |r| r.results_in("b", "result c1") >= 1).await;
-        tokio::time::sleep(Duration::from_millis(800)).await;
-        assert_eq!(rig.results_in("b", "result c1"), 1, "settled first {settled_first}: once");
-        assert!(rig.wakes().is_empty());
-        rig.core.shutdown().await;
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_row_lost_after_its_move_was_marked_done_is_set_again_on_start() {
-    let dir = tempfile::tempdir().unwrap();
-    let rig = two_parents(dir.path());
-    rig.child("c1", HarnessId::Codex, &rig.core.device_id);
-    rig.take_over("b", "parent", None).await.unwrap();
-    assert!(rig.core.sessions.delegations().moves()[0].rows_done);
-    // The registry's delayed save never reached the disk.
-    rig.core.workspace.set_chat_parent("c1", "parent").unwrap();
-    let stage = rig.stage.clone();
-    rig.core.shutdown().await;
-    drop(rig);
-    let rig = Rig::watch(assemble(dir.path(), &stage, true), stage);
-    rig.until("the row names the new Parent chat again", |r| r.parent_of("c1").as_deref() == Some("b")).await;
-    rig.core.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn rows_a_take_over_left_undone_are_finished_while_running() {
-    let dir = tempfile::tempdir().unwrap();
-    let rig = two_parents(dir.path());
-    let tasks = rig.core.sessions.delegations();
-    rig.child("c1", HarnessId::Codex, &rig.core.device_id);
-    tasks.halt_after_commit(true);
-    rig.take_over("b", "parent", None).await.unwrap();
-    assert_eq!(rig.parent_of("c1").as_deref(), Some("parent"));
-    tasks.halt_after_commit(false);
-    tasks.set_timing(fast());
-    rig.until("the supervisor finishes the rows", |r| r.parent_of("c1").as_deref() == Some("b")).await;
-    rig.until("and marks them done", |r| r.core.sessions.delegations().moves()[0].rows_done).await;
-    rig.core.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn until_the_rows_catch_up_the_ledger_says_whose_child_it_is() {
-    let dir = tempfile::tempdir().unwrap();
-    let rig = two_parents(dir.path());
-    rig.top("b2", config(HarnessId::Mock));
-    rig.child("c1", HarnessId::Codex, &rig.core.device_id);
-    rig.core.sessions.delegations().halt_after_commit(true);
-    rig.take_over("b", "parent", None).await.unwrap();
-    assert_eq!(rig.parent_of("c1").as_deref(), Some("parent"), "the row is behind");
-    let named = rig.take_over("b2", "parent", Some(&["c1"])).await.unwrap_err();
-    assert!(named.contains("NOT_A_CHILD"), "{named}");
-    let all = rig.take_over("b2", "parent", None).await.unwrap_err();
-    assert!(all.contains("NOTHING_TO_MOVE"), "{all}");
-    rig.rpc(methods::MUTATE, json!({ "op": "deleteChat", "chatId": "parent" })).await.unwrap();
-    assert!(!rig.core.workspace.chat_deleted("c1"), "deleting the old Parent chat leaves the new one's child");
-    rig.core.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_wake_picked_before_the_move_isnt_sent_to_the_old_parent() {
-    let dir = tempfile::tempdir().unwrap();
-    let rig = two_parents(dir.path());
-    let tasks = rig.core.sessions.delegations();
-    rig.child("c1", HarnessId::Codex, &rig.core.device_id);
-    rig.child("c2", HarnessId::Codex, &rig.core.device_id);
-    rig.parent_working().await;
-    rig.delegate("c1", HarnessId::Codex, "hold c1", "always").await;
-    rig.delegate("c2", HarnessId::Codex, "hold c2", "always").await;
-    rig.parent_parked().await;
-    tasks.hold_wakes("parent", true);
-    rig.stage.open("c1");
-    rig.stage.open("c2");
-    rig.until("one wake to the old Parent chat holds both", |r| {
-        let held = r.tasks_of("parent");
-        held.len() == 2
-            && held.iter().all(|t| t.delivery_state == DeliveryState::Delivered)
-            && held[0].delivery_message_id == held[1].delivery_message_id
-    })
-    .await;
-    rig.take_over("b", "parent", Some(&["c1"])).await.unwrap();
-    tasks.hold_wakes("parent", false);
-    rig.until("a new wake brings the old Parent chat what's still its", |r| r.results_in("parent", "result c2") == 1).await;
-    rig.until("and the new one its own", |r| r.results_in("b", "result c1") == 1).await;
-    assert_eq!(rig.results_in("parent", "result c1"), 0, "{:?}", rig.wakes());
-    rig.core.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_child_keeps_its_old_parents_folder_after_that_chat_is_deleted() {
-    let dir = tempfile::tempdir().unwrap();
-    let (a_dir, b_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let (a_path, b_path) = (
-        a_dir.path().canonicalize().unwrap().display().to_string(),
-        b_dir.path().canonicalize().unwrap().display().to_string(),
-    );
     let rig = Rig::new(dir.path(), true);
-    let device = rig.core.device_id.clone();
-    for (id, cwd) in [("pa", &a_path), ("pb", &b_path)] {
-        rig.core.workspace.create_chat(id, None, Some(&device), Some(config(HarnessId::Mock)), Some(cwd.clone())).unwrap();
-    }
-    rig.core
-        .workspace
-        .create_chat_hosted("kid", None, Some(&device), None, Some(config(HarnessId::Codex)), None, Some("pa".into()), Some(ChildKind::Subagent))
-        .unwrap();
-    rig.take_over("pb", "pa", None).await.unwrap();
-    rig.rpc(methods::MUTATE, json!({ "op": "deleteChat", "chatId": "pa" })).await.unwrap();
-    assert!(!rig.core.workspace.chat_deleted("kid"));
-    let mut request = run_request(HarnessId::Codex, "go on");
-    request.cwd = a_path.clone();
-    let id = rig.core.doc_host.queue_command("kid", SessionCommandPayload::Run { request, message_id: "next".into() }).unwrap();
-    rig.until("the next run is taken", |r| status(r, &id) != zeron_doc::SessionCommandStatus::Pending).await;
-    assert_eq!(status(&rig, &id), zeron_doc::SessionCommandStatus::Applied);
-    rig.until("it runs in its old folder", |r| r.stage.cwds.lock().unwrap().iter().any(|(_, cwd)| *cwd == a_path)).await;
-    rig.core.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_report_gives_each_question_as_respond_to_input_answers_it() {
-    let dir = tempfile::tempdir().unwrap();
-    let rig = two_parents(dir.path());
-    rig.child("c1", HarnessId::Opencode, &rig.core.device_id);
-    rig.parent_working().await;
-    rig.delegate("c1", HarnessId::Opencode, "ask", "always").await;
-    rig.until("c1 asks", |r| r.tasks_of("parent")[0].input.is_some()).await;
-    let report = rig.take_over("b", "parent", None).await.unwrap();
-    let asked = &child_in(&report, "c1")["question"];
-    let request = rig.tasks_of("b")[0].input.clone().unwrap().request_id;
-    assert_eq!(asked["requestId"], request.as_str(), "the one it counts as told");
-    assert_eq!(asked["questions"], json!([{ "questionId": "q1", "question": "Which branch?", "options": ["main", "next"] }]));
-    tokio::time::sleep(Duration::from_millis(600)).await;
-    assert!(rig.wakes_of("b").is_empty(), "told once, in the reply");
-    rig.core.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn repeating_a_take_over_reports_nothing_that_moved_on_since() {
-    let dir = tempfile::tempdir().unwrap();
-    let rig = two_parents(dir.path());
-    rig.top("c", config(HarnessId::Mock));
-    rig.child("c1", HarnessId::Codex, &rig.core.device_id);
-    rig.take_over("b", "parent", None).await.unwrap();
-    rig.take_over("c", "b", None).await.unwrap();
-    let again = rig.take_over("b", "parent", None).await.unwrap_err();
-    assert!(again.contains("NOTHING_TO_MOVE"), "{again}");
-    let named = rig.take_over("b", "parent", Some(&["c1"])).await.unwrap_err();
-    assert!(named.contains("NOT_A_CHILD"), "{named}");
-    rig.core.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_unrecognised_sandbox_is_refused_and_no_config_is_no_cap() {
-    let dir = tempfile::tempdir().unwrap();
-    let rig = two_parents(dir.path());
-    rig.core.workspace.create_chat("open", None, Some(&rig.core.device_id), None, Some(std::env::temp_dir().display().to_string())).unwrap();
-    rig.child("c1", HarnessId::Codex, &rig.core.device_id);
-    rig.take_over("open", "parent", None).await.expect("a chat without config has no cap");
-    rig.core
-        .workspace
-        .create_chat_hosted(
-            "odd", Some("space-delegation"), Some(&rig.core.device_id), None,
-            Some(ChatConfig { unrecognized_sandbox: Some("sandbox-of-the-future".into()), ..config(HarnessId::Codex) }),
-            Some(std::env::temp_dir().display().to_string()), Some("parent".into()), Some(ChildKind::Subagent),
-        )
-        .unwrap();
-    let refused = rig.take_over("b", "parent", None).await.unwrap_err();
-    assert!(refused.contains("NARROWER_ACCESS") && refused.contains("odd"), "{refused}");
-    assert_eq!(rig.parent_of("odd").as_deref(), Some("parent"));
-    rig.core.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_voice_chat_or_one_not_yet_known_is_refused_by_the_engine() {
-    let dir = tempfile::tempdir().unwrap();
-    let rig = two_parents(dir.path());
-    rig.child("c1", HarnessId::Codex, &rig.core.device_id);
-    let voice = format!("{}x", zeron_proto::voice::ORCHESTRATOR_CHAT_PREFIX);
-    rig.top(&voice, config(HarnessId::Mock));
-    rig.core.workspace.claim_chat("claimed", Some(&std::env::temp_dir().display().to_string())).unwrap();
-    for to in [voice.as_str(), "claimed"] {
-        let refused = rig
-            .rpc(methods::TAKE_OVER_CHILDREN, json!({ "chatId": to, "from": "parent" }))
-            .await
-            .unwrap_err();
-        assert!(refused.contains("NOT_TOP_LEVEL"), "{to}: {refused}");
-    }
-    let refused = rig.take_over("b", &voice, None).await.unwrap_err();
-    assert!(refused.contains("NOT_TOP_LEVEL"), "{refused}");
-    assert_eq!(rig.parent_of("c1").as_deref(), Some("parent"));
-    rig.core.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_archived_child_with_a_result_due_comes_too() {
-    let dir = tempfile::tempdir().unwrap();
-    let rig = two_parents(dir.path());
-    rig.child("done", HarnessId::Codex, &rig.core.device_id);
+    let tools = rig.destination();
+    rig.child("kid", HarnessId::Codex, &rig.core.device_id);
     rig.child("idle", HarnessId::Codex, &rig.core.device_id);
     rig.parent_working().await;
-    rig.delegate("done", HarnessId::Codex, "quick", "always").await;
-    rig.until("its result is in", |r| r.tasks_of("parent")[0].result.is_some()).await;
-    for c in ["done", "idle"] {
-        rig.core.workspace.set_chat_archived(c, true).unwrap();
+    rig.delegate("kid", HarnessId::Codex, "first answer", "always").await;
+    rig.until("the result is saved", |r| {
+        r.core.sessions.delegations().of_parent("parent").iter()
+            .any(|t| t.result.as_deref() == Some("ok first answer") && t.status.is_settled())
+    }).await;
+    let reply = tools.call("take_over_children", json!({"from":"parent"})).await.unwrap();
+    assert_eq!(reply["children"].as_array().unwrap().len(), 2);
+    assert!(reply["children"].as_array().unwrap().iter().any(|c| c["result"] == "ok first answer"));
+    assert_eq!(rig.core.sessions.delegations().of_parent("new-parent")[0].delivery_state, DeliveryState::Acknowledged);
+    tools.call("send_message", json!({"chat":"kid", "text":"hold followup"})).await.unwrap();
+    rig.stage.open("followup");
+    rig.until("new work reports here", |r| {
+        r.wakes_at("new-parent").iter().any(|(_, body)| body.contains("result followup"))
+    }).await;
+    assert!(!rig.wakes_at("new-parent").iter().any(|(_, body)| body.contains("ok first answer")));
+    rig.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn keeps_inherited_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path(), true);
+    let tools = rig.destination();
+    rig.core.workspace.set_chat_cwd("parent", folder.path().to_str().unwrap()).unwrap();
+    let created = rig.tools("parent").call("create_chat",
+        json!({"harness":"opencode", "prompt":"hold folder"})).await.unwrap();
+    let child = created["chatId"].as_str().unwrap();
+    let row = rig.core.workspace.chat(child).unwrap().unwrap();
+    assert!(row.space_id.is_none());
+    assert_eq!(row.cwd.as_deref(), folder.path().to_str());
+    rig.until("inherited work runs", |r| r.status_of(child) == Some(SessionStatus::Working)).await;
+    tools.call("take_over_children", json!({"from":"parent"})).await.unwrap();
+    rig.rpc(methods::MUTATE, json!({"op":"deleteChat", "chatId":"parent"})).await.unwrap();
+    assert!(rig.core.workspace.chat(child).unwrap().is_some());
+    rig.stage.open("folder");
+    rig.until("the child finishes", |r| r.status_of(child) == Some(SessionStatus::Idle)).await;
+    tools.call("send_message", json!({"chat":child,"text":"folder followup"})).await.unwrap();
+    rig.until("a follow-up runs in the inherited folder", |r| {
+        r.stage.cwds.lock().unwrap().iter()
+            .any(|(prompt, cwd)| prompt == "folder followup" && cwd == folder.path().to_str().unwrap())
+    }).await;
+    rig.until("the follow-up reports here", |r| {
+        r.wakes_at("new-parent").iter().any(|(_, body)| body.contains("ok folder follo"))
+    }).await;
+    rig.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn respects_access() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path(), true);
+    let tools = rig.destination();
+    rig.child("allowed", HarnessId::Codex, &rig.core.device_id);
+    rig.child("stronger", HarnessId::Codex, &rig.core.device_id);
+    let mut narrow = config(HarnessId::Mock);
+    narrow.access = AccessMode::Supervised;
+    rig.core.workspace.set_chat_config("new-parent", &narrow).unwrap();
+    narrow.harness = HarnessId::Codex;
+    rig.core.workspace.set_chat_config("allowed", &narrow).unwrap();
+    let service = zeron_rpc::agent_service(rig.core.rpc_service(), "new-parent".into());
+    assert!(zeron_rpc::memory_client(service).call(methods::TAKE_OVER_CHILDREN,
+        json!({"chatId":"parent", "from":"new-parent"})).await.is_err());
+    for id in ["allowed", "stronger"] {
+        rig.delegate(id, HarnessId::Codex, &format!("hold {id}"), "always").await;
     }
-    let report = rig.take_over("b", "parent", None).await.unwrap();
-    assert_eq!(ids(&report), ["done"], "the archived one with nothing due stays");
-    rig.until("its result reaches the new Parent chat", |r| r.results_in("b", "ok quick") == 1).await;
+    let error = tools.call("take_over_children", json!({"from":"parent"})).await.unwrap_err();
+    assert!(error.contains("stronger"), "{error}");
+    assert_eq!(rig.core.sessions.delegations().of_parent("parent").len(), 2);
+    assert!(rig.core.sessions.delegations().of_parent("new-parent").is_empty());
+    for id in ["allowed", "stronger"] {
+        assert_eq!(rig.core.workspace.chat(id).unwrap().unwrap().parent_chat_id.as_deref(), Some("parent"));
+    }
     rig.core.shutdown().await;
 }

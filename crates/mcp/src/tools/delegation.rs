@@ -10,7 +10,10 @@ pub(super) const TASK_STATUS: &str = "task_status";
 pub(super) const CANCEL_TASK: &str = "cancel_task";
 pub(super) const TAKE_OVER_CHILDREN: &str = "take_over_children";
 
-const TAKE_OVER: &str = "Take over another chat's Child chats, so that this chat becomes their Parent chat. Use it only when the person asks you to take over a chat (for instance one that ran out of quota), never on your own. It moves them at once and says what you now have: each Child chat, its tasks, its status and any open question. The Child chats keep running where they are and nothing starts again. Their results, including those still due from before, come to you by themselves after this turn, like those of chats you delegated yourself; questions listed in the reply are yours to answer with respond_to_input and won't wake you again. Approvals stay with the person. Calling it again reports the same Child chats and moves nothing.";
+#[derive(Deserialize)]
+pub(super) struct TakeOverArgs {
+    from: String,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -44,14 +47,6 @@ pub(super) struct TaskStatusArgs {
 #[derive(Deserialize)]
 pub(super) struct CancelTaskArgs {
     task: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct TakeOverArgs {
-    from: String,
-    #[serde(default)]
-    children: Option<Vec<String>>,
 }
 
 pub(super) struct Started {
@@ -131,19 +126,18 @@ pub(super) fn adapt(tools: &mut Vec<ToolDef>, delegation: Delegation) {
     }
     if parent {
         tools.push(ToolDef {
+            name: TAKE_OVER_CHILDREN,
+            description: "Only when the person asks: take over a chat's child chats. Running children report here automatically. Read the source with read_chat for context; answer open questions with respond_to_input. Approvals stay with the person.",
+            input_schema: json!({ "type": "object", "properties": {
+                "from": { "type": "string", "description": "Source chat id, unique prefix or title." }
+            }, "required": ["from"] }),
+        });
+        tools.push(ToolDef {
             name: TASK_STATUS,
             description: "The work you delegated: each task's child chat, device, agent and status (queued, running, awaitingInput, completed, failed, cancelled), and whether its device can be reached now. You don't need it to get results: they wake you.",
             input_schema: json!({ "type": "object", "properties": {
                 "task": { "type": "string", "description": "One task's id. Omit for all, newest first." }
             } }),
-        });
-        tools.push(ToolDef {
-            name: TAKE_OVER_CHILDREN,
-            description: TAKE_OVER,
-            input_schema: json!({ "type": "object", "additionalProperties": false, "properties": {
-                "from": { "type": "string", "description": "The chat to take over: its full id, a unique id prefix or its exact title, as the person named it. It must be another top-level chat on this computer." },
-                "children": { "type": "array", "items": { "type": "string" }, "minItems": 1, "uniqueItems": true, "description": "Only these Child chats of `from` (id, id prefix or exact title). Omit to take every one that isn't archived, idle ones included. All of them move, or none does." }
-            }, "required": ["from"] }),
         });
         tools.push(ToolDef {
             name: CANCEL_TASK,
@@ -156,6 +150,13 @@ pub(super) fn adapt(tools: &mut Vec<ToolDef>, delegation: Delegation) {
 }
 
 impl Tools {
+    pub(super) async fn take_over_children(&self, args: TakeOverArgs) -> anyhow::Result<Value> {
+        let from = self.zeron.resolve_chat(&args.from).await?;
+        self.zeron
+            .call(methods::TAKE_OVER_CHILDREN, json!({ "chatId": self.origin_chat(), "from": from.id }))
+            .await
+    }
+
     fn origin_chat(&self) -> Option<&str> {
         self.zeron.origin().chat_id.as_deref()
     }
@@ -329,29 +330,6 @@ impl Tools {
         }))
     }
 
-    pub(super) async fn take_over_children(&self, args: TakeOverArgs) -> anyhow::Result<Value> {
-        let from = self.zeron.resolve_chat(&args.from).await?.id;
-        let children = match args.children {
-            Some(names) => {
-                let mut ids = Vec::with_capacity(names.len());
-                for name in &names {
-                    ids.push(self.zeron.resolve_chat(name).await?.id);
-                }
-                Some(ids)
-            }
-            None => None,
-        };
-        let report: zeron_proto::TakeOverReport = serde_json::from_value(
-            self.zeron
-                .call(
-                    methods::TAKE_OVER_CHILDREN,
-                    json!({ "chatId": self.origin_chat(), "from": from, "children": children }),
-                )
-                .await?,
-        )?;
-        Ok(take_over_reply(&report))
-    }
-
     pub(super) async fn cancel_task(&self, args: CancelTaskArgs) -> anyhow::Result<Value> {
         anyhow::ensure!(
             self.update_task(&args.task, "cancel", None).await?,
@@ -360,58 +338,6 @@ impl Tools {
         );
         Ok(json!({ "taskId": args.task, "status": "cancelled" }))
     }
-}
-
-fn take_over_reply(report: &zeron_proto::TakeOverReport) -> Value {
-    let children: Vec<Value> = report
-        .children
-        .iter()
-        .map(|c| {
-            json!({
-                "chat_id": c.chat_id,
-                "title": c.title,
-                "device_id": c.device_id,
-                "status": c.status,
-                "assignments": c.assignments.iter().map(|a| json!({
-                    "task_id": a.task_id, "asked": a.asked, "status": a.status,
-                })).collect::<Vec<_>>(),
-                "question": c.question.as_ref().map(|q| json!({
-                    "request_id": q.request_id,
-                    "questions": q.questions.iter().map(|a| json!({
-                        "question_id": a.question_id, "question": a.question, "options": a.options,
-                    })).collect::<Vec<_>>(),
-                })),
-                "awaits_approval": c.awaits_approval,
-            })
-        })
-        .collect();
-    let seen: Vec<&str> = report.due.iter().filter(|d| d.may_have_seen).map(|d| d.task_id.as_str()).collect();
-    let mut note = if report.already_moved {
-        "These Child chats were already taken over by an earlier call: nothing changed.".to_owned()
-    } else {
-        format!("Taken over: {} Child chats now report to this chat.", report.children.len())
-    };
-    note.push_str(&format!(
-        " Results still due ({}) come to you by themselves once this turn ends; don't wait for them. Answer the questions listed here with respond_to_input and their request_id; approvals stay with the person. To see what the chat you took over knew and said, use read_chat on {}.",
-        report.due.len(),
-        report.from.chat_id,
-    ));
-    if !seen.is_empty() {
-        note.push_str(&format!(
-            " The old Parent chat may already have seen the results of {}, though no turn of it finished with them.",
-            seen.join(", ")
-        ));
-    }
-    json!({
-        "from": { "chat_id": report.from.chat_id, "title": report.from.title },
-        "to": { "chat_id": report.to.chat_id, "title": report.to.title },
-        "children": children,
-        "due": report.due.iter().map(|d| json!({
-            "task_id": d.task_id, "chat_id": d.child_chat_id, "may_have_seen": d.may_have_seen,
-        })).collect::<Vec<_>>(),
-        "already_moved": report.already_moved,
-        "note": note,
-    })
 }
 
 fn settled(turn: &Value) -> Option<DelegatedStatus> {

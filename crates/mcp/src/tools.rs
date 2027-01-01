@@ -2873,22 +2873,6 @@ mod tests {
                     self.handed.lock().unwrap().push(params.clone());
                     RpcReply::Value(json!({ "ok": true }))
                 }
-                methods::TAKE_OVER_CHILDREN => {
-                    self.writes.lock().unwrap().push((method.into(), params.clone()));
-                    if params["from"] == "chat-alpha-1" {
-                        return Err(RpcError::Failed("SAME_CHAT: Name the other chat".into()));
-                    }
-                    RpcReply::Value(json!({
-                        "from": { "chatId": params["from"], "title": "Beta" },
-                        "to": { "chatId": params["chatId"], "title": "Alpha" },
-                        "children": [{
-                            "chatId": "kid-1", "title": "Kid", "deviceId": "dev-local", "status": "awaitingInput",
-                            "assignments": [{ "taskId": "t-kid", "asked": "Fix the parser", "status": "awaitingInput" }],
-                            "question": { "requestId": "req-1", "questions": [{ "questionId": "q1", "question": "Which branch?", "options": ["main", "next"] }] },
-                        }],
-                        "due": [{ "taskId": "t-old", "childChatId": "kid-1", "mayHaveSeen": true }],
-                    }))
-                }
                 methods::UPDATE_DELEGATED_TASK => {
                     self.writes.lock().unwrap().push((method.into(), params.clone()));
                     RpcReply::Value(json!({ "ok": params["taskId"] != "nope" }))
@@ -4017,77 +4001,6 @@ mod tests {
         let writes = world.writes.lock().unwrap().clone();
         let updated = writes.iter().find(|(m, _)| m == methods::UPDATE_DELEGATED_TASK).unwrap();
         assert_eq!(updated.1["action"], "async");
-    }
-
-    #[tokio::test]
-    async fn take_over_children_moves_them_to_the_calling_chat_and_says_what_it_has() {
-        let world = Arc::new(World {
-            extra_chats: vec![json!({
-                "id": "kid-1", "deviceId": "dev-local", "title": "Kid", "archived": false,
-                "parentChatId": "chat-beta-2", "childKind": "subagent", "createdAt": "2026-09-03T00:00:00Z"
-            })],
-            ..Default::default()
-        });
-        let tools = parent_tools(&world, "chat-alpha-1");
-        let taken = tools
-            .call("take_over_children", json!({ "from": "Beta", "children": ["Kid"] }))
-            .await
-            .unwrap();
-        let writes = world.writes.lock().unwrap().clone();
-        assert_eq!(writes.len(), 1, "{writes:?}");
-        let (method, params) = &writes[0];
-        assert_eq!(method, methods::TAKE_OVER_CHILDREN);
-        assert_eq!(params["chatId"], "chat-alpha-1", "always into the calling chat");
-        assert_eq!(params["from"], "chat-beta-2", "names are resolved to ids");
-        assert_eq!(params["children"], json!(["kid-1"]));
-        assert_eq!(taken["from"]["chat_id"], "chat-beta-2");
-        assert_eq!(taken["children"][0]["assignments"][0]["asked"], "Fix the parser");
-        assert_eq!(taken["children"][0]["question"]["request_id"], "req-1");
-        assert_eq!(
-            taken["children"][0]["question"]["questions"][0],
-            json!({ "question_id": "q1", "question": "Which branch?", "options": ["main", "next"] })
-        );
-        assert_eq!(taken["due"][0]["may_have_seen"], true);
-        let note = taken["note"].as_str().unwrap();
-        assert!(note.contains("once this turn ends") && note.contains("read_chat on chat-beta-2"), "{note}");
-        assert!(note.contains("may already have seen the results of t-old"), "{note}");
-
-        let refused = tools.call("take_over_children", json!({ "from": "chat-alpha-1" })).await.unwrap_err();
-        assert!(refused.contains("SAME_CHAT"), "{refused}");
-        for bad in [json!({}), json!({ "from": "Beta", "to": "chat-else" })] {
-            tools.call("take_over_children", bad.clone()).await.expect_err(&bad.to_string());
-        }
-        tools.call("take_over_children", json!({ "from": "no such chat" })).await.unwrap_err();
-        assert_eq!(world.writes.lock().unwrap().len(), 2, "bad arguments reach no engine");
-
-        let child = self::tools(
-            world.clone(),
-            Origin { chat_id: Some("kid-1".into()), delegation: Delegation::Child, ..Default::default() },
-        );
-        assert!(!child.has("take_over_children"), "a Child chat takes over nothing");
-        assert!(child.call("take_over_children", json!({ "from": "Beta" })).await.is_err());
-        assert!(!self::tools(world.clone(), Origin::default()).has("take_over_children"));
-        assert_eq!(world.writes.lock().unwrap().len(), 2);
-    }
-
-    #[tokio::test]
-    async fn take_over_children_is_for_when_the_person_asks() {
-        let world = Arc::new(World::default());
-        let tools = parent_tools(&world, "chat-alpha-1");
-        let tool = tools.list().into_iter().find(|t| t.name == "take_over_children").unwrap();
-        assert!(tool.description.contains("only when the person asks you to take over a chat"), "{}", tool.description);
-        assert!(tool.description.contains("Approvals stay with the person"));
-        let schema = &tool.input_schema;
-        assert_eq!(schema["additionalProperties"], false);
-        assert_eq!(schema["required"], json!(["from"]));
-        assert!(schema["properties"].get("request_id").is_none() && schema["properties"].get("to").is_none());
-        for field in ["from", "children"] {
-            let said = schema["properties"][field]["description"].as_str().unwrap_or_default();
-            assert!(!said.is_empty(), "{field} has a description");
-        }
-        for word in ["thread", "harness", "session"] {
-            assert!(!format!("{}{schema}", tool.description).to_lowercase().contains(word), "{word}");
-        }
     }
 
     #[tokio::test]

@@ -96,48 +96,9 @@ the same cases. Reading chats is open.
 A child asked for no access mode gets the broadest of its harness's modes no wider than its parent's. A mode asked for
 and not supported is refused.
 
-## Taking over Child chats
+## Taking over child chats
 
-When a Parent chat can't go on (its Provider is out of quota, say), the person opens another top-level chat on the
-same engine and asks it to take over the first one. Its agent calls `take_over_children` (see
-[mcp.md](mcp.md#taking-over-child-chats)), which moves the Child chats at once and reports what came with them. They
-keep running where they are: same device, folder, worktree, Provider and provider session. Nothing runs again. Code:
-`crates/engine/src/takeover.rs` and the ledger in `crates/engine/src/delegation.rs`.
-
-**Refused**, and nothing moves, when either chat is a voice chat, a Child chat, not yet known to be top-level, on
-another engine or on Cloud, when the calling chat is archived, when the other chat is missing or the same chat, and
-when a chosen chat isn't a Child chat of it (a side chat or branch stays), is archived with no result due, is on
-Cloud, or may do more than the calling chat (sandbox or access; a Child chat's missing config or unrecognised sandbox
-counts as more, and a calling chat without config has no cap). Archived Child chats with a result due come by
-default. One take-over is weighed at a time: of two that take one Child chat, one wins and the
-other moves none of its list.
-
-**The ledger decides.** One locked change re-points every task of the chosen Child chats and stores a move record
-(its tasks, which results the old Parent chat may have seen, whether the rows are done). It is synced to disk before
-it counts; if it can't be saved, nothing changed. Then the Child chats' rows get the new `parentChatId` (that field
-only, never on a deleted chat). Until they do, the ledger wins: a Child chat's Parent chat is its latest move's for
-another take-over and for deleting a chat with its children. The supervisor retries unfinished rows as it goes, and
-on every start checks the rows of every recorded move, since a row marked done may not have reached the disk.
-The last fifty finished records are kept. An old ledger loads as before, and an engine without this feature still
-reads the new one (it ignores `moves`, `folders`, `turnChatId` and `mayHaveSeen`).
-
-**Results.** Pending ones stay pending. One on its way to the old Parent chat goes back to pending. One it acknowledged
-goes back to pending unless the turn that wake opened completed normally (its `TurnMark`); if it did, it isn't sent
-again, and its wake's message id is dropped so a later move keeps it consumed. One read through a wait tool is
-consumed. Disposed and cancelled work is never revived. Due results reach the
-new Parent chat by the ordinary wake once its turn is over, marked when the old one may already have seen them. A wake
-is checked right before it is sent: if any of its tasks moved, none of it is sent and what is still the chat's goes back
-to be woken again. A late callback changes a task only if it is still that chat's and still carries that wake's
-message id; so do the old Parent chat's cancel, acknowledge and discard, and the restart recheck. A follow-up the new
-Parent chat sends keeps a result that came with the take-over.
-
-**Questions** the Child chats have open are in the tool's reply, with the request id and each question's id, text and
-options, and count as told there. Approvals stay with the person.
-
-**Groups.** A task keeps its turn and `wake` policy; `turnChatId` names the chat that turn belongs to, so each Parent
-chat waits only on its own part of a `wake: "all"` group, and two chats' `start` turns stay apart, in waits and in
-what a Stop closes.
-
-**The old Parent chat** loses them at once: its Stop, archive and delete no longer reach them, it can't send them work,
-cancel or acknowledge their tasks; a send to one is refused with the chat that has it now. A Child chat whose folder
-came from the old Parent chat keeps working in that folder, which the ledger keeps, even once the old chat is gone. Taking them on again, or back, is another take-over.
+When the person asks to take over a chat, call `take_over_children` with `{"from":"Release prep"}`.
+Both parent chats must be on this computer; all direct, unarchived child chats move if their permissions fit.
+Finished results come in the reply; running children report here automatically. Read the source with `read_chat` for context.
+Answer open questions with `respond_to_input`; approvals stay with the person. The new parent controls follow-ups.
