@@ -1341,7 +1341,7 @@ fn child_in<'a>(report: &'a Value, id: &str) -> &'a Value {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn v01_a_parent_out_of_quota_hands_running_finished_and_asking_children_over() {
+async fn a_parent_out_of_quota_hands_running_finished_and_asking_children_over() {
     let dir = tempfile::tempdir().unwrap();
     let rig = two_parents(dir.path());
     let slow = Timing { coalesce: Duration::from_secs(600), question_grace: Duration::from_secs(600), ..fast() };
@@ -1399,7 +1399,7 @@ async fn v01_a_parent_out_of_quota_hands_running_finished_and_asking_children_ov
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn v02_a_result_whose_turn_failed_goes_to_the_new_parent_marked_as_maybe_seen() {
+async fn a_result_whose_turn_failed_goes_to_the_new_parent_marked_as_maybe_seen() {
     let dir = tempfile::tempdir().unwrap();
     let rig = two_parents(dir.path());
     rig.child("c1", HarnessId::Codex, &rig.core.device_id);
@@ -1424,7 +1424,7 @@ async fn v02_a_result_whose_turn_failed_goes_to_the_new_parent_marked_as_maybe_s
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn v03_a_result_the_old_parent_finished_with_isnt_sent_again() {
+async fn a_result_the_old_parent_finished_with_isnt_sent_again() {
     let dir = tempfile::tempdir().unwrap();
     let rig = two_parents(dir.path());
     rig.child("c1", HarnessId::Codex, &rig.core.device_id);
@@ -1443,7 +1443,7 @@ async fn v03_a_result_the_old_parent_finished_with_isnt_sent_again() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn v04_stopping_archiving_and_deleting_the_old_parent_leave_moved_children_alone() {
+async fn stopping_archiving_and_deleting_the_old_parent_leave_moved_children_alone() {
     let dir = tempfile::tempdir().unwrap();
     let rig = two_parents(dir.path());
     rig.child("c1", HarnessId::Codex, &rig.core.device_id);
@@ -1468,7 +1468,7 @@ async fn v04_stopping_archiving_and_deleting_the_old_parent_leave_moved_children
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn v05_a_wake_on_its_way_to_the_old_parent_doesnt_mark_the_new_ones_ledger() {
+async fn a_wake_on_its_way_to_the_old_parent_doesnt_mark_the_new_ones_ledger() {
     let dir = tempfile::tempdir().unwrap();
     let rig = two_parents(dir.path());
     let tasks = rig.core.sessions.delegations();
@@ -1503,7 +1503,7 @@ async fn v05_a_wake_on_its_way_to_the_old_parent_doesnt_mark_the_new_ones_ledger
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn v06_results_due_wait_for_the_turn_that_took_them_over() {
+async fn results_due_wait_for_the_turn_that_took_them_over() {
     let dir = tempfile::tempdir().unwrap();
     let rig = two_parents(dir.path());
     rig.child("c1", HarnessId::Codex, &rig.core.device_id);
@@ -1523,7 +1523,7 @@ async fn v06_results_due_wait_for_the_turn_that_took_them_over() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn v07_a_take_over_cut_off_after_its_record_is_finished_on_the_next_start() {
+async fn a_take_over_cut_off_after_its_record_is_finished_on_the_next_start() {
     let dir = tempfile::tempdir().unwrap();
     let rig = two_parents(dir.path());
     let tasks = rig.core.sessions.delegations();
@@ -1551,7 +1551,7 @@ async fn v07_a_take_over_cut_off_after_its_record_is_finished_on_the_next_start(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn v08_a_take_over_the_ledger_couldnt_save_changes_nothing() {
+async fn a_take_over_the_ledger_couldnt_save_changes_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let rig = two_parents(dir.path());
     rig.child("c1", HarnessId::Codex, &rig.core.device_id);
@@ -1575,7 +1575,7 @@ async fn v08_a_take_over_the_ledger_couldnt_save_changes_nothing() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn v09_two_take_overs_of_one_child_have_one_winner_and_the_other_moves_nothing() {
+async fn two_take_overs_of_one_child_have_one_winner_and_the_other_moves_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let rig = two_parents(dir.path());
     rig.top("b2", config(HarnessId::Mock));
@@ -1611,7 +1611,7 @@ async fn v09_two_take_overs_of_one_child_have_one_winner_and_the_other_moves_not
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn v10_taken_back_the_first_parent_owns_it_again_and_alone_gets_the_result() {
+async fn taken_back_the_first_parent_owns_it_again_and_alone_gets_the_result() {
     let dir = tempfile::tempdir().unwrap();
     let rig = two_parents(dir.path());
     rig.child("c1", HarnessId::Codex, &rig.core.device_id);
@@ -1648,7 +1648,7 @@ async fn v10_taken_back_the_first_parent_owns_it_again_and_alone_gets_the_result
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn v11_a_part_of_an_all_group_waits_only_with_what_its_parent_has() {
+async fn a_part_of_an_all_group_waits_only_with_what_its_parent_has() {
     let dir = tempfile::tempdir().unwrap();
     let rig = two_parents(dir.path());
     for c in ["c1", "c2"] {
@@ -1674,7 +1674,7 @@ async fn v11_a_part_of_an_all_group_waits_only_with_what_its_parent_has() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn v12_a_child_allowed_more_than_the_new_parent_refuses_the_whole_take_over() {
+async fn a_child_allowed_more_than_the_new_parent_refuses_the_whole_take_over() {
     let dir = tempfile::tempdir().unwrap();
     let rig = Rig::new(dir.path(), true);
     let narrow = ChatConfig { sandbox: SandboxLevel::ReadOnly, access: AccessMode::Supervised, ..config(HarnessId::Mock) };
@@ -1703,7 +1703,7 @@ async fn v12_a_child_allowed_more_than_the_new_parent_refuses_the_whole_take_ove
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn v13_calling_it_twice_reports_the_same_children_and_changes_nothing() {
+async fn calling_it_twice_reports_the_same_children_and_changes_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let rig = two_parents(dir.path());
     rig.top("b2", config(HarnessId::Mock));
@@ -1733,7 +1733,7 @@ async fn v13_calling_it_twice_reports_the_same_children_and_changes_nothing() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn v14_a_child_on_a_device_out_of_reach_moves_and_reports_to_the_new_parent_later() {
+async fn a_child_on_a_device_out_of_reach_moves_and_reports_to_the_new_parent_later() {
     let dir = tempfile::tempdir().unwrap();
     let rig = two_parents(dir.path());
     rig.child("far", HarnessId::Codex, "other-device");
@@ -1765,7 +1765,7 @@ async fn v14_a_child_on_a_device_out_of_reach_moves_and_reports_to_the_new_paren
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn v15_a_new_parent_out_of_quota_hands_them_on_again() {
+async fn a_new_parent_out_of_quota_hands_them_on_again() {
     let dir = tempfile::tempdir().unwrap();
     let rig = two_parents(dir.path());
     rig.top("b2", config(HarnessId::Mock));
@@ -1794,7 +1794,7 @@ async fn v15_a_new_parent_out_of_quota_hands_them_on_again() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn v16_a_child_finishing_as_it_moves_reports_once_to_the_new_parent() {
+async fn a_child_finishing_as_it_moves_reports_once_to_the_new_parent() {
     for settled_first in [true, false] {
         let dir = tempfile::tempdir().unwrap();
         let rig = two_parents(dir.path());
@@ -1822,7 +1822,7 @@ async fn v16_a_child_finishing_as_it_moves_reports_once_to_the_new_parent() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn fix01_a_row_lost_after_its_move_was_marked_done_is_set_again_on_start() {
+async fn a_row_lost_after_its_move_was_marked_done_is_set_again_on_start() {
     let dir = tempfile::tempdir().unwrap();
     let rig = two_parents(dir.path());
     rig.child("c1", HarnessId::Codex, &rig.core.device_id);
@@ -1839,7 +1839,7 @@ async fn fix01_a_row_lost_after_its_move_was_marked_done_is_set_again_on_start()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn fix01_rows_a_take_over_left_undone_are_finished_while_running() {
+async fn rows_a_take_over_left_undone_are_finished_while_running() {
     let dir = tempfile::tempdir().unwrap();
     let rig = two_parents(dir.path());
     let tasks = rig.core.sessions.delegations();
@@ -1855,7 +1855,7 @@ async fn fix01_rows_a_take_over_left_undone_are_finished_while_running() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn fix02_until_the_rows_catch_up_the_ledger_says_whose_child_it_is() {
+async fn until_the_rows_catch_up_the_ledger_says_whose_child_it_is() {
     let dir = tempfile::tempdir().unwrap();
     let rig = two_parents(dir.path());
     rig.top("b2", config(HarnessId::Mock));
@@ -1873,7 +1873,7 @@ async fn fix02_until_the_rows_catch_up_the_ledger_says_whose_child_it_is() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn fix03_a_wake_picked_before_the_move_isnt_sent_to_the_old_parent() {
+async fn a_wake_picked_before_the_move_isnt_sent_to_the_old_parent() {
     let dir = tempfile::tempdir().unwrap();
     let rig = two_parents(dir.path());
     let tasks = rig.core.sessions.delegations();
@@ -1902,7 +1902,7 @@ async fn fix03_a_wake_picked_before_the_move_isnt_sent_to_the_old_parent() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn fix07_a_child_keeps_its_old_parents_folder_after_that_chat_is_deleted() {
+async fn a_child_keeps_its_old_parents_folder_after_that_chat_is_deleted() {
     let dir = tempfile::tempdir().unwrap();
     let (a_dir, b_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let (a_path, b_path) = (
@@ -1931,7 +1931,7 @@ async fn fix07_a_child_keeps_its_old_parents_folder_after_that_chat_is_deleted()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn fix08_the_report_gives_each_question_as_respond_to_input_answers_it() {
+async fn the_report_gives_each_question_as_respond_to_input_answers_it() {
     let dir = tempfile::tempdir().unwrap();
     let rig = two_parents(dir.path());
     rig.child("c1", HarnessId::Opencode, &rig.core.device_id);
@@ -1949,7 +1949,7 @@ async fn fix08_the_report_gives_each_question_as_respond_to_input_answers_it() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn fix09_repeating_a_take_over_reports_nothing_that_moved_on_since() {
+async fn repeating_a_take_over_reports_nothing_that_moved_on_since() {
     let dir = tempfile::tempdir().unwrap();
     let rig = two_parents(dir.path());
     rig.top("c", config(HarnessId::Mock));
@@ -1964,7 +1964,7 @@ async fn fix09_repeating_a_take_over_reports_nothing_that_moved_on_since() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn fix10_an_unrecognised_sandbox_is_refused_and_no_config_is_no_cap() {
+async fn an_unrecognised_sandbox_is_refused_and_no_config_is_no_cap() {
     let dir = tempfile::tempdir().unwrap();
     let rig = two_parents(dir.path());
     rig.core.workspace.create_chat("open", None, Some(&rig.core.device_id), None, Some(std::env::temp_dir().display().to_string())).unwrap();
@@ -1985,7 +1985,7 @@ async fn fix10_an_unrecognised_sandbox_is_refused_and_no_config_is_no_cap() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn fix11_a_voice_chat_or_one_not_yet_known_is_refused_by_the_engine() {
+async fn a_voice_chat_or_one_not_yet_known_is_refused_by_the_engine() {
     let dir = tempfile::tempdir().unwrap();
     let rig = two_parents(dir.path());
     rig.child("c1", HarnessId::Codex, &rig.core.device_id);
@@ -2006,7 +2006,7 @@ async fn fix11_a_voice_chat_or_one_not_yet_known_is_refused_by_the_engine() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn fix12_an_archived_child_with_a_result_due_comes_too() {
+async fn an_archived_child_with_a_result_due_comes_too() {
     let dir = tempfile::tempdir().unwrap();
     let rig = two_parents(dir.path());
     rig.child("done", HarnessId::Codex, &rig.core.device_id);

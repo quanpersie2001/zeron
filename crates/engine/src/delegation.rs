@@ -1682,7 +1682,7 @@ mod tests {
     }
 
     #[test]
-    fn fix04_a_result_the_old_parent_finished_with_stays_consumed_through_later_moves() {
+    fn a_result_the_old_parent_finished_with_stays_consumed_through_later_moves() {
         let (_dir, store) = store();
         let done = store.register(new_task("a", "t1")).unwrap();
         settle_as(&store, &done.task_id, DeliveryState::Acknowledged, Some("wake-done"));
@@ -1695,7 +1695,7 @@ mod tests {
     }
 
     #[test]
-    fn fix05_a_restart_recheck_leaves_a_task_that_moved_since_it_was_read() {
+    fn a_restart_recheck_leaves_a_task_that_moved_since_it_was_read() {
         let (_dir, store) = store();
         let task = store.register(new_task("a", "t1")).unwrap();
         settle_as(&store, &task.task_id, DeliveryState::Delivered, Some("wake-old"));
@@ -1710,7 +1710,7 @@ mod tests {
     }
 
     #[test]
-    fn fix06_a_follow_up_keeps_a_result_that_came_with_a_take_over() {
+    fn a_follow_up_keeps_a_result_that_came_with_a_take_over() {
         let (_dir, store) = store();
         let task = store.register(new_task("a", "t1")).unwrap();
         settle_as(&store, &task.task_id, DeliveryState::Pending, None);
@@ -1727,7 +1727,7 @@ mod tests {
     }
 
     #[test]
-    fn fix13_stopping_the_new_parent_closes_the_turn_a_task_came_from_not_its_own() {
+    fn stopping_the_new_parent_closes_the_turn_a_task_came_from_not_its_own() {
         let (_dir, store) = store();
         store.register(new_task("a", "start")).unwrap();
         store.commit_move(plan(&["a"])).unwrap();
