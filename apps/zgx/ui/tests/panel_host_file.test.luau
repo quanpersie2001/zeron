@@ -219,7 +219,7 @@ test("outside file: a file that isn't there says so, with Try again; one out of 
 		return count(app, "read_host:") > reads
 	end)).to_be(true)
 	open(app, "/tmp/outside/build.log", "off")
-	expect(app:wait('"Zeron can\'t reach this session\'s device right now."', { timeout_ms = 15000 })).to_be(true)
+	expect(app:wait('"Zeron can\'t reach this chat\'s device right now."', { timeout_ms = 15000 })).to_be(true)
 	open(app, "/etc/zeron/secret")
 	expect(app:wait('"That\'s one of Zeron\'s own files, so it isn\'t shown."', { timeout_ms = 15000 })).to_be(true)
 	expect(app:has('#host-file-bar >> role:button "Reveal in Finder"')).to_be(false)

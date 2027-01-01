@@ -284,7 +284,7 @@ ui.command {
 	id = "problem",
 	title = "Focus is placed where what it needs isn't",
 	run = function()
-		(find("focus") :: any).problem = "Focus needs a session, but it's in the title bar"
+		(find("focus") :: any).problem = "Focus needs a chat, but it's in the title bar"
 		publish()
 	end,
 }

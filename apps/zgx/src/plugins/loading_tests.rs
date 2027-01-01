@@ -205,7 +205,7 @@ zeron.place { at = "#bar", before = function() return ui.text { id = "ok", "Stil
     let (_, said) = heard.iter().find(|(k, _)| k == "plugin.timer.problem").expect("told");
     let said: serde_json::Value = serde_json::from_str(said).unwrap();
     assert_eq!((said["need"].as_str(), said["at"].as_str()), (Some("session"), Some("#bar")));
-    assert_eq!(problem_words("Focus timer", "#titlebar-actions", Some("session"), ""), "Focus timer needs a session, but it's in the title bar");
+    assert_eq!(problem_words("Focus timer", "#titlebar-actions", Some("session"), ""), "Focus timer needs a chat, but it's in the title bar");
     assert_eq!(problem_words("Badge", ".session-row", None, "init.luau:3: boom\nstack"), "Badge couldn't show in a sidebar row: init.luau:3: boom");
 }
 

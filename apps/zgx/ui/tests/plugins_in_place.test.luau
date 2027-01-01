@@ -140,7 +140,7 @@ test("a plugin placed where what it needs isn't says so on its row", function()
 	local app = open()
 	app:command("problem")
 	app:frames(20)
-	expect(app:tree()).to_contain("Focus needs a session, but it's in the title bar")
+	expect(app:tree()).to_contain("Focus needs a chat, but it's in the title bar")
 end)
 
 test("the list changing under an open page asks nothing of the host", function()

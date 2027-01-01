@@ -1996,8 +1996,8 @@ pub(crate) fn problem_words(plugin: &str, at: &str, need: Option<&str>, error: &
 
 fn needed(name: &str) -> String {
     match name {
-        "session" => "a session".into(),
-        "sessions" => "the sessions".into(),
+        "session" => "a chat".into(),
+        "sessions" => "the chats".into(),
         "message" => "a message".into(),
         "file" => "a file".into(),
         "panel" => "a panel".into(),

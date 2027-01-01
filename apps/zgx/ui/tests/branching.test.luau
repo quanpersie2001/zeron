@@ -197,7 +197,7 @@ for _, thread in { false, true } do
 		app:frames(30)
 		if thread then app:command("child_thread") end
 		app:frames(12)
-		app:click(if thread then '#session-lanes >> role:button "Open child thread Audit the parser"' else '#session-lanes >> role:button "Open side chat Looking at the tests"')
+		app:click(if thread then '#session-lanes >> role:button "Open child chat Audit the parser"' else '#session-lanes >> role:button "Open side chat Looking at the tests"')
 		app:frames(30)
 		app:scroll('.side-chat-tab >> #transcript', -10000)
 		app:frames(12)
