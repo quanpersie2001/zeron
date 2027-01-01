@@ -137,7 +137,7 @@ impl AgentAccountsConfig {
             Some(dir) => dir.join(".claude.json"),
             None => home_dir().join(".claude.json"),
         };
-        let keychain = cfg!(target_os = "macos") && !crate::runner::is_cloud_platform();
+        let keychain = cfg!(target_os = "macos");
         Self {
             data_dir: data_dir.to_path_buf(),
             claude_keychain_service: keychain
@@ -5253,7 +5253,7 @@ impl AgentAccounts {
     }
 
     async fn claude_key_usage(&self, slot: &Slot) -> Result<UsageSnapshot, ProbeError> {
-        let base = crate::cloud_client::claude_base_url(true, slot.credentials["baseUrl"].as_str())
+        let base = claude_base_url(true, slot.credentials["baseUrl"].as_str())
             .map_err(|_| ProbeError::UntrustedEndpoint)?
             .ok_or(ProbeError::NoCredentials { why: NoCredentials::ApiKey })?;
         let key = slot.credentials["key"].as_str()
@@ -5766,15 +5766,6 @@ mod keychain {
         let cancel_sup = cancel.clone();
         let (result_tx, result_rx) = tokio::sync::oneshot::channel();
         tokio::spawn(async move {
-            if crate::runner::is_cloud_platform() {
-                let _ = result_tx.send(ExecOutput {
-                    code: None,
-                    stdout: String::new(),
-                    stderr: "a Cloud device has no keychain".into(),
-                    timed_out: false,
-                });
-                return;
-            }
             use tokio::io::AsyncReadExt;
             let Ok(mut child) = tokio::process::Command::new(security_bin())
                 .args(&owned_args)
@@ -6119,9 +6110,6 @@ mod keychain {
         target: &KeychainItemTarget,
         json: &str,
     ) -> WriteExistingResult {
-        if crate::runner::is_cloud_platform() {
-            return WriteExistingResult::Failed("a Cloud device has no keychain".into());
-        }
         match lookup_target(service).await {
             TargetLookup::Present(current) if current == *target => {}
             TargetLookup::Present(_) | TargetLookup::Absent => {
@@ -14007,4 +13995,17 @@ mod snapshot_watch_tests {
             Some("org-b")
         );
     }
+}
+
+fn claude_base_url(claude: bool, input: Option<&str>) -> Result<Option<String>, EngineError> {
+    let Some(value) = input.map(str::trim).filter(|s| !s.is_empty()) else { return Ok(None) };
+    let invalid = || EngineError::Other("Use an HTTPS base URL, or HTTP on localhost, without credentials, a query, or a fragment.".into());
+    let url = reqwest::Url::parse(value).map_err(|_| invalid())?;
+    let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+    if !claude || !url.has_host() || !(url.scheme() == "https" || (local && url.scheme() == "http"))
+        || !url.username().is_empty() || url.password().is_some() || url.query().is_some() || url.fragment().is_some()
+    {
+        return Err(invalid());
+    }
+    Ok(Some(url.as_str().trim_end_matches('/').to_owned()))
 }

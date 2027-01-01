@@ -1383,7 +1383,7 @@ describe("PR Review Dashboard, Settings, ChatGPT & GitHub Connections, PrReviewe
     expect(resumed?.steps.some((s) => s.message.includes("Resuming 'posting' after worker restart (attempt 2/3)"))).toBe(true);
 
     // 2. Stage retry cap: once a stage exhausts 3 attempts, fail cleanly and tear down any orphaned Boat VM
-    const { BoatProvider } = await import("../../src/cloud/providers/boat");
+    const { BoatProvider } = await import("../../src/pr-review/providers/boat");
     const boatClient = new BoatProvider({
       apiKey: customEnv.BOAT_API_KEY!,
       base: customEnv.BOAT_API_BASE
@@ -3051,7 +3051,7 @@ describe("PR Review Dashboard, Settings, ChatGPT & GitHub Connections, PrReviewe
 
     // [f_12] Seed an egress-only Boat VM + PR VM, inject transient 503 on DELETE, fail the review,
     // verify alarm remains scheduled after terminal state and next alarm deletes BOTH VMs.
-    const { BoatProvider } = await import("../../src/cloud/providers/boat");
+    const { BoatProvider } = await import("../../src/pr-review/providers/boat");
     const boat = new BoatProvider({ apiKey: customEnv.BOAT_API_KEY!, base: customEnv.BOAT_API_BASE });
     const execVm = await boat.create({ machine: "small", ttlSeconds: 600, idempotencyKey: "term-retry-exec" });
     const egressVm = await boat.create({ machine: "small", ttlSeconds: 600, idempotencyKey: "term-retry-egress" });
@@ -5236,7 +5236,7 @@ describe("PR Review Dashboard, Settings, ChatGPT & GitHub Connections, PrReviewe
 
     // [f_11] Boat sandbox cleanup MUST remain eligible on slow capped-backoff alarm past fast retry cap
     // (attempts >= 5) and complete deletion once Boat recovers (both via alarm and via GET /status)!
-    const { BoatProvider } = await import("../../src/cloud/providers/boat");
+    const { BoatProvider } = await import("../../src/pr-review/providers/boat");
     const boat = new BoatProvider({ apiKey: customEnv.BOAT_API_KEY!, base: customEnv.BOAT_API_BASE });
     const createdVm = await boat.create({
       machine: "small",
@@ -8502,7 +8502,7 @@ describe("PR Review Dashboard, Settings, ChatGPT & GitHub Connections, PrReviewe
 
     // [f_3] When Boat cleanup is backed off (nextAttemptAt far in future) and D1 sync wakes the shared alarm
     // sooner, alarm() MUST flush D1 WITHOUT sending a premature Boat DELETE!
-    const { BoatProvider } = await import("../../src/cloud/providers/boat");
+    const { BoatProvider } = await import("../../src/pr-review/providers/boat");
     const boatEnv = makeEnv();
     const boat = new BoatProvider({ apiKey: boatEnv.BOAT_API_KEY!, base: boatEnv.BOAT_API_BASE });
     const backoffVm = await boat.create({ machine: "small", ttlSeconds: 900, idempotencyKey: "boat-backoff-d1-v13" });
@@ -8926,7 +8926,7 @@ describe("PR Review Dashboard, Settings, ChatGPT & GitHub Connections, PrReviewe
     // [f_6] Overlapping cleanupBoatSandbox callers where the in-flight pass fails with 503 MUST honor
     // the recorded per-entry backoff (zero immediate retry of the failed sandbox), while still
     // immediately cleaning any newly registered untried sandbox ID!
-    const { BoatProvider } = await import("../../src/cloud/providers/boat");
+    const { BoatProvider } = await import("../../src/pr-review/providers/boat");
     await fetch("https://boat.test/__reset", { method: "POST" });
     const boat = new BoatProvider({ apiKey: customEnv.BOAT_API_KEY!, base: customEnv.BOAT_API_BASE });
     const failedVm = await boat.create({ machine: "small", ttlSeconds: 900, idempotencyKey: "boat-waiter-fail-v15" });
@@ -9113,7 +9113,7 @@ describe("PR Review Dashboard, Settings, ChatGPT & GitHub Connections, PrReviewe
 
     // [f_4] Cleanup alarm MUST honor per-VM nextAttemptAt deadlines: an untried or earlier-due
     // sandbox MUST NOT pull a backed-off sandbox out of slow backoff!
-    const { BoatProvider } = await import("../../src/cloud/providers/boat");
+    const { BoatProvider } = await import("../../src/pr-review/providers/boat");
     await fetch("https://boat.test/__reset", { method: "POST" });
     const boat = new BoatProvider({ apiKey: customEnv.BOAT_API_KEY!, base: customEnv.BOAT_API_BASE });
     const backedOffId = (await boat.create({ machine: "small", ttlSeconds: 900, idempotencyKey: "r17-backed-off" })).sandboxId;

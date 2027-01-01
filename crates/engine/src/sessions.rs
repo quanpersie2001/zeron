@@ -132,30 +132,6 @@ impl RuntimeConfig {
     }
 }
 
-#[derive(Default)]
-pub(crate) struct VoiceActivity {
-    calls: std::sync::atomic::AtomicUsize,
-    ended: tokio::sync::Notify,
-}
-impl VoiceActivity {
-    pub(crate) fn live(&self) -> bool {
-        self.calls.load(std::sync::atomic::Ordering::Acquire) > 0
-    }
-    pub(crate) fn call(self: &Arc<Self>) -> VoiceCall {
-        self.calls.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-        VoiceCall(self.clone())
-    }
-}
-pub(crate) struct VoiceCall(Arc<VoiceActivity>);
-impl Drop for VoiceCall {
-    fn drop(&mut self) {
-        self.0
-            .calls
-            .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
-        self.0.ended.notify_one();
-    }
-}
-
 struct TurnState {
     generation: u64,
     active: bool,
@@ -164,10 +140,10 @@ struct TurnState {
 }
 
 impl TurnState {
-    fn new(idle: bool) -> Self {
+    fn new() -> Self {
         Self {
-            generation: if idle { 0 } else { 1 },
-            active: !idle,
+            generation: 1,
+            active: true,
             stop_requested_gen: None,
             redeliver_on_stop_gen: None,
         }
@@ -248,8 +224,6 @@ impl RoutedSteerLedger {
 }
 
 struct RunHandle {
-    voice: Option<zeron_harness::codex::realtime::RealtimeHandle>,
-    voice_active: Arc<VoiceActivity>,
     run_id: String,
     steerable: bool,
     runtime_config: RuntimeConfig,
@@ -392,7 +366,6 @@ struct Revival {
 }
 
 struct Inner {
-    voice: crate::voice::VoiceManager,
     device_id: String,
     runtime_tasks: Mutex<HashMap<String, Vec<zeron_proto::BackgroundTask>>>,
     command_tasks: Mutex<HashMap<String, Vec<crate::commands::CommandTask>>>,
@@ -586,7 +559,6 @@ impl SessionsEngine {
         let (sessions_tx, _) = watch::channel(Vec::new());
         Self {
             inner: Arc::new(Inner {
-                voice: crate::voice::VoiceManager::default(),
                 device_id,
                 runtime_tasks: Mutex::new(HashMap::new()),
                 command_tasks: Mutex::new(HashMap::new()),
@@ -695,10 +667,6 @@ impl SessionsEngine {
             }
         }
         stopped.into_iter().map(|task| task.child_chat_id).collect()
-    }
-
-    pub(crate) fn voice_manager(&self) -> crate::voice::VoiceManager {
-        self.inner.voice.clone()
     }
 
     pub fn set_ipc_port(&self, port: u16) {
@@ -1201,7 +1169,7 @@ impl SessionsEngine {
         })?
     }
 
-    pub fn run_counts(&self) -> crate::runner::RunCounts {
+    pub fn run_counts(&self) -> RunCounts {
         let (active, waiting) = {
             let statuses = lock(&self.inner.statuses);
             (
@@ -1212,7 +1180,7 @@ impl SessionsEngine {
                     .count(),
             )
         };
-        crate::runner::RunCounts {
+        RunCounts {
             active,
             waiting,
             background: self.background_count()
@@ -1260,9 +1228,6 @@ impl SessionsEngine {
 
     pub fn any_active(&self) -> bool {
         lock(&self.inner.statuses).values().any(is_active)
-            || lock(&self.inner.runs)
-                .values()
-                .any(|r| r.voice_active.live())
     }
 
     pub fn defers_to_turn_end(
@@ -1358,70 +1323,6 @@ impl SessionsEngine {
         Ok((replay, rx))
     }
 
-    pub async fn start_idle(
-        &self,
-        chat_id: &str,
-        request: RunRequest,
-    ) -> Result<String, EngineError> {
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
-        loop {
-            let stale = lock(&self.inner.runs).get(chat_id).map(|run| {
-                (
-                    run.voice.as_ref().is_some_and(|v| v.invalidated()),
-                    run.voice_active.live(),
-                )
-            });
-            match stale {
-                Some((true, false)) => {
-                    if self.turn_in_flight(chat_id) {
-                        return Err(EngineError::Other(
-                            "identity changed during delegated work".into(),
-                        ));
-                    }
-                    self.interrupt(chat_id).await?;
-                    break;
-                }
-                Some((true, _)) => {
-                    if tokio::time::Instant::now() >= deadline {
-                        return Err(EngineError::Other("voice cleanup in progress".into()));
-                    }
-                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-                }
-                _ => break,
-            }
-        }
-        self.dispatch_inner(
-            chat_id,
-            HarnessId::Codex,
-            request,
-            None,
-            None,
-            false,
-            0,
-            None,
-            true,
-            Vec::new(),
-        )
-        .await
-    }
-
-    pub(crate) fn take_voice_bridge(
-        &self,
-        chat_id: &str,
-    ) -> Option<(
-        zeron_harness::codex::realtime::RealtimeHandle,
-        tokio::sync::broadcast::Receiver<zeron_proto::voice::VoiceEvent>,
-        Arc<VoiceActivity>,
-    )> {
-        let mut runs = lock(&self.inner.runs);
-        let run = runs.get_mut(chat_id)?;
-        Some((
-            run.voice.clone()?,
-            run.voice.as_ref()?.events.subscribe(),
-            run.voice_active.clone(),
-        ))
-    }
-
     pub async fn dispatch(
         &self,
         chat_id: &str,
@@ -1466,7 +1367,6 @@ impl SessionsEngine {
             startup_retry,
             spawn_attempt,
             stops_seen,
-            false,
             Vec::new(),
         ))
     }
@@ -1482,7 +1382,6 @@ impl SessionsEngine {
         startup_retry: bool,
         spawn_attempt: u8,
         stops_seen: Option<u64>,
-        idle: bool,
         retry_steers: Vec<RoutedSteer>,
     ) -> Result<String, EngineError> {
         let scratch_root = self
@@ -1498,10 +1397,10 @@ impl SessionsEngine {
         let reviving = message_id.as_deref()
             .is_some_and(|id| self.inner.reviving(chat_id, id));
         let classify_command = harness_id == HarnessId::Opencode
-            && (reviving || (!idle && self.opencode_history_pending(
+            && (reviving || self.opencode_history_pending(
                 chat_id, &request.prompt, message_id.as_deref(), &request.cwd,
                 request.resume.as_deref(),
-            )));
+            ));
         let resolution = self.resolve_opencode_command(
             harness_id, &request.prompt, &request.cwd, classify_command,
         );
@@ -1589,13 +1488,6 @@ impl SessionsEngine {
             tools_mode,
         )) = routed
         {
-            if idle {
-                return if route == Some(false) && harness_id == HarnessId::Codex {
-                    Ok(run_id)
-                } else {
-                    Err(EngineError::Other("incompatible live runtime".into()))
-                };
-            }
             let route = if self
                 .credential_changed(chat_id, harness_id, credential.as_deref())
                 .await
@@ -1758,14 +1650,12 @@ impl SessionsEngine {
         if let Some(revival) = revival.as_mut() {
             retry_steers.splice(0..0, std::mem::take(&mut revival.pending_steers));
         }
-        if !idle && revival.is_none() && !startup_retry && spawn_attempt == 0 {
+        if revival.is_none() && !startup_retry && spawn_attempt == 0 {
             self.inner.journal.clear_resume_attempts(chat_id);
         }
-        if !idle {
-            self.inner
-                .note_provider_switch(chat_id, harness_id, &handle, Some(&user_id));
-            handle.write_user_message(&user_id, &request.prompt, message_created_at())?;
-        }
+        self.inner
+            .note_provider_switch(chat_id, harness_id, &handle, Some(&user_id));
+        handle.write_user_message(&user_id, &request.prompt, message_created_at())?;
         let credential = self.inner.registry.run_credential(harness_id, Some(chat_id)).await;
         let binary = {
             let harness = harness.clone();
@@ -1809,7 +1699,7 @@ impl SessionsEngine {
         let (cancel_tx, cancel_rx) = watch::channel(false);
         let (engine_tx, engine_rx) = mpsc::unbounded_channel::<AgentEvent>();
         let pending_inputs: PendingInputs = Arc::new(Mutex::new(HashMap::new()));
-        let turn_state = Arc::new(Mutex::new(TurnState::new(idle)));
+        let turn_state = Arc::new(Mutex::new(TurnState::new()));
         let turn = TurnControl::default();
         #[cfg(target_os = "macos")]
         let turn = if harness_id == HarnessId::Codex {
@@ -1890,12 +1780,9 @@ impl SessionsEngine {
             .and_then(|revival| revival.continuation.as_deref())
             .unwrap_or(&request.prompt);
         let fork_history_sent = Arc::new(std::sync::atomic::AtomicBool::new(
-            !idle && !native_command(opener, harness_id),
+            !native_command(opener, harness_id),
         ));
-        let (voice_handle, realtime, _voice_events) = zeron_harness::codex::realtime::channel();
-        let voice_active = Arc::new(VoiceActivity::default());
         let controls = RunControls {
-            realtime: (harness_id == HarnessId::Codex).then_some(realtime),
             execution_lease: None,
             request_input,
             steering: steer_rx,
@@ -1953,15 +1840,13 @@ impl SessionsEngine {
             }
             return Ok(String::new());
         }
-        if !idle {
-            self.inner.journal.clear_user_stop(chat_id);
-            self.inner.journal.note_turn_opener(chat_id, &user_id);
-        }
-        let opened_by = Arc::new(Mutex::new((!idle).then(|| user_id.clone())));
+        self.inner.journal.clear_user_stop(chat_id);
+        self.inner.journal.note_turn_opener(chat_id, &user_id);
+        let opened_by = Arc::new(Mutex::new(Some(user_id.clone())));
         handle.track_turn(opened_by.clone());
         let mut ledger = RoutedSteerLedger {
             opened_by: opened_by.clone(),
-            awaiting_session: !idle && native_command(opener, harness_id),
+            awaiting_session: native_command(opener, harness_id),
             ..Default::default()
         };
         let mut runtime_config = RuntimeConfig::new(harness_id, &request, harness.clone());
@@ -2003,8 +1888,6 @@ impl SessionsEngine {
         runs.insert(
             chat_id.to_string(),
             RunHandle {
-                voice: (harness_id == HarnessId::Codex).then_some(voice_handle),
-                voice_active: voice_active.clone(),
                 run_id: run_id.clone(),
                 steerable: harness.supports_steering(),
                 runtime_config,
@@ -2038,22 +1921,10 @@ impl SessionsEngine {
             },
         );
         drop(runs);
-        self.set_status(
-            chat_id,
-            if idle {
-                SessionStatus::Idle
-            } else {
-                SessionStatus::Working
-            },
-            true,
-        );
-        if !idle {
-            self.inner.note_message(chat_id, &request.prompt);
-        }
+        self.set_status(chat_id, SessionStatus::Working, true);
+        self.inner.note_message(chat_id, &request.prompt);
 
-        let title = (!idle)
-            .then(|| self.inner.titles.get().cloned())
-            .flatten()
+        let title = self.inner.titles.get().cloned()
             .map(|titles| {
                 crate::titles::TitleAfterFirstOutput::new(
                     titles,
@@ -2076,8 +1947,6 @@ impl SessionsEngine {
             cancel_rx,
             RunResumeState {
                 opened_by,
-                idle,
-                voice_active,
                 user_message_id: user_id,
                 resume_injected,
                 startup_retry,
@@ -2315,7 +2184,6 @@ impl SessionsEngine {
                 startup_retry,
                 spawn_attempt,
                 Some(stops_seen),
-                false,
                 steers,
             ).await?;
             Ok(())
@@ -3468,7 +3336,6 @@ impl SessionsEngine {
             .shutting_down
             .store(true, std::sync::atomic::Ordering::Release);
         self.warm_stop_all().await;
-        self.inner.voice.retire();
         if self
             .inner
             .revive_after_shutdown
@@ -4282,9 +4149,6 @@ impl Inner {
     }
 
     pub(super) fn delegation(&self, chat_id: &str) -> zeron_mcp::Delegation {
-        if zeron_proto::voice::is_orchestrator_chat(chat_id) {
-            return zeron_mcp::Delegation::Off;
-        }
         match self.workspace().and_then(|ws| ws.chat(chat_id).ok().flatten()) {
             Some(chat) if chat.child_kind == Some(zeron_proto::ChildKind::Subagent) => {
                 zeron_mcp::Delegation::Child
@@ -6920,8 +6784,6 @@ fn settle(
 
 struct RunResumeState {
     opened_by: Arc<Mutex<Option<String>>>,
-    idle: bool,
-    voice_active: Arc<VoiceActivity>,
     user_message_id: String,
     resume_injected: bool,
     startup_retry: bool,
@@ -7077,7 +6939,7 @@ async fn drive_run(
     zeron_mcp_only: bool,
     mut title: Option<crate::titles::TitleAfterFirstOutput>,
 ) {
-    let mut open_turn = (!resume_state.idle).then(|| OpenTurn {
+    let mut open_turn = Some(OpenTurn {
         opened_by: resume_state.user_message_id.clone(),
         tail: None,
         continued: false,
@@ -7098,17 +6960,13 @@ async fn drive_run(
     });
     let mut _mcp_grant = None;
     let mut _extra_mcp_grants: Vec<zeron_mcp::http::Grant> = Vec::new();
-    let mut warm = if resume_state.idle {
-        None
-    } else {
-        tokio::select! {
-            biased;
-            _ = controls.interrupt.cancelled() => {
-                inner.stop_warm(&chat_id).await;
-                None
-            }
-            taken = inner.take_warm(&chat_id, harness_id) => taken,
+    let mut warm = tokio::select! {
+        biased;
+        _ = controls.interrupt.cancelled() => {
+            inner.stop_warm(&chat_id).await;
+            None
         }
+        taken = inner.take_warm(&chat_id, harness_id) => taken,
     };
     inner.refresh_mcp_servers_for_run().await;
     let expected_access = request.effective_access();
@@ -7243,7 +7101,7 @@ async fn drive_run(
     // A driver that loses its resume target replaces the entire prompt. Build
     // that fallback from the original request, even when the normal resume
     // will carry a provider-specific delta.
-    if !resume_state.idle && request.resume.is_some() {
+    if request.resume.is_some() {
         controls.turn.set_recovery_prompt_with_omitted(
             if recovery_is_command {
                 // Keep provider commands intact, but let recovery consumption
@@ -7263,8 +7121,7 @@ async fn drive_run(
             },
         );
     }
-    let mut history_owed = !resume_state.idle
-        && native_command(&request.prompt, harness_id)
+    let mut history_owed = native_command(&request.prompt, harness_id)
         && inner
             .owed_history_prompt(
                 &chat_id,
@@ -7275,8 +7132,7 @@ async fn drive_run(
                 provider,
             )
             .is_some();
-    if !resume_state.idle
-        && let Some(carried) = inner.fork_history_prompt(
+    if let Some(carried) = inner.fork_history_prompt(
             &chat_id,
             &doc,
             harness_id,
@@ -7311,8 +7167,7 @@ async fn drive_run(
         .map(|h| h.tools_mode)
         .unwrap_or(expected_tools_mode);
     let mut pending_legacy_notice_key: Option<String> = None;
-    if !resume_state.idle
-        && let Some(resumed) = request.resume.as_deref()
+    if let Some(resumed) = request.resume.as_deref()
         && !native_command(&request.prompt, harness_id)
         && let Some(notice) = legacy_mcp_migration_notice(active_tools_mode)
     {
@@ -7380,8 +7235,7 @@ async fn drive_run(
     let mut deferred_future_inputs: std::collections::VecDeque<(u64, AgentEvent)> =
         std::collections::VecDeque::new();
     let mut awaiting_promoted_steered = false;
-    if !resume_state.idle
-        && resumed_session.is_none()
+    if resumed_session.is_none()
         && lock(&inner.fresh_start_notices).remove(&chat_id)
     {
         if let Err(err) = doc.set_provider_recovery_owed(harness_id.as_str(), true) {
@@ -7411,51 +7265,10 @@ async fn drive_run(
     let mut entry_id = new_id();
     let mut segment_started = now_ms();
     let mut writer: Option<SegmentWriter<'_>> = None;
-    if crate::runner::setup_pending() {
-        let user_id = resume_state.user_message_id.clone();
-        entry_id = zeron_proto::cloud_setup_entry_id(&user_id);
-        let sent_at = doc_ref.read_entries().ok().and_then(|entries| {
-            entries
-                .iter()
-                .find(|entry| entry.id == user_id)
-                .map(|entry| entry.created_at)
-        });
-        let waited = sent_at.map(|sent| {
-            std::time::Duration::from_millis(now_ms().saturating_sub(sent).max(0) as u64)
-        });
-        let mut changes = crate::runner::watch_setup();
-        loop {
-            let (parts, done) = crate::runner::setup_snapshot(&user_id, waited);
-            folded = parts;
-            if let Err(err) = sync_segment(
-                doc_ref,
-                &mut writer,
-                &entry_id,
-                &device_id,
-                segment_started,
-                &folded,
-                false,
-            ) {
-                tracing::warn!(chat = %chat_id, error = %err, "cloud setup steps write failed");
-            }
-            if done {
-                break;
-            }
-            tokio::select! {
-                changed = changes.changed() => if changed.is_err() { break },
-                _ = controls.interrupt.cancelled() => break,
-            }
-        }
-        if let (Some(writer), Some(sent)) = (writer.as_mut(), sent_at) {
-            writer.count_duration_from(sent);
-        }
-        crate::runner::mark_setup_shown();
-    }
     // The checkpoint fallback renders the current prompt before JSON encoding.
     // Full replay quotes historical Markdown before the normal rendering pass.
     let cursor_checkpoint = harness_id == HarnessId::Cursor
         && !carried_history
-        && !resume_state.idle
         && !native_command(&request.prompt, harness_id);
     let mut cursor_history_replay = false;
     let prepared = if let Some(refused) = auto_unavailable(&request, harness.access_modes()) {
@@ -7557,9 +7370,7 @@ async fn drive_run(
                 // Read before the start: a save made meanwhile replaces the session next turn.
                 let launch_key = zeron_harness::agent_launch::fingerprint(harness_id);
                 let started = match prepared {
-                    Ok(()) if resume_state.idle => harness.start_idle(wire_request, controls).await,
                     Ok(()) => {
-                        crate::wake_trace::mark(crate::wake_trace::Stage::AgentSpawn);
                         let res = match warm.take() {
                             Some(taken) => {
                                 harness.run_warm(&taken.key, wire_request, controls).await
@@ -7621,8 +7432,7 @@ async fn drive_run(
             stream
         }
         Err(err)
-            if !resume_state.idle
-                && usize::from(resume_state.spawn_attempt) < SPAWN_RETRY_DELAYS.len()
+            if usize::from(resume_state.spawn_attempt) < SPAWN_RETRY_DELAYS.len()
                 && transient_start_failure(&err, cli_just_replaced) =>
         {
             let delay = SPAWN_RETRY_DELAYS[usize::from(resume_state.spawn_attempt)];
@@ -7815,23 +7625,18 @@ async fn drive_run(
         .and_then(|v| v.parse::<u64>().ok())
         .map(std::time::Duration::from_millis);
     let session_idle = idle_override.unwrap_or(
-        if zeron_proto::voice::is_orchestrator_chat(&chat_id) {
-            std::time::Duration::from_secs(5 * 60)
-        } else if stops_when_idle {
+        if stops_when_idle {
             AGENT_IDLE_STOP
         } else {
             SESSION_IDLE
         },
     );
-    let short_window = idle_override.is_none()
-        && stops_when_idle
-        && !zeron_proto::voice::is_orchestrator_chat(&chat_id);
+    let short_window = idle_override.is_none() && stops_when_idle;
     let unwatched_idle = if short_window { UNWATCHED_IDLE_STOP } else { session_idle };
     let mut viewers_changed = inner.viewers.sender().subscribe();
     let subagent_silence = idle_override.map_or(SUBAGENT_SILENCE, |idle| idle * 8);
     let mut self_scheduled = crate::self_schedule::SelfScheduled::default();
-    let mut idle_since: Option<tokio::time::Instant> =
-        resume_state.idle.then(tokio::time::Instant::now);
+    let mut idle_since: Option<tokio::time::Instant> = None;
     let mut prior_open = PriorOpenSegments::default();
     let mut reap_deferred_until: Option<tokio::time::Instant> = None;
     let mut held_for_background = false;
@@ -7981,15 +7786,8 @@ async fn drive_run(
                     inner.set_status(&chat_id, SessionStatus::Working, true);
                     continue;
                 }
-                _ = resume_state.voice_active.ended.notified() => {
-                    if idle_since.is_some() {
-                        idle_since = Some(tokio::time::Instant::now());
-                    }
-                    continue;
-                }
                 _ = tokio::time::sleep_until(tokio::time::Instant::now()),
                     if idle_since.is_some()
-                        && !resume_state.voice_active.live()
                         && inner.registry.update_pending(harness_id)
                         && !turn.background_live()
                         && (subagents.is_empty()
@@ -8032,10 +7830,7 @@ async fn drive_run(
                             (base, deferred) => base.or(deferred).unwrap_or_else(tokio::time::Instant::now),
                         }
                     }
-                ), if idle_since.is_some() && !resume_state.voice_active.live() => {
-                    if resume_state.voice_active.live() {
-                        continue;
-                    }
+                ), if idle_since.is_some() => {
                     if turn.background_live() {
                         tracing::info!(chat = %chat_id, "idle reaper deferred: the agent reports background work");
                         reap_deferred_until = Some(tokio::time::Instant::now() + window_now(&inner, &chat_id, session_idle, unwatched_idle));
@@ -8102,7 +7897,6 @@ async fn drive_run(
                 next = stream.next() => match next {
                     Some(Ok(event)) => {
                         let started = matches!(event, AgentEvent::SessionStarted { .. });
-                        crate::wake_trace::note_agent_event(started);
                         let report = started
                             || matches!(
                                 event,
@@ -8725,8 +8519,6 @@ async fn drive_run(
                 inner.set_status(&chat_id, SessionStatus::Working, true);
             } else {
                 match &event {
-                    AgentEvent::SessionStarted { .. }
-                        if resume_state.idle && !saw_session_started => {}
                     AgentEvent::Steered { .. } => {
                         idle_since = None;
                         wait = None;
@@ -8939,7 +8731,6 @@ async fn drive_run(
 
         record_recovery(&mut carried_history, &mut history_owed, &mut run_session);
         if resume_state.resume_injected
-            && !resume_state.idle
             && !resume_state.startup_retry
             && !saw_session_started
             && folded.is_empty()
@@ -9220,16 +9011,14 @@ async fn drive_run(
                     lock(&handle.routed_steers).provider_session = Some(session_id.clone());
                 }
                 inner.remember_harness_session(&chat_id, session_id, cwd, harness_id);
-                if !resume_state.idle {
-                    Inner::note_provider_session(
-                        &doc,
-                        harness_id,
-                        session_id,
-                        cwd,
-                        Some(&resume_state.user_message_id),
-                        !history_owed,
-                    );
-                }
+                Inner::note_provider_session(
+                    &doc,
+                    harness_id,
+                    session_id,
+                    cwd,
+                    Some(&resume_state.user_message_id),
+                    !history_owed,
+                );
                 if !session_id.is_empty() {
                     run_session = Some((session_id.clone(), cwd.clone()));
                 }
@@ -9264,9 +9053,7 @@ async fn drive_run(
             if let Some((session_id, cwd)) = &run_session {
                 note_fork_history_session(&doc, true, session_id);
                 // SessionStarted and Done already record the provider watermark.
-                if !matches!(&event, AgentEvent::Done { .. })
-                    && (!matches!(&event, AgentEvent::SessionStarted { .. }) || resume_state.idle)
-                {
+                if !matches!(&event, AgentEvent::Done { .. } | AgentEvent::SessionStarted { .. }) {
                     Inner::note_provider_session(&doc, harness_id, session_id, cwd, None, true);
                 }
                 carried_history = false;
@@ -10627,167 +10414,6 @@ mod tests {
             system_instructions: None,
             disable_native_subagents: false,
         }
-    }
-
-    struct IdleStartupFixture {
-        idle_calls: Arc<std::sync::atomic::AtomicUsize>,
-        inference_calls: Arc<std::sync::atomic::AtomicUsize>,
-        fail: bool,
-    }
-    #[async_trait::async_trait]
-    impl zeron_harness::Harness for IdleStartupFixture {
-        fn id(&self) -> HarnessId {
-            HarnessId::Codex
-        }
-        fn display_name(&self) -> &str {
-            "Offline idle fixture"
-        }
-        fn supports_steering(&self) -> bool {
-            false
-        }
-        fn steering_mode(&self) -> zeron_proto::SteeringMode {
-            zeron_proto::SteeringMode::TurnBoundary
-        }
-        fn reasoning_levels(&self) -> &[zeron_proto::ReasoningLevel] {
-            &[]
-        }
-        async fn models(&self) -> Result<Vec<zeron_proto::Model>, zeron_harness::HarnessError> {
-            Ok(vec![])
-        }
-        async fn start_idle(
-            &self,
-            request: RunRequest,
-            _controls: zeron_harness::RunControls,
-        ) -> Result<
-            futures::stream::BoxStream<'static, Result<AgentEvent, zeron_harness::HarnessError>>,
-            zeron_harness::HarnessError,
-        > {
-            use futures::StreamExt;
-            self.idle_calls
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            assert!(request.prompt.is_empty());
-            assert_eq!(request.resume.as_deref(), Some("old-native-thread"));
-            let event = if self.fail {
-                AgentEvent::Done {
-                    status: zeron_proto::DoneStatus::Errored,
-                    result: None,
-                    error: Some("offline startup failed".into()),
-                    session_id: None,
-                }
-            } else {
-                AgentEvent::SessionStarted {
-                    harness: HarnessId::Codex,
-                    model: "fixture".into(),
-                    tools: vec![],
-                    cwd: request.cwd,
-                    session_id: "new-native-thread".into(),
-                    assistant_message_id: "fixture-empty".into(),
-                }
-            };
-            Ok(futures::stream::iter([Ok(event)])
-                .chain(futures::stream::pending())
-                .boxed())
-        }
-        async fn run(
-            &self,
-            _request: RunRequest,
-            _controls: zeron_harness::RunControls,
-        ) -> Result<
-            futures::stream::BoxStream<'static, Result<AgentEvent, zeron_harness::HarnessError>>,
-            zeron_harness::HarnessError,
-        > {
-            self.inference_calls
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Err(zeron_harness::HarnessError::Protocol(
-                "fixture forbids inference".into(),
-            ))
-        }
-    }
-
-    async fn idle_startup_case(fail: bool) {
-        use super::*;
-        let temp = tempfile::tempdir().unwrap();
-        let idle_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let inference_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let registry = crate::HarnessRegistry::new();
-        registry.register(Arc::new(IdleStartupFixture {
-            idle_calls: idle_calls.clone(),
-            inference_calls: inference_calls.clone(),
-            fail,
-        }));
-        let core = crate::EngineCore::assemble_with_profile(
-            crate::EngineProfile::local(temp.path()).unwrap(),
-            Arc::new(registry),
-            HarnessId::Codex,
-            None,
-        )
-        .unwrap();
-        core.workspace
-            .create_chat("idle", None, Some(&core.device_id), None, None)
-            .unwrap();
-        let mut request = request();
-        request.prompt.clear();
-        core.sessions
-            .inner
-            .remember_harness_session("idle", "old-native-thread", &request.cwd, HarnessId::Codex);
-        core.sessions.start_idle("idle", request).await.unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            loop {
-                let completed = if fail {
-                    core.sessions
-                        .session_status("idle")
-                        .is_some_and(|s| s.status == SessionStatus::Errored)
-                } else {
-                    core.sessions
-                        .inner
-                        .resume_for("idle", "/tmp", HarnessId::Codex)
-                        .as_deref()
-                        == Some("new-native-thread")
-                };
-                if completed {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
-        assert_eq!(idle_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
-        assert_eq!(inference_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
-        let entries = core
-            .doc_host
-            .open("idle")
-            .unwrap()
-            .doc()
-            .read_entries()
-            .unwrap();
-        assert!(
-            !entries
-                .iter()
-                .any(|entry| entry.role == zeron_doc::MessageRole::User)
-        );
-        if !fail {
-            assert!(entries.is_empty());
-            assert_eq!(
-                core.sessions.session_status("idle").unwrap().status,
-                SessionStatus::Idle
-            );
-            assert_eq!(
-                core.workspace.chat_harness_session("idle").unwrap().session_id,
-                "new-native-thread"
-            );
-            let events = core.sessions.inner.journal.replay("idle", 0).unwrap();
-            assert!(events.iter().any(|(_, event)| matches!(event, AgentEvent::SessionStarted { session_id, .. } if session_id == "new-native-thread")));
-        }
-        core.sessions.shutdown().await;
-    }
-    #[tokio::test]
-    async fn voice_idle_startup_failure_never_retries_as_inference() {
-        idle_startup_case(true).await;
-    }
-    #[tokio::test]
-    async fn voice_idle_startup_remembers_thread_without_creating_messages() {
-        idle_startup_case(false).await;
     }
 
     #[test]
@@ -12536,8 +12162,6 @@ mod tests {
         lock(&sessions.inner.runs).insert(
             chat.to_owned(),
             RunHandle {
-                voice: None,
-                voice_active: Arc::new(VoiceActivity::default()),
                 run_id: "run-closing".into(),
                 steerable: true,
                 runtime_config: RuntimeConfig::new(HarnessId::Mock, &req, mock),
@@ -12547,7 +12171,7 @@ mod tests {
                 stops_turn_in_place: true,
                 steer_stops_tool: false,
                 open_tools: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-                turn_state: Arc::new(Mutex::new(TurnState::new(false))),
+                turn_state: Arc::new(Mutex::new(TurnState::new())),
                 redeliver: Arc::new(Mutex::new(Vec::new())),
                 started: Arc::new(std::sync::atomic::AtomicBool::new(true)),
                 cancel: cancel_tx,
@@ -13498,4 +13122,11 @@ mod tests {
         let serialized = serde_json::to_string(&stripped).expect("questions serialize");
         assert!(!serialized.contains("secret=query"), "{serialized}");
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RunCounts {
+    pub active: usize,
+    pub waiting: usize,
+    pub background: usize,
 }

@@ -38,7 +38,6 @@ pub mod capabilities {
         UPDATE_ABILITY_V1,
         ATTACHMENT_STORE_V1,
         ASYNC_DELEGATION_V1,
-        crate::voice::remote::CAPABILITY,
     ];
 
     pub fn current() -> Vec<String> {
@@ -175,7 +174,6 @@ mod tests {
                     "update-ability-v1",
                     "attachment-store-v1",
                     "async-delegation-v1",
-                    "voice-client-media-v1"
                 ],
             })
         );

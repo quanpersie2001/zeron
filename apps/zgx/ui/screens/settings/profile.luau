@@ -1,11 +1,9 @@
--- Settings → Account (id `profile`): who you are to your team, the gallery's Profile (demos/example_profile) on your account: the fields at the left, and your mem
+-- Settings → Account (id `profile`): your personal profile, photo, devices, signing keys, and account controls.
 
 local host = require("@app/screens/settings/host")
 local ds = require("@ds")
-local api = require("@account/api")
 local auth = require("@account/auth")
 local sessions = require("@account/sessions")
-local CardActions = require("@ds/card_actions")
 local store = require("@app/screens/settings/store")
 local search = require("@app/screens/settings/search")
 local visits = require("@app/screens/settings/visits")
@@ -19,9 +17,7 @@ search.index(M.ID, ui.t("settings.profile.title"), ui.t("settings.profile.terms"
 	{ key = "photo", title = ui.t("settings.profile.photo.label"), terms = ui.t("settings.profile.photo.terms") },
 	{ key = "name", title = ui.t("settings.profile.name.label"), terms = ui.t("settings.profile.name.terms") },
 	{ key = "title", title = ui.t("settings.profile.job_title.label"), terms = ui.t("settings.profile.job_title.terms") },
-	{ key = "username", title = ui.t("settings.profile.username.label"), terms = ui.t("settings.profile.username.terms") },
 	{ key = "email", title = ui.t("settings.profile.email.label"), terms = ui.t("settings.profile.email.terms") },
-	{ key = "card", title = ui.t("settings.profile.card.label"), terms = ui.t("settings.profile.card.terms") },
 	{ key = "devices", title = ui.t("settings.profile.devices.label"), terms = ui.t("settings.profile.devices.terms") },
 	{ key = "signing_keys", title = ui.t("settings.profile.keys.label"), terms = ui.t("settings.profile.keys.terms") },
 	{ key = "sign_out", title = ui.t("settings.profile.sign_out.label"), terms = ui.t("settings.profile.sign_out.terms") },
@@ -48,14 +44,9 @@ local function sign_out()
 	end)
 end
 
-local ZOOM = 0.6
-local W, H = 300, 420
-local CARD_W = W * ZOOM
-
 local draft = ui.state("settings_name_draft", "")
 local touched = ui.state("settings_name_touched", false)
 local saving = ui.state("settings_name_saving", false)
-local shared = ui.state("settings_card_shared", "ready")
 
 local function name_of(me: store.Me?, u: auth.User?): string
 	if me and me.name and me.name ~= "" then
@@ -334,248 +325,20 @@ local function own_photo(): boolean
 	return string.find(photo(), "/auth/avatars/", 1, true) ~= nil
 end
 
-local function card_name(): string
-	local first = string.match(draft:get(), "^%s*(%S+)")
-	if first then
-		return first
-	end
-	local c = store.card:get()
-	return if c then c.first_name else "—"
-end
-
-local function preview(): Node
-	return ui.column {
-		w = CARD_W,
-		shrink = 0,
-		gap = "$space.3",
-		items = "center",
-		ui.div {
-			zoom = ZOOM,
-			shrink = 0,
-			ui.presence(function(): number
-				local c = store.card:get()
-				return if c then c.number else 0
-			end, function(_: number): Node
-				local c = store.card:peek()
-				if not c then
-					return ui.div {}
-				end
-				local f = api.member(c) :: any
-				f.name = card_name
-				return ds.MemberCard(f)
-			end),
-		},
-		ui.text {
-			function()
-				local u = store.username:get()
-				return if u then api.address(u) else ""
-			end,
-			text_size = "$font.size.sm",
-			line_height = "$font.line.sm",
-			color = "$text.tertiary",
-		},
-		CardActions {
-			state = shared,
-			form = "glyphs",
-			w = CARD_W,
-			on_share = function()
-				local u = store.username:peek()
-				if u then
-					local text = ui.t("settings.profile.card.share_text"):get()
-					local function esc(s: string): string
-						return (string.gsub(s, "[^%w%-%._~]", function(ch: string): string
-							return string.format("%%%02X", string.byte(ch))
-						end))
-					end
-					host.invoke("open_url", `https://x.com/intent/post?text={esc(text)}&url={esc(api.link(u))}`)
-				end
-			end,
-			on_copy = function()
-				local u = store.username:peek()
-				if u then
-					ui.clipboard.write(api.link(u))
-				end
-			end,
-		},
-	}
-end
-
-local claiming = ui.state("settings_claiming", false)
-local wanted = ui.state("settings_claim_name", "")
-local claim_status = ui.state("settings_claim_status", "idle")
-local claim_error = ui.state("settings_claim_error", nil :: string?)
-local checked_for = ""
-local function check_now()
-	local u = api.normalise(wanted:peek())
-	claim_error:set(nil)
-	if api.problem(u) then
-		claim_status:set("idle")
-		return
-	end
-	claim_status:set("checking")
-	checked_for = u
-	api.check(u):after(function(c: api.Check)
-		if checked_for == u then
-			claim_status:set(if c.available then "free" else "taken")
-			if not c.available then
-				claim_error:set(api.says(c.reason))
-			end
-		end
-	end, function()
-		if checked_for == u then
-			claim_status:set("idle")
-		end
-	end)
-end
-local function claim()
-	local u = api.normalise(wanted:peek())
-	if api.problem(u) then
-		claim_error:set(ui.t("settings.profile.claim.invalid"):get())
-		return
-	end
-	claim_status:set("claiming")
-	api.claim(u):after(function(card: api.Card)
-		store.username:set(u)
-		store.card:set(card)
-		claim_status:set("idle")
-		claiming:set(false)
-	end, function(err: any)
-		claim_status:set("idle")
-		claim_error:set(api.says(err.message))
-	end)
-end
-local function claim_dialog(): Node
-	return ds.Dialog {
-		open = claiming,
-		title = ui.t("settings.profile.claim.title"),
-		body = ui.t("settings.profile.claim.body"),
-		size = "md",
-		confirm = { label = ui.t("settings.profile.claim.confirm"), on_click = claim, keep_open = true },
-		ui.column {
-			w_full = true,
-			gap = "$space.2",
-			ds.TextField {
-				value = wanted,
-				name = ui.t("settings.profile.username.label"),
-				placeholder = ui.t("settings.profile.claim.placeholder"),
-				w_full = true,
-				autofocus = true,
-				error = function()
-					return claim_error:get()
-				end,
-				on_commit = function()
-					claim()
-				end,
-			},
-			ds.AddressLine {
-				prefix = "zeron.sh/c/",
-				value = function()
-					return api.normalise(wanted:get())
-				end,
-				status = function()
-					return claim_status:get()
-				end,
-			},
-		},
-	}
-end
-ui.effect(function()
-	wanted:get()
-	if claiming:get() then
-		ui.after(300, check_now)
-	end
-end)
-
-local function missing(): Node
-	return ui.column {
-		w = CARD_W,
-		shrink = 0,
-		gap = "$space.3",
-		items = "center",
-		ui.div {
-			w = CARD_W,
-			h = H * ZOOM,
-			shrink = 0,
-			p = "$space.3",
-			rounded = "$zeron.card.radius",
-			border = 1,
-			border_dash = { 4, 4 },
-			border_color = "$border.strong",
-			ui.text { "zeron", font = "$font.sans", weight = "$font.weight.bold", text_size = "$font.size.xs", color = "$text.disabled" },
-		},
-		ui.text { ui.t("settings.profile.card.none"), text_size = "$font.size.sm", line_height = "$font.line.sm", color = "$text.tertiary" },
-		ds.Button {
-			ui.t("settings.profile.claim.open"),
-			tone = "secondary",
-			size = "sm",
-			on_click = function()
-				claim_error:set(nil)
-				claiming:set(true)
-			end,
-		},
-	}
-end
-
-local function aside(): Node
-	return search.anchor(
-		"card",
-		ui.column { w = CARD_W, shrink = 0, ui.presence(function(): string
-			local s = store.state("card")
-			if s ~= "ready" and store.card:get() == nil then
-				return "waiting"
-			end
-			return if store.card:get() then "card" else "none"
-		end, function(k: string): Node
-			if k == "card" then
-				return preview()
-			elseif k == "none" then
-				return missing()
-			end
-			return ui.div { w = CARD_W, h = H * ZOOM, rounded = "$zeron.card.radius", bg = "$zeron.secondary.bg" }
-		end, { enter = { opacity = { 0, 1 }, duration = 160 }, exit = { opacity = 0, duration = 80 }, mode = "wait" }) },
-		true
-	)
-end
-
 local function row(key: string, props: any): Node
 	return search.anchor(key, ds.Settings.Row(props))
 end
 
-local PREVIEW_SEED = "zeron-account-preview"
-local function today(): string
-	local d = os.date("*t") :: any
-	return api.since(string.format("%04d-%02d-%02d", d.year, d.month, d.day))
-end
-local function signed_out(narrow: () -> boolean): Node
+local function signed_out(): Node
 	local function gives(icon: string, label: Message, description: Message): Node
 		return ds.Settings.Row { icon = icon :: any, label = label, description = description }
 	end
 	return ds.Settings.Page {
 		title = ui.t("settings.profile.title"),
 		description = ui.t("settings.profile.signed_out.description"),
-		aside = ui.column {
-			w = CARD_W,
-			shrink = 0,
-			gap = "$space.3",
-			items = "center",
-			ui.div {
-				zoom = ZOOM,
-				shrink = 0,
-				ds.MemberCard { number = 0, name = "You", since = today(), seed = PREVIEW_SEED, arrive = true },
-			},
-			ui.text {
-				ui.t("settings.profile.signed_out.yours"),
-				text_size = "$font.size.sm",
-				line_height = "$font.line.sm",
-				color = "$text.tertiary",
-			},
-		},
-		aside_w = CARD_W,
-		aside_top = narrow,
 		ds.Settings.Section {
 			ds.Settings.Group {
 				gives("user-rounded", ui.t("settings.profile.signed_out.name"), ui.t("settings.profile.signed_out.name_description")),
-				gives("tag", ui.t("settings.profile.signed_out.card"), ui.t("settings.profile.signed_out.card_description")),
 				gives("smartphone", ui.t("settings.profile.signed_out.sessions"), ui.t("settings.profile.signed_out.sessions_description")),
 			},
 			ui.row {
@@ -595,52 +358,25 @@ end
 
 local device_icon = require("@app/screens/settings/devices").icon
 
-local width = ui.state("settings_profile_w", 720)
-
 function M.view(): Node
 	visits.once("profile", function()
 		store.load_me()
-		store.load_card()
 		if auth.signed_in:peek() then
 			signing_keys.load(true)
 		end
-		if store.org:peek() == nil then
-			store.load_org()
-		end
 	end)
-	local room = ui.ref()
-	ui.effect(function()
-		local el = room:get()
-		local w = room.width
-		if el and w and w > 0 and math.abs(w - width:peek()) > 1 then
-			width:set(w)
-		end
-	end)
-	local TWO_COLUMNS = 620
-	local function narrow(): boolean
-		return width:get() < TWO_COLUMNS
-	end
 	local devices = ui.computed(function(): { sessions.Device }
 		return sessions.computers(sessions.devices:get())
 	end)
 	return ui.column {
-		ref = room,
 		w_full = true,
 		items = "center",
 		ui.show(function(): boolean
 			return auth.state:get() == "signed_out" or auth.state:get() == "waiting"
-		end, signed_out(narrow)),
+		end, signed_out()),
 		ui.show(auth.signed_in, ds.Settings.Page {
 				title = ui.t("settings.profile.title"),
-				description = function()
-					local o = store.org:get()
-					return if o
-						then ui.t("settings.profile.description_org", { org = o.name }):get()
-						else ui.t("settings.profile.description_team"):get()
-				end,
-				aside = aside(),
-				aside_w = CARD_W,
-				aside_top = narrow,
+				description = ui.t("settings.profile.description_personal"),
 				ds.Settings.Section {
 					ds.Settings.Group {
 						row("photo", {
@@ -710,16 +446,6 @@ function M.view(): Node
 								end,
 							},
 						}),
-						row("username", {
-							label = ui.t("settings.profile.username.label"),
-							description = function()
-								local u = store.username:get()
-								if u then
-									return api.address(u)
-								end
-								return if store.state("card") == "ready" then ui.t("settings.profile.username.not_chosen"):get() else "…"
-							end,
-						}),
 					},
 					ui.row {
 						w_full = true,
@@ -751,10 +477,7 @@ function M.view(): Node
 									if not auth.signed_in:get() then
 										return ui.t("settings.profile.email.local"):get()
 									end
-									local o = store.org:get()
-									return if o
-										then ui.t("settings.profile.email.org", { org = o.name }):get()
-										else ui.t("settings.profile.email.sync"):get()
+									return ui.t("settings.profile.email.sync"):get()
 								end,
 								icon = "user-rounded",
 								truncate = true,
@@ -832,7 +555,6 @@ function M.view(): Node
 					),
 				},
 			}),
-		claim_dialog(),
 		ds.Dialog {
 			open = confirming,
 			title = ui.t("settings.profile.sign_out.confirm_title"),
@@ -853,13 +575,10 @@ function M.view(): Node
 			local u = auth.user:get()
 			return (me and me.email) or (u and u.email) or ""
 		end, function(email: string): Node
-			local o = store.org:peek()
 			return ds.Dialog {
 				open = deleting,
 				title = ui.t("settings.profile.delete.confirm_title"),
-				body = if o
-					then ui.t("settings.profile.delete.confirm_body_org", { org = o.name })
-					else ui.t("settings.profile.delete.confirm_body"),
+				body = ui.t("settings.profile.delete.confirm_body"),
 				tone = "danger",
 				size = "md",
 				confirm_text = email,

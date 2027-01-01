@@ -261,7 +261,7 @@ impl AgentAccounts {
         base_url: Option<&str>,
     ) -> Result<AgentAccountsSnapshot, EngineError> {
         self.check_config_dir(harness)?;
-        let base_url = crate::cloud_client::claude_base_url(harness == HarnessId::ClaudeCode, base_url)?;
+        let base_url = claude_base_url(harness == HarnessId::ClaudeCode, base_url)?;
         let key = key.trim();
         let Some(option) = api_key_option(harness, provider) else {
             return Err(EngineError::Other(format!(

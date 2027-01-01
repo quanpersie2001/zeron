@@ -2,7 +2,7 @@ use serde_json::{Value as Json, json};
 use zgx_desktop::WindowContext;
 use zgx_script::{ScriptHost, Value};
 
-use crate::auth::{edge, edge_bytes, encode_path, text};
+use crate::auth::{edge, edge_bytes, text};
 use crate::engine;
 use crate::plugins::{json_value, value_json};
 
@@ -140,37 +140,6 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
                 .map(|_| Value::Bool(true))
                 .map_err(|error| engine::outcome(&error).into())
         } }
-    });
-    host.async_action("account.members", |org| {
-        let path = format!("/auth/orgs/{}/members", encode_path(&text(&org)));
-        { let allowed = crate::plugins::preview::refuse("account.members"); async move { allowed?; list(path, "members").await } }
-    });
-    host.async_action("account.invitations", |org| {
-        let path = format!("/auth/orgs/{}/invitations", encode_path(&text(&org)));
-        { let allowed = crate::plugins::preview::refuse("account.invitations"); async move { allowed?; list(path, "invitations").await } }
-    });
-    host.async_action("account.remove_member", |args| {
-        let path = item(&args, "members", None);
-        { let allowed = crate::plugins::preview::refuse("account.remove_member"); async move { allowed?; done("DELETE", path, None).await } }
-    });
-    host.async_action("account.set_role", |args| {
-        let path = item(&args, "members", None);
-        let body = json!({ "role": args.field("role").map(text).unwrap_or_default() });
-        { let allowed = crate::plugins::preview::refuse("account.set_role"); async move { allowed?; done("PATCH", path, Some(body)).await } }
-    });
-    host.async_action("account.revoke_invite", |args| {
-        let path = item(&args, "invitations", None);
-        { let allowed = crate::plugins::preview::refuse("account.revoke_invite"); async move { allowed?; done("DELETE", path, None).await } }
-    });
-    host.async_action("account.resend_invite", |args| {
-        let path = item(&args, "invitations", Some("resend"));
-        { let allowed = crate::plugins::preview::refuse("account.resend_invite"); async move { allowed?; done("POST", path, None).await } }
-    });
-    host.async_action("account.rename_org", |args| {
-        let org = args.field("organization_id").map(text).unwrap_or_default();
-        let path = format!("/auth/orgs/{}", encode_path(&org));
-        let body = json!({ "name": args.field("name").map(text).unwrap_or_default() });
-        { let allowed = crate::plugins::preview::refuse("account.rename_org"); async move { allowed?; done("PATCH", path, Some(body)).await } }
     });
     host.async_action("notifications.get", |_| async {
         let prefs = match ui_settings_path().map(|path| read_settings_at(&path)) {
@@ -466,17 +435,6 @@ fn sound_file(data: &[u8]) -> Option<std::path::PathBuf> {
     Some(path)
 }
 
-fn item(args: &Value, kind: &str, then: Option<&str>) -> String {
-    let org = args.field("organization_id").map(text).unwrap_or_default();
-    let id = args.field("id").map(text).unwrap_or_default();
-    let mut path = format!("/auth/orgs/{}/{kind}/{}", encode_path(&org), encode_path(&id));
-    if let Some(then) = then {
-        path.push('/');
-        path.push_str(then);
-    }
-    path
-}
-
 thread_local! {
     static STEP_UP: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
@@ -660,26 +618,6 @@ fn square_png_at(path: &str, x: f64, y: f64, side: f64, sides: &[u32]) -> Result
         }
     }
     Err("too_large".into())
-}
-
-async fn list(path: String, key: &str) -> Result<Value, String> {
-    match edge("GET", path, None).await? {
-        (200, body) => {
-            let items: Vec<Value> = body[key]
-                .as_array()
-                .map(|items| items.iter().map(|item| json_value(&snake(item))).collect())
-                .unwrap_or_default();
-            Ok(Value::List(items.into()))
-        }
-        (status, body) => Err(outcome(status, &body).into()),
-    }
-}
-
-async fn done(method: &'static str, path: String, body: Option<Json>) -> Result<Value, String> {
-    match edge(method, path, body).await? {
-        (200, _) => Ok(Value::Nil),
-        (status, body) => Err(outcome(status, &body).into()),
-    }
 }
 
 fn signing_keys(answer: &Json) -> Json {

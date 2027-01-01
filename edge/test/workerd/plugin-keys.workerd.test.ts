@@ -1,6 +1,7 @@
+import { seedLegacyUsername } from "./legacy-profile";
 import { SELF, env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import { b64urlEncode } from "../../src/cloud/crypto";
+import { b64urlEncode } from "../../src/device-crypto";
 import { PLUGIN_KEY_PROOF_PREFIX } from "../../src/plugin-keys";
 import { MAX_LIVE_STEP_UPS, STEP_UP_TTL_MS, newStepUpToken, stepUpHash } from "../../src/step-up";
 import { PLUGIN_KEYS_PER_DAY } from "../../src/user-directory";
@@ -12,12 +13,7 @@ const member = async (username: string): Promise<string> => {
   const userId = newUserId();
   const stamp = "2026-10-31T10:00:00.000Z";
   await directory().upsert({ id: userId, email: `${userId}@example.net`, first_name: "Ada", last_name: null, profile_picture_url: null, created_at: stamp, updated_at: stamp });
-  const res = await SELF.fetch("https://edge.test/username", {
-    method: "POST",
-    headers: { authorization: `Bearer ${userId}`, "content-type": "application/json" },
-    body: JSON.stringify({ username })
-  });
-  expect(res.status).toBe(200);
+  expect(await seedLegacyUsername(userId, username)).toBe(true);
   return userId;
 };
 
@@ -209,27 +205,22 @@ describe("/plugin-keys", () => {
     expect((await register(owner, await newSigner())).status).toBe(403);
   });
 
-  it("needs a bearer, and lets runner tokens look a key up but nothing else", async () => {
+  it("needs a bearer, and rejects retired runner tokens", async () => {
     const userId = newUserId();
     const signer = await newSigner();
     expect((await call(undefined, "GET", "/plugin-keys/AAAA")).status).toBe(401);
     expect((await call(undefined, "GET", "/plugin-keys")).status).toBe(401);
     expect((await call(undefined, "POST", "/plugin-keys", { key: signer.key })).status).toBe(401);
     const runner = `runner:${userId}@org1:cloud-1`;
-    expect((await register(runner, signer)).status).toBe(403);
-    expect((await call(runner, "GET", "/plugin-keys")).status).toBe(403);
-    expect((await call(runner, "DELETE", `/plugin-keys/${signer.key}`)).status).toBe(403);
+    expect((await register(runner, signer)).status).toBe(401);
+    expect((await call(runner, "GET", "/plugin-keys")).status).toBe(401);
+    expect((await call(runner, "DELETE", `/plugin-keys/${signer.key}`)).status).toBe(401);
     expect((await lookup(userId, signer.key)).status).toBe(404);
     const owner = await member("runnerowner");
     const ownersKey = await newSigner();
     expect((await register(owner, ownersKey)).status).toBe(201);
     const ownersRunner = `runner:${owner}@org1:cloud-1`;
-    expect(await (await lookup(ownersRunner, ownersKey.key)).json()).toMatchObject({
-      key: ownersKey.key,
-      username: "runnerowner",
-      mine: true,
-      revoked: false
-    });
+    expect((await lookup(ownersRunner, ownersKey.key)).status).toBe(401);
     expect((await call(userId, "PUT", "/plugin-keys")).status).toBe(405);
   });
 });

@@ -1,35 +1,24 @@
 import { DurableObject } from "cloudflare:workers";
-import { CARD_SCENES, HOLOS, cardFirstName, deriveCard, type CardFace, type Holo } from "./card";
-import { forgetCard } from "./card-cache";
 import { EARNED_BADGES, V3_BETA, earnsV3Beta, isEarnedBadge } from "./earned-badges";
 import type { Env } from "./env";
-import { CloudflareInternalDurableObjectError, TransientDurableObjectError } from "./errors";
 import { callDurableObjectRpc } from "./forward";
 import { json, jsonError } from "./http";
-import { adminAuthorized } from "./cloud/billing";
-import { foldUsername } from "./username";
+import { adminAuthorized } from "./device-crypto";
 import { deleteUserBlobs } from "./user-images";
 import { ensureAccountPurge } from "./account-purge";
 
 export const USER_DIRECTORY_NAME = "users1";
 
-const LEADING_BADGE = "maintainer";
-
 const NEXT_USER_NUMBER = "(SELECT COALESCE(MAX(user_number), 0) + 1 FROM users)";
 
 export const ORG_CLAIM_STALE_MS = 5 * 60_000;
 
-export const INVITES_PER_HOUR = 20;
-export const INVITES_PER_DAY = 50;
 export const MAX_ONBOARDING_PAGES = 500;
 export const PLUGIN_KEYS_PER_DAY = 20;
 export const MAX_IMAGES_PER_USER = 100;
 export const MAX_IMAGE_BYTES_PER_USER = 20_000_000;
 export const IMAGE_UPLOADS_PER_DAY = 200;
 export const ORG_LOCK_MS = 30_000;
-
-const USERNAME_ATTEMPTS_PER_MINUTE = 60;
-const MAX_TRACKED_ATTEMPTS = 10_000;
 
 export interface WorkOsUser {
   readonly id: string;
@@ -58,24 +47,6 @@ export interface DirectoryUser {
   readonly onboardingDone: readonly string[];
   readonly createdOrgId: string | null;
 }
-
-export interface PublicCard extends CardFace {
-  readonly username: string;
-  readonly firstName: string;
-  readonly userNumber: number;
-  readonly joinedOn: string;
-  readonly badges: readonly { readonly id: string; readonly name: string; readonly icon: string | null }[];
-}
-
-export type UsernameError =
-  | "rate_limited"
-  | "unknown_user"
-  | "deleted_user"
-  | "already_claimed"
-  | "username_taken"
-  | "username_retired";
-
-export type UsernameResult = { readonly error?: undefined; readonly card: PublicCard } | { readonly error: UsernameError };
 
 export interface Badge {
   readonly id: string;
@@ -202,7 +173,6 @@ export interface AccountDeletion {
 }
 
 export class UserDirectory extends DurableObject<Env> {
-  private readonly usernameAttempts = new Map<string, { windowStart: number; count: number }>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -243,8 +213,6 @@ export class UserDirectory extends DurableObject<Env> {
       created_at TEXT NOT NULL, updated_at TEXT NOT NULL, deleted_at TEXT, recorded_at INTEGER NOT NULL)`);
     this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS org_creations (
       user_id TEXT PRIMARY KEY, claim_id TEXT NOT NULL, claimed_at INTEGER NOT NULL, org_id TEXT, created_at INTEGER)`);
-    this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS invite_quota (
-      user_id TEXT PRIMARY KEY, window_start INTEGER NOT NULL, sent INTEGER NOT NULL)`);
     this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS onboarding_done (
       user_id TEXT NOT NULL, page_id TEXT NOT NULL, done_at INTEGER NOT NULL,
       PRIMARY KEY (user_id, page_id))`);
@@ -261,8 +229,6 @@ export class UserDirectory extends DurableObject<Env> {
     this.ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS user_images_user ON user_images(user_id)");
     this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS org_locks (
       org_id TEXT PRIMARY KEY, holder TEXT NOT NULL, expires_at INTEGER NOT NULL)`);
-    this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS invite_quota_day (
-      user_id TEXT PRIMARY KEY, window_start INTEGER NOT NULL, sent INTEGER NOT NULL)`);
     this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS account_deletions (
       id TEXT PRIMARY KEY, user_id TEXT NOT NULL, source TEXT NOT NULL, requested_by TEXT NOT NULL,
       requested_at INTEGER NOT NULL, status TEXT NOT NULL, finished_at INTEGER, report TEXT, error TEXT)`);
@@ -270,7 +236,7 @@ export class UserDirectory extends DurableObject<Env> {
     this.backfillEarnedBadges();
   }
 
-  /** Every username this user has held, live or retired (public card images are filed under them). */
+  /** Include retired names when reviewing data for account deletion. */
   usernamesOf(userId: string): string[] {
     return [...this.ctx.storage.sql.exec("SELECT username FROM usernames WHERE user_id = ?", userId)].map(
       (row) => row.username as string
@@ -597,125 +563,10 @@ export class UserDirectory extends DurableObject<Env> {
     this.ctx.storage.sql.exec("UPDATE usernames SET retired_at = ? WHERE user_id = ? AND retired_at IS NULL", Date.now(), userId);
   }
 
-  private overAttemptLimit(userId: string): boolean {
-    const now = Date.now();
-    const seen = this.usernameAttempts.get(userId);
-    if (seen && now - seen.windowStart < 60_000) return ++seen.count > USERNAME_ATTEMPTS_PER_MINUTE;
-    if (this.usernameAttempts.size >= MAX_TRACKED_ATTEMPTS) this.usernameAttempts.clear();
-    this.usernameAttempts.set(userId, { windowStart: now, count: 1 });
-    return false;
-  }
-
   private userRefusal(userId: string): "unknown_user" | "deleted_user" | undefined {
     const [row] = this.ctx.storage.sql.exec("SELECT deleted_at FROM users WHERE user_id = ?", userId).toArray();
     if (!row) return "unknown_user";
     return row.deleted_at === null ? undefined : "deleted_user";
-  }
-
-  private recordName(userId: string, scenes: number, now: number): void {
-    this.ctx.storage.sql.exec(
-      "UPDATE users SET card_scenes = COALESCE(card_scenes, ?), first_claimed_at = COALESCE(first_claimed_at, ?) WHERE user_id = ?",
-      scenes,
-      now,
-      userId
-    );
-    this.awardEarnedBadges(userId);
-  }
-
-  checkUsername(userId: string, username: string): boolean | undefined {
-    if (this.overAttemptLimit(userId)) return undefined;
-    return this.ctx.storage.sql.exec("SELECT 1 FROM usernames WHERE username = ?", username).toArray().length === 0;
-  }
-
-  claimUsername(userId: string, username: string, scenes: number): UsernameResult {
-    if (this.overAttemptLimit(userId)) return { error: "rate_limited" };
-    return this.ctx.storage.transactionSync((): UsernameResult => {
-      const refusal = this.userRefusal(userId);
-      if (refusal) return { error: refusal };
-      const held = this.username(userId);
-      if (held) return held === username ? { card: this.card(username)! } : { error: "already_claimed" };
-      const now = Date.now();
-      const taken =
-        this.ctx.storage.sql
-          .exec(
-            "INSERT INTO usernames (username, user_id, claimed_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING RETURNING username",
-            username,
-            userId,
-            now
-          )
-          .toArray().length === 0;
-      if (taken) return { error: "username_taken" };
-      this.recordName(userId, scenes, now);
-      return { card: this.card(username)! };
-    });
-  }
-
-  setUsername(userId: string, username: string, scenes: number): UsernameResult {
-    return this.ctx.storage.transactionSync((): UsernameResult => {
-      const refusal = this.userRefusal(userId);
-      if (refusal) return { error: refusal };
-      const [row] = this.ctx.storage.sql.exec("SELECT user_id, retired_at FROM usernames WHERE username = ?", username).toArray();
-      if (row && row.user_id !== userId) return { error: row.retired_at === null ? "username_taken" : "username_retired" };
-      this.retireUsername(userId);
-      const now = Date.now();
-      this.ctx.storage.sql.exec(
-        `INSERT INTO usernames (username, user_id, claimed_at) VALUES (?, ?, ?)
-         ON CONFLICT (username) DO UPDATE SET retired_at = NULL`,
-        username,
-        userId,
-        now
-      );
-      this.recordName(userId, scenes, now);
-      return { card: this.card(username)! };
-    });
-  }
-
-  setCardFace(userId: string, scene: number | null, holo: Holo | null): string | null | undefined {
-    if (this.userRefusal(userId)) return undefined;
-    this.ctx.storage.sql.exec("UPDATE users SET card_scene = ?, card_holo = ? WHERE user_id = ?", scene, holo, userId);
-    return this.username(userId);
-  }
-
-  clearUsername(userId: string, release: boolean): string | null {
-    const username = this.username(userId);
-    if (!username) return null;
-    if (release) this.ctx.storage.sql.exec("DELETE FROM usernames WHERE username = ?", username);
-    else this.retireUsername(userId);
-    return username;
-  }
-
-  card(username: string): PublicCard | undefined {
-    const [row] = this.ctx.storage.sql
-      .exec(
-        `SELECT u.user_id, u.user_number, u.first_name, u.created_at, u.card_scenes, u.card_scene, u.card_holo
-         FROM usernames n JOIN users u ON u.user_id = n.user_id
-         WHERE n.username = ? AND n.retired_at IS NULL AND u.deleted_at IS NULL`,
-        username
-      )
-      .toArray();
-    if (!row) return undefined;
-    const badges = this.ctx.storage.sql
-      .exec(
-        `SELECT b.badge_id, b.name, b.icon FROM user_badges ub JOIN badges b ON b.badge_id = ub.badge_id
-         WHERE ub.user_id = ? ORDER BY b.badge_id = ? DESC, b.created_at, b.rowid`,
-        row.user_id,
-        LEADING_BADGE
-      )
-      .toArray();
-    const seeded = deriveCard(row.user_id as string, row.card_scenes as number);
-    const scene = row.card_scene === null ? seeded.scene : (row.card_scene as number);
-    const holo = row.card_holo === null ? seeded.holo : (row.card_holo as Holo);
-    const sky = seeded.sky;
-    return {
-      username,
-      firstName: cardFirstName(row.first_name as string | null, username),
-      userNumber: row.user_number as number,
-      joinedOn: new Date(row.created_at as string).toISOString().slice(0, 10),
-      badges: badges.map((b) => ({ id: b.badge_id as string, name: b.name as string, icon: b.icon as string | null })),
-      scene,
-      holo,
-      sky
-    };
   }
 
   claimOrgCreation(userId: string): OrgCreationClaim {
@@ -749,31 +600,6 @@ export class UserDirectory extends DurableObject<Env> {
 
   releaseOrgCreation(userId: string, claimId: string): void {
     this.ctx.storage.sql.exec("DELETE FROM org_creations WHERE user_id = ? AND claim_id = ? AND org_id IS NULL", userId, claimId);
-  }
-
-  takeInviteQuota(userId: string, count: number): boolean {
-    return this.ctx.storage.transactionSync(() => {
-      const now = Date.now();
-      const windows = [
-        { table: "invite_quota", span: 3_600_000, cap: INVITES_PER_HOUR },
-        { table: "invite_quota_day", span: 86_400_000, cap: INVITES_PER_DAY }
-      ].map(({ table, span, cap }) => {
-        const [row] = this.ctx.storage.sql.exec(`SELECT window_start, sent FROM ${table} WHERE user_id = ?`, userId).toArray();
-        const fresh = !row || now - (row.window_start as number) >= span;
-        return { table, cap, start: fresh ? now : (row.window_start as number), sent: fresh ? 0 : (row.sent as number) };
-      });
-      if (windows.some((w) => w.sent + count > w.cap)) return false;
-      for (const w of windows) {
-        this.ctx.storage.sql.exec(
-          `INSERT INTO ${w.table} (user_id, window_start, sent) VALUES (?, ?, ?)
-           ON CONFLICT (user_id) DO UPDATE SET window_start = excluded.window_start, sent = excluded.sent`,
-          userId,
-          w.start,
-          w.sent + count
-        );
-      }
-      return true;
-    });
   }
 
   issueStepUp(userId: string, tokenHash: string, ttlMs: number, max: number): number {
@@ -1382,61 +1208,6 @@ const handleBadgeRoute = async (
   return json({ granted });
 };
 
-const handleUsernameAdminRoute = async (
-  request: Request,
-  env: Env,
-  action: string
-): Promise<Response> => {
-  if (action !== "set" && action !== "clear" && action !== "face") return jsonError(404, "not_found", "Not found.");
-  if (request.method !== "POST") return jsonError(405, "method_not_allowed", "POST only.");
-  const body = await readJson(request);
-  const userId = body?.userId;
-  if (typeof userId !== "string" || !USER_ID_RE.test(userId)) return jsonError(400, "bad_request", "Expected {userId, …}.");
-  if (action === "face") {
-    const scene: unknown = body?.scene ?? null;
-    const holo: unknown = body?.holo ?? null;
-    if (scene !== null && !(typeof scene === "number" && Number.isInteger(scene) && scene >= 0 && scene < CARD_SCENES))
-      return jsonError(400, "bad_request", `Expected scene: null or 0–${CARD_SCENES - 1}.`);
-    if (holo !== null && !(HOLOS as readonly unknown[]).includes(holo))
-      return jsonError(400, "bad_request", `Expected holo: null or one of ${HOLOS.join(", ")}.`);
-    const username = await callUserDirectory(
-      env,
-      (d) => d.setCardFace(userId, scene as number | null, holo as Holo | null),
-      { safeToRetry: false }
-    );
-    if (username === undefined) return jsonError(404, "unknown_user", "That user isn't in the directory.");
-    if (!username) return json({ username: null });
-    await forgetCard(username);
-    try {
-      return json(await callUserDirectory(env, (d) => d.card(username), { safeToRetry: true }));
-    } catch (err) {
-      if (err instanceof TransientDurableObjectError) {
-        throw new TransientDurableObjectError(err.cause, { safeToRetry: false, afterRetry: err.afterRetry });
-      }
-      if (err instanceof CloudflareInternalDurableObjectError) {
-        throw new CloudflareInternalDurableObjectError(err.cause, { safeToRetry: false, afterRetry: err.afterRetry });
-      }
-      throw err;
-    }
-  }
-  if (action === "clear") {
-    const release = body?.release === true;
-    const cleared = await callUserDirectory(env, (d) => d.clearUsername(userId, release), { safeToRetry: false });
-    if (cleared) await forgetCard(cleared);
-    return json({ cleared });
-  }
-  const username = foldUsername(body?.username);
-  if (!username) return jsonError(400, "bad_request", "Expected {userId, username (3–20 letters, digits, _ or -)}.");
-  const previous = await callUserDirectory(env, (d) => d.username(userId), { safeToRetry: true });
-  const result = await callUserDirectory(env, (d) => d.setUsername(userId, username, CARD_SCENES), {
-    safeToRetry: false
-  });
-  if (result.error === "unknown_user") return jsonError(404, result.error, "That user isn't in the directory.");
-  if (result.error) return jsonError(409, result.error, "That username can't go to this user.");
-  await Promise.all([forgetCard(username), previous && forgetCard(previous)]);
-  return json(result.card);
-};
-
 export const handleUserDirectoryRoute = async (
   request: Request,
   env: Env,
@@ -1444,12 +1215,10 @@ export const handleUserDirectoryRoute = async (
 ): Promise<Response | undefined> => {
   const badgeAction =
     url.pathname === "/admin/badges" ? "" : url.pathname.startsWith("/admin/badges/") ? url.pathname.slice(14) : undefined;
-  const usernameAction = url.pathname.startsWith("/admin/usernames/") ? url.pathname.slice(17) : undefined;
   if (
     url.pathname === "/admin/users" ||
     url.pathname === "/admin/organizations" ||
-    badgeAction !== undefined ||
-    usernameAction !== undefined
+    badgeAction !== undefined
   ) {
     if (!env.ADMIN_TOKEN) return json({ error: "not_found" }, 404);
     if (!(await adminAuthorized(request, env.ADMIN_TOKEN))) {
@@ -1457,7 +1226,6 @@ export const handleUserDirectoryRoute = async (
     }
     if (!env.USER_DIRECTORY) return jsonError(503, "unavailable", "The user directory isn't set up on this server.");
     if (badgeAction !== undefined) return handleBadgeRoute(request, env, badgeAction);
-    if (usernameAction !== undefined) return handleUsernameAdminRoute(request, env, usernameAction);
     if (request.method !== "GET") return jsonError(405, "method_not_allowed", "GET only.");
     const csv = url.searchParams.get("format") === "csv";
     if (url.pathname === "/admin/organizations") {
@@ -1547,8 +1315,7 @@ export const handleUserDirectoryRoute = async (
       return apply(async () => {
         const photoKey = await directory.photoKey(user.id);
         const images = await directory.takeImages(user.id);
-        const username = await directory.remove(user, deletedAt);
-        if (username) await forgetCard(username);
+        await directory.remove(user, deletedAt);
         await deleteUserBlobs(env, user.id, photoKey, images);
         // A user deleted straight from the WorkOS dashboard still gets their
         // chats, devices and credentials purged; for deletions we started this

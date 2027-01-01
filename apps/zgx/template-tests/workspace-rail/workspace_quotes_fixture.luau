@@ -1,7 +1,7 @@
 -- Run against ui with the workspace-rail overlay applied (as the desktop loads it).
 ui.theme.strict("warn")
 require("@ds/tokens").setup()
-require("./cloud_stub")
+
 local Inline = require("@ds/inline_quotes")
 local Quote = require("@ds/quote")
 local Markdown = require("@ds/markdown")

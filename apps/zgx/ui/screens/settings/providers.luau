@@ -15,7 +15,6 @@ local agent_settings = require("@app/screens/settings/agent_settings")
 local agent_fields = require("@app/screens/settings/agent_fields")
 local agent_runtime = require("@app/screens/settings/agent_runtime")
 local sign_in_terminal = require("@app/screens/settings/sign_in_terminal")
-local cloud = require("@account/cloud")
 local usage_fallback = require("@app/screens/settings/usage_fallback")
 
 local M = {}
@@ -106,10 +105,6 @@ local function custom_binary(a: agents.Agent): boolean
 	return a.problem == "custom_binary"
 end
 
-local CLOUD = "cloud"
-local function on_cloud(): boolean
-	return now().target == CLOUD
-end
 
 local function registry_problem(a: agents.Agent): boolean
 	return a.problem == "registry_missing" or a.problem == "registry_no_build"
@@ -127,9 +122,6 @@ local function registry_entry(a: agents.Agent): registry.Agent?
 end
 
 local function repairable(a: agents.Agent): boolean
-	if on_cloud() then
-		return false
-	end
 	local entry = registry_entry(a)
 	if a.problem ~= "registry_missing" or entry == nil then
 		return false
@@ -194,9 +186,6 @@ end
 
 local search_skips = ui.computed(function(): string
 	local out = {}
-	if on_cloud() then
-		table.insert(out, "usage_fallback")
-	end
 	if now().state ~= "looking" then
 		local renameable = false
 		for _, a in shown() do
@@ -205,11 +194,11 @@ local search_skips = ui.computed(function(): string
 				break
 			end
 		end
-		if on_cloud() or not renameable then
+		if not renameable then
 			table.insert(out, "agent_rename")
 		end
 		for _, f in agent_fields.LIST do
-			if on_cloud() or #runtime_ids(shown(), f.name) == 0 then
+			if #runtime_ids(shown(), f.name) == 0 then
 				table.insert(out, f.key)
 			end
 		end
@@ -234,16 +223,10 @@ end
 local function search_agent(key: string): string?
 	if key == "models" then
 		local first = installed()[1]
-		return if first and not on_cloud() then first.id else nil
-	end
-	if runtime_search(key) and on_cloud() then
-		return nil
+		return if first then first.id else nil
 	end
 	local list = installed()
 	if key == "agent_rename" then
-		if on_cloud() then
-			return nil
-		end
 		for _, a in shown() do
 			if string.sub(a.id, 1, 8) == "acp.own." and a.can_rename == true then
 				return a.id
@@ -270,7 +253,7 @@ local function search_agent(key: string): string?
 			return nil
 		end
 	end
-	if not preferred or (key == "update_policy" and on_cloud()) then
+	if not preferred then
 		return nil
 	end
 	if #preferred == 0 then
@@ -300,20 +283,11 @@ local function search_tab(key: string): string?
 	return nil
 end
 
-local function cloud_choice(): { any }
-	if cloud.on() or on_cloud() then
-		return { { value = CLOUD, label = ui.t("settings.providers.cloud"):get(), icon = "cloud" } }
-	end
-	return {}
-end
 local function shown_device(): string?
 	return now().target or here()
 end
 local function device_name(): string
 	local id = shown_device()
-	if id == CLOUD then
-		return ui.t("settings.providers.cloud"):get()
-	end
 	for _, d in computers() do
 		if d.id == id then
 			return if d.here then ui.t("settings.providers.this_mac"):get() else d.name
@@ -333,9 +307,7 @@ end
 local function choose_device(id: string)
 	search.opened:set(nil)
 	agents.target(if id == here() then nil else id)
-	if id ~= CLOUD then
-		registry.load()
-	end
+	registry.load()
 end
 
 local view = ui.state("settings_providers_view", "agents")
@@ -364,7 +336,7 @@ local function kind(): string
 	if s == "looking" or s == "unavailable" then
 		return s
 	end
-	return if now().target == "cloud" then "cloud" else "found"
+	return "found"
 end
 
 local function engine_params(params: { [string]: any }): { [string]: any }
@@ -378,13 +350,12 @@ end
 agent_settings.setup {
 	shown_device = shown_device,
 	device_name = device_name,
-	on_cloud = on_cloud,
 	engine_params = engine_params,
 	remote = function(): boolean
-		return now().target ~= nil and now().target ~= CLOUD
+		return now().target ~= nil
 	end,
 	picker = function(): Node
-		return devices_page.picker(shown_device, choose_device, cloud_choice)
+		return devices_page.picker(shown_device, choose_device)
 	end,
 	current = function(id: string): boolean
 		return view:peek() == `settings:{id}`
@@ -439,7 +410,6 @@ local function card(row: State<agents.Agent>): Node
 	local first = row:peek()
 	local id = first.id
 	local from_registry = (first :: any).registry == true
-	local cloud_card = on_cloud()
 	local on = ui.use_state(first.enabled)
 	local engine_said = first.enabled
 	ui.effect(function()
@@ -449,7 +419,7 @@ local function card(row: State<agents.Agent>): Node
 			if flipped ~= said then
 				on:set(said)
 			end
-		elseif flipped ~= said and not cloud_card then
+		elseif flipped ~= said then
 			local answer = agents.set_enabled(id, flipped)
 			if answer then
 				answer:after(function() end, function()
@@ -472,7 +442,6 @@ local function card(row: State<agents.Agent>): Node
 			return (row:get() :: any).updating == true
 		end,
 		sign_in_only = from_registry,
-		fixed = cloud_card,
 		login_note = function(): string?
 			return (row:get() :: any).login_note
 		end,
@@ -562,9 +531,6 @@ local function card(row: State<agents.Agent>): Node
 		can_add = function(): boolean
 			return (row:get() :: any).can_add ~= false
 		end,
-		note = function(): string?
-			return (row:get() :: any).cloud_note
-		end,
 		problem = function(): string?
 			local a = row:get()
 			if custom_binary(a) then
@@ -625,9 +591,7 @@ local function card(row: State<agents.Agent>): Node
 			return agents.rename(id, acc.id, name)
 		end,
 		keys_kept = function(): string?
-			if on_cloud() then
-				return ui.t("settings.providers.cloud_key_kept"):get()
-			elseif now().target then
+			if now().target then
 				return ui.t("settings.providers.remote_key_kept", { device = remote_name(), agent = first.name }):get()
 			end
 			return nil
@@ -736,7 +700,7 @@ local function more(): Node
 								icon = a.icon,
 								manual = not a.can_install or binary_set(a),
 								action = ui.show(function()
-									return not on_cloud() and table.find(agents.runtime_fields(a.id), "binary") ~= nil
+									return table.find(agents.runtime_fields(a.id), "binary") ~= nil
 								end, function(): Node
 									return ds.Button {
 										ui.t("settings.providers.choose_binary"),
@@ -784,9 +748,6 @@ local function body(k: string): Node
 			return device_name()
 		end, agents.load)
 	end
-	if k == "cloud" then
-		return ui.column { w_full = true, gap = "$space.6", cards() }
-	end
 	return ui.column {
 		w_full = true,
 		gap = "$space.6",
@@ -805,7 +766,7 @@ local function agents_page(): Node
 	return ds.Settings.Page {
 		title = ui.t("settings.providers.title"),
 		description = ui.t("settings.providers.description"),
-		trail = devices_page.picker(shown_device, choose_device, cloud_choice),
+		trail = devices_page.picker(shown_device, choose_device),
 		trail_top = true,
 		ui.presence(kind, body, search_card.catalog_motion()),
 	}
@@ -833,9 +794,6 @@ function M.view(): Node
 		search.opened:set(nil)
 	end)
 	visits.once("providers", function()
-		if cloud.now:peek().phase == "unknown" then
-			cloud.load()
-		end
 		agents.load()
 		registry.load()
 		if view:peek() ~= "agents" then
@@ -849,9 +807,7 @@ function M.view(): Node
 		end
 		if opened.page == M.ID and (opened.key == "add_agent" or opened.key == "add_own") then
 			search.opened:set(nil)
-			if not on_cloud() then
-				go(if opened.key == "add_agent" then "add" else "own")
-			end
+			go(if opened.key == "add_agent" then "add" else "own")
 			return
 		end
 		local id: string? = nil

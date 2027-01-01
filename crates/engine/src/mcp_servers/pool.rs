@@ -5959,7 +5959,7 @@ done
             let dir = tempfile::tempdir().unwrap();
             let profile = EngineProfile::synced(dir.path(), "org-1", "user-1");
             let signer =
-                VaultDeviceSigner::Laptop(Arc::new(LaptopDeviceKey::new(dir.path(), "dev-1")));
+                VaultDeviceSigner(Arc::new(LaptopDeviceKey::new(dir.path(), "dev-1")));
             let vault = Arc::new(VaultClient::new(
                 &vault_base,
                 "org-1",
@@ -6029,7 +6029,7 @@ done
         let dir = tempfile::tempdir().unwrap();
         let profile = EngineProfile::synced(dir.path(), "org-1", "user-1");
         let signer =
-            VaultDeviceSigner::Laptop(Arc::new(LaptopDeviceKey::new(dir.path(), "dev-1")));
+            VaultDeviceSigner(Arc::new(LaptopDeviceKey::new(dir.path(), "dev-1")));
         let vault = Arc::new(VaultClient::new(
             &vault_base,
             "org-1",

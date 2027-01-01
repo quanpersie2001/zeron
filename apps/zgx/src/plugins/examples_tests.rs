@@ -1758,7 +1758,7 @@ fn wallpaper_gpu_memory() {
     measure(&mut app, &mut gpu, "scene, none, pointer moved");
     set(&app, "shell_wallpaper_plugin", json!(""));
     set(&app, "shell_wallpaper", json!("image"));
-    let sky = Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/assets/cards/violet-dusk/sky.webp");
+    let sky = Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/assets/wallpapers/violet-dusk/sky.webp");
     set(&app, "shell_wallpaper_image", json!({ "path": sky, "name": "sky.webp", "w": 576, "h": 768, "x": 0.5, "y": 0.5, "zoom": 1 }));
     for effect in ["none", "scanlines"] {
         set(&app, "shell_wallpaper_effect", json!(effect));

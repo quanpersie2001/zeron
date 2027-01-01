@@ -2,24 +2,12 @@ import { handleAttachmentBlob, handleToolSidecarBlob } from "../../src/attachmen
 import { chatRoute } from "../../src/chat-route";
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { authenticate } from "../../src/auth";
-import { handlePublicCardRoute, handleUsernameRoute } from "../../src/card-routes";
-import { publicCardGate } from "../../src/card-gate";
-import { handleAdminRoute } from "../../src/cloud/billing";
-import {
-  autoWakeCloudDevice,
-  handleBillingPublicRoute,
-  handleCloudRoute,
-  handleRunnerPublicRoute
-} from "../../src/cloud/routes";
 import type { Env } from "../../src/env";
 import { dialDeviceRoom } from "../../src/device-link";
 import { deviceParam, forward, isRegistryRowsSafeToRetry } from "../../src/forward";
-import { runnerChatGate, runnerDeviceGate } from "../../src/runner-access";
-import type { RunnerDrop } from "../../src/runner-revocation";
 import { previewRoute } from "../../src/preview-route";
 import { releaseRoute } from "../../src/releases";
 import { modelListRoute } from "../../src/model-list";
-import { runnerRefusal } from "../../src/runner-policy";
 import { handleVaultRoute } from "../../src/vault-routes";
 import { handleUserDirectoryRoute } from "../../src/user-directory";
 import { handleOnboardingRoute } from "../../src/onboarding-routes";
@@ -31,11 +19,8 @@ export { DeviceRoom } from "../../src/device-room";
 export { ChatRoom } from "../../src/chat-room";
 export { PreviewRoom } from "../../src/preview-room";
 export { RegistryRoom } from "../../src/registry-room";
-export { CloudAccount } from "../../src/cloud/cloud-account";
-export { CloudIndex } from "../../src/cloud/cloud-index";
 export { UserDirectory } from "../../src/user-directory";
 export { PrReviewer } from "../../src/pr-reviewer-do";
-export { DeleteWorkflow, ProvisionWorkflow, SleepWorkflow, WakeWorkflow } from "../../src/cloud/workflows";
 export { AccountPurgeWorkflow } from "../../src/account-purge";
 
 export class TestLogRoom extends DurableObject {}
@@ -371,28 +356,14 @@ const routeFixture = async (request: Request, env: Env, ctx: ExecutionContext, u
     if (errorIngest) return errorIngest;
     const authRouted = await handleAuthRoute(request, env, url, ctx);
     if (authRouted) return authRouted;
-    const admin = await handleAdminRoute(request, env, url);
-    if (admin) return admin;
-    const billing = await handleBillingPublicRoute(request, env, url);
-    if (billing) return billing;
-    const runner = await handleRunnerPublicRoute(request, env, url);
-    if (runner) return runner;
     const users = await handleUserDirectoryRoute(request, env, url);
     if (users) return users;
-    const card = await publicCardGate(request, env, url, () => handlePublicCardRoute(request, env, ctx, url));
-    if (card) return card;
     const auth = await authenticate(env, request);
     if (!auth) return new Response("Unauthorized", { status: 401 });
-    const refused = runnerRefusal(auth, request.method, url);
-    if (refused) return json({ error: "forbidden", message: refused }, 403);
-    const username = await handleUsernameRoute(request, env, auth, url);
-    if (username) return username;
     const onboarding = await handleOnboardingRoute(request, env, auth, url);
     if (onboarding) return onboarding;
     const pluginKeys = await handlePluginKeyRoute(request, env, auth, url);
     if (pluginKeys) return pluginKeys;
-    const cloud = await handleCloudRoute(request, env, auth, url);
-    if (cloud) return cloud;
     const vault = await handleVaultRoute(request, env, auth, url);
     if (vault) return vault;
     const preview = previewRoute(request, env, auth);
@@ -402,17 +373,10 @@ const routeFixture = async (request: Request, env: Env, ctx: ExecutionContext, u
     if (parts[0] === "device" && parts[1] && id.test(parts[1])) {
       const deviceId = parts[1];
       const room = `d2/${deviceId}`;
-      let runnerEpoch: number | undefined;
-      if (parts[2] === "ws" || parts[2] === "nudge") {
-        const admission = await runnerDeviceGate(env, auth, deviceId);
-        if (admission.refused) return admission.refused;
-        runnerEpoch = admission.epoch;
-      }
       if (parts[2] === "ws") {
-        return dialDeviceRoom(env, auth, request, url, deviceId, runnerEpoch);
+        return dialDeviceRoom(env, auth, request, url, deviceId);
       }
       if (parts[2] === "nudge" && request.method === "POST") {
-        autoWakeCloudDevice(env, ctx, auth, deviceId, env.CLOUD_EDGE_URL ?? url.origin);
         return forward(env.DEVICE_ROOMS, room, request, auth, "/nudge", "");
       }
       if (parts[2] === "status") return forward(env.DEVICE_ROOMS, room, request, auth, "/status", "");
@@ -431,20 +395,13 @@ const routeFixture = async (request: Request, env: Env, ctx: ExecutionContext, u
           url.search,
           undefined,
           undefined,
-          undefined,
           parts[2] === "rows" && request.method === "GET"
-            ? { safeToRetry: isRegistryRowsSafeToRetry(url, auth) }
+            ? { safeToRetry: isRegistryRowsSafeToRetry(url) }
             : undefined
         );
       }
     }
-    let chatRunner: RunnerDrop | undefined;
-    if (parts[0] === "chat2" && parts[1] && id.test(parts[1])) {
-      const admission = await runnerChatGate(env, auth, parts[1]);
-      if (admission.refused) return admission.refused;
-      if (admission.epoch !== undefined && auth.deviceId) chatRunner = { device: auth.deviceId, epoch: admission.epoch };
-    }
-    const chat = chatRoute(request, env, auth.userId, undefined, chatRunner);
+    const chat = chatRoute(request, env, auth.userId, undefined);
     if (chat) return chat;
     if (parts[0] === "blob" && parts.length === 4 && parts[2] === "attachments" && id.test(parts[1]) && id.test(parts[3])) {
       return handleAttachmentBlob(request, env, auth, parts[1], parts[3]);

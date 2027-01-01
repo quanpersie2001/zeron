@@ -26,15 +26,12 @@ local function hidden(app: any, key: string?): { [string]: boolean }
 	return out
 end
 
-local function open(with_cloud: boolean?): any
+local function open(): any
 	local app = mount("shell_fixture.luau")
 	app:resize(1200, 900)
 	app:frames(30)
 	clear(app)
 	app:command("settings_stub.sign_in")
-	if with_cloud then
-		app:command("cloud_stub.offer")
-	end
 	app:command("shell.settings")
 	app:frames(20)
 	app:click(`{NAV} >> role:tab "Harnesses"`)
@@ -60,9 +57,6 @@ local function choose_device(app: any, label: string)
 	app:frames(30)
 end
 
-local function cloud(app: any)
-	choose_device(app, "Cloud")
-end
 
 local function box(app: any)
 	choose_device(app, "devbox")
@@ -130,7 +124,7 @@ local function claude_models(): { any }
 end
 
 test("models tab lists only that agent's models", function()
-	local app = open(false)
+	local app = open()
 	local list = claude_models()
 	table.insert(list, { value = "codex/gpt-5.5", label = "GPT", harness = "codex" })
 	catalog(app, list)
@@ -145,7 +139,7 @@ test("models tab lists only that agent's models", function()
 end)
 
 test("models tab shows for an agent without Runtime as General and Models", function()
-	local app = open(false)
+	local app = open()
 	app:set_state("agents", { state = "ready", list = { agent("cursor", "Cursor", "cursor") } })
 	app:frames(20)
 	catalog(app, { { value = "cursor/cursor-1", label = "Cursor One", harness = "cursor" } })
@@ -158,7 +152,7 @@ test("models tab shows for an agent without Runtime as General and Models", func
 end)
 
 test("models tab toggling a switch hides and shows the model", function()
-	local app = open(false)
+	local app = open()
 	catalog(app, claude_models())
 	models_tab(app, "Claude Code")
 	expect(hidden(app)["claude-code/opus"]).to_be(nil)
@@ -177,7 +171,7 @@ test("models tab toggling a switch hides and shows the model", function()
 end)
 
 test("models tab the last visible model cannot be hidden", function()
-	local app = open(false)
+	local app = open()
 	catalog(app, {
 		{ value = "claude-code/opus", label = "Opus", harness = "claude-code" },
 		{ value = "claude-code/sonnet", label = "Sonnet", harness = "claude-code" },
@@ -206,7 +200,7 @@ local function bulk(app: any, item: string)
 end
 
 test("models tab Hide all hides every model but the default", function()
-	local app = open(false)
+	local app = open()
 	catalog(app, {
 		{ value = "claude-code/opus", label = "Opus", harness = "claude-code" },
 		{ value = "claude-code/sonnet", label = "Sonnet", harness = "claude-code", default = true },
@@ -224,7 +218,7 @@ test("models tab Hide all hides every model but the default", function()
 end)
 
 test("models tab both visibility actions work with a partly hidden catalog", function()
-	local app = open(false)
+	local app = open()
 	catalog(app, claude_models())
 	app:set_state("settings_stub_agent_models", { ["|claude-code"] = {
 		hidden = { "opus" }, custom = { { id = "gateway" } },
@@ -251,7 +245,7 @@ test("models tab both visibility actions work with a partly hidden catalog", fun
 end)
 
 test("models tab Hide all without a default keeps the first", function()
-	local app = open(false)
+	local app = open()
 	catalog(app, claude_models())
 	models_tab(app, "Claude Code")
 	bulk(app, HIDE)
@@ -264,7 +258,7 @@ test("models tab Hide all without a default keeps the first", function()
 end)
 
 test("models tab Show all unhides them all", function()
-	local app = open(false)
+	local app = open()
 	catalog(app, claude_models())
 	models_tab(app, "Claude Code")
 	expect(app:has(`{PAGE} >> role:button "Hide all"`)).to_be(false)
@@ -295,7 +289,7 @@ test("models tab Show all unhides them all", function()
 end)
 
 test("models tab search is the first catalog row and filters by label or id", function()
-	local app = open(false)
+	local app = open()
 	local list = {
 		{ value = "claude-code/opus", label = "Opus", harness = "claude-code" },
 		{ value = "claude-code/x1", label = "Café", harness = "claude-code" },
@@ -347,7 +341,7 @@ test("models tab search is the first catalog row and filters by label or id", fu
 end)
 
 test("models tab search stays available when a catalog shrinks", function()
-	local app = open(false)
+	local app = open()
 	local list = claude_models()
 	for i = 1, 7 do
 		table.insert(list, { value = `claude-code/m{i}`, label = `Model {i}`, harness = "claude-code" })
@@ -370,7 +364,7 @@ test("models tab search stays available when a catalog shrinks", function()
 end)
 
 test("models tab keeps actions reachable beside a long updated name", function()
-	local app = open(false)
+	local app = open()
 	local list = claude_models()
 	catalog(app, list)
 	models_tab(app, "Claude Code")
@@ -394,21 +388,9 @@ test("models tab keeps actions reachable beside a long updated name", function()
 	clear(app)
 end)
 
-test("models tab is not offered on Cloud", function()
-	local app = open(true)
-	local list = claude_models()
-	table.insert(list, { value = "codex/gpt-5.5", label = "GPT", harness = "codex" })
-	catalog(app, list)
-	cloud(app)
-	settings(app, "Codex")
-	expect(app:has(`{PAGE} >> role:tab "Models"`)).to_be(false)
-	expect(app:has(`{PAGE} >> role:tab "General"`)).to_be(false)
-	expect(app:error()).to_be(nil)
-	clear(app)
-end)
 
 test("models tab stays on a device switch and loads that device's models", function()
-	local app = open(false)
+	local app = open()
 	app:set_state("agents", { state = "ready", list = { agent("codex", "Codex", "openai") } })
 	app:frames(20)
 	catalog(app, { { value = "codex/gpt-local", label = "Local GPT", harness = "codex" } })
@@ -434,7 +416,7 @@ test("models tab stays on a device switch and loads that device's models", funct
 end)
 
 test("models tab asks this computer when the agent is off", function()
-	local app = open(false)
+	local app = open()
 	app:command("settings_stub.agent_off")
 	app:frames(10)
 	catalog(app, { { value = "codex/gpt-5.5", label = "GPT", harness = "codex" } })
@@ -452,7 +434,7 @@ test("models tab asks this computer when the agent is off", function()
 end)
 
 test("models tab lists its models again after a change made by the CLI", function()
-	local app = open(false)
+	local app = open()
 	app:command("settings_stub.agent_off")
 	app:frames(10)
 	catalog(app, { { value = "codex/gpt-5.5", label = "GPT", harness = "codex" } })
@@ -470,7 +452,7 @@ test("models tab lists its models again after a change made by the CLI", functio
 end)
 
 test("models tab loads its own list when the shared catalog is incomplete", function()
-	local app = open(false)
+	local app = open()
 	catalog(app, { { value = "codex/gpt-5.5", label = "GPT", harness = "codex" } })
 	app:set_state("settings_stub_models", {
 		["|claude-code"] = {
@@ -492,7 +474,7 @@ test("models tab loads its own list when the shared catalog is incomplete", func
 end)
 
 test("models tab retries its own list on this computer", function()
-	local app = open(false)
+	local app = open()
 	catalog(app, { { value = "codex/gpt-5.5", label = "GPT", harness = "codex" } })
 	app:set_state("settings_stub_models_mode", "offline")
 	models_tab(app, "Claude Code")
@@ -514,7 +496,7 @@ test("models tab retries its own list on this computer", function()
 end)
 
 test("models tab says when a device catalog couldn't load and retries", function()
-	local app = open(false)
+	local app = open()
 	app:set_state("settings_stub_models_mode", "offline")
 	box(app)
 	settings(app, "Codex")
@@ -537,7 +519,7 @@ test("models tab says when a device catalog couldn't load and retries", function
 end)
 
 test("models tab ignores a late answer after leaving the device", function()
-	local app = open(false)
+	local app = open()
 	app:set_state("settings_stub_models_wait", true)
 	app:set_state("settings_stub_models", {
 		["box|codex"] = {
@@ -561,7 +543,7 @@ test("models tab ignores a late answer after leaving the device", function()
 end)
 
 test("models tab asks another device again when it's opened again", function()
-	local app = open(false)
+	local app = open()
 	app:set_state("settings_stub_models", { ["box|codex"] = { { id = "gpt-old", label = "Old GPT" } } })
 	box(app)
 	models_tab(app, "Codex")
@@ -578,7 +560,7 @@ test("models tab asks another device again when it's opened again", function()
 end)
 
 test("models tab stays when a reload empties the list", function()
-	local app = open(false)
+	local app = open()
 	catalog(app, claude_models())
 	models_tab(app, "Claude Code")
 	expect(app:state("settings_agent_tab_claude-code")).to_be("models")
@@ -593,7 +575,7 @@ test("models tab stays when a reload empties the list", function()
 end)
 
 test("models tab toggling counts the visible models once", function()
-	local app = open(false)
+	local app = open()
 	local list = {}
 	for i = 1, 30 do
 		table.insert(list, { value = `claude-code/m{i}`, label = `Model {i}`, harness = "claude-code" })
@@ -609,7 +591,7 @@ test("models tab toggling counts the visible models once", function()
 end)
 
 test("models tab a newly listed model appears in the list", function()
-	local app = open(false)
+	local app = open()
 	catalog(app, {
 		{ value = "claude-code/opus", label = "Opus", harness = "claude-code" },
 		{ value = "claude-code/sonnet", label = "Sonnet", harness = "claude-code" },
@@ -624,7 +606,7 @@ test("models tab a newly listed model appears in the list", function()
 end)
 
 test("models tab hidden models the catalog dropped are left alone and not counted", function()
-	local app = open(false)
+	local app = open()
 	catalog(app, claude_models())
 	app:set_state("settings_stub_agent_models", { ["|claude-code"] = { hidden = { "gone" } } })
 	models_tab(app, "Claude Code")
@@ -641,7 +623,7 @@ test("models tab hidden models the catalog dropped are left alone and not counte
 end)
 
 test("models tab a chosen default model is saved on the device and stays in the picker", function()
-	local app = open(false)
+	local app = open()
 	catalog(app, claude_models())
 	models_tab(app, "Claude Code")
 	app:click(`{PAGE} >> role:button "Default model"`)
@@ -665,7 +647,7 @@ test("models tab a chosen default model is saved on the device and stays in the 
 end)
 
 test("models tab custom footer cancels by Escape or Cancel and commits on Enter", function()
-	local app = open(false)
+	local app = open()
 	catalog(app, claude_models())
 	models_tab(app, "Claude Code")
 	local add = `{PAGE} >> #catalog-card >> role:button "Add custom model"`
@@ -694,7 +676,7 @@ test("models tab custom footer cancels by Escape or Cancel and commits on Enter"
 end)
 
 test("models tab adds and removes a custom model, refusing one the agent lists", function()
-	local app = open(false)
+	local app = open()
 	catalog(app, claude_models())
 	models_tab(app, "Claude Code")
 	app:click(`{PAGE} >> #catalog-card >> role:button "Add custom model"`)
@@ -725,7 +707,7 @@ test("models tab adds and removes a custom model, refusing one the agent lists",
 end)
 
 test("models tab keeps an uncommitted display name and its focus when the catalog grows", function()
-	local app = open(false)
+	local app = open()
 	local list = claude_models()
 	catalog(app, list)
 	app:set_state("settings_stub_agent_models", {
@@ -747,7 +729,7 @@ test("models tab keeps an uncommitted display name and its focus when the catalo
 end)
 
 test("models tab edits a custom model's display name and validated presets", function()
-	local app = open(false)
+	local app = open()
 	local list = claude_models()
 	table.insert(list, {
 		value = "claude-code/gateway/next",
@@ -796,7 +778,7 @@ test("models tab edits a custom model's display name and validated presets", fun
 end)
 
 test("models tab edits a Codex custom model's service tier preset", function()
-	local app = open(false)
+	local app = open()
 	app:set_state("agents", { state = "ready", list = { agent("codex", "Codex", "openai") } })
 	app:frames(20)
 	catalog(app, { { value = "codex/gpt", label = "GPT", harness = "codex" } })
@@ -817,7 +799,7 @@ test("models tab edits a Codex custom model's service tier preset", function()
 end)
 
 test("models tab offers custom models only where the agent takes them", function()
-	local app = open(false)
+	local app = open()
 	app:set_state("agents", { state = "ready", list = { agent("muse", "Muse", "muse") } })
 	app:frames(20)
 	catalog(app, { { value = "muse/m1", label = "Muse One", harness = "muse" } })
@@ -830,7 +812,7 @@ test("models tab offers custom models only where the agent takes them", function
 end)
 
 test("models tab moves a model up and keeps the new order", function()
-	local app = open(false)
+	local app = open()
 	catalog(app, claude_models())
 	models_tab(app, "Claude Code")
 	app:click(`{PAGE} >> role:button "Move Sonnet up"`)
@@ -843,7 +825,7 @@ test("models tab moves a model up and keeps the new order", function()
 end)
 
 test("models tab marks lifecycle rows and shows update-required models separately", function()
-	local app = open(false)
+	local app = open()
 	catalog(app, {})
 	app:set_state("settings_stub_models", {
 		["|claude-code"] = {
@@ -883,7 +865,7 @@ test("models tab marks lifecycle rows and shows update-required models separatel
 end)
 
 test("models tab refresh keeps the rows while one request is in flight", function()
-	local app = open(false)
+	local app = open()
 	catalog(app, claude_models())
 	models_tab(app, "Claude Code")
 	app:set_state("settings_stub_models_wait", true)
@@ -902,7 +884,7 @@ test("models tab refresh keeps the rows while one request is in flight", functio
 end)
 
 test("models tab saves another device's choices on that device", function()
-	local app = open(false)
+	local app = open()
 	app:set_state("agents", { state = "ready", list = { agent("codex", "Codex", "openai") } })
 	app:frames(20)
 	app:set_state("settings_stub_models", {
@@ -923,7 +905,7 @@ test("models tab saves another device's choices on that device", function()
 end)
 
 test("models tab says when the device's Zeron can't save model choices", function()
-	local app = open(false)
+	local app = open()
 	catalog(app, claude_models())
 	app:set_state("settings_stub_agent_models_mode", "outdated")
 	models_tab(app, "Claude Code")
@@ -969,7 +951,7 @@ local function toast_has(app: any, text: string): boolean
 end
 
 test("models tab quick moves build on each other", function()
-	local app = open(false)
+	local app = open()
 	catalog(app, claude_models())
 	models_tab(app, "Claude Code")
 	app:set_state("settings_stub_agent_models_wait", true)
@@ -988,7 +970,7 @@ test("models tab quick moves build on each other", function()
 end)
 
 test("models tab keeps keyboard focus on the next row when a hide finishes", function()
-	local app = open(false)
+	local app = open()
 	catalog(app, claude_models())
 	models_tab(app, "Claude Code")
 	app:set_state("settings_stub_agent_models_wait", true)
@@ -1015,7 +997,7 @@ test("models tab keeps keyboard focus on the next row when a hide finishes", fun
 end)
 
 test("models tab two quick hides keep the last visible model", function()
-	local app = open(false)
+	local app = open()
 	catalog(app, {
 		{ value = "claude-code/opus", label = "Opus", harness = "claude-code" },
 		{ value = "claude-code/sonnet", label = "Sonnet", harness = "claude-code" },
@@ -1036,7 +1018,7 @@ test("models tab two quick hides keep the last visible model", function()
 end)
 
 test("models tab an older load doesn't undo a newer save", function()
-	local app = open(false)
+	local app = open()
 	catalog(app, claude_models())
 	models_tab(app, "Claude Code")
 	app:set_state("settings_stub_agent_models_wait", true)
@@ -1053,7 +1035,7 @@ test("models tab an older load doesn't undo a newer save", function()
 end)
 
 test("models tab reopened during a save reads the choices after it", function()
-	local app = open(false)
+	local app = open()
 	catalog(app, claude_models())
 	models_tab(app, "Claude Code")
 	app:set_state("settings_stub_agent_models_wait", true)
@@ -1078,7 +1060,7 @@ test("models tab reopened during a save reads the choices after it", function()
 end)
 
 test("models tab a late add keeps the next model id typed", function()
-	local app = open(false)
+	local app = open()
 	catalog(app, claude_models())
 	models_tab(app, "Claude Code")
 	app:set_state("settings_stub_agent_models_wait", true)
@@ -1097,7 +1079,7 @@ test("models tab a late add keeps the next model id typed", function()
 end)
 
 test("models tab a removed custom model leaves another device's list", function()
-	local app = open(false)
+	local app = open()
 	app:set_state("agents", { state = "ready", list = { agent("codex", "Codex", "openai") } })
 	app:frames(20)
 	app:set_state("settings_stub_models", {
@@ -1125,7 +1107,7 @@ local function many(n: number): { any }
 end
 
 test("models tab a move in a long list sends only the models put in order", function()
-	local app = open(false)
+	local app = open()
 	catalog(app, many(600))
 	models_tab(app, "Claude Code")
 	app:click(`{PAGE} >> role:button "Move Model 2 up"`)
@@ -1136,7 +1118,7 @@ test("models tab a move in a long list sends only the models put in order", func
 end)
 
 test("models tab Hide all covers the entire catalog even when filtered and reports the limit", function()
-	local app = open(false)
+	local app = open()
 	catalog(app, many(600))
 	models_tab(app, "Claude Code")
 	app:fill(`{PAGE} >> role:textbox "Search models"`, "Model 600")
@@ -1149,7 +1131,7 @@ test("models tab Hide all covers the entire catalog even when filtered and repor
 end)
 
 test("models tab with no models still refreshes and adds a custom model", function()
-	local app = open(false)
+	local app = open()
 	catalog(app, { { value = "codex/gpt-5.5", label = "GPT", harness = "codex" } })
 	app:set_state("settings_stub_models", { ["|claude-code"] = {} })
 	models_tab(app, "Claude Code")
@@ -1175,7 +1157,7 @@ local function picker_rows(app: any): string
 end
 
 test("models tab favorites sort first in one list and move in saved order", function()
-	local app = open(false)
+	local app = open()
 	catalog(app, many(5))
 	app:set_state("settings_stub_agent_models", { ["|claude-code"] = {
 		order = { "m4", "m3", "m2", "m1" }, favorites = { "m1", "m3" },
@@ -1197,7 +1179,7 @@ test("models tab favorites sort first in one list and move in saved order", func
 end)
 
 test("models tab shows hidden rows muted in place without changing picker choices", function()
-	local app = open(false)
+	local app = open()
 	catalog(app, claude_models())
 	app:set_state("settings_stub_agent_models", { ["|claude-code"] = { hidden = { "sonnet" } } })
 	models_tab(app, "Claude Code")
@@ -1225,7 +1207,7 @@ test("models tab shows hidden rows muted in place without changing picker choice
 end)
 
 test("models tab reorder skips filtered models without displacing them", function()
-	local app = open(false)
+	local app = open()
 	catalog(app, claude_models())
 	app:set_state("settings_stub_agent_models", { ["|claude-code"] = { hidden = { "sonnet" } } })
 	models_tab(app, "Claude Code")
@@ -1237,7 +1219,7 @@ test("models tab reorder skips filtered models without displacing them", functio
 end)
 
 test("models tab a missing favorite can only be unstarred", function()
-	local app = open(false)
+	local app = open()
 	catalog(app, claude_models())
 	app:set_state("settings_stub_agent_models", { ["|claude-code"] = { favorites = { "gone" } } })
 	models_tab(app, "Claude Code")
@@ -1254,7 +1236,7 @@ test("models tab a missing favorite can only be unstarred", function()
 end)
 
 test("models tab capability hints come only from listed metadata", function()
-	local app = open(false)
+	local app = open()
 	app:set_state("chat.catalog", { state = "ready", complete = true, harnesses = {}, models = {} })
 	app:set_state("settings_stub_models", {
 		["|claude-code"] = {
@@ -1284,7 +1266,7 @@ test("models tab capability hints come only from listed metadata", function()
 end)
 
 test("models tab a large catalog grows its rows and searches the whole catalog", function()
-	local app = open(false)
+	local app = open()
 	local rows = {}
 	for i = 1, 300 do
 		table.insert(rows, { value = `claude-code/model-{i}`, label = `Model {i}`, harness = "claude-code" })
@@ -1328,7 +1310,7 @@ end)
 
 
 test("models tab adding a custom model to a long catalog shows its row immediately", function()
-	local app = open(false)
+	local app = open()
 	local rows = {}
 	for i = 1, 300 do
 		table.insert(rows, { value = `claude-code/model-{i}`, label = `Model {i}`, harness = "claude-code" })

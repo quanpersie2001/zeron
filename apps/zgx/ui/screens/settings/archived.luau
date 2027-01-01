@@ -264,13 +264,8 @@ local function group(g: Group, _i: number, now: State<any>): Node
 	}
 end
 
-function M.delete_all_body(count: number, on_cloud: number): string
+function M.delete_all_body(count: number): string
 	local what = locale.s("settings.archived.sessions", { n = count })
-	if on_cloud == 1 and count == 1 then
-		what ..= locale.s("settings.archived.its_machine")
-	elseif on_cloud > 0 then
-		what ..= locale.s("settings.archived.machines", { n = on_cloud })
-	end
 	return locale.s("settings.archived.delete_all_body", { what = what })
 end
 
@@ -466,17 +461,7 @@ function M.view(): Node
 			},
 			body(function(): string
 				local ids = delete_all_ids:get()
-				local mine: { [string]: boolean } = {}
-				for _, id in ids do
-					mine[id] = true
-				end
-				local on_cloud = 0
-				for _, c in all() do
-					if mine[c.id] and M.on_cloud(c) then
-						on_cloud += 1
-					end
-				end
-				return M.delete_all_body(#ids, on_cloud)
+				return M.delete_all_body(#ids)
 			end),
 		},
 	}

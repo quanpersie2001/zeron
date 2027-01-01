@@ -1,7 +1,8 @@
+import { seedLegacyUsername } from "./legacy-profile";
 import { SELF, env, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { handleAuthRoute } from "../../src/auth-routes";
-import { b64urlEncode } from "../../src/cloud/crypto";
+import { b64urlEncode } from "../../src/device-crypto";
 import type { Env } from "../../src/env";
 import { PLUGIN_KEY_PROOF_PREFIX } from "../../src/plugin-keys";
 import type { UserDirectory } from "../../src/user-directory";
@@ -145,7 +146,7 @@ describe("R13: keys are listed, revocable, and revocation is immediate", () => {
 
   it("reads revoked on the very next lookup, uncached", async () => {
     const owner = await person();
-    await directory().claimUsername(owner.userId, `k${crypto.randomUUID().slice(0, 8)}`, 1);
+    await seedLegacyUsername(owner.userId, `k${crypto.randomUUID().slice(0, 8)}`);
     const signer = await newSigner();
     expect((await register(owner.userId, signer, await signIn(owner.userId))).status).toBe(201);
     const { userId: viewer } = await person();
@@ -161,7 +162,7 @@ describe("R17: a lookup says who, how sure, and what to compare", () => {
   it("answers fingerprint, first-seen and verified for a named owner", async () => {
     const owner = await person();
     const username = `v${crypto.randomUUID().replaceAll("-", "").slice(0, 8)}`;
-    expect((await directory().claimUsername(owner.userId, username, 1)).error).toBeUndefined();
+    expect(await seedLegacyUsername(owner.userId, username)).toBe(true);
     const signer = await newSigner();
     expect((await register(owner.userId, signer, await signIn(owner.userId))).status).toBe(201);
     const { userId: viewer } = await person();
@@ -184,16 +185,6 @@ describe("R17: a lookup says who, how sure, and what to compare", () => {
       username: null,
       verified: false
     });
-  });
-
-  it("keeps brand, staff and lookalike names from being claimed", async () => {
-    const { userId } = await person();
-    for (const name of ["github", "anthropic", "openai", "google", "apple", "microsoft", "wing", "admin", "support", "security", "zer0n", "the-zeron", "openai-dev", "github_bot", "g00gle", "adm1n", "zeron-support", "wingleeio"]) {
-      const res = await edge(userId, "POST", "/username", { username: name });
-      expect(res.status, name).toBe(403);
-    }
-    const ok = `pine${crypto.randomUUID().replaceAll("-", "").slice(0, 8)}`;
-    expect((await edge(userId, "POST", "/username", { username: ok })).status).toBe(200);
   });
 });
 
@@ -283,98 +274,22 @@ describe("R24: images are checked, stripped, counted and go with the account", (
   });
 });
 
-describe("R24: an org always keeps an admin", () => {
-  it("two admins demoting each other at once leave one admin", async () => {
-    const orgId = newId("org");
-    const a = await person(orgId, "admin");
-    const b = await person(orgId, "admin");
-    await person(orgId, "member");
-    const [first, second] = await Promise.all([
-      auth("PATCH", `/auth/orgs/${orgId}/members/${b.membershipId}`, a.userId, { json: { role: "member" } }),
-      auth("PATCH", `/auth/orgs/${orgId}/members/${a.membershipId}`, b.userId, { json: { role: "member" } })
-    ]);
-    expect([first.status, second.status].filter((s) => s === 200)).toHaveLength(1);
-    const admins = (await workosState()).memberships.filter((m) => m.organization_id === orgId && m.role === "admin");
-    expect(admins).toHaveLength(1);
-  });
-
-  it("two admins removing each other at once leave one", async () => {
-    const orgId = newId("org");
-    const a = await person(orgId, "admin");
-    const b = await person(orgId, "admin");
-    await Promise.all([
-      auth("DELETE", `/auth/orgs/${orgId}/members/${b.membershipId}`, a.userId),
-      auth("DELETE", `/auth/orgs/${orgId}/members/${a.membershipId}`, b.userId)
-    ]);
-    const admins = (await workosState()).memberships.filter((m) => m.organization_id === orgId && m.role === "admin");
-    expect(admins).toHaveLength(1);
-  });
-
-  it("answers 409 busy while another change holds the org", async () => {
-    const orgId = newId("org");
-    const a = await person(orgId, "admin");
-    const b = await person(orgId, "member");
-    expect(await directory().lockOrg(orgId, "someone-else")).toBe(true);
-    expect(await auth("PATCH", `/auth/orgs/${orgId}/members/${b.membershipId}`, a.userId, { json: { role: "admin" } })).toMatchObject({
-      status: 409,
-      body: { error: "busy" }
-    });
-    await directory().unlockOrg(orgId, "someone-else");
-    expect((await auth("PATCH", `/auth/orgs/${orgId}/members/${b.membershipId}`, a.userId, { json: { role: "admin" } })).status).toBe(200);
-  });
-});
-
-describe("R24: invitations", () => {
-  it("caps a request at 10 addresses and a user at 20 an hour", async () => {
-    const orgId = newId("org");
-    const a = await person(orgId, "admin");
-    const addresses = (n: number) => ({ emails: Array.from({ length: n }, () => `${newId("i")}@example.net`) });
-    expect((await auth("POST", `/auth/orgs/${orgId}/invitations`, a.userId, { json: addresses(11) })).status).toBe(400);
-    expect((await auth("POST", `/auth/orgs/${orgId}/invitations`, a.userId, { json: addresses(10) })).status).toBe(200);
-    expect((await auth("POST", `/auth/orgs/${orgId}/invitations`, a.userId, { json: addresses(10) })).status).toBe(200);
-    expect((await auth("POST", `/auth/orgs/${orgId}/invitations`, a.userId, { json: addresses(1) })).status).toBe(429);
-  });
-
-  it("caps a user at 50 a day", async () => {
-    const orgId = newId("org");
-    const a = await person(orgId, "admin");
-    await runInDurableObject(directory(), (_i: UserDirectory, state) => {
-      state.storage.sql.exec("INSERT INTO invite_quota_day (user_id, window_start, sent) VALUES (?, ?, 50)", a.userId, Date.now());
-    });
-    expect((await auth("POST", `/auth/orgs/${orgId}/invitations`, a.userId, { json: { emails: [`${newId("i")}@example.net`] } })).status).toBe(429);
-  });
-
-  it("refuses org names with links, addresses, lookalike letters or our name", async () => {
-    for (const name of ["Verify at evil.com", "https://x.test", "Zeron Security", "Zer0n Team", "Acme‮gnp", "Pаypal Support", "Login www.example", "mail me@x.io", "GitHub", "Open AI"]) {
-      const { userId } = await person();
-      const created = await auth("POST", "/auth/orgs", userId, { json: { name } });
-      expect(created.status, name).toBe(400);
-      expect(created.body.error, name).toBe("invalid_name");
-    }
-    const { userId } = await person();
-    expect((await auth("POST", "/auth/orgs", userId, { json: { name: "Pineapple Studio" } })).status).toBe(200);
-  });
-
-  it("checks a name when it's set: an org named before the rules keeps inviting, and can't be renamed to one", async () => {
-    for (const old of ["hata.dev", "Zeron", "Acme‮gnp", "Pаypal"]) {
-      const orgId = newId("org");
-      const a = await person(orgId, "admin");
-      await fetch(`https://api.workos.com/organizations/${orgId}`, { method: "PUT", body: JSON.stringify({ name: old }) });
-      const res = await auth("POST", `/auth/orgs/${orgId}/invitations`, a.userId, { json: { emails: [`${newId("i")}@example.net`] } });
-      expect(res.status, old).toBe(200);
-      expect((await workosState()).invitations.some((i) => i.organization_id === orgId), old).toBe(true);
-      expect(await auth("PATCH", `/auth/orgs/${orgId}`, a.userId, { json: { name: old } }), old).toMatchObject({
-        status: 400,
-        body: { error: "invalid_name" }
-      });
-      expect((await auth("PATCH", `/auth/orgs/${orgId}`, a.userId, { json: { name: "Acme Studio" } })).status, old).toBe(200);
-    }
-  });
-
-  it("refuses a person's name with a link (it's in the invite email)", async () => {
+describe("R24: profile names & removed team endpoints", () => {
+  it("refuses a person's name with a link or invisible characters", async () => {
     const { userId } = await person();
     expect(await auth("PATCH", "/auth/me", userId, { json: { name: "Ada see evil.com" } })).toMatchObject({ status: 400, body: { error: "invalid_name" } });
     expect((await auth("PATCH", "/auth/me", userId, { json: { name: "Ada​Lovelace" } })).status).toBe(400);
     expect((await auth("PATCH", "/auth/me", userId, { json: { name: "J. R. Tolkien" } })).status).toBe(200);
+  });
+
+  it("does not expose org creation, rename, member management, invitation, or card routes", async () => {
+    const orgId = newId("org");
+    const { userId } = await person(orgId, "admin");
+    expect((await edge(userId, "POST", "/auth/orgs", { name: "Team" })).status).toBe(404);
+    expect((await edge(userId, "PATCH", `/auth/orgs/${orgId}`, { name: "Renamed" })).status).toBe(404);
+    expect((await edge(userId, "GET", `/auth/orgs/${orgId}/members`)).status).toBe(404);
+    expect((await edge(userId, "POST", `/auth/orgs/${orgId}/invitations`, { emails: ["a@example.net"] })).status).toBe(404);
+    expect((await edge(userId, "GET", "/username")).status).toBe(404);
+    expect((await edge(userId, "GET", "/cards/alice")).status).toBe(404);
   });
 });

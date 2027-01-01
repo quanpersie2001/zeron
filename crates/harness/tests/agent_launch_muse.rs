@@ -116,7 +116,6 @@ fn controls() -> (RunControls, mpsc::Sender<zeron_harness::SteerMessage>) {
     let (steer, steering) = mpsc::channel(8);
     (
         RunControls {
-            realtime: None,
             execution_lease: None,
             steering,
             interrupt: CancellationToken::new(),

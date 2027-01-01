@@ -2682,11 +2682,7 @@ impl Chats {
         if self.connect_turn.get() != conn_turn {
             return;
         }
-        let cloud = crate::sessions::uses_cloud().then(|| CLOUD.to_owned());
-        if cloud.is_some() {
-            crate::agents::look_ahead_device(CLOUD);
-        }
-        for device in cloud.into_iter().chain(crate::sessions::other_devices_online()) {
+        for device in crate::sessions::other_devices_online() {
             if self.connect_turn.get() != conn_turn {
                 return;
             }

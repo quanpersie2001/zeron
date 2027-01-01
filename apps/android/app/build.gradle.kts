@@ -111,7 +111,6 @@ dependencies {
     implementation(libs.compose.material3)
     implementation(libs.kotlinx.coroutines.android)
     implementation("${libs.jna.get()}@aar")
-    implementation(libs.webrtc)
     debugImplementation(libs.compose.ui.tooling)
     testImplementation(libs.junit)
 }

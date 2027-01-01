@@ -605,7 +605,6 @@ async fn run_session(session: Session) {
     let mut pending_steer_instructions: std::collections::VecDeque<bool> =
         std::collections::VecDeque::new();
     let RunControls {
-        realtime: _,
         execution_lease: _execution_lease,
         request_input: _request_input,
         mut steering,

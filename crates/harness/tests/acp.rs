@@ -67,7 +67,6 @@ fn controls() -> (RunControls, mpsc::Sender<SteerMessage>, CancellationToken) {
     let (steer_tx, steer_rx) = mpsc::channel(8);
     let token = CancellationToken::new();
     let controls = RunControls {
-        realtime: None,
         execution_lease: None,
         request_input: Box::new(move |questions| {
             let (tx, rx) = oneshot::channel();
@@ -4780,7 +4779,6 @@ for raw in sys.stdin:
     let held_txs_cb = held_txs.clone();
     let steer_on_ask = steer_tx.clone();
     let controls = RunControls {
-        realtime: None,
         execution_lease: None,
         // Keep the sender alive without answering and steer as soon as the permission prompt arrives.
         request_input: Box::new(move |_| {

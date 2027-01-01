@@ -12,7 +12,6 @@ import { BytesReader, BytesWriter } from "loro-protocol";
 import { createBlobStore, getJsonBlob, putJsonBlob, type BlobStore } from "./blobs";
 import { AUTH_USER_HEADER, CALLER_DEVICE_HEADER, type Env } from "./env";
 import { isPurged, PURGE_PATH, PURGED_CLOSE_CODE, purgedResponse, wipeRoom } from "./room-purge";
-import { RUNNER_DROP_PATH, admittedRunner, applyDrop, parseDrop, revoked, runnerDroppedKey, type RunnerDrop } from "./runner-revocation";
 
 export interface DeviceFrameHeader {
   s: string;
@@ -44,7 +43,6 @@ interface SocketState {
   connId: string;
   socketId?: string;
   callerDevice?: string;
-  runner?: RunnerDrop;
   joinedAt?: number;
   nudgeAck?: boolean;
 }
@@ -109,6 +107,13 @@ export class DeviceRoom implements DurableObject {
   private retryTailCursor?: RetryTailCursor | null;
 
   constructor(ctx: DurableObjectState, env: Env) {
+    // Hibernated sockets can predate the removal of hosted machines.
+    for (const socket of ctx.getWebSockets()) {
+      if (socket.deserializeAttachment()?.runner) {
+        socket.serializeAttachment(null);
+        socket.close(1008, "Session retired");
+      }
+    }
     this.ctx = ctx;
     void env;
     ctx.storage.sql.exec(
@@ -409,10 +414,6 @@ export class DeviceRoom implements DurableObject {
       } else {
         if (!owner || owner !== userId) return new Response("forbidden", { status: 403 });
       }
-      const runner = role === "client" ? admittedRunner(request) : undefined;
-      if (runner && revoked(runner, this.getMeta(runnerDroppedKey(runner.device)))) {
-        return new Response("forbidden", { status: 403 });
-      }
       const connId = url.searchParams.get("connId") ?? crypto.randomUUID();
       const pair = new WebSocketPair();
       let replacedHost = false;
@@ -438,7 +439,6 @@ export class DeviceRoom implements DurableObject {
         connId,
         socketId,
         ...(callerDevice ? { callerDevice } : {}),
-        ...(runner ? { runner } : {}),
         joinedAt: Date.now(),
         nudgeAck: role === "host" && url.searchParams.get("nudgeAck") === "1"
       };
@@ -450,20 +450,6 @@ export class DeviceRoom implements DurableObject {
       }
       const headers = callerDevice ? { [CALLER_DEVICE_HEADER]: callerDevice } : undefined;
       return new Response(null, { status: 101, webSocket: pair[0], headers });
-    }
-
-    if (url.pathname === RUNNER_DROP_PATH && request.method === "POST") {
-      if (owner && owner !== userId) return new Response("forbidden", { status: 403 });
-      const drop = parseDrop(await request.json().catch(() => null));
-      if (this.purgeFlight || this.checkPurged()) return purgedResponse();
-      if (!drop) return json({ error: "bad_request" }, 400);
-      const closed = applyDrop(
-        drop,
-        { get: (key) => this.getMeta(key), set: (key, value) => this.setMeta(key, value) },
-        this.ctx.getWebSockets(),
-        (socket) => (socket.deserializeAttachment() as SocketState | null)?.runner
-      );
-      return json({ closed });
     }
 
     const sidecar = url.pathname.match(/^\/sidecar\/([a-z0-9-]{1,64})$/);

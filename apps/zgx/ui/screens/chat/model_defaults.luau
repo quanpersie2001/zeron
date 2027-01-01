@@ -1,13 +1,11 @@
 -- Model choice for a fresh draft, shared by all composer layouts.
 local agents = require("@account/agents")
-local cloud = require("@account/cloud")
 local favorites = require("@account/model_favorites")
 local hidden = require("@account/hidden_models")
 local sessions = require("@account/sessions")
 local usage = require("@account/usage_fallback")
 local shared = require("@app/screens/chat/shared")
 local store = require("@app/screens/chat/store")
-local Where = require("@app/screens/chat/where")
 local ComposerAtoms = require("@ds/composer_atoms")
 local Draft = require("@ds/draft_text")
 local ds = require("@ds")
@@ -69,9 +67,6 @@ local function account_key(device: string?): string
 			if d.here and device == d.id then
 				return ""
 			end
-		end
-		if device == cloud.device() then
-			return Where.CLOUD
 		end
 	end
 	return device or ""
@@ -185,7 +180,7 @@ function M.bind(b: {
 			return
 		end
 		local device = b.device()
-		if model:get() ~= value or started() or device == Where.CLOUD or cloud.on_device(device) then
+		if model:get() ~= value or started() then
 			seed:set(nil)
 			return
 		end

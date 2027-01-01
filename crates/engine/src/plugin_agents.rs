@@ -28,9 +28,8 @@ impl AgentHost for EngineAgentHost {
     }
 
     fn activate(&self, harness: HarnessId, account: String) -> BoxFuture<'static, Result<AgentAccountsSnapshot, String>> {
-        let (accounts, voice) = (self.accounts.clone(), self.sessions.voice_manager());
+        let accounts = self.accounts.clone();
         Box::pin(async move {
-            voice.retire();
             accounts.activate(harness, &account).await.map_err(|e| e.to_string())
         })
     }
@@ -55,7 +54,6 @@ impl AgentHost for EngineAgentHost {
     }
 
     fn set_chat_config(&self, chat: &str, config: ChatConfig) -> Result<(), String> {
-        self.sessions.voice_manager().retire_chat(chat);
         self.workspace.set_chat_config(chat, &config).map(drop).map_err(|e| e.to_string())
     }
 

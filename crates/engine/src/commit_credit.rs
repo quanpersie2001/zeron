@@ -33,7 +33,6 @@ const HOOKS: &[&str] = &[
 #[serde(rename_all = "camelCase")]
 pub struct CommitCreditStatus {
     pub enabled: bool,
-    pub cloud: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -51,12 +50,11 @@ impl Default for Stored {
 pub struct CommitCredit {
     settings_path: PathBuf,
     hooks_dir: PathBuf,
-    cloud: bool,
     stored: Mutex<Stored>,
 }
 
 impl CommitCredit {
-    pub fn open(data_dir: &Path, cloud: bool) -> Self {
+    pub fn open(data_dir: &Path) -> Self {
         let settings_path = data_dir.join("commit-credit.json");
         let stored = std::fs::read(&settings_path)
             .ok()
@@ -65,29 +63,21 @@ impl CommitCredit {
         Self {
             settings_path,
             hooks_dir: data_dir.join("git-hooks"),
-            cloud,
             stored: Mutex::new(stored),
         }
     }
 
     pub fn status(&self) -> CommitCreditStatus {
         CommitCreditStatus {
-            enabled: self.cloud
-                || self
+            enabled: self
                     .stored
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .enabled,
-            cloud: self.cloud,
         }
     }
 
     pub fn set(&self, enabled: bool) -> Result<CommitCreditStatus, EngineError> {
-        if self.cloud {
-            return Err(EngineError::Other(
-                "Cloud machines always credit Zeron in their commits.".into(),
-            ));
-        }
         let next = Stored { enabled };
         let parent = self
             .settings_path
@@ -232,7 +222,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-        let credit = CommitCredit::open(data.path(), false);
+        let credit = CommitCredit::open(data.path());
         credit.set(true).unwrap();
         let mut env = BTreeMap::new();
         credit.apply(&mut env);
@@ -291,27 +281,23 @@ mod tests {
     }
 
     #[test]
-    fn the_device_setting_is_off_by_default_and_always_on_for_cloud() {
+    fn the_device_setting_is_off_by_default() {
         let data = tempfile::tempdir().unwrap();
-        let credit = CommitCredit::open(data.path(), false);
+        let credit = CommitCredit::open(data.path());
         assert!(
             !credit.status().enabled,
             "off by default on a user's device"
         );
         credit.set(true).unwrap();
         assert!(
-            CommitCredit::open(data.path(), false).status().enabled,
+            CommitCredit::open(data.path()).status().enabled,
             "persisted"
         );
         credit.set(false).unwrap();
         let mut env = BTreeMap::new();
         credit.apply(&mut env);
         assert!(env.is_empty());
-        assert!(!CommitCredit::open(data.path(), false).status().enabled);
-
-        let cloud = CommitCredit::open(data.path(), true);
-        assert!(cloud.status().enabled, "always on for Cloud");
-        assert!(cloud.set(false).is_err());
+        assert!(!CommitCredit::open(data.path()).status().enabled);
     }
 
     #[test]

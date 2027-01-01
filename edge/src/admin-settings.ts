@@ -19,7 +19,7 @@ import {
   type ResolvedAdminGithubToken,
   type VerifiedExternalRepo
 } from "./admin-github";
-import { CLOUD_MODELS } from "./cloud/models";
+import { ADMIN_MODELS } from "./admin-models";
 import type { Env } from "./env";
 import type { ReviewDepth } from "./pr-review-grade";
 
@@ -447,7 +447,7 @@ export const handleAdminSettingsApi = async (
         chatgpt,
         github
       },
-      models: CLOUD_MODELS.codex.map((m) => ({
+      models: ADMIN_MODELS.codex.map((m) => ({
         id: m.id,
         label: m.label,
         description: m.description,

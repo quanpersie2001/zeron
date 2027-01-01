@@ -57,7 +57,7 @@ final class SignInViewController: UIViewController {
         wallpaper.frame = view.bounds
         wallpaper.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         view.addSubview(wallpaper)
-        let mark = UIImageView(image: CloudUI.zeronMark)
+        let mark = UIImageView(image: AccountUI.zeronMark)
         mark.tintColor = Palette.text
         mark.contentMode = .scaleAspectFit
         mark.translatesAutoresizingMaskIntoConstraints = false
@@ -77,7 +77,7 @@ final class SignInViewController: UIViewController {
         tagline.textColor = Palette.secondary
         tagline.textAlignment = .center
         tagline.numberOfLines = 0
-        let start = CloudUI.primaryButton("Get started") { [weak self] in self?.getStarted() }
+        let start = AccountUI.primaryButton("Get started") { [weak self] in self?.getStarted() }
         start.accessibilityIdentifier = "sign-in"
 
         let top = UIStackView(arrangedSubviews: [mark, title, tagline])
@@ -135,23 +135,10 @@ final class WorkOSSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
               items.first(where: { $0.name == "state" })?.value == state
         else { return "Sign-in didn't complete. Try again." }
         do {
-            try await app.signIn(code: code) { [weak self] orgs in await self?.pickOrg(orgs) }
+            try await app.signIn(code: code)
             return nil
         } catch {
             return error.localizedDescription
-        }
-    }
-
-    private func pickOrg(_ orgs: [AuthOrg]) async -> AuthOrg? {
-        guard let host else { return nil }
-        return await withCheckedContinuation { cont in
-            let sheet = UIAlertController(title: "Choose an organization", message: nil, preferredStyle: .actionSheet)
-            for org in orgs {
-                sheet.addAction(UIAlertAction(title: org.name, style: .default) { _ in cont.resume(returning: org) })
-            }
-            sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in cont.resume(returning: nil) })
-            sheet.popoverPresentationController?.sourceView = host.view
-            host.present(sheet, animated: true)
         }
     }
 

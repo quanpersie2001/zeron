@@ -54,7 +54,7 @@ jobs:
             fi
           }
           check vault "^edge/vault/"
-          check edge "^(edge/|apps/card-web/|\.github/workflows/deploy\.yml)"
+          check edge "^(edge/|\.github/workflows/deploy\.yml)"
           check landing "^(apps/landing/|\.github/workflows/deploy\.yml)"
           check www_redirect "^(apps/www-redirect/|\.github/workflows/deploy\.yml)"
 
@@ -111,9 +111,6 @@ jobs:
       - name: test
         working-directory: edge
         run: npm test
-      - name: card assets
-        working-directory: edge
-        run: npm run card-assets
       - name: deploy
         if: env.CLOUDFLARE_API_TOKEN != ''
         working-directory: edge

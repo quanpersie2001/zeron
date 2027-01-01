@@ -145,7 +145,6 @@ impl MuseHarness {
         tokio::spawn(async move {
             let mut runner = session::Runner::new(host, tx, request, read_only);
             let RunControls {
-                realtime: _,
                 execution_lease: _lease,
                 request_input,
                 mut steering,

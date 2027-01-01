@@ -1,8 +1,6 @@
 // Account deletion, as promised in the privacy policy (apps/landing/src/pages/privacy.astro):
 // the account, profile and organization membership; chats, projects, devices
-// and their backups; connected agent and GitHub accounts; cloud machines.
-// Billing records (Cloud metering, credits, Stripe) are kept as long as tax
-// and accounting law requires.
+// and their backups, connected agent and GitHub accounts.
 //
 // The WorkOS user is deleted synchronously by the caller (admin or the user)
 // so sign-in stops at once. Everything else runs in AccountPurgeWorkflow: a
@@ -15,8 +13,6 @@
 // holds an unexpired access token can't sync the chats back.
 
 import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from "cloudflare:workers";
-import { forgetCard } from "./card-cache";
-import { cloudAccountName } from "./cloud/policy";
 import { AUTH_USER_HEADER, ROOM_KIND_HEADER, type Env } from "./env";
 import { deletePrefix, PURGE_INVENTORY_PATH, PURGE_PATH } from "./room-purge";
 import { userDirectoryStub, type AccountDeletionSource } from "./user-directory";
@@ -41,7 +37,6 @@ export type PurgeReport = {
   devicesSkipped: number;
   orgs: number;
   blobs: number;
-  cloudSessionsLeft: number;
   vaultPendingRevocations: number;
   errorEvents: number;
 };
@@ -53,16 +48,13 @@ type PurgeEnv = Pick<
   | "DEVICE_ROOMS"
   | "PREVIEW_ROOMS"
   | "REGISTRY_ROOMS"
-  | "CLOUD_ACCOUNTS"
   | "USER_DIRECTORY"
   | "VAULT"
   | "BLOBS"
-  | "CARD_IMAGES"
   | "ERRORS_DB"
 >;
 
 const CHAT_CHUNK = 50;
-const CLOUD_WAIT_ROUNDS = 20;
 
 const roomCall = async (
   ns: DurableObjectNamespace | undefined,
@@ -127,37 +119,18 @@ export const purgeDevices = async (env: PurgeEnv, userId: string, deviceIds: rea
   return { purged, skipped };
 };
 
-/** Tear down Cloud for every org. Returns how many sessions are still being deleted. */
-export const destroyCloud = async (env: PurgeEnv, userId: string, orgIds: readonly string[]): Promise<number> => {
-  const ns = env.CLOUD_ACCOUNTS;
-  if (!ns) return 0;
-  let left = 0;
-  for (const orgId of orgIds) {
-    const stub = ns.get(ns.idFromName(cloudAccountName(orgId, userId)));
-    const caller = { orgId, userId };
-    const destroyed = await stub.destroy(caller);
-    if (!destroyed.ok && destroyed.status !== 403) throw new Error(`deleting Cloud failed: ${destroyed.message}`);
-    left += (await stub.forgetPersonalData(caller)).sessionsLeft;
-  }
-  return left;
-};
-
 export const purgeProfile = async (env: PurgeEnv, userId: string): Promise<number> => {
   const directory = userDirectoryStub(env);
   if (!directory) return 0;
-  const usernames = await directory.usernamesOf(userId);
   const photoKey = await directory.photoKey(userId);
   const images = await directory.takeImages(userId);
   const now = new Date().toISOString();
-  const live = await directory.remove(
+  await directory.remove(
     { id: userId, email: "", first_name: null, last_name: null, profile_picture_url: null, created_at: now, updated_at: now },
     now
   );
-  for (const username of new Set([...usernames, ...(live ? [live] : [])])) await forgetCard(username).catch(() => undefined);
   await deleteUserBlobs(env, userId, photoKey, images);
-  let deleted = 0;
-  if (env.CARD_IMAGES) for (const username of usernames) deleted += await deletePrefix(env.CARD_IMAGES, `cards/${username}/`);
-  return deleted;
+  return 0;
 };
 
 export const purgeBlobs = async (env: PurgeEnv, userId: string): Promise<number> =>
@@ -211,7 +184,7 @@ export class AccountPurgeWorkflow extends WorkflowEntrypoint<Env, AccountPurgePa
     const env = this.env;
     const report: PurgeReport = {
       chats: 0, chatsSkipped: 0, devices: 0, devicesSkipped: 0, orgs: 0,
-      blobs: 0, cloudSessionsLeft: 0, vaultPendingRevocations: 0, errorEvents: 0
+      blobs: 0, vaultPendingRevocations: 0, errorEvents: 0
     };
     try {
       const orgIds = await step.do("orgs", STEP, async () => {
@@ -220,12 +193,6 @@ export class AccountPurgeWorkflow extends WorkflowEntrypoint<Env, AccountPurgePa
       });
       report.orgs = orgIds.length;
       const inventory = await step.do("inventory", STEP, () => purgeInventory(env, userId, orgIds));
-
-      report.cloudSessionsLeft = await step.do("cloud", STEP, () => destroyCloud(env, userId, orgIds));
-      for (let round = 1; report.cloudSessionsLeft > 0 && round <= CLOUD_WAIT_ROUNDS; round++) {
-        await step.sleep(`cloud-wait-${round}`, "30 seconds");
-        report.cloudSessionsLeft = await step.do(`cloud-${round}`, STEP, () => destroyCloud(env, userId, orgIds));
-      }
 
       for (let i = 0; i < inventory.chats.length; i += CHAT_CHUNK) {
         const chunk = inventory.chats.slice(i, i + CHAT_CHUNK);

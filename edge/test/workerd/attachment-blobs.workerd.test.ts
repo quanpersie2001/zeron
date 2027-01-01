@@ -12,7 +12,7 @@ import {
 } from "../../src/attachment-blobs";
 import type { Env } from "../../src/env";
 import { encodeHlc, type Op } from "../../src/registry-core";
-import { call, newUser, userBearer, type TestUser } from "./cloud-helpers";
+import { call, newUser, userBearer, type TestUser } from "./user-helpers";
 
 const rand = () => crypto.randomUUID().slice(0, 8);
 let clock = 0;
@@ -44,17 +44,15 @@ const PNG = new TextEncoder().encode("not really a png, but bytes");
 const world = async () => {
   const u: TestUser = newUser("att");
   const cloud = `cloud-${rand()}`;
-  const other = `cloud-${rand()}`;
   const chat = `chat-${rand()}`;
   const user = userBearer(u);
   await push(user, [upsert("chats", chat, { deviceId: cloud, title: "cloud work" }, "laptop")], "laptop");
   return {
     u,
     user,
-    host: `Bearer runner:${u.userId}@org1:${cloud}`,
-    otherMachine: `Bearer runner:${u.userId}@org1:${other}`,
+    host: user,
+    otherMachine: user,
     cloud,
-    other,
     chat,
     path: `/blob/${chat}/attachments/up-${rand()}`
   };

@@ -220,14 +220,13 @@ class ReusePlanTests(unittest.TestCase):
         self.assertEqual([j for j, _ in running["ios"]], ["ios-core", "ios-tests"])
 
     def test_single_jobs_of_splittable_suites(self):
-        suites = {s: s in ("windows", "voice") for s in plan.SUITE_JOBS}
-        passed = {"windows": {"tests"}, "voice": {"offline-linux"}}
+        suites = {s: s == "windows" for s in plan.SUITE_JOBS}
+        passed = {"windows": {"tests"}}
         skip = plan.reused_jobs(suites, passed)
         running = plan.jobs_to_run(suites, skip)
         self.assertEqual(running["windows"], [("app", "windows")])
-        self.assertEqual(running["voice"], [("windows-runtime", "windows")])
         counts = plan.reservation(running, "pull_request", "refs/pull/1/merge")
-        self.assertEqual(counts, {"linux": 1, "windows": 2, "macos": 0})
+        self.assertEqual(counts, {"linux": 1, "windows": 1, "macos": 0})
 
     def test_unselected_suites_are_not_reused(self):
         suites = {s: False for s in plan.SUITE_JOBS}

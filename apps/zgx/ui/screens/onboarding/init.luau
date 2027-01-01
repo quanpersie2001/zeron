@@ -4,12 +4,7 @@ local state = require("@self/state")
 local actions = require("@self/actions")
 local signin = require("@self/signin")
 local auth = require("@account/auth")
-local username = require("@self/username")
-local card = require("@self/card")
 local appearance = require("@self/appearance")
-local org = require("@self/org")
-local invite = require("@self/invite")
-local github = require("@self/github")
 local providers = require("@self/providers")
 local done = require("@self/done")
 
@@ -52,31 +47,6 @@ local STEPS: { [state.Step]: () -> Node } = {
 	end,
 	appearance = function()
 		return appearance(nav("appearance") :: any)
-	end,
-	username = function()
-		local n = nav("username")
-		return username {
-			step = n.step,
-			count = n.count,
-			on_back = actions.back,
-			on_not_now = actions.finish,
-			on_claimed = actions.claimed_username,
-			on_has_one = actions.has_username,
-			on_signed_out = actions.signed_out,
-		}
-	end,
-	card = function()
-		local n = nav("card")
-		return card { step = n.step, count = n.count, on_back = actions.back, on_continue = actions.next }
-	end,
-	org = function()
-		return org(nav("org") :: any)
-	end,
-	invite = function()
-		return invite(nav("invite") :: any)
-	end,
-	github = function()
-		return github(nav("github") :: any)
 	end,
 	providers = function()
 		return providers(nav("providers") :: any)

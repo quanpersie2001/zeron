@@ -74,8 +74,6 @@ pub(crate) struct ClientInner {
     foreground: AtomicBool,
     synced: AtomicBool,
     pub(crate) harness_catalogs: Mutex<HashMap<String, Vec<HarnessInfo>>>,
-    pub(crate) cloud_repos: Mutex<HashMap<String, crate::cloud::CloudRepoRef>>,
-    pub(crate) cloud_stages: Mutex<crate::cloud_stage::CloudStages>,
     pub(crate) remote_terminals: zeron_term_link::remote::RemoteTerminals,
     pub(crate) terminals_wake: Arc<tokio::sync::Notify>,
     backgrounded_at: Mutex<Option<std::time::Instant>>,
@@ -536,121 +534,8 @@ impl ClientInner {
                 core.recompute_composer(self);
             }
         }
-        self.follow_cloud_stages();
     }
 
-    pub(crate) fn cloud_machine_updating(&self, device_id: &str) -> bool {
-        lock(&self.cloud_stages).updating(device_id)
-    }
-
-    pub(crate) fn cloud_machine_slow(&self, device_id: &str) -> bool {
-        lock(&self.cloud_stages).slow(device_id)
-    }
-
-    pub(crate) fn cloud_store_restored(&self, device_id: &str, now: i64) -> Option<i64> {
-        lock(&self.cloud_stages).restored(device_id, now)
-    }
-
-    fn restored_dismissed_path(&self) -> std::path::PathBuf {
-        self.config.data_dir.join("cloud-restored-dismissed.json")
-    }
-
-    fn load_restored_dismissed(&self) {
-        let Ok(bytes) = std::fs::read(self.restored_dismissed_path()) else {
-            return;
-        };
-        if let Ok(dismissed) = serde_json::from_slice(&bytes) {
-            lock(&self.cloud_stages).load_dismissed(dismissed);
-        }
-    }
-
-    pub(crate) fn dismiss_cloud_store_restored(&self, device_id: &str) {
-        let Some(kept) = lock(&self.cloud_stages).dismiss_restored(device_id) else {
-            return;
-        };
-        if let Ok(json) = serde_json::to_vec(&kept)
-            && let Err(error) = std::fs::write(self.restored_dismissed_path(), json)
-        {
-            tracing::debug!(%error, "dismissed restore note not kept");
-        }
-        let workspace = self.workspace.snapshot();
-        for core in self.cores() {
-            if workspace
-                .session(&core.chat_id)
-                .is_some_and(|row| row.device_id == device_id)
-            {
-                core.schedule_refresh();
-            }
-        }
-    }
-
-    pub(crate) fn glance_cloud_sessions(self: &Arc<Self>) {
-        if self.live().is_none() || !lock(&self.cloud_stages).wants_glance(crate::now_ms()) {
-            return;
-        }
-        let client = Client {
-            inner: self.clone(),
-        };
-        crate::runtime::shared().spawn(async move {
-            let read = client.cloud_sessions().await;
-            lock(&client.inner.cloud_stages).read_done(None);
-            if let Err(err) = read {
-                tracing::debug!(error = %err, "Cloud session list not read");
-            }
-        });
-    }
-
-    fn follow_cloud_stages(self: &Arc<Self>) {
-        if self.live().is_none() {
-            return;
-        }
-        let workspace = self.workspace.snapshot();
-        let waits: Vec<crate::cloud_stage::MachineWait> = self
-            .cores()
-            .iter()
-            .filter_map(|core| {
-                let sent_at_ms = core.oldest_pending_send_ms()?;
-                let row = workspace.session(&core.chat_id)?;
-                zeron_proto::is_cloud_device(&row.device_id, "").then(|| {
-                    crate::cloud_stage::MachineWait {
-                        chat_id: core.chat_id.clone(),
-                        device_id: row.device_id.clone(),
-                        sent_at_ms,
-                        booting: !workspace.device(&row.device_id).is_some_and(|d| d.online),
-                    }
-                })
-            })
-            .collect();
-        drop(workspace);
-        if !lock(&self.cloud_stages).wants_read(&waits, crate::now_ms()) {
-            return;
-        }
-        let client = Client {
-            inner: self.clone(),
-        };
-        crate::runtime::shared().spawn(async move {
-            let read = client.cloud_sessions().await;
-            lock(&client.inner.cloud_stages).read_done(None);
-            if let Err(err) = read {
-                tracing::debug!(error = %err, "Cloud session list not read");
-            }
-        });
-    }
-
-    pub(crate) fn note_cloud_sessions(&self, sessions: &zeron_proto::CloudSessions) {
-        if !lock(&self.cloud_stages).record(Some(sessions)) {
-            return;
-        }
-        let workspace = self.workspace.snapshot();
-        for core in self.cores() {
-            let on_cloud = workspace
-                .session(&core.chat_id)
-                .is_some_and(|row| zeron_proto::is_cloud_device(&row.device_id, ""));
-            if on_cloud {
-                core.schedule_refresh();
-            }
-        }
-    }
 }
 
 #[derive(Clone)]
@@ -668,19 +553,6 @@ impl std::fmt::Debug for Client {
 }
 
 impl Client {
-    pub async fn voice_transport(
-        &self,
-        device_id: &str,
-    ) -> Result<Arc<zeron_voice_session::RpcTransport>> {
-        let live = self.inner.live().ok_or_else(|| {
-            ClientError::Unsupported("remote voice requires a connected account".into())
-        })?;
-        live.relay.voice_transport(device_id).await
-    }
-    pub fn voice_cancellation(&self) -> CancellationToken {
-        self.inner.cancel.child_token()
-    }
-
     pub fn new(
         config: ClientConfig,
         credentials: Credentials,
@@ -722,8 +594,6 @@ impl Client {
             foreground: AtomicBool::new(true),
             synced: AtomicBool::new(false),
             harness_catalogs: Mutex::new(HashMap::new()),
-            cloud_repos: Mutex::new(HashMap::new()),
-            cloud_stages: Mutex::new(Default::default()),
             remote_terminals: Default::default(),
             terminals_wake: Arc::new(tokio::sync::Notify::new()),
             backgrounded_at: Mutex::new(None),
@@ -757,7 +627,6 @@ impl Client {
                     initial_bearer,
                 );
                 catalog::DiskCatalog::new(&inner.config.data_dir).warm_labels();
-                inner.load_restored_dismissed();
                 LiveBackend::new(
                     &inner,
                     store.ok_or_else(|| ClientError::Internal("docs store missing".into()))?,
@@ -1137,9 +1006,6 @@ impl Client {
             }
             self.forget_local_session(child);
         }
-        if on_cloud {
-            self.delete_cloud_machines(std::iter::once(chat_id.to_owned()).chain(children).collect());
-        }
         self.forget_local_session(chat_id);
         Ok(())
     }
@@ -1374,20 +1240,7 @@ impl Client {
     }
 
     pub fn delete_project(&self, space_id: &str) -> Result<()> {
-        let mut cloud_chats = Vec::new();
-        let deleted = self.inner.registry_write(|doc| {
-            cloud_chats = doc
-                .read_chats()?
-                .into_iter()
-                .filter(|chat| {
-                    chat.space_id.as_deref() == Some(space_id)
-                        && zeron_proto::is_cloud_device(&chat.device_id, "")
-                })
-                .map(|chat| chat.id)
-                .collect();
-            doc.delete_space(space_id)
-        })?;
-        self.delete_cloud_machines(cloud_chats);
+        let deleted = self.inner.registry_write(|doc| doc.delete_space(space_id))?;
         let mut sessions = lock(&self.inner.sessions);
         for chat_id in deleted.chat_ids {
             sessions.remove(&chat_id);
@@ -1426,15 +1279,6 @@ impl Client {
         core.ensure_room(&self.inner);
         core.touch();
         core.refresh();
-        let on_cloud = self
-            .inner
-            .workspace
-            .snapshot()
-            .session(chat_id)
-            .is_some_and(|row| zeron_proto::is_cloud_device(&row.device_id, ""));
-        if on_cloud {
-            self.inner.glance_cloud_sessions();
-        }
         if let Some(live) = self.inner.live()
             && core.send_state().is_some()
             && live
@@ -1514,9 +1358,6 @@ impl Client {
     pub async fn list_models(&self, device_id: &str, harness: &str) -> Vec<ModelInfo> {
         match self.inner.backend() {
             Backend::Demo(demo) => demo.list_models(harness).await,
-            Backend::Live(_) if zeron_proto::is_cloud_device(device_id, "") => {
-                self.cloud_models(harness).await
-            }
             Backend::Live(live) => {
                 let cache = catalog::DiskCatalog::new(&self.inner.config.data_dir);
                 let reply = live

@@ -14,9 +14,6 @@ pub(super) const HEAL_REASON: &str = "relay-heal";
 const MAINTENANCE_TICK: Duration = Duration::from_secs(1);
 const MODE_REFRESH: Duration = Duration::from_secs(10);
 const LEGACY_HOLD: Duration = Duration::from_secs(600);
-const CLOUD_QUIET: Duration = Duration::from_secs(3);
-const CLOUD_MIN_GAP: Duration = Duration::from_secs(10);
-const CLOUD_MAX_GAP: Duration = Duration::from_secs(60);
 const SLEEP_CHECKPOINT_WAIT: Duration = Duration::from_secs(20);
 const CHECKPOINT_RETRY_MIN: Duration = Duration::from_secs(2);
 const CHECKPOINT_RETRY_MAX: Duration = Duration::from_secs(300);
@@ -275,9 +272,7 @@ impl ChatDocHandle {
         if state.relay.recently_active(LINGER_AFTER_PEER) || state.heal_owed.load(Ordering::Acquire) {
             return false;
         }
-        !(state.relaying()
-            && crate::runner::session().is_some()
-            && !state.checkpoint_covers(&self.doc.doc().oplog_vv()))
+        true
     }
 
     pub(crate) fn note_journaled(&self, ordinal: i64) {
@@ -396,13 +391,9 @@ impl DocHost {
                             last_commits = commits;
                             last_commit_at = now;
                         }
-                        if state.relaying() && crate::runner::session().is_some() {
-                            host.cloud_checkpoint_due(&handle, &state, now, last_commit_at);
-                        }
                         resting = room.is_some()
                             && state.caught_up()
                             && !state.heal_owed.load(Ordering::Acquire)
-                            && crate::runner::session().is_none()
                             && last_commit_at < now
                             && state.settled();
                         next_tick = if resting {
@@ -502,25 +493,6 @@ impl DocHost {
             .set_queue_pushes(!is_host && offered && generation >= RELAY_ROOM_GEN && host_reads_queue);
         state.relay.set_policy(RelayPolicy { confirm_queue: is_host });
         state.relay.set_host(Some(chat.device_id));
-    }
-
-    fn cloud_checkpoint_due(
-        &self,
-        handle: &Arc<ChatDocHandle>,
-        state: &ChatRelayState,
-        now: Instant,
-        last_commit_at: Instant,
-    ) {
-        let version = handle.doc.doc().oplog_vv();
-        if state.checkpoint_covers(&version) {
-            return;
-        }
-        let last_at = lock(&state.checkpointed).as_ref().map(|(_, at)| *at);
-        let since = last_at.map_or(Duration::MAX, |at| now - at);
-        let turn_ended = now - last_commit_at >= CLOUD_QUIET && since >= CLOUD_MIN_GAP;
-        if turn_ended || since >= CLOUD_MAX_GAP {
-            self.spawn_chat2_checkpoint(handle, "relay-cloud");
-        }
     }
 
     pub(super) async fn checkpoint_relayed_chats_for_sleep(&self) -> Result<(), String> {

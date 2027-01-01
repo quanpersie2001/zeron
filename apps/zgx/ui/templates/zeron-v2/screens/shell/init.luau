@@ -286,7 +286,7 @@ return function(): Node
 			was_signed_in = true
 		elseif state == "signed_out" and was_signed_in then
 			was_signed_in = false
-			ui.invoke("app.onboard")
+			host.invoke("app.onboard")
 		end
 	end)
 

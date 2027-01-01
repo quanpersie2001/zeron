@@ -17,7 +17,7 @@ use zeron_rpc::TokenSource;
 
 use crate::http_error::describe_http_error;
 use crate::now_ms;
-use crate::runner::{EdgeErrorBody, RunnerIdentity, write_private_atomic};
+use crate::device_io::{EdgeErrorBody, write_private_atomic};
 
 const GRANT_DOMAIN: &str = "zeron-vault-grant";
 const LAPTOP_KEY_FILE: &str = "vault-device-key";
@@ -464,28 +464,15 @@ impl LaptopDeviceKey {
 }
 
 #[derive(Clone)]
-pub enum VaultDeviceSigner {
-    Runner(Arc<RunnerIdentity>),
-    Laptop(Arc<LaptopDeviceKey>),
-}
+pub struct VaultDeviceSigner(pub Arc<LaptopDeviceKey>);
 
 impl VaultDeviceSigner {
     pub fn device_id(&self) -> &str {
-        match self {
-            Self::Runner(id) => id.device_id(),
-            Self::Laptop(key) => key.device_id(),
-        }
-    }
-
-    pub fn is_laptop(&self) -> bool {
-        matches!(self, Self::Laptop(_))
+        self.0.device_id()
     }
 
     pub fn next_ts(&self) -> i64 {
-        match self {
-            Self::Runner(id) => id.next_ts(),
-            Self::Laptop(key) => key.next_ts(),
-        }
+        self.0.next_ts()
     }
 
     pub fn sign_grant(
@@ -495,10 +482,7 @@ impl VaultDeviceSigner {
     ) -> Result<(i64, String), VaultClientError> {
         let ts = self.next_ts();
         let message = vault_grant_message(user_id, self.device_id(), subject, ts);
-        let sig = match self {
-            Self::Runner(id) => id.sign(&message),
-            Self::Laptop(key) => key.sign(&message)?,
-        };
+        let sig = self.0.sign(&message)?;
         Ok((ts, sig))
     }
 }
@@ -635,10 +619,7 @@ impl VaultClient {
     }
 
     async fn lock_signing_order(&self) -> tokio::sync::MutexGuard<'_, ()> {
-        match &self.signer {
-            VaultDeviceSigner::Runner(identity) => identity.lock_grant().await,
-            VaultDeviceSigner::Laptop(_) => self.grant_lock.lock().await,
-        }
+        self.grant_lock.lock().await
     }
 
     fn inflight_lock_for(&self, short_id: &str) -> Arc<tokio::sync::Mutex<()>> {
@@ -670,10 +651,6 @@ impl VaultClient {
 
     pub fn device_id(&self) -> &str {
         self.signer.device_id()
-    }
-
-    pub fn is_runner(&self) -> bool {
-        !self.signer.is_laptop()
     }
 
     fn base_url(&self) -> String {
@@ -708,9 +685,7 @@ impl VaultClient {
     }
 
     pub async fn ensure_enrolled(&self) -> Result<(), VaultClientError> {
-        let VaultDeviceSigner::Laptop(laptop) = &self.signer else {
-            return Ok(());
-        };
+        let laptop = &self.signer.0;
         if laptop.is_enrolled() {
             return Ok(());
         }
@@ -905,11 +880,8 @@ impl VaultClient {
             if result
                 .as_ref()
                 .is_err_and(VaultClientError::is_not_enrolled)
-                && self.signer.is_laptop()
             {
-                if let VaultDeviceSigner::Laptop(laptop) = &self.signer {
-                    laptop.set_enrolled(false);
-                }
+                self.signer.0.set_enrolled(false);
                 self.ensure_enrolled().await?;
                 result = self
                     .send_grant_connection(&full_id, force_refresh, failed_generation)
@@ -1032,10 +1004,8 @@ impl VaultClient {
             }
             let reply = match result {
                 Ok(reply) => reply,
-                Err(err) if err.is_not_enrolled() && self.signer.is_laptop() => {
-                    if let VaultDeviceSigner::Laptop(laptop) = &self.signer {
-                        laptop.set_enrolled(false);
-                    }
+                Err(err) if err.is_not_enrolled() => {
+                    self.signer.0.set_enrolled(false);
                     self.ensure_enrolled().await?;
                     self.send_grant_connections(chunk).await?
                 }
@@ -1207,7 +1177,7 @@ mod tests {
             assert_eq!(mode, 0o600);
         }
 
-        let signer = VaultDeviceSigner::Laptop(Arc::new(laptop));
+        let signer = VaultDeviceSigner(Arc::new(laptop));
         let (ts1, sig1) = signer.sign_grant("user-1", "conn:mcp:slack").unwrap();
         let (ts2, _sig2) = signer.sign_grant("user-1", "conn:mcp:slack").unwrap();
         assert!(ts2 > ts1, "timestamps must be strictly monotonic");
@@ -1349,7 +1319,7 @@ mod tests {
             "org-1",
             "user-1",
             Arc::new(zeron_rpc::StaticToken("tok".into())),
-            VaultDeviceSigner::Laptop(laptop),
+            VaultDeviceSigner(laptop),
             reqwest::Client::new(),
         ));
 

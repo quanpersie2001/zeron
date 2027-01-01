@@ -147,7 +147,7 @@ impl Tools {
         let name = device.map_or_else(|| "This device".to_owned(), |d| d.name.clone());
         anyhow::ensure!(
             !zeron_proto::is_cloud_device(&id, device.map_or("", |d| &d.platform)),
-            "{name} is a Cloud machine: its projects come from GitHub repositories, not folders. Ask the person to add the repository from Zeron, or choose another device"
+            "{name} is a Cloud machine. Ask the person which of their computers to use."
         );
         Ok(Target { local: id == here, id, name, devices })
     }

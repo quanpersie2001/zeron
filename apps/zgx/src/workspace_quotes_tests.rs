@@ -868,7 +868,7 @@ fn workspace_rail_plain_stream_preserves_native_selection_until_annotation() {
     let ui = composed(root.path());
     std::fs::write(ui.join("lazy_quotes_fixture.luau"), r#"
         require("@ds/tokens").setup()
-        require("./cloud_stub")
+
         local Inline = require("@ds/inline_quotes")
         local registered = ui.state("registered", 0)
         local new = Inline.new
@@ -1608,7 +1608,7 @@ mod round3 {
     fn open(ui: &Path, text: &str) -> TestApp {
         std::fs::write(ui.join("round3_fixture.luau"), format!(r#"
             require("@ds").setup()
-            require("./cloud_stub")
+
             local Shared = require("@app/screens/chat/shared")
             local got = ui.state("round3_got", {{}})
             return ui.component(function() return require("@ds/transcript").Transcript {{

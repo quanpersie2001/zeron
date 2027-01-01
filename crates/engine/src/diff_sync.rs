@@ -743,7 +743,6 @@ async fn sync_entry(inner: &Arc<DiffSyncInner>, entry: &Arc<CheckoutEntry>) {
     if let Some(edge) = inner
         .edge
         .as_ref()
-        .filter(|_| !crate::runner::is_cloud_platform())
     {
         for chat in &chats {
             let sidecar = DiffSidecar {

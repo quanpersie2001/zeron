@@ -3,8 +3,6 @@ import { chatRoute } from "./chat-route";
 import { dialDeviceRoom } from "./device-link";
 import { deviceParam, forward, isRegistryRowsSafeToRetry } from "./forward";
 import { handleAuthRoute } from "./auth-routes";
-import { handlePublicCardRoute, handleUsernameRoute } from "./card-routes";
-import { publicCardGate } from "./card-gate";
 import type { Env } from "./env";
 import { SessionRoom } from "./session-room";
 import { previewRoute } from "./preview-route";
@@ -14,24 +12,9 @@ import { PreviewRoom } from "./preview-room";
 import { DeviceRoom } from "./device-room";
 import { RegistryRoom } from "./registry-room";
 import { ChatRoom } from "./chat-room";
-import { CloudAccount } from "./cloud/cloud-account";
-import { CloudIndex } from "./cloud/cloud-index";
-import { DeleteWorkflow, ProvisionWorkflow, SleepWorkflow, WakeWorkflow } from "./cloud/workflows";
 import { AccountPurgeWorkflow } from "./account-purge";
-import {
-  autoWakeCloudDevice,
-  handleBillingPublicRoute,
-  handleCloudRoute,
-  handleRunnerPublicRoute
-} from "./cloud/routes";
-import { handleAdminRoute, runCloudCron } from "./cloud/billing";
 import { cleanupExpiredMcpLoginStates } from "./admin-auth";
-import { sandboxProvider } from "./cloud/providers";
-import { FakeProvider } from "./cloud/providers/fake";
 import { handleAttachmentBlob, handleToolSidecarBlob } from "./attachment-blobs";
-import { runnerChatGate, runnerDeviceGate } from "./runner-access";
-import type { RunnerDrop } from "./runner-revocation";
-import { runnerRefusal } from "./runner-policy";
 import { handleOnboardingRoute } from "./onboarding-routes";
 import { handlePluginKeyRoute } from "./plugin-keys";
 import { handleVaultRoute } from "./vault-routes";
@@ -42,8 +25,8 @@ import { PrReviewer } from "./pr-reviewer-do";
 import { captureWorkerError, handleErrorIngest, runErrorRetentionCron, withEdgeFetchErrorHandling } from "./errors";
 import installSh from "./install.sh";
 
-export { SessionRoom, DeviceRoom, RegistryRoom, ChatRoom, PreviewRoom, CloudAccount, CloudIndex, UserDirectory, PrReviewer };
-export { ProvisionWorkflow, WakeWorkflow, SleepWorkflow, DeleteWorkflow, AccountPurgeWorkflow };
+export { SessionRoom, DeviceRoom, RegistryRoom, ChatRoom, PreviewRoom, UserDirectory, PrReviewer };
+export { AccountPurgeWorkflow };
 
 const ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 
@@ -96,37 +79,17 @@ const routeFetch = async (request: Request, env: Env, ctx: ExecutionContext, url
     const authRouted = await handleAuthRoute(request, env, url, ctx);
     if (authRouted) return authRouted;
 
-    const adminRouted = await handleAdminRoute(request, env, url);
-    if (adminRouted) return adminRouted;
-    const billingRouted = await handleBillingPublicRoute(request, env, url);
-    if (billingRouted) return billingRouted;
-    const runnerRouted = await handleRunnerPublicRoute(request, env, url);
-    if (runnerRouted) return runnerRouted;
     const usersRouted = await handleUserDirectoryRoute(request, env, url);
     if (usersRouted) return usersRouted;
-    const cardRouted = await publicCardGate(request, env, url, () => handlePublicCardRoute(request, env, ctx, url));
-    if (cardRouted) return cardRouted;
 
     const auth = await authenticate(env, request);
     if (!auth) return json({ error: "unauthenticated" }, 401);
 
-    const refused = runnerRefusal(auth, request.method, url);
-    if (refused) return json({ error: "forbidden", message: refused }, 403);
-
-    if (url.pathname === "/dev/cloud/fake-sandboxes" && request.method === "GET") {
-      const fake = env.AUTH_MODE === "dev" ? sandboxProvider(env, "fake") : undefined;
-      return fake instanceof FakeProvider ? json({ sandboxes: fake.snapshot() }) : json({ error: "not_found" }, 404);
-    }
-
-    const usernameRouted = await handleUsernameRoute(request, env, auth, url);
-    if (usernameRouted) return usernameRouted;
     const onboardingRouted = await handleOnboardingRoute(request, env, auth, url);
     if (onboardingRouted) return onboardingRouted;
     const pluginKeysRouted = await handlePluginKeyRoute(request, env, auth, url);
     if (pluginKeysRouted) return pluginKeysRouted;
 
-    const cloudRouted = await handleCloudRoute(request, env, auth, url);
-    if (cloudRouted) return cloudRouted;
     const vaultRouted = await handleVaultRoute(request, env, auth, url);
     if (vaultRouted) return vaultRouted;
 
@@ -162,13 +125,7 @@ const routeFetch = async (request: Request, env: Env, ctx: ExecutionContext, url
       return forward(env.SESSION_ROOMS, `s2/${parts[1]}`, request, auth, "/append", "");
     }
 
-    let chatRunner: RunnerDrop | undefined;
-    if (parts[0] === "chat2" && parts[1] && ID_RE.test(parts[1])) {
-      const admission = await runnerChatGate(env, auth, parts[1]);
-      if (admission.refused) return admission.refused;
-      if (admission.epoch !== undefined && auth.deviceId) chatRunner = { device: auth.deviceId, epoch: admission.epoch };
-    }
-    const chatResponse = chatRoute(request, env, auth.userId, auth.orgId, chatRunner);
+    const chatResponse = chatRoute(request, env, auth.userId, auth.orgId);
     if (chatResponse) return chatResponse;
 
     if (parts[0] === "workspace" && parts[1] && ID_RE.test(parts[1])) {
@@ -227,11 +184,9 @@ const routeFetch = async (request: Request, env: Env, ctx: ExecutionContext, url
         return forward(env.REGISTRY_ROOMS, room, request, auth, "/stats", "");
       }
       if (parts[2] === "rows" && request.method === "GET") {
-        // `beat=1` mutates device presence and runner polls increment persisted
-        // full-view recovery attempts inside RegistryRoom, so neither may retry
-        // automatically or advertise client-side replay on a lost response.
-        return forward(env.REGISTRY_ROOMS, room, request, auth, "/rows", url.search, undefined, undefined, undefined, {
-          safeToRetry: isRegistryRowsSafeToRetry(url, auth)
+        // A heartbeat mutates device presence and cannot be replayed.
+        return forward(env.REGISTRY_ROOMS, room, request, auth, "/rows", url.search, undefined, undefined, {
+          safeToRetry: isRegistryRowsSafeToRetry(url)
         });
       }
       if (parts[2] === "push" && request.method === "POST") {
@@ -247,17 +202,11 @@ const routeFetch = async (request: Request, env: Env, ctx: ExecutionContext, url
 
     if (parts[0] === "device" && parts[1] && ID_RE.test(parts[1])) {
       const deviceId = parts[1];
-      let runnerEpoch: number | undefined;
-      if (parts[2] === "ws" || parts[2] === "nudge") {
-        const admission = await runnerDeviceGate(env, auth, deviceId);
-        if (admission.refused) return admission.refused;
-        runnerEpoch = admission.epoch;
-      }
       if (parts[2] === "ws") {
         if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
           return json({ error: "expected websocket" }, 426);
         }
-        return dialDeviceRoom(env, auth, request, url, deviceId, runnerEpoch);
+        return dialDeviceRoom(env, auth, request, url, deviceId);
       }
       if (parts[2] === "sidecar" && parts[3] && /^[a-z0-9-]{1,64}$/.test(parts[3])) {
         return forward(env.DEVICE_ROOMS, `d2/${deviceId}`, request, auth, `/sidecar/${parts[3]}`, "");
@@ -266,7 +215,6 @@ const routeFetch = async (request: Request, env: Env, ctx: ExecutionContext, url
         return forward(env.DEVICE_ROOMS, `d2/${deviceId}`, request, auth, "/status", "");
       }
       if (parts[2] === "nudge" && request.method === "POST") {
-        autoWakeCloudDevice(env, ctx, auth, deviceId, env.CLOUD_EDGE_URL ?? url.origin);
         return forward(env.DEVICE_ROOMS, `d2/${deviceId}`, request, auth, "/nudge", "");
       }
     }
@@ -299,10 +247,6 @@ export default {
   scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): void {
     ctx.waitUntil(
       Promise.all([
-        runCloudCron(env, controller.scheduledTime).catch((err) => {
-          console.error("edge: cloud cron failed", String(err));
-          return captureWorkerError(env, err, { handler: "scheduled", path: "cron:cloud" });
-        }),
         runErrorRetentionCron(env, controller.scheduledTime).catch((err) => {
           console.error("edge: error retention cron failed", String(err));
           return captureWorkerError(env, err, { handler: "scheduled", path: "cron:error-retention" });

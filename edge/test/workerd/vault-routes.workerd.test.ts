@@ -1,6 +1,6 @@
 import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import { call, newUser, userBearer } from "./cloud-helpers";
+import { call, newUser, userBearer } from "./user-helpers";
 
 const lastCall = async (method: string) => (await env.VAULT.calls()).filter((c) => c.method === method).at(-1)!;
 

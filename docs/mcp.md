@@ -32,7 +32,7 @@ for one whose host doesn't know its parent yet.
 ### IPC authentication
 
 The IPC port is loopback-only, but loopback is not an identity: any local
-process could otherwise drive the engine (start agents, broker Cloud vault
+process could otherwise drive the engine (start agents, broker vault
 grants). Every engine start that binds the port mints a fresh 32-byte token
 and writes it to `{data_dir}/ipc-token` (owner-only `0600`, atomic replace;
 on Windows the file inherits `%LOCALAPPDATA%\Zeron`'s per-user ACL). The
@@ -81,11 +81,6 @@ Delegation is one level deep: a chat that has a parent creates no chats at all,
 and a new chat's parent (the origin, or an explicit `parent`) must be top-level.
 Standalone chats have no parent.
 
-`cloud: true` runs the child on a Cloud machine of its own (Codex or Claude
-Code), cloning the project's GitHub repository; from a Cloud chat, the parent's
-repository. Without it, a child of a Cloud chat shares the parent's machine. A
-Cloud machine starts children only for the chat it runs, and sees and manages
-only those children (docs/design/cloud-device.md, "Delegation").
 
 For children, `parent` (id, prefix, or title) overrides the origin (`ZERON_CHAT_ID`).
 `list_chats { parent }` returns children, and chat summaries carry `parentChatId`.
@@ -173,7 +168,6 @@ omits `parentChatId`. `RegisterDelegatedTask` also refuses a parent chat that is
 itself a child. Missing calling chats and chats whose parent metadata has not
 fully synced cannot create chats or register delegated work; retry once sync
 catches up. A selected parent with unsynced parent metadata is also refused.
-The voice orchestrator retains its calling-chat exception.
 
 Agents may archive or restore child chats and standalone chats, but not side
 chats (including legacy children without `childKind`) or branches. Branches are
@@ -384,8 +378,7 @@ back unchanged with `created: false`. `ready: false` means the row hasn't synced
 to the local engine yet; wait until `list_projects` shows it. A chat with a
 parent can't add projects. The engine records the calling chat as the project's
 `createdByChatId`, whatever the call says, and the app shows a notice with that
-chat and an Undo. Cloud machines are refused: their projects come from GitHub
-repositories. The other device needs a Zeron with `AddProject`; `find_folders`
+chat and an Undo. The other device needs a Zeron with `AddProject`. `find_folders`
 also works with earlier ones.
 
 The app adds folders with the same `AddProject`, so the owning device settles

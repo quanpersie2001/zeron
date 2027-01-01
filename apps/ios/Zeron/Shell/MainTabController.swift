@@ -12,8 +12,6 @@ final class MainTabController: UIViewController, AppRouter {
 
     private lazy var sessionsList = SessionsViewController(app: app)
     private lazy var nav = sessionsNav()
-    private var voiceToken: AnyObject?
-    private var appToken: AnyObject?
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -23,8 +21,6 @@ final class MainTabController: UIViewController, AppRouter {
         nav.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         view.addSubview(nav.view)
         nav.didMove(toParent: self)
-        voiceToken = app.voice.observe { [weak self] in self?.updateBottomBar() }
-        appToken = app.observe { [weak self] in self?.updateBottomBar() }
     }
 
     override var childForStatusBarStyle: UIViewController? { nav }
@@ -45,14 +41,6 @@ final class MainTabController: UIViewController, AppRouter {
         return item
     }()
 
-    private lazy var voiceItem: UIBarButtonItem = {
-        let item = UIBarButtonItem(title: nil, image: UIImage(systemName: "waveform"), primaryAction: UIAction { [weak self] _ in
-            guard let self else { return }
-            self.openVoice(app: self.app, source: nil)
-        }, menu: voiceMenu(app: app))
-        return item
-    }()
-
     private lazy var composeItem: UIBarButtonItem = {
         let item = UIBarButtonItem(image: UIImage(systemName: "square.and.pencil"), primaryAction: UIAction { [weak self] _ in self?.presentNewSession() })
         item.style = .prominent
@@ -62,20 +50,8 @@ final class MainTabController: UIViewController, AppRouter {
         return item
     }()
 
-    private var shownBar: (live: Bool, voice: Bool)?
     private func updateBottomBar() {
-        let voice = app.voice
-        let state = (live: voice.live, voice: voice.live || voice.available)
-        if let shownBar, shownBar == state { return }
-        shownBar = state
-        voiceItem.image = UIImage(systemName: state.live ? "waveform.circle.fill" : "waveform")
-        voiceItem.tintColor = state.live ? Palette.accent : nil
-        voiceItem.accessibilityLabel = state.live ? "Voice call" : "Talk to Codex"
-        voiceItem.accessibilityIdentifier = state.live ? "voice-live" : "bottom-voice"
-        voiceItem.menu = state.live ? nil : voiceMenu(app: app)
-        var items: [UIBarButtonItem] = [settingsItem, .fixedSpace(0), sessionsList.navigationItem.searchBarPlacementBarButtonItem, .fixedSpace(0)]
-        if state.voice { items += [voiceItem, .fixedSpace(0)] }
-        items.append(composeItem)
+        let items: [UIBarButtonItem] = [settingsItem, .fixedSpace(0), sessionsList.navigationItem.searchBarPlacementBarButtonItem, .fixedSpace(0), composeItem]
         sessionsList.setToolbarItems(items, animated: sessionsList.viewIfLoaded?.window != nil)
     }
 

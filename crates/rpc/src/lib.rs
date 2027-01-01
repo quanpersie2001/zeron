@@ -22,14 +22,6 @@ pub use device_room::{
 pub use server::{agent_service, serve_connection, serve_ws_listener, serve_ws_listener_scoped};
 
 pub mod methods {
-    pub const VOICE_CAPABILITIES_V2: &str = "VoiceCapabilitiesV2";
-    pub const PREPARE_VOICE_V2: &str = "PrepareVoiceV2";
-    pub const OWN_VOICE_V2: &str = "OwnVoiceV2";
-    pub const NEGOTIATE_VOICE_V2: &str = "NegotiateVoiceV2";
-    pub const CONFIRM_VOICE_MEDIA_V2: &str = "ConfirmVoiceMediaV2";
-    pub const REPORT_VOICE_MEDIA_V2: &str = "ReportVoiceMediaV2";
-    pub const STOP_VOICE_V2: &str = "StopVoiceV2";
-    pub const CANCEL_VOICE_ATTEMPT_V2: &str = "CancelVoiceAttemptV2";
     pub const WATCH_PREVIEWS: &str = "WatchPreviews";
     pub const LIST_HARNESSES: &str = "ListHarnesses";
     pub const CANCEL_INSTALL: &str = "CancelInstall";
@@ -120,7 +112,6 @@ pub mod methods {
     pub const STEP_UP: &str = "StepUp";
     pub const DELETE_ACCOUNT: &str = "DeleteAccount";
     pub const LIST_ORGS: &str = "ListOrgs";
-    pub const CREATE_ORG: &str = "CreateOrg";
     pub const SELECT_ORG: &str = "SelectOrg";
     pub const LOCAL_IMPORT_STATUS: &str = "LocalImportStatus";
     pub const IMPORT_LOCAL_WORKSPACE: &str = "ImportLocalWorkspace";
@@ -227,35 +218,6 @@ pub mod methods {
     pub const CANCEL_HARNESS_UPDATE: &str = "CancelHarnessUpdate";
     pub const DISMISS_HARNESS_UPDATE: &str = "DismissHarnessUpdate";
     pub const SET_HARNESS_UPDATE_POLICY: &str = "SetHarnessUpdatePolicy";
-    pub const CLOUD_STATUS: &str = "CloudStatus";
-    pub const CLOUD_ENABLE: &str = "CloudEnable";
-    pub const CLOUD_DELETE: &str = "CloudDelete";
-    pub const CLOUD_SESSIONS: &str = "CloudSessions";
-    pub const CLOUD_SET_MACHINE: &str = "CloudSetMachine";
-    pub const CLOUD_SET_REACH: &str = "CloudSetReach";
-    pub const CLOUD_SESSION_SET_REACH: &str = "CloudSessionSetReach";
-    pub const CLOUD_SESSION_WAKE: &str = "CloudSessionWake";
-    pub const CLOUD_SESSION_SLEEP: &str = "CloudSessionSleep";
-    pub const CLOUD_SESSION_RETRY: &str = "CloudSessionRetry";
-    pub const CLOUD_SESSION_DELETE: &str = "CloudSessionDelete";
-    pub const CLOUD_USAGE: &str = "CloudUsage";
-    pub const BILLING_STATUS: &str = "BillingStatus";
-    pub const BILLING_CHECKOUT: &str = "BillingCheckout";
-    pub const BILLING_PORTAL: &str = "BillingPortal";
-    pub const VAULT_STATUS: &str = "VaultStatus";
-    pub const VAULT_CONNECT_CODEX: &str = "VaultConnectCodex";
-    pub const VAULT_CONNECT_CLAUDE: &str = "VaultConnectClaude";
-    pub const VAULT_PUT_API_KEY: &str = "VaultPutApiKey";
-    pub const VAULT_AUTHORIZE: &str = "VaultAuthorize";
-    pub const VAULT_DISCONNECT: &str = "VaultDisconnect";
-    pub const VAULT_REVOKE_DEVICE: &str = "VaultRevokeDevice";
-    pub const GITHUB_CONNECT_START: &str = "GithubConnectStart";
-    pub const GITHUB_CONNECT_POLL: &str = "GithubConnectPoll";
-    pub const GITHUB_ACCOUNTS: &str = "GithubAccounts";
-    pub const GITHUB_ACCOUNT_FORGET: &str = "GithubAccountForget";
-    pub const GITHUB_ACCOUNT_ACTIVATE: &str = "GithubAccountActivate";
-    pub const LIST_GITHUB_REPOS: &str = "ListGithubRepos";
-    pub const LIST_CLOUD_BRANCHES: &str = "ListCloudBranches";
 
     pub const LIST_PLUGINS: &str = "ListPlugins";
     pub const WATCH_PLUGINS: &str = "WatchPlugins";
@@ -370,8 +332,6 @@ pub fn local_only(method: &str) -> bool {
             | methods::SET_BUILTIN_PLUGINS
             | methods::POST_NOTIFICATION
             | methods::EXPORT_PLUGIN
-            | methods::CLOUD_SET_REACH
-            | methods::CLOUD_SESSION_SET_REACH
             | methods::UPSERT_MCP_SERVER
             | methods::SET_MCP_SERVER_ENABLED
             | methods::DELETE_MCP_SERVER
@@ -643,14 +603,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn what_a_cloud_chat_reaches_is_set_by_this_devices_app_alone() {
-        for method in [methods::CLOUD_SET_REACH, methods::CLOUD_SESSION_SET_REACH] {
-            assert!(local_only(method), "{method}");
-            assert!(peer_refused(method, &serde_json::Value::Null), "{method}");
-            assert!(!agent_allowed(method), "{method}");
-        }
-    }
 
     #[test]
     fn managed_mcp_server_mutations_and_auth_are_local_only_and_never_agent_allowed() {

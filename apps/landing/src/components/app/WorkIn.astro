@@ -16,10 +16,9 @@ const workIn: Row[] = [
 const devices: Row[] = [
   { y: 42, icon: "monitor", label: "MacBook Pro", tag: "You", state: "selected" },
   { y: 72, icon: "monitor", label: "devbox" },
-  { y: 156, icon: "cloud", label: "Cloud" },
 ];
 const art = `data:image/svg+xml,${encodeURIComponent(api)}`;
-const label = "Zeron's message box with its Work in menu open: the machine, project and branch a new session will run on, and the list of machines: this MacBook Pro, a Linux devbox, a Mac mini that is offline, and Cloud.";
+const label = "Zeron's message box with its Work in menu open: the machine, project and branch a new session will run on, and the list of machines: this MacBook Pro, a Linux devbox, and a Mac mini that is offline.";
 ---
 
 <Stage width={700} height={372} label={label} class={Astro.props.class}>
@@ -51,7 +50,7 @@ const label = "Zeron's message box with its Work in menu open: the machine, proj
     <span class="find" style="top:118px"><Icon name="search" size={14} /><span>Search branches…</span></span>
     <i class="rule" style="top:154px"></i>
   </div>
-  <div class="menu" style="left:408px;top:129px;width:260px;height:189px">
+  <div class="menu" style="left:408px;top:129px;width:260px;height:156px">
     <span class="find" style="top:1px"><Icon name="search" size={14} /><i class="caret"></i><span>Search devices…</span></span>
     <i class="rule" style="top:37px"></i>
     {

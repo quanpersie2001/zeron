@@ -25,19 +25,6 @@ pub use plugins::ListedTool;
 pub(crate) use plugins::is_plugin_tool_name;
 
 const MAX_BATCH: usize = 32;
-const CLOUD_HARNESSES: &[HarnessId] = &[
-    HarnessId::ClaudeCode,
-    HarnessId::Codex,
-    HarnessId::Cursor,
-    HarnessId::Devin,
-    HarnessId::Grok,
-    HarnessId::Hermes,
-    HarnessId::Fx,
-    HarnessId::Pi,
-    HarnessId::Opencode,
-    HarnessId::Antigravity,
-    HarnessId::Muse,
-];
 const DEFAULT_WAIT: Duration = Duration::from_secs(600);
 const ONLINE_SECS: i64 = 70;
 const MAX_WAIT: Duration = Duration::from_secs(3600);
@@ -191,7 +178,7 @@ fn catalog() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "create_chat",
-            description: "Create a child of your chat to delegate work to (kind subagent, the default when you speak from a chat or pass parent: listed under that chat's child chats and in its transcript's subagent block), or a standalone chat (kind chat, no parent). Any connected harness works (see list_harnesses), whichever harness you run on. Delegation is one level deep: a chat that has a parent cannot create chats. With cloud, the chat runs on a Cloud machine of its own (any built-in agent), from a Cloud chat or a project with a GitHub repository. Select a project and/or device; catalogs are validated on that host. A delegated child's cwd must be its space's checkout or a worktree of that repository; isolation \"worktree\" needs a prompt in the same request. Optionally send a first prompt and wait for the reply. For parallel delegation use create_chats, or launch with wait=false and wait only after all chats have started.",
+            description: "Create a child of your chat to delegate work to (kind subagent, the default when you speak from a chat or pass parent: listed under that chat's child chats and in its transcript's subagent block), or a standalone chat (kind chat, no parent). Any connected harness works (see list_harnesses), whichever harness you run on. Delegation is one level deep: a chat that has a parent cannot create chats. Select a project and/or device; catalogs are validated on that host. A delegated child's cwd must be its space's checkout or a worktree of that repository; isolation \"worktree\" needs a prompt in the same request. Optionally send a first prompt and wait for the reply. For parallel delegation use create_chats, or launch with wait=false and wait only after all chats have started.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -208,8 +195,7 @@ fn catalog() -> Vec<ToolDef> {
                     "title": { "type": "string", "description": "Sidebar title. Otherwise the engine titles it from the first exchange." },
                     "branch": { "type": "string", "description": "Branch label to record on the chat." },
                     "cwd": { "type": "string", "description": "Working directory override: the space's checkout or a worktree of its repository. Defaults to the project folder; read other directories by absolute path instead." },
-                    "isolation": { "type": "string", "enum": ["shared", "worktree"], "default": "shared", "description": "For a subagent: shared uses the parent's checkout; worktree creates a separate worktree of the same repository and requires prompt in the same request. Not for cloud or kind chat, or with branch/cwd." },
-                    "cloud": { "type": "boolean", "default": false, "description": "Run on a Cloud machine of its own (cloning the project's GitHub repository) instead of the project's device. From a Cloud chat, the child clones the same repository; without cloud it shares this machine, unless device or project names another of the person's devices." },
+                    "isolation": { "type": "string", "enum": ["shared", "worktree"], "default": "shared", "description": "For a subagent: shared uses the parent's checkout; worktree creates a separate worktree of the same repository and requires prompt in the same request. Not for kind chat, or with branch/cwd." },
                     "prompt": { "type": "string", "description": "First message to send right away." },
                     "wait": { "type": "boolean", "default": false, "description": "With prompt: block until the first turn finishes and return the reply." },
                     "timeout_secs": { "type": "integer", "minimum": 1, "maximum": 3600, "default": 600 }
@@ -1584,7 +1570,7 @@ impl Tools {
             tokio::try_join!(self.zeron.devices(), self.zeron.local_device_id())?;
         let now = chrono::Utc::now();
         Ok(json!({
-            "devices": devices.iter().map(|d| json!({
+            "devices": devices.iter().filter(|d| !zeron_proto::is_cloud_device(&d.id, &d.platform)).map(|d| json!({
                 "id": d.id,
                 "name": d.name,
                 "platform": d.platform,
@@ -1740,6 +1726,7 @@ impl Tools {
     }
 
     async fn create_chat(&self, args: CreateChatArgs, index: usize) -> anyhow::Result<Value> {
+        anyhow::ensure!(!args.cloud, "Cloud chats are unavailable in this build.");
         anyhow::ensure!(
             args.kind != Some(ChatKind::Side),
             "kind side is not available to agents: only the person opens side chats. Use kind \"subagent\" to delegate work, or kind \"chat\" for a standalone chat."
@@ -1760,7 +1747,6 @@ impl Tools {
                 Some(key) => Some(self.zeron.resolve_chat(key).await?.id),
                 None => self.zeron.origin().chat_id.clone(),
             }
-            .filter(|parent| !zeron_proto::voice::is_orchestrator_chat(parent))
         };
         anyhow::ensure!(
             args.kind != Some(ChatKind::Subagent) || parent_chat_id.is_some(),
@@ -1776,7 +1762,6 @@ impl Tools {
         let mut sandbox_ceiling = SandboxLevel::DangerFullAccess;
         let mut own: Option<Chat> = None;
         if let Some(origin) = self.zeron.origin().chat_id.as_deref()
-            && !zeron_proto::voice::is_orchestrator_chat(origin)
         {
             let origin = self.zeron.resolve_chat(origin).await?;
             anyhow::ensure!(
@@ -1810,7 +1795,7 @@ impl Tools {
         let inherited = own
             .filter(|_| kind == ChatKind::Subagent && self.delegation() == Delegation::Parent)
             .filter(|own| {
-                args.project.is_none() && !args.cloud && own.device_id == device_id && parent_chat_id.as_deref() == Some(own.id.as_str())
+                args.project.is_none() && own.device_id == device_id && parent_chat_id.as_deref() == Some(own.id.as_str())
             });
         let mut space = match inherited.as_ref().and_then(|own| own.space_id.as_deref()) {
             Some(id) if space.is_none() => self.zeron.spaces().await?.into_iter().find(|s| s.id == id),
@@ -1833,10 +1818,6 @@ impl Tools {
             anyhow::ensure!(
                 kind == ChatKind::Subagent,
                 "isolation \"worktree\" is only meaningful for kind subagent"
-            );
-            anyhow::ensure!(
-                !args.cloud,
-                "isolation \"worktree\" cannot be combined with cloud"
             );
             let parent = parent_chat
                 .as_ref()
@@ -1872,15 +1853,6 @@ impl Tools {
         }
         let harnesses = self.zeron.harnesses_on(Some(&device_id)).await?;
         let harness = match args.harness.as_deref() {
-            Some(raw) if args.cloud => {
-                let id: HarnessId = parse_enum("harness", raw).map_err(anyhow::Error::msg)?;
-                anyhow::ensure!(
-                    CLOUD_HARNESSES.contains(&id),
-                    "Cloud doesn't run {raw}: it runs the built-in agents only"
-                );
-                id
-            }
-            None if args.cloud => CLOUD_HARNESSES[0],
             Some(raw) => {
                 let id: HarnessId = parse_enum("harness", raw).map_err(anyhow::Error::msg)?;
                 anyhow::ensure!(
@@ -1891,7 +1863,7 @@ impl Tools {
             }
             None => default_harness(&harnesses).with_context(|| format!("device {device_id}"))?,
         };
-        if let Some(model) = args.model.as_deref().filter(|_| !args.cloud) {
+        if let Some(model) = args.model.as_deref() {
             let models = self.zeron.models_on(harness, Some(&device_id)).await?;
             anyhow::ensure!(
                 models.iter().any(|m| m.id == model),
@@ -1905,7 +1877,6 @@ impl Tools {
         }
         let model = match args.model.clone() {
             Some(model) => Some(model),
-            None if args.cloud => None,
             None => match own_model
                 .filter(|(own_harness, _)| *own_harness == harness)
                 .and_then(|(_, model)| model)
@@ -1931,7 +1902,6 @@ impl Tools {
         let modes = harnesses
             .iter()
             .find(|h| h.id == harness)
-            .filter(|_| !args.cloud)
             .map(|info| info.access_modes.as_slice())
             .unwrap_or_default();
         let asked_access: AccessMode = match args.access.as_deref() {
@@ -1951,7 +1921,7 @@ impl Tools {
                 asked_sandbox.label(),
             )
         });
-        if let Some(info) = harnesses.iter().find(|h| h.id == harness).filter(|_| !args.cloud) {
+        if let Some(info) = harnesses.iter().find(|h| h.id == harness) {
             let modes = &info.access_modes;
             anyhow::ensure!(
                 access.is_full_access() || modes.contains(&access),
@@ -2013,7 +1983,6 @@ impl Tools {
         }
         if space.is_none()
             && cwd.is_none()
-            && !args.cloud
             && self.zeron.devices().await?.iter().any(|d| {
                 d.id == device_id
                     && d.capabilities
@@ -2029,21 +1998,7 @@ impl Tools {
         if let Some(cwd) = &cwd {
             mutate["cwd"] = json!(cwd);
         }
-        if args.cloud {
-            mutate["cloud"] = json!(true);
-        }
-        let created = self.zeron.mutate(mutate).await?;
-        let (device_id, cwd) = if args.cloud {
-            (
-                created["deviceId"]
-                    .as_str()
-                    .map(str::to_owned)
-                    .context("the engine didn't name the Cloud machine")?,
-                created["cwd"].as_str().map(str::to_owned).or(cwd),
-            )
-        } else {
-            (device_id, cwd)
-        };
+        self.zeron.mutate(mutate).await?;
         if let Some(title) = args
             .title
             .as_deref()
@@ -2923,9 +2878,6 @@ mod tests {
                     RpcReply::Value(json!({ "id": "img:1", "name": params["name"] }))
                 }
                 methods::MUTATE | methods::QUEUE_COMMAND | methods::QUEUE_MESSAGE => {
-                    let cloud_create = method == methods::MUTATE
-                        && params["op"] == "createChat"
-                        && params["cloud"] == true;
                     let created_chat = (method == methods::MUTATE && params["op"] == "createChat").then(|| {
                         json!({
                             "id": params["chatId"], "deviceId": params["deviceId"],
@@ -2940,11 +2892,6 @@ mod tests {
                         .push((method.to_owned(), params));
                     if let Some(chat) = created_chat {
                         self.created_chats.lock().unwrap().push(chat);
-                    }
-                    if cloud_create {
-                        return Ok(RpcReply::Value(json!({
-                            "ok": true, "deviceId": "cloud-child", "cwd": "/home/user/app",
-                        })));
                     }
                     if method == methods::QUEUE_COMMAND
                         && let Some(barrier) = &self.dispatch_barrier
@@ -3307,15 +3254,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn replies_use_the_full_id_with_multiple_voice_orchestrators() {
-        let first = "voice-orchestrator-11111111-1111-4111-8111-111111111111";
-        let second = "voice-orchestrator-22222222-2222-4222-8222-222222222222";
+    async fn replies_use_the_full_id_with_ambiguous_chat_prefixes() {
+        let first = "shared-id-11111111-1111-4111-8111-111111111111";
+        let second = "shared-id-22222222-2222-4222-8222-222222222222";
         let world = Arc::new(World {
             extra_chats: [first, second]
                 .into_iter()
                 .map(|id| {
                     json!({
-                        "id": id, "deviceId": "dev-local", "title": "Voice session",
+                        "id": id, "deviceId": "dev-local", "title": "Session",
                         "archived": false, "createdAt": "2026-10-01T00:00:00Z"
                     })
                 })
@@ -3332,7 +3279,7 @@ mod tests {
         );
         let error = orchestrator
             .zeron
-            .resolve_chat("voice-or")
+            .resolve_chat("shared-i")
             .await
             .unwrap_err();
         assert!(error.to_string().contains("2 chats start with"), "{error}");
@@ -3808,7 +3755,7 @@ mod tests {
             (json!({ "isolation": "worktree", "prompt": "go", "branch": "chosen" }), "cannot be combined with branch"),
             (json!({ "isolation": "worktree", "prompt": "go", "cwd": repo.to_string_lossy() }), "cannot be combined with cwd"),
             (json!({ "isolation": "worktree", "prompt": "go", "kind": "chat" }), "only meaningful for kind subagent"),
-            (json!({ "isolation": "worktree", "prompt": "go", "cloud": true }), "cannot be combined with cloud"),
+            (json!({ "cloud": true }), "Cloud chats are unavailable"),
             (json!({ "isolation": "worktree", "prompt": "go", "device": "dev-remote" }), "parent chat's device"),
         ] {
             let error = tools.call("create_chat", args).await.unwrap_err();
@@ -4296,36 +4243,6 @@ mod tests {
                 .iter()
                 .all(|(_, w)| w["parentChatId"] != "chat-beta-2")
         );
-    }
-
-    #[tokio::test]
-    async fn a_cloud_child_runs_on_its_own_machine_with_clouds_agents() {
-        let world = Arc::new(World::default());
-        let alpha = tools(world.clone(), origin("chat-alpha-1"));
-        let created = alpha
-            .call("create_chat", json!({"cloud": true}))
-            .await
-            .unwrap();
-        assert_eq!(created["deviceId"], "cloud-child");
-        assert_eq!(
-            created["harness"], "claude-code",
-            "Cloud's first agent by default"
-        );
-        let sent = world
-            .writes
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|(method, w)| method == methods::MUTATE && w["op"] == "createChat")
-            .map(|(_, w)| w.clone())
-            .unwrap();
-        assert_eq!(sent["cloud"], true);
-        assert_eq!(sent["parentChatId"], "chat-alpha-1");
-        let refused = alpha
-            .call("create_chat", json!({"cloud": true, "harness": "acp.gemini"}))
-            .await
-            .unwrap_err();
-        assert!(refused.contains("built-in agents only"), "{refused}");
     }
 
     #[tokio::test]

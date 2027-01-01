@@ -1,4 +1,4 @@
-import { b64urlEncode } from "./cloud/crypto";
+import { b64urlEncode } from "./device-crypto";
 
 export const STEP_UP_TTL_MS = 10 * 60_000;
 export const MAX_LIVE_STEP_UPS = 5;

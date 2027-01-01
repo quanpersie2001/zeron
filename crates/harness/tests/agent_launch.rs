@@ -124,7 +124,6 @@ fn harness(id: HarnessId, dir: &Path, executable: Option<&Path>) -> Box<dyn Harn
 async fn failure(harness: &dyn Harness, dir: &Path, env: BTreeMap<String, String>) -> String {
     let (_steer, steering) = mpsc::channel(8);
     let controls = RunControls {
-        realtime: None,
         execution_lease: None,
         steering,
         interrupt: CancellationToken::new(),

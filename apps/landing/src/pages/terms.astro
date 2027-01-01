@@ -2,7 +2,7 @@
 import Base from "../layouts/Base.astro";
 ---
 
-<Base title="Terms of Service — Zeron" description="Terms governing your use of zeron.sh, the Zeron apps, multi-device sync, and Zeron Cloud." downloads="/#downloads">
+<Base title="Terms of Service — Zeron" description="Terms governing your use of zeron.sh, the Zeron apps and multi-device sync." downloads="/#downloads">
   <article class="wrap prose">
     <h1>Terms of Service</h1>
     <p class="updated">Effective December 5, 2026</p>
@@ -10,7 +10,7 @@ import Base from "../layouts/Base.astro";
     <p class="lede">
       These Terms of Service (“Terms”) govern your access to and use of the
       Zeron website (zeron.sh), the Zeron desktop, CLI, and mobile apps,
-      multi-device sync, member cards, and Zeron Cloud (together, the
+      and multi-device sync (together, the
       “Services”), operated by 1499487 B.C. LTD. (“Zeron”, “we”, “us”). By
       using the Services, you agree to these Terms and our <a href="/privacy">Privacy Policy</a>.
     </p>
@@ -18,9 +18,8 @@ import Base from "../layouts/Base.astro";
     <h2>The short version</h2>
     <ul>
       <li>You keep full ownership of your code, prompts, chats, and projects. We do not train AI models on your content.</li>
-      <li>Zeron’s open-source software is licensed under the MIT License. These Terms cover zeron.sh, hosted sync, accounts, member cards, official app distributions, and Zeron Cloud.</li>
-      <li>Zeron controls coding agents and terminals on your devices and in Zeron Cloud. You are responsible for reviewing what agents do, securing devices signed in to your account, and vetting third-party plugins or templates you allow.</li>
-      <li>Zeron Cloud subscriptions renew monthly until canceled, and monthly plan credits expire at the end of each period. Prepaid credit packs do not expire while your account is active. Cloud machines are ephemeral workspaces, not permanent storage.</li>
+      <li>Zeron’s open-source software is licensed under the MIT License. These Terms cover zeron.sh, hosted sync, accounts and official app distributions.</li>
+      <li>Zeron controls coding agents and terminals on your devices. You are responsible for reviewing what agents do, securing devices signed in to your account, and vetting third-party plugins or templates you allow.</li>
       <li>This summary is here to help — the full terms below are what legally apply.</li>
     </ul>
 
@@ -46,15 +45,6 @@ import Base from "../layouts/Base.astro";
       believe your account has been compromised.
     </p>
 
-    <h3>Usernames and member cards</h3>
-    <p>
-      If you choose a username or enable a member card (for example, at <code>zeron.sh/@username</code> or <code>zeron.sh/c/username</code>),
-      that page and the profile details displayed on it are publicly visible.
-      Do not pick usernames that impersonate another person or organization,
-      infringe trademarks, or are abusive. We may reclaim, rename, or restrict
-      usernames that violate these Terms or appear to be squatted.
-    </p>
-
     <h2>Open-source software and our rights</h2>
     <p>
       Zeron’s open-source client and engine source code is available under the
@@ -67,7 +57,7 @@ import Base from "../layouts/Base.astro";
       non-exclusive, non-transferable, revocable license to access and use our
       hosted Services and official app distributions. All rights, title, and
       interest in the hosted Services, the Zeron name and logos, website
-      design, member card artwork, and proprietary infrastructure remain owned
+      design and proprietary infrastructure remain owned
       by 1499487 B.C. LTD. and its licensors.
     </p>
     <p>
@@ -86,8 +76,7 @@ import Base from "../layouts/Base.astro";
       To run the Services, you grant us a limited, non-exclusive, worldwide,
       royalty-free license to host, store, copy, transmit, relay, and display
       Your Content solely as needed to provide, maintain, secure, and support
-      the Services for you (including displaying any public member card or
-      profile information you choose to make public). This license ends when
+      the Services for you. This license ends when
       you delete Your Content or your account, subject to the deletion and
       backup timelines described in our <a href="/privacy">Privacy Policy</a>.
     </p>
@@ -135,44 +124,6 @@ import Base from "../layouts/Base.astro";
       others’ rights.
     </p>
 
-    <h2>Zeron Cloud, billing, and credits</h2>
-
-    <h3>Plans, credit packs, and renewal</h3>
-    <p>
-      Zeron Cloud provides hosted sandbox machines billed through Stripe via
-      recurring monthly subscription plans and one-off prepaid credit packs:
-    </p>
-    <ul>
-      <li><strong>Monthly plans.</strong> Subscriptions renew automatically at the end of each billing period unless you cancel before the renewal date in your billing settings. Each paid period grants that plan’s credit allowance, and unused plan credits expire when the period ends.</li>
-      <li><strong>Credit packs.</strong> Prepaid credit packs are one-off purchases. Their credits do not expire while your account remains active and are spent after your current period’s plan credits.</li>
-      <li><strong>Metering.</strong> Cloud usage is metered in credits based on actual machine runtime and machine size, reconciled against our sandbox provider’s usage meter. Credits have no cash value, cannot be redeemed for money, and are non-transferable.</li>
-    </ul>
-
-    <h3>Ephemeral cloud machines</h3>
-    <p>
-      Cloud machines automatically sleep when idle and are permanently deleted
-      when you delete a session or close your account. Treat cloud machines as
-      temporary development environments rather than durable storage — commit
-      and push important changes to Git or keep your own backups.
-    </p>
-
-    <h3>Pricing, taxes, refunds, and failed payments</h3>
-    <p>
-      Prices are stated in U.S. dollars (USD) unless noted otherwise and
-      exclude applicable taxes, which may be calculated and collected at
-      checkout. We may change recurring subscription prices or credit rates by
-      giving at least 30 days’ advance notice; continuing your subscription
-      after a price change takes effect means you accept the new price.
-    </p>
-    <p>
-      Except where required by applicable law or if we made a billing error,
-      subscription fees and credit purchases are non-refundable and we do not
-      provide prorated refunds for partial billing periods. If you believe you
-      were charged in error, contact <a href="mailto:sina@zeron.sh">sina@zeron.sh</a>. If a payment fails or
-      is disputed or reversed, we may suspend or restrict access to Zeron Cloud
-      until the balance is resolved.
-    </p>
-
     <h2>Acceptable use</h2>
     <p>
       You agree not to misuse the Services. In particular, you will not — and
@@ -180,15 +131,14 @@ import Base from "../layouts/Base.astro";
     </p>
     <ul>
       <li>break any applicable law or regulation, or infringe anyone else’s intellectual property, privacy, or other legal rights;</li>
-      <li>use Zeron Cloud or our infrastructure for cryptocurrency mining, denial-of-service attacks, spam, phishing, malware distribution, or unauthorized scanning or intrusion testing against third-party systems;</li>
-      <li>attempt to escape or tamper with cloud sandboxes, bypass usage metering, rate limits, or quotas, or access another user’s account, sessions, or data;</li>
+      <li>use our infrastructure for cryptocurrency mining, denial-of-service attacks, spam, phishing, malware distribution, or unauthorized scanning or intrusion testing against third-party systems;</li>
+      <li>attempt to bypass rate limits, or quotas, or access another user’s account, sessions, or data;</li>
       <li>probe, scan, or disrupt our hosted infrastructure without our prior written permission;</li>
-      <li>resell, rent, or share access to Zeron Cloud compute or accounts in a way that circumvents per-account limits without our written permission;</li>
-      <li>publish unlawful, fraudulent, defamatory, or abusive material on public pages such as member cards.</li>
+      <li>resell, rent, or share access to Zeron accounts in a way that circumvents per-account limits without our written permission;</li>
+      <li>publish unlawful, fraudulent, defamatory, or abusive material on public pages.</li>
     </ul>
     <p>
-      We may enforce reasonable operational limits — including limits on
-      concurrent cloud machines, idle sleep timeouts, and request rates — to
+      We may enforce reasonable request limits to
       keep the Services secure and reliable for everyone.
     </p>
 
@@ -204,15 +154,12 @@ import Base from "../layouts/Base.astro";
 
     <h2>Suspension and termination</h2>
     <p>
-      You may stop using Zeron at any time, cancel a Zeron Cloud subscription
-      through your billing settings, or request deletion of your account and
+      You may stop using Zeron at any time or request deletion of your account and
       associated data as described in our <a href="/privacy#delete-account">Privacy Policy</a>.
     </p>
     <p>
-      We may suspend or terminate your access to the Services — including
-      stopping or deleting active cloud machines — if you materially breach
-      these Terms, abuse Zeron Cloud or our infrastructure, fail to pay fees
-      owed, create a security or legal risk, or when required by law. Where
+      We may suspend or terminate your access to the Services if you materially breach
+      these Terms, abuse our infrastructure, create a security or legal risk, or when required by law. Where
       reasonable and permitted, we will notify you before acting; in urgent
       cases involving abuse, security, or legal compliance, we may suspend or
       terminate access immediately.
@@ -237,8 +184,7 @@ import Base from "../layouts/Base.astro";
     <p>
       Without limiting the above, we do not warrant that coding agent outputs
       will be accurate, complete, or safe, that third-party integrations,
-      plugins, or templates will work without error, or that data stored on
-      cloud machines will never be lost. Some jurisdictions do not allow
+      plugins, or templates will work without error. Some jurisdictions do not allow
       certain warranty exclusions, so parts of this section may not apply to
       you.
     </p>

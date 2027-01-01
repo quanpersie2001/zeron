@@ -12,7 +12,6 @@ import {
   runErrorRetentionCron,
   TransientDurableObjectError
 } from "../../src/errors";
-import { signPayload } from "../../src/cloud/stripe";
 import type { Env } from "../../src/env";
 import { handleUserDirectoryRoute } from "../../src/user-directory";
 import worker from "./fixture";
@@ -842,142 +841,6 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
       expect(await res.json()).toEqual({ error: "unavailable" });
     }
 
-    // 10. Quota-consuming GET /username/check must NOT retry on DO disconnect (safeToRetry: false).
-    {
-      const { ctx, flush } = makeCtx();
-      let checkCalls = 0;
-      const testEnv = {
-        ...env,
-        AUTH_MODE: "dev",
-        USER_DIRECTORY: {
-          idFromName: (n: string) => n,
-          get: () => ({
-            checkUsername: async () => {
-              checkCalls += 1;
-              throw new Error("Network connection lost.");
-            }
-          })
-        }
-      } as unknown as Env;
-      const res = await worker.fetch(
-        new Request("https://edge.zeron.sh/username/check?username=alice", { headers: devAuthHeader }),
-        testEnv,
-        ctx
-      );
-      await flush();
-      expect(checkCalls).toBe(1);
-      expect(res.status).toBe(503);
-      expect(res.headers.get("retry-after")).toBeNull();
-      expect(await res.json()).toEqual({ error: "unavailable" });
-    }
-
-    // 11. Post-write read inside POST /admin/usernames/face retries the read internally
-    //     once, and if both reads fail transiently it must NOT advertise client replay
-    //     (no Retry-After / retryable: true on a POST).
-    {
-      const { ctx, flush } = makeCtx();
-      let faceCalls = 0;
-      let cardCalls = 0;
-      const testEnv = {
-        ...env,
-        USER_DIRECTORY: {
-          idFromName: (n: string) => n,
-          get: () => ({
-            setCardFace: async () => {
-              faceCalls += 1;
-              return "alice";
-            },
-            card: async () => {
-              cardCalls += 1;
-              throw new Error("Network connection lost.");
-            }
-          })
-        }
-      } as unknown as Env;
-      const res = await worker.fetch(
-        new Request("https://edge.zeron.sh/admin/usernames/face", {
-          method: "POST",
-          headers: {
-            authorization: `Bearer ${env.ADMIN_TOKEN}`,
-            "content-type": "application/json"
-          },
-          body: JSON.stringify({ userId: "user_0123456789ABCDEF", scene: 1, holo: null })
-        }),
-        testEnv,
-        ctx
-      );
-      await flush();
-      expect(faceCalls).toBe(1);
-      expect(cardCalls).toBe(2);
-      expect(res.status).toBe(503);
-      expect(res.headers.get("retry-after")).toBeNull();
-      expect(await res.json()).toEqual({ error: "unavailable" });
-
-      // Even called directly without the outer HTTP method guard, the thrown
-      // TransientDurableObjectError itself must mark safeToRetry: false after the write commits.
-      let directErr: unknown;
-      try {
-        await handleUserDirectoryRoute(
-          new Request("https://edge.zeron.sh/admin/usernames/face", {
-            method: "POST",
-            headers: {
-              authorization: `Bearer ${env.ADMIN_TOKEN}`,
-              "content-type": "application/json"
-            },
-            body: JSON.stringify({ userId: "user_0123456789ABCDEF", scene: 1, holo: null })
-          }),
-          testEnv,
-          new URL("https://edge.zeron.sh/admin/usernames/face")
-        );
-      } catch (e) {
-        directErr = e;
-      }
-      expect(directErr).toBeInstanceOf(TransientDurableObjectError);
-      expect((directErr as TransientDurableObjectError).safeToRetry).toBe(false);
-      expect((directErr as TransientDurableObjectError).afterRetry).toBe(true);
-    }
-
-    // 12. POST /auth/orgs existing-admin branch releases its claim outside WorkOS try/catch:
-    //     a DO disconnect during release runs once and returns 503 (never retried twice or 401).
-    {
-      const { ctx, flush } = makeCtx();
-      await workosControl("__users", { id: "user_org_existing", email: "org@zeron.sh", first_name: "Org", last_name: "Admin" });
-      await workosControl("__memberships", { user_id: "user_org_existing", organization_id: "org_existing_1", role: "admin" });
-      let releaseCalls = 0;
-      const testEnv = {
-        ...env,
-        AUTH_MODE: "dev",
-        WORKOS_API_KEY: "sk_workos_test",
-        USER_DIRECTORY: {
-          idFromName: (n: string) => n,
-          get: () => ({
-            claimOrgCreation: async () => ({ claimId: "claim-1" }),
-            releaseOrgCreation: async () => {
-              releaseCalls += 1;
-              throw new Error("Network connection lost.");
-            }
-          })
-        }
-      } as unknown as Env;
-      const res = await worker.fetch(
-        new Request("https://edge.zeron.sh/auth/orgs", {
-          method: "POST",
-          headers: {
-            authorization: "Bearer user_org_existing@org_existing_1",
-            "content-type": "application/json"
-          },
-          body: JSON.stringify({ name: "My Org" })
-        }),
-        testEnv,
-        ctx
-      );
-      await flush();
-      expect(res.status, await res.clone().text()).toBe(503);
-      expect(releaseCalls).toBe(1);
-      expect(res.headers.get("retry-after")).toBeNull();
-      expect(await res.json()).toEqual({ error: "unavailable" });
-    }
-
     // 13. DO storage-reset error on GET /chat2/:id/rows must NOT retry automatically
     //     or advertise replay (because /rows runs legacy-read/wake/stale-queue mutations),
     //     while still grouping distinct chat UUIDs + Cloudflare reference ids into ONE warning.
@@ -1343,18 +1206,6 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
     const pluginKeyDelete = byFp.get("worker_error|edge|DELETE /plugin-keys/:key|Error: Network connection lost.");
     expect(pluginKeyDelete?.severity).toBe("warning");
     expect(pluginKeyDelete?.eventCount).toBe(1);
-    // Quota-consuming GET /username/check captured as grouped warning (eventCount 1):
-    const usernameCheck = byFp.get("worker_error|edge|GET /username/check|Error: Network connection lost.");
-    expect(usernameCheck?.severity).toBe("warning");
-    expect(usernameCheck?.eventCount).toBe(1);
-    // Post-write read on POST /admin/usernames/face captured as grouped warning (eventCount 1):
-    const faceWrite = byFp.get("worker_error|edge|POST /admin/usernames/face|Error: Network connection lost.");
-    expect(faceWrite?.severity).toBe("warning");
-    expect(faceWrite?.eventCount).toBe(1);
-    // Existing-admin release on POST /auth/orgs captured as grouped warning (eventCount 1):
-    const orgRelease = byFp.get("worker_error|edge|POST /auth/orgs|Error: Network connection lost.");
-    expect(orgRelease?.severity).toBe("warning");
-    expect(orgRelease?.eventCount).toBe(1);
     // DO storage-reset on GET /chat2/:id/rows grouped across chat UUIDs + reference ids into ONE warning (eventCount 2):
     const chatRowsReset = byFp.get(
       "worker_error|edge|GET /chat2/:id/rows|Error: Internal error in Durable Object storage caused object to be reset; reference = <ref>"
@@ -1390,7 +1241,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
     const registryBeatWarn = byFp.get("worker_error|edge|GET /registry/:orgId/rows|Error: Network connection lost.");
     expect(registryBeatWarn?.severity).toBe("warning");
     expect(registryBeatWarn?.eventCount).toBe(1);
-    expect(list.total).toBe(19);
+    expect(list.total).toBe(16);
   });
 
   it("reconciles stranded image quota on repeated DELETE after R2 deletion disconnects before dropImage", async () => {
@@ -1610,7 +1461,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
     await nextHolder!.release();
   });
 
-  it("does not replay runner registry row polls while still retrying ordinary user reads", async () => {
+  it("retries ordinary user reads", async () => {
     const makeCtx = () => {
       const pending: Promise<unknown>[] = [];
       const ctx = {
@@ -1621,37 +1472,6 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
       } as unknown as ExecutionContext;
       return { ctx, flush: () => Promise.all(pending) };
     };
-
-    {
-      const { ctx, flush } = makeCtx();
-      let runnerCalls = 0;
-      const testEnv = {
-        ...env,
-        AUTH_MODE: "dev",
-        REGISTRY_ROOMS: {
-          idFromName: (n: string) => n,
-          get: () => ({
-            fetch: async () => {
-              runnerCalls += 1;
-              if (runnerCalls === 1) throw new Error("Network connection lost.");
-              return new Response(JSON.stringify({ rows: [] }), { status: 200 });
-            }
-          })
-        }
-      } as unknown as Env;
-      const res = await worker.fetch(
-        new Request("https://edge.zeron.sh/registry/org_1/rows?after=0", {
-          headers: { authorization: "Bearer runner:user_1@org_1:dev_1" }
-        }),
-        testEnv,
-        ctx
-      );
-      await flush();
-      expect(runnerCalls).toBe(1);
-      expect(res.status).toBe(503);
-      expect(res.headers.get("retry-after")).toBeNull();
-      expect(await res.json()).toEqual({ error: "unavailable" });
-    }
 
     {
       const { ctx, flush } = makeCtx();
@@ -1786,7 +1606,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
     expect(list.total).toBe(2);
   });
 
-  it("handles account-level DO overload and Cloudflare internal DO errors across device WS, safe reads, cloud, vault, and runner gate", async () => {
+  it("handles account-level DO overload and Cloudflare internal DO errors across device WS, safe reads and vault", async () => {
     const makeCtx = () => {
       const pending: Promise<unknown>[] = [];
       const ctx = {
@@ -1937,95 +1757,6 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
       expect(await res.json()).toEqual({ error: "unavailable", retryable: true });
     }
 
-    // 5. GET /cloud/:orgId/plan-usage overload returns 503 with Retry-After: 5 and grouped warning (not 500).
-    {
-      const { ctx, flush } = makeCtx();
-      let usageCalls = 0;
-      const testEnv = {
-        ...env,
-        AUTH_MODE: "dev",
-        CLOUD_ACCOUNTS: {
-          idFromName: (n: string) => n,
-          get: () => ({
-            reportedUsage: async () => {
-              usageCalls += 1;
-              throw new Error(
-                "Your account is generating too much load on Durable Objects. Please back off and try again later."
-              );
-            }
-          })
-        }
-      } as unknown as Env;
-      const res = await worker.fetch(
-        new Request("https://edge.zeron.sh/cloud/org_1/plan-usage", { headers: devAuthHeader }),
-        testEnv,
-        ctx
-      );
-      await flush();
-      expect(usageCalls).toBe(1);
-      expect(res.status).toBe(503);
-      expect(res.headers.get("retry-after")).toBe("5");
-      expect(await res.json()).toEqual({ error: "overloaded" });
-    }
-
-    // 6. Runner admission gate hitting RegistryRoom overload returns 503 with Retry-After: 5 AND records grouped warning.
-    {
-      const { ctx, flush } = makeCtx();
-      const testEnv = {
-        ...env,
-        AUTH_MODE: "dev",
-        REGISTRY_ROOMS: {
-          idFromName: (n: string) => n,
-          get: () => ({
-            fetch: async () => {
-              throw new Error("Durable Object is overloaded. Requests queued for too long.");
-            }
-          })
-        }
-      } as unknown as Env;
-      const res = await worker.fetch(
-        new Request("https://edge.zeron.sh/device/other-device/ws?role=client", {
-          headers: { authorization: "Bearer runner:user_1@org_1:cloud-1", upgrade: "websocket" }
-        }),
-        testEnv,
-        ctx
-      );
-      await flush();
-      expect(res.status).toBe(503);
-      expect(res.headers.get("retry-after")).toBe("5");
-      expect(await res.json()).toEqual({ error: "overloaded" });
-    }
-
-    // 7. Cloud status RPC and Vault status RPC hitting DO overload return 503 + Retry-After: 5 AND record grouped warnings.
-    {
-      const { ctx, flush } = makeCtx();
-      const testEnv = {
-        ...env,
-        AUTH_MODE: "dev",
-        CLOUD_ACCOUNTS: {
-          idFromName: (n: string) => n,
-          get: () => ({
-            status: async () => {
-              throw new Error(
-                "Your account is generating too much load on Durable Objects. Please back off and try again later."
-              );
-            }
-          })
-        }
-      } as unknown as Env;
-      const res = await worker.fetch(
-        new Request("https://edge.zeron.sh/cloud/org_1", { headers: devAuthHeader }),
-        testEnv,
-        ctx
-      );
-      await flush();
-      expect(res.status).toBe(503);
-      expect(res.headers.get("retry-after")).toBe("5");
-      expect(await res.json()).toEqual({ error: "overloaded" });
-    }
-
-    // Vault service-binding failures keep the generic Vault 503 response without misattributing
-    // untyped service-binding RPC errors as Durable Object warnings.
     {
       const { ctx, flush } = makeCtx();
       const testEnv = {
@@ -2079,83 +1810,6 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
       expect(await res.json()).toEqual({ error: "unavailable" });
     }
 
-    // 9. Opaque Cloudflare DO internal errors on CloudAccount status, Stripe webhook applyBillingEvent,
-    //    Vault status, and runner admission gate return 503 unavailable without retrying AND record grouped warnings.
-    {
-      const { ctx, flush } = makeCtx();
-      let cloudStatusCalls = 0;
-      const testEnv = {
-        ...env,
-        AUTH_MODE: "dev",
-        CLOUD_ACCOUNTS: {
-          idFromName: (n: string) => n,
-          get: () => ({
-            status: async () => {
-              cloudStatusCalls += 1;
-              throw new Error("internal error; reference = cld0stat1234567890abcdef");
-            }
-          })
-        }
-      } as unknown as Env;
-      const res = await worker.fetch(
-        new Request("https://edge.zeron.sh/cloud/org_1", { headers: devAuthHeader }),
-        testEnv,
-        ctx
-      );
-      await flush();
-      expect(cloudStatusCalls).toBe(1);
-      expect(res.status).toBe(503);
-      expect(res.headers.get("retry-after")).toBeNull();
-      expect(await res.json()).toEqual({ error: "unavailable" });
-    }
-
-    {
-      const { ctx, flush } = makeCtx();
-      let webhookCalls = 0;
-      const secret = "whsec_test_opaque_do";
-      const ts = Math.floor(Date.now() / 1000);
-      const payload = JSON.stringify({
-        id: "evt_opaque_1",
-        type: "checkout.session.completed",
-        data: {
-          object: {
-            id: "cs_test_1",
-            mode: "subscription",
-            customer: "cus_123",
-            metadata: { orgId: "org_1", userId: "user_1" }
-          }
-        }
-      });
-      const sig = await signPayload(secret, ts, payload);
-      const testEnv = {
-        ...env,
-        STRIPE_WEBHOOK_SECRET: secret,
-        CLOUD_ACCOUNTS: {
-          idFromName: (n: string) => n,
-          get: () => ({
-            applyBillingEvent: async () => {
-              webhookCalls += 1;
-              throw new Error("internal error; reference = str0hook1234567890abcdef");
-            }
-          })
-        }
-      } as unknown as Env;
-      const res = await worker.fetch(
-        new Request("https://edge.zeron.sh/stripe/webhook", {
-          method: "POST",
-          headers: { "content-type": "application/json", "stripe-signature": `t=${ts},v1=${sig}` },
-          body: payload
-        }),
-        testEnv,
-        ctx
-      );
-      await flush();
-      expect(webhookCalls).toBe(1);
-      expect(res.status).toBe(503);
-      expect(res.headers.get("retry-after")).toBeNull();
-      expect(await res.json()).toEqual({ error: "unavailable" });
-    }
-
     {
       const { ctx, flush } = makeCtx();
       let vaultCalls = 0;
@@ -2181,36 +1835,6 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
       expect(await res.json()).toEqual({ error: "unavailable", message: "The credential vault is unavailable." });
     }
 
-    {
-      const { ctx, flush } = makeCtx();
-      let admitCalls = 0;
-      const testEnv = {
-        ...env,
-        AUTH_MODE: "dev",
-        REGISTRY_ROOMS: {
-          idFromName: (n: string) => n,
-          get: () => ({
-            fetch: async () => {
-              admitCalls += 1;
-              throw new Error("internal error; reference = reg0gate1234567890abcdef");
-            }
-          })
-        }
-      } as unknown as Env;
-      const res = await worker.fetch(
-        new Request("https://edge.zeron.sh/device/other-device/ws?role=client", {
-          headers: { authorization: "Bearer runner:user_1@org_1:cloud-1", upgrade: "websocket" }
-        }),
-        testEnv,
-        ctx
-      );
-      await flush();
-      expect(admitCalls).toBe(1);
-      expect(res.status).toBe(503);
-      expect(res.headers.get("retry-after")).toBeNull();
-      expect(await res.json()).toEqual({ error: "unavailable" });
-    }
-
     const listRes = await SELF.fetch("https://admin.zeron.sh/api/errors/issues?status=all", {
       headers: { authorization: `Bearer ${env.ADMIN_TOKEN}` }
     });
@@ -2220,43 +1844,16 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
     };
     const byFp = new Map(list.issues.map((i) => [i.fingerprint, i]));
     expect(
-      byFp.get(
-        "worker_error|edge|GET /device/:id/ws|Error: Your account is generating too much load on Durable Objects. Please back off and try again later."
-      )
-    ).toMatchObject({ severity: "warning", eventCount: 1 });
-    expect(
-      byFp.get("worker_error|edge|GET /device/:id/ws|Error: Durable Object is overloaded. Requests queued for too long.")
+      byFp.get("worker_error|edge|GET /device/:id/ws|Error: Your account is generating too much load on Durable Objects. Please back off and try again later.")
     ).toMatchObject({ severity: "warning", eventCount: 1 });
     expect(
       byFp.get("worker_error|edge|GET /device/:id/ws|CloudflareInternalDurableObjectError: internal error; reference = <ref>")
     ).toMatchObject({
       severity: "warning",
-      eventCount: 3
+      eventCount: 2
     });
     expect(
       byFp.get("worker_error|edge|GET /chat2/:id/stats|CloudflareInternalDurableObjectError: internal error; reference = <ref>")
-    ).toMatchObject({
-      severity: "warning",
-      eventCount: 1
-    });
-    expect(
-      byFp.get(
-        "worker_error|edge|GET /cloud/:orgId/plan-usage|Error: Your account is generating too much load on Durable Objects. Please back off and try again later."
-      )
-    ).toMatchObject({ severity: "warning", eventCount: 1 });
-    expect(
-      byFp.get(
-        "worker_error|edge|GET /cloud/:orgId|Error: Your account is generating too much load on Durable Objects. Please back off and try again later."
-      )
-    ).toMatchObject({ severity: "warning", eventCount: 1 });
-    expect(
-      byFp.get("worker_error|edge|GET /cloud/:orgId|CloudflareInternalDurableObjectError: internal error; reference = <ref>")
-    ).toMatchObject({
-      severity: "warning",
-      eventCount: 1
-    });
-    expect(
-      byFp.get("worker_error|edge|POST /stripe/webhook|CloudflareInternalDurableObjectError: internal error; reference = <ref>")
     ).toMatchObject({
       severity: "warning",
       eventCount: 1
@@ -2276,7 +1873,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
     expect(
       byFp.has("worker_error|edge|GET /device/:id/status|CloudflareInternalDurableObjectError: internal error; reference = <ref>")
     ).toBe(false);
-    expect(list.total).toBe(9);
+    expect(list.total).toBe(4);
 
     // Verify stored warning event context records effective overload & replay eligibility even for plain message-only errors:
     const ctxRows = await env.ERRORS_DB.prepare(
@@ -2290,17 +1887,6 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
         r.context_json ? (JSON.parse(r.context_json) as Record<string, unknown>) : null
       ])
     );
-    // Message-only account-level DO overload (no raw `.overloaded` property)
-    expect(
-      ctxByMsg.get(
-        "worker_error|edge|GET /device/:id/ws|Error: Your account is generating too much load on Durable Objects. Please back off and try again later.::Error: Your account is generating too much load on Durable Objects. Please back off and try again later."
-      )
-    ).toMatchObject({ overloaded: true, retryable: false });
-    expect(
-      ctxByMsg.get(
-        "worker_error|edge|GET /device/:id/ws|Error: Your account is generating too much load on Durable Objects. Please back off and try again later.::Error: Your account is generating too much load on Durable Objects. Please back off and try again later."
-      )?.rawOverloaded
-    ).toBeUndefined();
     // Plain opaque error exhausting safe-read retries (GET /chat2/:id/stats)
     expect(
       ctxByMsg.get(
@@ -2311,17 +1897,6 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
     expect(
       ctxByMsg.get(
         "worker_error|edge|GET /device/:id/ws|CloudflareInternalDurableObjectError: internal error; reference = <ref>::CloudflareInternalDurableObjectError: internal error; reference = fsm4902qo7ine53f5pq3kg4t"
-      )
-    ).toMatchObject({ overloaded: false, retryable: false });
-    // Plain opaque error on CloudAccount status and Stripe webhook
-    expect(
-      ctxByMsg.get(
-        "worker_error|edge|GET /cloud/:orgId|CloudflareInternalDurableObjectError: internal error; reference = <ref>::CloudflareInternalDurableObjectError: internal error; reference = cld0stat1234567890abcdef"
-      )
-    ).toMatchObject({ overloaded: false, retryable: false });
-    expect(
-      ctxByMsg.get(
-        "worker_error|edge|POST /stripe/webhook|CloudflareInternalDurableObjectError: internal error; reference = <ref>::CloudflareInternalDurableObjectError: internal error; reference = str0hook1234567890abcdef"
       )
     ).toMatchObject({ overloaded: false, retryable: false });
     // Known transient DO disconnect with explicit raw `retryable: false`
@@ -2656,73 +2231,4 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
     expect(issue?.severity).toBe("warning");
   });
 
-  it("surfaces DO overload on GET /cloud/:orgId/models as 503 Retry-After + grouped warning while preserving non-DO fallback", async () => {
-    const devAuthHeader = { authorization: "Bearer user_models@org_models_1" };
-    // 1. Overloaded CloudAccount RPC must NOT be swallowed into HTTP 200 empty catalogs:
-    {
-      const pending: Promise<unknown>[] = [];
-      const ctx = {
-        waitUntil: (p: Promise<unknown>) => pending.push(p),
-        passThroughOnException: () => {}
-      } as unknown as ExecutionContext;
-      const testEnv = {
-        ...env,
-        AUTH_MODE: "dev",
-        CLOUD_ACCOUNTS: {
-          idFromName: (n: string) => n,
-          get: () => ({
-            publishedModels: async () => {
-              throw new Error(
-                "Your account is generating too much load on Durable Objects. Please back off and try again later."
-              );
-            }
-          })
-        }
-      } as unknown as Env;
-      const res = await worker.fetch(
-        new Request("https://edge.zeron.sh/cloud/org_models_1/models", { headers: devAuthHeader }),
-        testEnv,
-        ctx
-      );
-      await Promise.all(pending);
-      expect(res.status).toBe(503);
-      expect(res.headers.get("retry-after")).toBe("5");
-      const issue = await env.ERRORS_DB.prepare(
-        "SELECT severity, fingerprint FROM error_issues WHERE fingerprint LIKE '%GET /cloud/:orgId/models%'"
-      ).first<{ severity: string; fingerprint: string }>();
-      expect(issue?.severity).toBe("warning");
-    }
-
-    // 2. Non-DO application error still falls back to built-in catalog with HTTP 200:
-    {
-      const pending: Promise<unknown>[] = [];
-      const ctx = {
-        waitUntil: (p: Promise<unknown>) => pending.push(p),
-        passThroughOnException: () => {}
-      } as unknown as ExecutionContext;
-      const testEnv = {
-        ...env,
-        AUTH_MODE: "dev",
-        CLOUD_ACCOUNTS: {
-          idFromName: (n: string) => n,
-          get: () => ({
-            publishedModels: async () => {
-              throw new Error("corrupted catalog blob");
-            }
-          })
-        }
-      } as unknown as Env;
-      const res = await worker.fetch(
-        new Request("https://edge.zeron.sh/cloud/org_models_1/models", { headers: devAuthHeader }),
-        testEnv,
-        ctx
-      );
-      await Promise.all(pending);
-      expect(res.status).toBe(200);
-      const body = (await res.json()) as { models: Record<string, unknown>; catalogs: Record<string, unknown> };
-      expect(body.models).toBeTypeOf("object");
-      expect(Object.keys(body.models).length).toBeGreaterThan(0);
-      expect(body.catalogs).toEqual({});
-    }
-  });
 });

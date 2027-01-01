@@ -16,8 +16,6 @@ local Favorites = require("@account/model_favorites")
 local route = require("@app/screens/shell/route")
 local Where = require("@app/screens/chat/where")
 local Dock = require("@app/screens/chat/dock")
-local CloudTray = require("@app/screens/chat/cloud_tray")
-local LinkNotice = require("@app/screens/chat/link_notice")
 local ReplyImages = require("@app/screens/chat/reply_images")
 local LaneLinks = require("@app/screens/chat/links/lane")
 local Shared = require("@app/screens/chat/shared")
@@ -140,19 +138,6 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 	end)
 	local tray = ui.state(`chat_split_tray_{chat}`, nil :: any)
 	local session = view.session
-	local machine = CloudTray.bind {
-		chat = function(): string?
-			return chat
-		end,
-		device = function(): string?
-			local s = session:get()
-			return s and s.device
-		end,
-		running = function(): boolean
-			local s = session:get()
-			return s ~= nil and s.running == true
-		end,
-	}
 	local editing = ui.state(`chat_lane_editing_{chat}`, nil :: { item: string, aside: string, aside_cargo: { any }?, aside_atoms: { any }? }?)
 	local edits = Asks.queue_edits {
 		id = function(): string?
@@ -695,20 +680,11 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		notice = ui.computed(function(): any
 			local file = side.file_notice:get()
 			if file then return { tone = "danger", text = file } end
-			local mine = notice:get()
-			if mine then
-				return mine
-			end
-			local link = machine.cloud_link(Draft.has_text(draft))
-			return if link then LinkNotice.of { cloud = link } else nil
+			return notice:get()
 		end),
 		on_dismiss_notice = function()
 			notice:set(nil)
 		end,
-		on_notice_action = machine.wake,
-		alerts = machine.alerts,
-		on_alert_action = machine.on_alert,
-		on_dismiss_alert = machine.dismiss,
 		harnesses = function(): { any }
 			return store.catalog:get().harnesses
 		end,

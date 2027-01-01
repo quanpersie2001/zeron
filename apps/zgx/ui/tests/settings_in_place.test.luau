@@ -1,3 +1,10 @@
+local function box(app: any, target: string): (number, number, number, number)
+	local tree: string = app:tree(target)
+	local line = string.match(tree, "[^\n]+") or ""
+	local x, y, w, h = line:match(" (%-?%d+),(%-?%d+) (%d+)x(%d+)")
+	return tonumber(x) or 0, tonumber(y) or 0, tonumber(w) or 0, tonumber(h) or 0
+end
+
 local function node(app: any, scope: string, kind: string, label: string): string?
 	for line in app:tree(scope):gmatch("[^\n]+") do
 		if line:find(` {kind} "{label}"`, 1, true) then
@@ -49,11 +56,13 @@ local function open(page: string?): any
 	return app
 end
 
-test("the pages list under Personal, Devices and Organization", function()
+test("the pages list under Personal and Devices without Organization or Members", function()
 	local app = open()
-	for _, label in { "Personal", "Devices", "Organization", "General", "Appearance", "Notifications", "Account", "Harnesses", "Members" } do
+	for _, label in { "Personal", "Devices", "General", "Appearance", "Notifications", "Account", "Harnesses" } do
 		expect(app:has(`{NAV} >> "{label}"`)).to_be(true)
 	end
+	expect(app:has(`{NAV} >> "Organization"`)).to_be(false)
+	expect(app:has(`{NAV} >> "Members"`)).to_be(false)
 	expect(app:has(`{NAV} >> "Profile"`)).to_be(false)
 	expect(app:state("shell_route_path")).to_be("/settings/general")
 	expect(shows(app, PAGE, "Send messages with")).to_be(true)
@@ -71,81 +80,15 @@ test("the search finds a page and a setting, and opens the setting's page at it"
 	app:frames(30)
 	expect(app:state("shell_route_path")).to_be("/settings/notifications")
 	expect(app:state("settings_search_lit")).to_be("sound_done")
-	app:fill(`{NAV} >> "Search settings"`, "members")
+	app:fill(`{NAV} >> "Search settings"`, "account")
 	app:frames(10)
-	expect(app:has(`#settings-search-results >> "Members"`)).to_be(true)
+	expect(app:has(`#settings-search-results >> "Account"`)).to_be(true)
 	app:fill(`{NAV} >> "Search settings"`, "zzzz")
 	app:frames(10)
 	expect(app:has(`#settings-search-results >> "No settings match."`)).to_be(true)
 	app:fill(`{NAV} >> "Search settings"`, "")
 	app:frames(10)
 	expect(app:has(`{NAV} >> "General"`)).to_be(true)
-end)
-
-test("a member joining and a role changed leave the other rows the same nodes", function()
-	local app = open("Members")
-	expect(asked(app, "account.members:org_1")).to_be(true)
-	local grace = node(app, PAGE, "text", "Grace Hopper")
-	local alan = node(app, PAGE, "text", "Alan Turing")
-	expect(grace).never.to_be_nil()
-	expect(alan).never.to_be_nil()
-	app:command("settings_stub.member_joins")
-	app:frames(20)
-	expect(shows(app, PAGE, "Edsger Dijkstra")).to_be(true)
-	expect(node(app, PAGE, "text", "Grace Hopper")).to_be(grace)
-	expect(node(app, PAGE, "text", "Alan Turing")).to_be(alan)
-	app:click(`{PAGE} >> "Grace Hopper's role"`)
-	app:frames(10)
-	app:click('role:menuitem "Admin"')
-	app:frames(20)
-	expect(asked(app, "account.set_role:om_grace")).to_be(true)
-	expect(node(app, PAGE, "text", "Grace Hopper")).to_be(grace)
-	expect(node(app, PAGE, "text", "Alan Turing")).to_be(alan)
-end)
-
-test("an invitation revoked goes at once, and comes back if the edge refuses", function()
-	local app = open("Members")
-	expect(shows(app, PAGE, "edsger@example.net")).to_be(true)
-	expect(shows(app, PAGE, "barbara@example.net")).to_be(true)
-	local barbara = node(app, PAGE, "text", "barbara@example.net")
-	app:command("settings_stub.refuse_next")
-	app:click(`{PAGE} >> role:button "Revoke"[1]`)
-	app:frames(20)
-	expect(shows(app, PAGE, "edsger@example.net")).to_be(true)
-	expect(app:has('"Couldn\'t revoke the invitation"')).to_be(true)
-	app:click(`{PAGE} >> role:button "Revoke"[1]`)
-	app:frames(20)
-	expect(shows(app, PAGE, "edsger@example.net")).to_be(false)
-	expect(node(app, PAGE, "text", "barbara@example.net")).to_be(barbara)
-end)
-
-test("inviting sends, keeps those that didn't go, and lists the rest as invited", function()
-	local app = open("Members")
-	app:click(`{PAGE} >> role:button "Invite"`)
-	app:frames(20)
-	app:type('"Email addresses"', "linus@example.net, taken@example.net,")
-	app:frames(5)
-	app:click('role:button "Send invites"')
-	app:frames(20)
-	expect(asked(app, "account.invite:2")).to_be(true)
-	expect(app:has('"Already a member or invited."')).to_be(true)
-	expect(shows(app, PAGE, "linus@example.net")).to_be(true)
-end)
-
-test("a member who isn't an admin sees roles, not the ways to change them", function()
-	local app = mount("shell_fixture.luau")
-	app:resize(1200, 900)
-	app:frames(30)
-	app:command("settings_stub.sign_in")
-	app:command("settings_stub.not_admin")
-	app:command("shell.settings")
-	app:frames(20)
-	app:click(`{NAV} >> "Members"`)
-	app:frames(30)
-	expect(shows(app, PAGE, "Grace Hopper")).to_be(true)
-	expect(app:has(`{PAGE} >> role:button "Invite"`)).to_be(false)
-	expect(app:has(`{PAGE} >> "Grace Hopper's role"`)).to_be(false)
-	expect(asked(app, "account.invitations:org_1")).to_be(false)
 end)
 
 test("your name saves in place, the field and the page staying the same nodes", function()
@@ -184,19 +127,11 @@ test("an engine switch flips at once, and back if refused", function()
 	expect(app:tree(credit)).never.to_contain("unchecked")
 end)
 
-test("opening a page asks once a visit, not again as it builds again", function()
-	local app = open("Members")
-	local n = 0
-	for _, c in calls(app) do
-		n += if c == "account.orgs" then 1 else 0
-	end
-	expect(n).to_be(1)
+test("opening Account asks once a visit, not again as it builds again", function()
+	local app = open("Account")
+	local n = call_count(app, "account.me")
 	app:frames(30)
-	local again = 0
-	for _, c in calls(app) do
-		again += if c == "account.orgs" then 1 else 0
-	end
-	expect(again).to_be(1)
+	expect(call_count(app, "account.me")).to_be(n)
 end)
 
 test("signing out asks first, then ends at setup", function()
@@ -217,13 +152,9 @@ test("each heading shows once, its pages under it, ahead of Archived", function(
 	local function at(label: string): number
 		return (tree:find(`"{label}"`, 1, true)) or 0
 	end
-	local _, headings = tree:gsub('"Organization"', "")
-	expect(headings).to_be(1)
 	expect(at("Personal") < at("General")).to_be(true)
 	expect(at("Account") < at("Devices")).to_be(true)
-	expect(at("Harnesses") < at("Organization")).to_be(true)
-	expect(at("Organization") < at("Members")).to_be(true)
-	expect(at("Members") < at("Archived")).to_be(true)
+	expect(at("Harnesses") < at("Archived")).to_be(true)
 end)
 
 test("Harnesses shows another device's agents when it's chosen", function()
@@ -243,33 +174,6 @@ test("Harnesses shows another device's agents when it's chosen", function()
 	app:frames(20)
 	expect(asked(app, "agents.target:")).to_be(true)
 	expect(shows(app, PAGE, "Claude Code")).to_be(true)
-end)
-
-local function box(app: any, target: string): (number, number, number, number)
-	local tree: string = app:tree(target)
-	local line = string.match(tree, "[^\n]+") or ""
-	local x, y, w, h = line:match(" (%-?%d+),(%-?%d+) (%d+)x(%d+)")
-	return tonumber(x) or 0, tonumber(y) or 0, tonumber(w) or 0, tonumber(h) or 0
-end
-
-test("Profile, too narrow for two columns, centres the card over groups at the page's measure", function()
-	local app = open("Account")
-	app:resize(760, 900)
-	app:frames(30)
-	local cx, cy, cw = box(app, "#setting-card")
-	local gx, gy, gw = box(app, "#setting-photo")
-	local tx = box(app, `{PAGE} >> role:heading "Account"`)
-	expect(cw > 0 and gw > 0).to_be(true)
-	expect(cy < gy).to_be(true)
-	expect(math.abs((cx + cw / 2) - (gx + gw / 2)) <= 1).to_be(true)
-	expect(tx - gx).to_be(16)
-	expect(gw > 400).to_be(true)
-	app:resize(1200, 900)
-	app:frames(30)
-	local cx2, cy2 = box(app, "#setting-card")
-	local gx2, gy2, gw2 = box(app, "#setting-photo")
-	expect(cx2 > gx2 + gw2).to_be(true)
-	expect(math.abs(cy2 - gy2) <= 1).to_be(true)
 end)
 
 test("a way in to the old Account page lands on Profile, at the account's rows", function()
@@ -326,22 +230,7 @@ test("Files: the autosave delay shows while Autosave is on, each kept as set", f
 	expect(app:state("settings_files_word_wrap")).to_be(true)
 end)
 
-test("Profile asks whether a username is free only while you're choosing one", function()
-	local app = open("Account")
-	app:wait('"never shown, only waited past"', { timeout_ms = 500 })
-	app:frames(10)
-	for _, c in calls(app) do
-		expect(string.find(c, "account.check_username", 1, true)).to_be_nil()
-	end
-	app:click(`{PAGE} >> role:button "Claim a username"`)
-	app:frames(10)
-	app:type('role:textbox "Username"', "ada")
-	app:wait('"never shown, only waited past"', { timeout_ms = 500 })
-	app:frames(10)
-	expect(asked(app, "account.check_username:ada")).to_be(true)
-end)
-
-test("Profile's fields stay the same nodes as the card moves over and beside them", function()
+test("Profile's fields stay the same nodes across resizes", function()
 	local app = open("Account")
 	local field = node(app, PAGE, "textbox", "Name")
 	expect(field).never.to_be_nil()
@@ -662,8 +551,7 @@ test("signed out, Account shows no forms: what an account gives, and the way to 
 	app:frames(30)
 	expect(app:has(`{PAGE} >> role:heading "Account"`)).to_be(true)
 	expect(shows(app, PAGE, "Sign in to show up as yourself across Zeron.")).to_be(true)
-	expect(shows(app, PAGE, "Your member card")).to_be(true)
-	expect(shows(app, PAGE, "Yours when you sign in")).to_be(true)
+	expect(shows(app, PAGE, "Your member card")).to_be(false)
 	for _, field in { 'role:textbox "Name"', 'role:textbox "Title"', 'role:button "Save changes"', 'role:button "Change"' } do
 		expect(app:has(`{PAGE} >> {field}`)).to_be(false)
 	end
@@ -677,7 +565,6 @@ test("signed out, Account shows no forms: what an account gives, and the way to 
 	app:command("settings_stub.sign_in")
 	app:frames(30)
 	expect(app:has(`{PAGE} >> role:textbox "Name"`)).to_be(true)
-	expect(shows(app, PAGE, "Yours when you sign in")).to_be(false)
 	app:scroll(PAGE, 3000)
 	app:frames(4)
 	expect(app:has(`{PAGE} >> role:button "Sign out"`)).to_be(true)
@@ -997,17 +884,17 @@ test("a photo the edge won't take says why, and the dialog stays to try another"
 end)
 
 test("the pages are one tab list: the open one selected, the arrows between them; the search's hint reads as one", function()
-	local app = open("Members")
+	local app = open("Account")
 	expect(app:has(`{NAV} >> role:tablist "Settings pages"`)).to_be(true)
 	expect(app:has(`{NAV} >> role:button "Back to chats"`)).to_be(true)
 	app:click(`{NAV} >> role:textbox "Search settings"`)
 	app:key("Tab")
 	app:frames(4)
-	expect(app:tree(`{NAV} >> role:tab "Members"`)).to_contain("focused")
+	expect(app:tree(`{NAV} >> role:tab "Account"`)).to_contain("focused")
 	expect(app:tree(`{NAV} >> role:tab "General"`)).never.to_contain("focused")
 	app:key("ArrowDown")
 	app:frames(4)
-	expect(app:tree(`{NAV} >> role:tab "Members"`)).never.to_contain("focused")
+	expect(app:tree(`{NAV} >> role:tab "Account"`)).never.to_contain("focused")
 	expect(app:tree(`{NAV} >> role:tablist "Settings pages"`)).to_contain("focused")
 	app:key("Tab")
 	app:frames(4)

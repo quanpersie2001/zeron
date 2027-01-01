@@ -83,16 +83,10 @@ class PlanTests(unittest.TestCase):
         self.assertTrue(plan.plan(f, "fast")["ios"])
 
     def test_ci_changes_run_everything(self):
-        daytime = set(plan.SUITE_JOBS) - set(plan.NIGHTLY_SUITES)
+        daytime = set(plan.SUITE_JOBS)
         self.assertEqual(selected(plan.plan(files("scripts/ci/admit.py"), "fast")), daytime)
         self.assertEqual(selected(plan.plan(None, "fast")), daytime)
         self.assertTrue(all(plan.plan(None, "full", nightly=True).values()))
-
-    def test_voice_runs_only_nightly(self):
-        change = files("crates/audio/src/aec.rs", patch="+let x = 1;")
-        self.assertFalse(plan.plan(change, "fast")["voice"])
-        self.assertFalse(plan.plan(change, "full")["voice"])
-        self.assertTrue(plan.plan(change, "full", nightly=True)["voice"])
 
     def test_zgx_runs_for_its_app_and_the_crates_it_builds(self):
         zgx = ["crates/engine/**", "crates/proto/**"]
@@ -148,10 +142,10 @@ class PlanTests(unittest.TestCase):
     def test_reservation(self):
         suites = plan.plan(files("Cargo.lock"), "full", nightly=True)
         counts = plan.reservation(plan.jobs_to_run(suites), "pull_request", "refs/pull/1/merge")
-        self.assertEqual(counts, {"linux": 7, "windows": 3, "macos": 3})
+        self.assertEqual(counts, {"linux": 6, "windows": 2, "macos": 3})
         main = plan.reservation(plan.jobs_to_run(suites), "push", "refs/heads/main")
-        self.assertEqual(main["linux"], 8)
-        self.assertEqual(plan.format_reservation(counts), "linux=7 windows=3 macos=3")
+        self.assertEqual(main["linux"], 7)
+        self.assertEqual(plan.format_reservation(counts), "linux=6 windows=2 macos=3")
         daytime = plan.reservation(plan.jobs_to_run(plan.plan(files("Cargo.lock"), "full")), "push",
                                    "refs/heads/main")
         self.assertEqual(daytime, {"linux": 7, "windows": 2, "macos": 3})
@@ -167,7 +161,6 @@ class WorkflowConsistencyTests(unittest.TestCase):
         "cursor": ("cursor-compatibility.yml", ["cursor-compatibility"]),
         "edge": ("preview-tests.yml", ["edge"]),
         "installer": ("linux-installer.yml", ["desktop-entry"]),
-        "voice": ("voice-tests.yml", ["offline-linux", "windows-runtime"]),
         "windows": ("windows.yml", ["tests", "app"]),
         "macos": ("macos.yml", ["macos-native"]),
         "ios": ("macos.yml", ["ios-core", "ios-tests"]),

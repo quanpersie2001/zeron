@@ -9,7 +9,6 @@ mod appshots;
 mod auth;
 mod carried_settings;
 mod chat;
-mod cloud;
 mod dev;
 mod dictation;
 mod completion;
@@ -21,7 +20,6 @@ mod errors;
 mod favicons;
 mod files;
 mod fonts;
-mod github;
 mod haptics;
 mod heap;
 mod heavier_text;
@@ -691,8 +689,6 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
         agents::install(&host);
         mcp::install(&host);
         acp_registry::install(cx, &host);
-        github::install(cx, &host);
-        cloud::install(cx, &host);
         sessions::install(cx, &host);
         updates::install(&host);
         projects::install(&host);
@@ -2603,7 +2599,6 @@ return ui.column {
                 "account.orgs",
                 "providers.list",
                 "registry.list",
-                "cloud.status",
             ] {
                 host.action(name, |_| {});
                 host.async_action(name, |_| async { Ok(zgx_script::Value::Nil) });

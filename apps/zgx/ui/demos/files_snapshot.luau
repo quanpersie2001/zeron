@@ -20,7 +20,6 @@ return {
 .github/workflows/release.yml	9288	
 .github/workflows/testflight.yml	14861	
 .github/workflows/ui-tests.yml	4957	
-.github/workflows/voice-tests.yml	3976	
 .github/workflows/weekly-tests.yml	1839	
 .github/workflows/windows.yml	9176	
 .github/workflows/zgx-preview.yml	10564	untracked
@@ -44,7 +43,6 @@ apps/android/app/src/main/AndroidManifest.xml	3605
 apps/android/app/src/main/java/sh/zeron/android/MainActivity.kt	4568	
 apps/android/app/src/main/java/sh/zeron/android/ZeronApplication.kt	910	
 apps/android/app/src/main/java/sh/zeron/android/core/AppModel.kt	32693	
-apps/android/app/src/main/java/sh/zeron/android/core/Cloud.kt	17611	
 apps/android/app/src/main/java/sh/zeron/android/core/CredentialStore.kt	4552	
 apps/android/app/src/main/java/sh/zeron/android/core/DeliveryService.kt	3736	
 apps/android/app/src/main/java/sh/zeron/android/core/Drafts.kt	588	
@@ -65,10 +63,6 @@ apps/android/app/src/main/java/sh/zeron/android/transcript/Visual.kt	20508
 apps/android/app/src/main/java/sh/zeron/android/transcript/Widgets.kt	18640	
 apps/android/app/src/main/java/sh/zeron/android/ui/AgentAccountsScreen.kt	23713	
 apps/android/app/src/main/java/sh/zeron/android/ui/ArchivedScreen.kt	6199	
-apps/android/app/src/main/java/sh/zeron/android/ui/BillingScreen.kt	18057	
-apps/android/app/src/main/java/sh/zeron/android/ui/CloudRepoPicker.kt	9137	
-apps/android/app/src/main/java/sh/zeron/android/ui/CloudSettingsScreen.kt	9121	
-apps/android/app/src/main/java/sh/zeron/android/ui/CloudUI.kt	13985	
 apps/android/app/src/main/java/sh/zeron/android/ui/Companions.kt	24282	
 apps/android/app/src/main/java/sh/zeron/android/ui/Components.kt	8111	
 apps/android/app/src/main/java/sh/zeron/android/ui/Composer.kt	24772	
@@ -76,7 +70,6 @@ apps/android/app/src/main/java/sh/zeron/android/ui/ComposerModel.kt	5096
 apps/android/app/src/main/java/sh/zeron/android/ui/ComposerParts.kt	16825	
 apps/android/app/src/main/java/sh/zeron/android/ui/ComposerSurface.kt	8956	
 apps/android/app/src/main/java/sh/zeron/android/ui/Expressive.kt	10285	
-apps/android/app/src/main/java/sh/zeron/android/ui/GitHubConnect.kt	10451	
 apps/android/app/src/main/java/sh/zeron/android/ui/ImageViewer.kt	7368	
 apps/android/app/src/main/java/sh/zeron/android/ui/ModelPicker.kt	21450	
 apps/android/app/src/main/java/sh/zeron/android/ui/NewProjectScreen.kt	11452	
@@ -93,20 +86,9 @@ apps/android/app/src/main/java/sh/zeron/android/ui/SubagentScreen.kt	10930
 apps/android/app/src/main/java/sh/zeron/android/ui/TabletShell.kt	11487	
 apps/android/app/src/main/java/sh/zeron/android/ui/TerminalScreen.kt	26012	
 apps/android/app/src/main/java/sh/zeron/android/ui/ZeronRoot.kt	26493	
-apps/android/app/src/main/java/sh/zeron/android/voice/VoiceCallService.kt	8195	
-apps/android/app/src/main/java/sh/zeron/android/voice/VoiceController.kt	29553	
-apps/android/app/src/main/java/sh/zeron/android/voice/VoiceControls.kt	15014	
-apps/android/app/src/main/java/sh/zeron/android/voice/VoiceHost.kt	4163	
-apps/android/app/src/main/java/sh/zeron/android/voice/VoiceMedia.kt	4760	
-apps/android/app/src/main/java/sh/zeron/android/voice/VoiceOrbView.kt	5025	
-apps/android/app/src/main/java/sh/zeron/android/voice/VoicePeer.kt	18328	
-apps/android/app/src/main/java/sh/zeron/android/voice/VoiceSettingsScreen.kt	12533	
-apps/android/app/src/main/java/sh/zeron/android/voice/VoiceStageScreen.kt	19096	
 apps/android/app/src/main/res/drawable/ic_launcher_inset.xml	186	
 apps/android/app/src/main/res/mipmap-anydpi/ic_launcher.xml	258	
 apps/android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_foreground.png	495361	
-apps/android/app/src/main/res/raw/voice_end.wav	165164	
-apps/android/app/src/main/res/raw/voice_start.wav	172844	
 apps/android/app/src/main/res/values-night/colors.xml	116	
 apps/android/app/src/main/res/values/colors.xml	166	
 apps/android/app/src/main/res/values/strings.xml	107	
@@ -128,14 +110,9 @@ apps/android/icons/layers.svg	699
 apps/android/icons/menu.svg	208	
 apps/android/icons/share.svg	361	
 apps/android/icons/zeron.svg	1976	
-apps/android/screenshots/accounts-cloud.png	74075	
 apps/android/screenshots/accounts-device.png	91162	
 apps/android/screenshots/attach-staged.png	159399	
-apps/android/screenshots/billing-plans.png	85782	
-apps/android/screenshots/billing.png	85917	
 apps/android/screenshots/chat.png	176298	
-apps/android/screenshots/cloud-repos.png	95014	
-apps/android/screenshots/cloud.png	115496	
 apps/android/screenshots/companions-expanded.png	126814	
 apps/android/screenshots/companions.png	143239	
 apps/android/screenshots/composer-focused.png	155454	
@@ -150,7 +127,6 @@ apps/android/screenshots/model-picker-dark.png	133017
 apps/android/screenshots/model-picker-new-session.png	72142	
 apps/android/screenshots/model-picker-provider.png	139571	
 apps/android/screenshots/model-picker.png	128825	
-apps/android/screenshots/new-session-cloud.png	43234	
 apps/android/screenshots/new-session.png	98350	
 apps/android/screenshots/project-sheet.png	74488	
 apps/android/screenshots/providers.png	86476	
@@ -196,127 +172,11 @@ apps/android/screenshots/welcome-agents.png	100285
 apps/android/screenshots/welcome-appearance.png	66757	
 apps/android/screenshots/welcome-github.png	67733	
 apps/android/settings.gradle.kts	530	
-apps/card-web/.gitignore	16	
-apps/card-web/README.md	8308	
-apps/card-web/art/aqueduct/back.webp	74958	
-apps/card-web/art/aqueduct/far.webp	74786	
-apps/card-web/art/aqueduct/near.webp	37784	
-apps/card-web/art/aurora/far.webp	24276	
-apps/card-web/art/aurora/near.webp	26242	
-apps/card-web/art/aurora/sky.webp	40606	
-apps/card-web/art/bamboo/back.webp	93238	
-apps/card-web/art/bamboo/detail.webp	23580	
-apps/card-web/art/bamboo/mid.webp	143910	
-apps/card-web/art/bamboo/near.webp	104074	
-apps/card-web/art/black-hole/back.webp	64326	
-apps/card-web/art/black-hole/far.webp	59522	
-apps/card-web/art/black-hole/near.webp	63630	
-apps/card-web/art/blossom/detail.webp	8078	
-apps/card-web/art/blossom/far.webp	26318	
-apps/card-web/art/blossom/near.webp	64486	
-apps/card-web/art/blossom/sky.webp	46716	
-apps/card-web/art/canyon/back.webp	60110	
-apps/card-web/art/canyon/detail.webp	7542	
-apps/card-web/art/canyon/mid.webp	60674	
-apps/card-web/art/canyon/near.webp	52202	
-apps/card-web/art/crystals/back.webp	96708	
-apps/card-web/art/crystals/far.webp	47618	
-apps/card-web/art/crystals/near.webp	36482	
-apps/card-web/art/dunes/detail.webp	4778	
-apps/card-web/art/dunes/far.webp	58032	
-apps/card-web/art/dunes/near.webp	28080	
-apps/card-web/art/dunes/sky.webp	45632	
-apps/card-web/art/forest/back.webp	96536	
-apps/card-web/art/forest/detail.webp	6520	
-apps/card-web/art/forest/mid.webp	154118	
-apps/card-web/art/forest/near.webp	94484	
-apps/card-web/art/icebergs/back.webp	76476	
-apps/card-web/art/icebergs/far.webp	85910	
-apps/card-web/art/icebergs/near.webp	40828	
-apps/card-web/art/kelp/back.webp	94200	
-apps/card-web/art/kelp/detail.webp	11246	
-apps/card-web/art/kelp/mid.webp	143710	
-apps/card-web/art/kelp/near.webp	112146	
-apps/card-web/art/lighthouse/far.webp	46686	
-apps/card-web/art/lighthouse/near.webp	28706	
-apps/card-web/art/lighthouse/sky.webp	42386	
-apps/card-web/art/lotus/back.webp	85956	
-apps/card-web/art/lotus/far.webp	120786	
-apps/card-web/art/lotus/near.webp	56276	
-apps/card-web/art/manifest.json	9572	
-apps/card-web/art/mycelium/back.webp	141838	
-apps/card-web/art/mycelium/far.webp	118022	
-apps/card-web/art/mycelium/near.webp	71466	
-apps/card-web/art/ravine/back.webp	104530	
-apps/card-web/art/ravine/detail.webp	26298	
-apps/card-web/art/ravine/mid.webp	105972	
-apps/card-web/art/ravine/near.webp	95658	
-apps/card-web/art/rooftops/back.webp	121274	
-apps/card-web/art/rooftops/far.webp	112704	
-apps/card-web/art/rooftops/near.webp	39508	
-apps/card-web/art/ruins/back.webp	104974	
-apps/card-web/art/ruins/far.webp	134982	
-apps/card-web/art/ruins/near.webp	77978	
-apps/card-web/art/salt-flats/back.webp	62390	
-apps/card-web/art/salt-flats/far.webp	86476	
-apps/card-web/art/salt-flats/near.webp	24446	
-apps/card-web/art/saturnine/back.webp	45258	
-apps/card-web/art/saturnine/detail.webp	4176	
-apps/card-web/art/saturnine/far.webp	87460	
-apps/card-web/art/saturnine/near.webp	8500	
-apps/card-web/art/station/back.webp	67518	
-apps/card-web/art/station/far.webp	86436	
-apps/card-web/art/station/near.webp	53010	
-apps/card-web/art/surf/back.webp	86802	
-apps/card-web/art/surf/far.webp	105510	
-apps/card-web/art/surf/near.webp	53704	
-apps/card-web/art/terraces/back.webp	94720	
-apps/card-web/art/terraces/far.webp	66138	
-apps/card-web/art/terraces/near.webp	60772	
-apps/card-web/art/tram/back.webp	90600	
-apps/card-web/art/tram/far.webp	119128	
-apps/card-web/art/tram/near.webp	35590	
-apps/card-web/art/violet-dusk/far.webp	36912	
-apps/card-web/art/violet-dusk/near.webp	27976	
-apps/card-web/art/violet-dusk/sky.webp	36066	
-apps/card-web/art/volcano/back.webp	57316	
-apps/card-web/art/volcano/far.webp	55842	
-apps/card-web/art/volcano/near.webp	32976	
-apps/card-web/art/wheat/back.webp	62764	
-apps/card-web/art/wheat/far.webp	74368	
-apps/card-web/art/wheat/near.webp	34008	
-apps/card-web/mock/members.json	5755	
-apps/card-web/site/card-page.js	2894	
-apps/card-web/site/card.css	1895	
-apps/card-web/site/card.js	49506	
-apps/card-web/site/fonts/geist-bold.woff2	23812	
-apps/card-web/site/fonts/geist-mono-medium.woff2	26056	
-apps/card-web/site/fonts/geist-mono.woff2	25448	
-apps/card-web/site/fonts/geist-semibold.woff2	23568	
-apps/card-web/site/pages.d.mts	1429	
-apps/card-web/site/pages.mjs	10955	
-apps/card-web/tools/.gitignore	14	
-apps/card-web/tools/behaviour.mjs	8634	
-apps/card-web/tools/browser.mjs	1427	
-apps/card-web/tools/build.mjs	5157	
-apps/card-web/tools/capture-web.mjs	3058	
-apps/card-web/tools/card-face.mjs	1803	
-apps/card-web/tools/compare-native.mjs	5322	
-apps/card-web/tools/compare.mjs	2696	
-apps/card-web/tools/fixtures/gallery.json	7420	
-apps/card-web/tools/fonts.mjs	1589	
-apps/card-web/tools/images.mjs	1853	
-apps/card-web/tools/package-lock.json	16074	
-apps/card-web/tools/package.json	315	
-apps/card-web/tools/png-strip.mjs	1626	
-apps/card-web/tools/serve.mjs	3407	
-apps/card-web/tools/weigh.mjs	3122	
 apps/ios/CoreFFI/module.modulemap	136	
 apps/ios/CoreFFI/zeron_coreFFI.h	161400	
 apps/ios/README.md	8647	
 apps/ios/Zeron.entitlements	246	
 apps/ios/Zeron.xcodeproj/project.pbxproj	24313	
-apps/ios/Zeron.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved	382	
 apps/ios/Zeron.xcodeproj/xcshareddata/xcschemes/Zeron.xcscheme	3266	
 apps/ios/Zeron/App/AppDelegate.swift	1147	
 apps/ios/Zeron/App/AppModel.swift	40192	
@@ -1274,16 +1134,6 @@ apps/ios/Zeron/Assets.xcassets/github-mark.imageset/Contents.json	234
 apps/ios/Zeron/Assets.xcassets/github-mark.imageset/github-mark.svg	665	
 apps/ios/Zeron/Assets.xcassets/zeron-logo.imageset/Contents.json	233	
 apps/ios/Zeron/Assets.xcassets/zeron-logo.imageset/zeron-logo.svg	1976	
-apps/ios/Zeron/Cloud/AgentAccountsViewController.swift	34665	
-apps/ios/Zeron/Cloud/BillingViewController.swift	25320	
-apps/ios/Zeron/Cloud/CloudRepoPickerViewController.swift	7650	
-apps/ios/Zeron/Cloud/CloudRoutes.swift	1572	
-apps/ios/Zeron/Cloud/CloudSettingsViewController.swift	9475	
-apps/ios/Zeron/Cloud/CloudStore.swift	15480	
-apps/ios/Zeron/Cloud/CloudUI.swift	11906	
-apps/ios/Zeron/Cloud/GitHubConnectViewController.swift	7071	
-apps/ios/Zeron/Cloud/OnboardingViewController.swift	31544	
-apps/ios/Zeron/Cloud/ProvidersViewController.swift	19782	
 apps/ios/Zeron/Companions/CompanionStrip.swift	6551	
 apps/ios/Zeron/Companions/CompanionsViewController.swift	25246	
 apps/ios/Zeron/Companions/SubagentViewController.swift	11652	
@@ -1344,50 +1194,8 @@ apps/ios/Zeron/Transcript/RowView.swift	25632
 apps/ios/Zeron/Transcript/ToolViews.swift	14367	
 apps/ios/Zeron/Transcript/TranscriptListView.swift	35605	
 apps/ios/Zeron/Transcript/VisualView.swift	20275	
-apps/ios/Zeron/Voice/CodexVoicePeer.swift	12029	
-apps/ios/Zeron/Voice/NativeVoiceMedia.swift	3290	
-apps/ios/Zeron/Voice/OrbView.swift	5426	
-apps/ios/Zeron/Voice/RemoteVoiceController.swift	14471	
-apps/ios/Zeron/Voice/Sounds/voice-end.wav	165164	
-apps/ios/Zeron/Voice/Sounds/voice-start.wav	172844	
-apps/ios/Zeron/Voice/ThinkingOrbs-LICENSE.txt	1533	
-apps/ios/Zeron/Voice/VoiceActivityController.swift	4039	
-apps/ios/Zeron/Voice/VoiceControls.swift	9965	
-apps/ios/Zeron/Voice/VoiceStageViewController.swift	21737	
-apps/ios/Zeron/Voice/VoiceViewController.swift	12271	
-apps/ios/Zeron/Voice/WebRTC-LICENSE.txt	1511	
-apps/ios/ZeronLiveActivity/Assets.xcassets/Contents.json	53	
-apps/ios/ZeronLiveActivity/Assets.xcassets/orb-awaiting-avatar.imageset/Contents.json	275	
-apps/ios/ZeronLiveActivity/Assets.xcassets/orb-awaiting-avatar.imageset/orb-awaiting-avatar.svg	10139	
-apps/ios/ZeronLiveActivity/Assets.xcassets/orb-awaiting-inline.imageset/Contents.json	275	
-apps/ios/ZeronLiveActivity/Assets.xcassets/orb-awaiting-inline.imageset/orb-awaiting-inline.svg	2251	
-apps/ios/ZeronLiveActivity/Assets.xcassets/orb-connecting-avatar.imageset/Contents.json	277	
-apps/ios/ZeronLiveActivity/Assets.xcassets/orb-connecting-avatar.imageset/orb-connecting-avatar.svg	11773	
-apps/ios/ZeronLiveActivity/Assets.xcassets/orb-connecting-inline.imageset/Contents.json	277	
-apps/ios/ZeronLiveActivity/Assets.xcassets/orb-connecting-inline.imageset/orb-connecting-inline.svg	667	
-apps/ios/ZeronLiveActivity/Assets.xcassets/orb-listening-avatar.imageset/Contents.json	276	
-apps/ios/ZeronLiveActivity/Assets.xcassets/orb-listening-avatar.imageset/orb-listening-avatar.svg	9863	
-apps/ios/ZeronLiveActivity/Assets.xcassets/orb-listening-inline.imageset/Contents.json	276	
-apps/ios/ZeronLiveActivity/Assets.xcassets/orb-listening-inline.imageset/orb-listening-inline.svg	3114	
-apps/ios/ZeronLiveActivity/Assets.xcassets/orb-muted-avatar.imageset/Contents.json	272	
-apps/ios/ZeronLiveActivity/Assets.xcassets/orb-muted-avatar.imageset/orb-muted-avatar.svg	25729	
-apps/ios/ZeronLiveActivity/Assets.xcassets/orb-muted-inline.imageset/Contents.json	272	
-apps/ios/ZeronLiveActivity/Assets.xcassets/orb-muted-inline.imageset/orb-muted-inline.svg	6569	
-apps/ios/ZeronLiveActivity/Assets.xcassets/orb-speaking-avatar.imageset/Contents.json	275	
-apps/ios/ZeronLiveActivity/Assets.xcassets/orb-speaking-avatar.imageset/orb-speaking-avatar.svg	31709	
-apps/ios/ZeronLiveActivity/Assets.xcassets/orb-speaking-inline.imageset/Contents.json	275	
-apps/ios/ZeronLiveActivity/Assets.xcassets/orb-speaking-inline.imageset/orb-speaking-inline.svg	10755	
-apps/ios/ZeronLiveActivity/Assets.xcassets/orb-working-avatar.imageset/Contents.json	274	
-apps/ios/ZeronLiveActivity/Assets.xcassets/orb-working-avatar.imageset/orb-working-avatar.svg	37737	
-apps/ios/ZeronLiveActivity/Assets.xcassets/orb-working-inline.imageset/Contents.json	274	
-apps/ios/ZeronLiveActivity/Assets.xcassets/orb-working-inline.imageset/orb-working-inline.svg	2896	
-apps/ios/ZeronLiveActivity/Info.plist	436	
-apps/ios/ZeronLiveActivity/VoiceLiveActivity.swift	9477	
-apps/ios/ZeronLiveActivity/ZeronLiveActivityBundle.swift	150	
-apps/ios/ZeronShared/VoiceActivity.swift	2191	
 apps/ios/ZeronTests/LineBreakAccuracyTests.swift	4147	
 apps/ios/ZeronTests/QueueEditTests.swift	1592	
-apps/ios/ZeronTests/RemoteVoiceLifecycleTests.swift	3193	
 apps/ios/ZeronUITests/AgentSenderTests.swift	2673	
 apps/ios/ZeronUITests/IPadLayoutTests.swift	3308	
 apps/ios/ZeronUITests/LiveStackTests.swift	2219	
@@ -1395,7 +1203,6 @@ apps/ios/ZeronUITests/ScrollPerformanceTests.swift	3566
 apps/ios/ZeronUITests/SessionFlowTests.swift	45610	
 apps/ios/ZeronUITests/TransitionTourTests.swift	1825	
 apps/ios/ZeronUITests/VisualFlowTests.swift	2004	
-apps/ios/ZeronUITests/VoiceFlowTests.swift	3016	
 apps/landing/downloads.test.mjs	3378	
 apps/landing/public/assets/app-screenshot.jpg	861863	
 apps/landing/public/assets/art/mist.webp	221452	
@@ -1650,7 +1457,6 @@ apps/zgx/src/audit_shots.rs	11907
 apps/zgx/src/auth.rs	42003	modified
 apps/zgx/src/chat.rs	187326	modified
 apps/zgx/src/chip_copy_tests.rs	1472	
-apps/zgx/src/cloud.rs	13210	
 apps/zgx/src/completion.rs	13560	
 apps/zgx/src/drop_tests.rs	17975	
 apps/zgx/src/editor_menu.rs	21636	untracked
@@ -1664,7 +1470,6 @@ apps/zgx/src/files.rs	61491	modified
 apps/zgx/src/fit_tests.rs	25845	
 apps/zgx/src/focus_tests.rs	6529	
 apps/zgx/src/gif_tests.rs	2348	
-apps/zgx/src/github.rs	16139	
 apps/zgx/src/haptics.rs	1125	
 apps/zgx/src/heap.rs	2725	untracked
 apps/zgx/src/hit_sweep_tests.rs	11820	
@@ -1732,9 +1537,6 @@ apps/zgx/ui/.luaurc	137
 apps/zgx/ui/account/agents.luau	4622	
 apps/zgx/ui/account/api.luau	6278	
 apps/zgx/ui/account/auth.luau	4219	
-apps/zgx/ui/account/billing.luau	1866	
-apps/zgx/ui/account/cloud.luau	4474	
-apps/zgx/ui/account/github.luau	1695	
 apps/zgx/ui/account/projects.luau	3775	modified
 apps/zgx/ui/account/registry.luau	3246	
 apps/zgx/ui/account/sessions.luau	7033	modified
@@ -1747,93 +1549,6 @@ apps/zgx/ui/assets/art/clouds-right.png	414020
 apps/zgx/ui/assets/art/plate-1-night.jpg	320553	
 apps/zgx/ui/assets/art/plate-2-bluehour.jpg	288497	
 apps/zgx/ui/assets/art/plate-3-sunrise.jpg	303228	
-apps/zgx/ui/assets/cards/aqueduct/back.webp	74958	
-apps/zgx/ui/assets/cards/aqueduct/far.webp	74786	
-apps/zgx/ui/assets/cards/aqueduct/near.webp	37784	
-apps/zgx/ui/assets/cards/aurora/far.webp	24276	
-apps/zgx/ui/assets/cards/aurora/near.webp	26242	
-apps/zgx/ui/assets/cards/aurora/sky.webp	40606	
-apps/zgx/ui/assets/cards/bamboo/back.webp	93238	
-apps/zgx/ui/assets/cards/bamboo/detail.webp	23580	
-apps/zgx/ui/assets/cards/bamboo/mid.webp	143910	
-apps/zgx/ui/assets/cards/bamboo/near.webp	104074	
-apps/zgx/ui/assets/cards/black-hole/back.webp	64326	
-apps/zgx/ui/assets/cards/black-hole/far.webp	59522	
-apps/zgx/ui/assets/cards/black-hole/near.webp	63630	
-apps/zgx/ui/assets/cards/blossom/detail.webp	8078	
-apps/zgx/ui/assets/cards/blossom/far.webp	26318	
-apps/zgx/ui/assets/cards/blossom/near.webp	64486	
-apps/zgx/ui/assets/cards/blossom/sky.webp	46716	
-apps/zgx/ui/assets/cards/canyon/back.webp	60110	
-apps/zgx/ui/assets/cards/canyon/detail.webp	7542	
-apps/zgx/ui/assets/cards/canyon/mid.webp	60674	
-apps/zgx/ui/assets/cards/canyon/near.webp	52202	
-apps/zgx/ui/assets/cards/crystals/back.webp	96708	
-apps/zgx/ui/assets/cards/crystals/far.webp	47618	
-apps/zgx/ui/assets/cards/crystals/near.webp	36482	
-apps/zgx/ui/assets/cards/dunes/detail.webp	4778	
-apps/zgx/ui/assets/cards/dunes/far.webp	58032	
-apps/zgx/ui/assets/cards/dunes/near.webp	28080	
-apps/zgx/ui/assets/cards/dunes/sky.webp	45632	
-apps/zgx/ui/assets/cards/forest/back.webp	96536	
-apps/zgx/ui/assets/cards/forest/detail.webp	6520	
-apps/zgx/ui/assets/cards/forest/mid.webp	154118	
-apps/zgx/ui/assets/cards/forest/near.webp	94484	
-apps/zgx/ui/assets/cards/icebergs/back.webp	76476	
-apps/zgx/ui/assets/cards/icebergs/far.webp	85910	
-apps/zgx/ui/assets/cards/icebergs/near.webp	40828	
-apps/zgx/ui/assets/cards/kelp/back.webp	94200	
-apps/zgx/ui/assets/cards/kelp/detail.webp	11246	
-apps/zgx/ui/assets/cards/kelp/mid.webp	143710	
-apps/zgx/ui/assets/cards/kelp/near.webp	112146	
-apps/zgx/ui/assets/cards/lighthouse/far.webp	46686	
-apps/zgx/ui/assets/cards/lighthouse/near.webp	28706	
-apps/zgx/ui/assets/cards/lighthouse/sky.webp	42386	
-apps/zgx/ui/assets/cards/lotus/back.webp	85956	
-apps/zgx/ui/assets/cards/lotus/far.webp	120786	
-apps/zgx/ui/assets/cards/lotus/near.webp	56276	
-apps/zgx/ui/assets/cards/manifest.json	9572	
-apps/zgx/ui/assets/cards/mycelium/back.webp	141838	
-apps/zgx/ui/assets/cards/mycelium/far.webp	118022	
-apps/zgx/ui/assets/cards/mycelium/near.webp	71466	
-apps/zgx/ui/assets/cards/ravine/back.webp	104530	
-apps/zgx/ui/assets/cards/ravine/detail.webp	26298	
-apps/zgx/ui/assets/cards/ravine/mid.webp	105972	
-apps/zgx/ui/assets/cards/ravine/near.webp	95658	
-apps/zgx/ui/assets/cards/rooftops/back.webp	121274	
-apps/zgx/ui/assets/cards/rooftops/far.webp	112704	
-apps/zgx/ui/assets/cards/rooftops/near.webp	39508	
-apps/zgx/ui/assets/cards/ruins/back.webp	104974	
-apps/zgx/ui/assets/cards/ruins/far.webp	134982	
-apps/zgx/ui/assets/cards/ruins/near.webp	77978	
-apps/zgx/ui/assets/cards/salt-flats/back.webp	62390	
-apps/zgx/ui/assets/cards/salt-flats/far.webp	86476	
-apps/zgx/ui/assets/cards/salt-flats/near.webp	24446	
-apps/zgx/ui/assets/cards/saturnine/back.webp	45258	
-apps/zgx/ui/assets/cards/saturnine/detail.webp	4176	
-apps/zgx/ui/assets/cards/saturnine/far.webp	87460	
-apps/zgx/ui/assets/cards/saturnine/near.webp	8500	
-apps/zgx/ui/assets/cards/station/back.webp	67518	
-apps/zgx/ui/assets/cards/station/far.webp	86436	
-apps/zgx/ui/assets/cards/station/near.webp	53010	
-apps/zgx/ui/assets/cards/surf/back.webp	86802	
-apps/zgx/ui/assets/cards/surf/far.webp	105510	
-apps/zgx/ui/assets/cards/surf/near.webp	53704	
-apps/zgx/ui/assets/cards/terraces/back.webp	94720	
-apps/zgx/ui/assets/cards/terraces/far.webp	66138	
-apps/zgx/ui/assets/cards/terraces/near.webp	60772	
-apps/zgx/ui/assets/cards/tram/back.webp	90600	
-apps/zgx/ui/assets/cards/tram/far.webp	119128	
-apps/zgx/ui/assets/cards/tram/near.webp	35590	
-apps/zgx/ui/assets/cards/violet-dusk/far.webp	36912	
-apps/zgx/ui/assets/cards/violet-dusk/near.webp	27976	
-apps/zgx/ui/assets/cards/violet-dusk/sky.webp	36066	
-apps/zgx/ui/assets/cards/volcano/back.webp	57316	
-apps/zgx/ui/assets/cards/volcano/far.webp	55842	
-apps/zgx/ui/assets/cards/volcano/near.webp	32976	
-apps/zgx/ui/assets/cards/wheat/back.webp	62764	
-apps/zgx/ui/assets/cards/wheat/far.webp	74368	
-apps/zgx/ui/assets/cards/wheat/near.webp	34008	
 apps/zgx/ui/assets/composer/shell.png	77142	modified
 apps/zgx/ui/assets/composer/transcript.png	87785	
 apps/zgx/ui/assets/favicons/flint.png	2827	untracked
@@ -2595,7 +2310,6 @@ apps/zgx/ui/assets/icons/ui/clipboard.svg	504	untracked
 apps/zgx/ui/assets/icons/ui/clock-circle.svg	256	
 apps/zgx/ui/assets/icons/ui/close-circle.svg	240	
 apps/zgx/ui/assets/icons/ui/close.svg	188	
-apps/zgx/ui/assets/icons/ui/cloud.svg	273	
 apps/zgx/ui/assets/icons/ui/collapse-arrows.svg	216	
 apps/zgx/ui/assets/icons/ui/command.svg	267	
 apps/zgx/ui/assets/icons/ui/copy.svg	629	
@@ -2697,7 +2411,6 @@ apps/zgx/ui/boundary_fixture.luau	1483
 apps/zgx/ui/browser_fixture.luau	6130	
 apps/zgx/ui/cargo_fixture.luau	683	
 apps/zgx/ui/chat_fixture.luau	45467	
-apps/zgx/ui/cloud_stub.luau	6841	
 apps/zgx/ui/composer_fixture.luau	1242	
 apps/zgx/ui/composer_place_fixture.luau	6930	modified
 apps/zgx/ui/consent.luau	979	
@@ -2713,18 +2426,12 @@ apps/zgx/ui/demos/composer_data.luau	13169	modified
 apps/zgx/ui/demos/context_menu.luau	15513	
 apps/zgx/ui/demos/example_add_agent.luau	1863	
 apps/zgx/ui/demos/example_appearance.luau	4247	
-apps/zgx/ui/demos/example_card.luau	10849	
 apps/zgx/ui/demos/example_done.luau	1799	
 apps/zgx/ui/demos/example_git_commit.luau	10718	
 apps/zgx/ui/demos/example_git_merge.luau	6846	
 apps/zgx/ui/demos/example_git_pr.luau	5539	
 apps/zgx/ui/demos/example_git_review.luau	15393	
-apps/zgx/ui/demos/example_github.luau	3579	
-apps/zgx/ui/demos/example_invite.luau	3793	
 apps/zgx/ui/demos/example_kit.luau	6979	
-apps/zgx/ui/demos/example_members.luau	6629	
-apps/zgx/ui/demos/example_org_name.luau	3274	
-apps/zgx/ui/demos/example_orgs.luau	7897	
 apps/zgx/ui/demos/example_plugins.luau	6619	
 apps/zgx/ui/demos/example_profile.luau	10381	
 apps/zgx/ui/demos/example_providers.luau	2894	
@@ -2733,7 +2440,6 @@ apps/zgx/ui/demos/example_setup_agents.luau	6544
 apps/zgx/ui/demos/example_setup_done.luau	3037	
 apps/zgx/ui/demos/example_signin.luau	4373	
 apps/zgx/ui/demos/example_sync.luau	6662	
-apps/zgx/ui/demos/example_username.luau	7536	
 apps/zgx/ui/demos/example_way_in.luau	2884	
 apps/zgx/ui/demos/feedback.luau	2720	
 apps/zgx/ui/demos/files.luau	17397	modified
@@ -2783,10 +2489,6 @@ apps/zgx/ui/ds/avatar.luau	5122	modified
 apps/zgx/ui/ds/badge.luau	16751	modified
 apps/zgx/ui/ds/banner.luau	6814	
 apps/zgx/ui/ds/button.luau	4988	
-apps/zgx/ui/ds/card_actions.luau	6194	
-apps/zgx/ui/ds/card_scenes.luau	2987	
-apps/zgx/ui/ds/card_seed.luau	2645	
-apps/zgx/ui/ds/card_wall.luau	10980	
 apps/zgx/ui/ds/chart.luau	12851	
 apps/zgx/ui/ds/checkbox.luau	5029	
 apps/zgx/ui/ds/code_editor.luau	106235	modified
@@ -2847,7 +2549,6 @@ apps/zgx/ui/ds/markdown_find.luau	4490
 apps/zgx/ui/ds/material.luau	286	
 apps/zgx/ui/ds/math.luau	7690	
 apps/zgx/ui/ds/math_source.luau	4343	
-apps/zgx/ui/ds/member_card.luau	26181	
 apps/zgx/ui/ds/mention_tokens.luau	7239	
 apps/zgx/ui/ds/menu.luau	9781	
 apps/zgx/ui/ds/menu_at.luau	2183	
@@ -2855,7 +2556,6 @@ apps/zgx/ui/ds/model_picker.luau	19590
 apps/zgx/ui/ds/motion.luau	5757	
 apps/zgx/ui/ds/onboarding.luau	8704	
 apps/zgx/ui/ds/onboarding_frame.luau	26515	modified
-apps/zgx/ui/ds/org_list.luau	6555	
 apps/zgx/ui/ds/palette.luau	4684	
 apps/zgx/ui/ds/palettes.luau	28434	modified
 apps/zgx/ui/ds/panel_home.luau	27750	modified
@@ -2927,12 +2627,10 @@ apps/zgx/ui/git_fixture.luau	5646	modified
 apps/zgx/ui/git_pages_fixture.luau	722	
 apps/zgx/ui/github_board_fixture.luau	914	
 apps/zgx/ui/github_capture_fixture.luau	893	
-apps/zgx/ui/github_fixture.luau	1376	
 apps/zgx/ui/github_viewer_fixture.luau	2591	
 apps/zgx/ui/hit_cover_fixture.luau	1833	
 apps/zgx/ui/hit_fixture.luau	1214	
 apps/zgx/ui/intro.luau	23733	
-apps/zgx/ui/invite_fixture.luau	751	
 apps/zgx/ui/lanes_fixture.luau	11031	
 apps/zgx/ui/lightbox_fixture.luau	3035	modified
 apps/zgx/ui/locales/en.json	122517	modified
@@ -2988,16 +2686,11 @@ apps/zgx/ui/screens/files/workspace.luau	38672
 apps/zgx/ui/screens/language.luau	1841	
 apps/zgx/ui/screens/onboarding/actions.luau	9242	modified
 apps/zgx/ui/screens/onboarding/appearance.luau	1645	
-apps/zgx/ui/screens/onboarding/card.luau	7052	
 apps/zgx/ui/screens/onboarding/done.luau	3464	
-apps/zgx/ui/screens/onboarding/github.luau	3011	
 apps/zgx/ui/screens/onboarding/init.luau	5870	
-apps/zgx/ui/screens/onboarding/invite.luau	6199	
-apps/zgx/ui/screens/onboarding/org.luau	4805	
 apps/zgx/ui/screens/onboarding/providers.luau	7216	modified
 apps/zgx/ui/screens/onboarding/signin.luau	12648	
 apps/zgx/ui/screens/onboarding/state.luau	6085	
-apps/zgx/ui/screens/onboarding/username.luau	8405	
 apps/zgx/ui/screens/panel/annotate_script.luau	27765	modified
 apps/zgx/ui/screens/panel/browser.luau	52796	modified
 apps/zgx/ui/screens/panel/browser_api.luau	7156	
@@ -3024,17 +2717,14 @@ apps/zgx/ui/screens/settings/about.luau	10642
 apps/zgx/ui/screens/settings/add_agent.luau	20687	
 apps/zgx/ui/screens/settings/appearance.luau	18840	modified
 apps/zgx/ui/screens/settings/appshots.luau	8902	
-apps/zgx/ui/screens/settings/billing.luau	17500	
 apps/zgx/ui/screens/settings/browser.luau	7557	
 apps/zgx/ui/screens/settings/browser_history.luau	10628	
 apps/zgx/ui/screens/settings/chimes.luau	2606	
-apps/zgx/ui/screens/settings/cloud.luau	14946	
 apps/zgx/ui/screens/settings/devices.luau	7123	
 apps/zgx/ui/screens/settings/files.luau	3045	
 apps/zgx/ui/screens/settings/general.luau	14598	
 apps/zgx/ui/screens/settings/host.luau	626	
 apps/zgx/ui/screens/settings/init.luau	5874	
-apps/zgx/ui/screens/settings/members.luau	15722	
 apps/zgx/ui/screens/settings/notifications.luau	6615	
 apps/zgx/ui/screens/settings/prefs.luau	7133	
 apps/zgx/ui/screens/settings/profile.luau	29849	
@@ -3082,7 +2772,6 @@ apps/zgx/ui/tests/appshots.test.luau	5942
 apps/zgx/ui/tests/browser_downloads.test.luau	2434	
 apps/zgx/ui/tests/browser_in_place.test.luau	10888	modified
 apps/zgx/ui/tests/browser_settings.test.luau	18538	
-apps/zgx/ui/tests/card_seed.test.luau	4743	
 apps/zgx/ui/tests/chat_actions.test.luau	29225	
 apps/zgx/ui/tests/chat_catalog_device.test.luau	2668	
 apps/zgx/ui/tests/chat_comments.test.luau	2792	
@@ -3095,8 +2784,6 @@ apps/zgx/ui/tests/chat_question_back.test.luau	920
 apps/zgx/ui/tests/chat_tasks.test.luau	761	
 apps/zgx/ui/tests/chat_thought.test.luau	5943	modified
 apps/zgx/ui/tests/chat_where.test.luau	6407	
-apps/zgx/ui/tests/chat_where_cloud.test.luau	5034	
-apps/zgx/ui/tests/cloud_billing.test.luau	7150	
 apps/zgx/ui/tests/codex_resets.test.luau	10165	
 apps/zgx/ui/tests/composer_in_place.test.luau	1770	
 apps/zgx/ui/tests/composer_place.test.luau	9611	modified
@@ -3115,7 +2802,6 @@ apps/zgx/ui/tests/forward_in_place.test.luau	1530
 apps/zgx/ui/tests/git_diff.test.luau	1677	
 apps/zgx/ui/tests/git_pages.test.luau	2390	
 apps/zgx/ui/tests/hover_lane.test.luau	5210	
-apps/zgx/ui/tests/invite_in_place.test.luau	1216	
 apps/zgx/ui/tests/keys.test.luau	1638	
 apps/zgx/ui/tests/lanes_in_place.test.luau	15765	
 apps/zgx/ui/tests/language.test.luau	2638	
@@ -3252,18 +2938,11 @@ apps/zgx/zgx-asks/stranded-stretch/repro.rs	2252
 apps/zgx/zgx-asks/tooltip-function/ASK.md	498	
 apps/zgx/zgx-asks/web-snapshot/ASK.md	927	
 apps/zgx/zgx-asks/web-snapshot/repro/app.luau	1040	
-crates/audio/Cargo.toml	474	
-crates/audio/src/aec.rs	3772	
-crates/audio/src/dsp.rs	2079	
-crates/audio/src/lib.rs	2362	
-crates/audio/src/native.rs	8916	
-crates/audio/src/worker.rs	3901	
 crates/client/Cargo.toml	1323	
 crates/client/src/attachments.rs	10813	
 crates/client/src/auth.rs	21153	
 crates/client/src/catalog.rs	22549	
 crates/client/src/client.rs	68229	
-crates/client/src/cloud.rs	37403	
 crates/client/src/config.rs	4874	
 crates/client/src/connectivity.rs	6746	
 crates/client/src/demo/fixtures.rs	17072	
@@ -3314,7 +2993,6 @@ crates/doc/src/registry/sidebar_sections.rs	18165
 crates/doc/src/registry/tests.rs	86763	
 crates/doc/src/schema.rs	96644	
 crates/doc/src/transcript_delta.rs	20767	
-crates/doc/src/voice.rs	3919	
 crates/doc/src/workspace.rs	50327	
 crates/doc/tests/attachments_roundtrip.rs	1497	
 crates/doc/tests/fixtures/loro-1.13.7/initial.json	143	
@@ -3344,10 +3022,7 @@ crates/engine/src/change_request_store.rs	19632
 crates/engine/src/change_requests.rs	25506	
 crates/engine/src/chat2_host.rs	29750	
 crates/engine/src/chat_persistence.rs	17449	
-crates/engine/src/cloud_accounts.rs	19128	
-crates/engine/src/cloud_client.rs	65252	
 crates/engine/src/commit_credit.rs	12764	
-crates/engine/src/credentials.rs	74328	
 crates/engine/src/deferred.rs	9255	
 crates/engine/src/desktop_notify.rs	30800	
 crates/engine/src/diff_sync.rs	86093	
@@ -3399,10 +3074,7 @@ crates/engine/src/registry.rs	80609
 crates/engine/src/remote_terminals.rs	22789	
 crates/engine/src/repos.rs	139072	
 crates/engine/src/rpc.rs	268621	
-crates/engine/src/rpc/voice_chat.rs	9014	
-crates/engine/src/rpc/voice_remote.rs	7711	
 crates/engine/src/run_journal.rs	29699	
-crates/engine/src/runner.rs	57875	
 crates/engine/src/session_activity.rs	11781	
 crates/engine/src/sessions.rs	268746	
 crates/engine/src/source_control.rs	185126	
@@ -3416,8 +3088,6 @@ crates/engine/src/terminals/windows.rs	17212
 crates/engine/src/titles.rs	18742	
 crates/engine/src/transcript_history.rs	11023	
 crates/engine/src/uploads.rs	61251	
-crates/engine/src/voice.rs	10635	
-crates/engine/src/voice/remote.rs	19861	
 crates/engine/src/workspace_files.rs	139733	
 crates/engine/src/workspace_files/mutations.rs	36681	
 crates/engine/src/workspace_host.rs	103742	
@@ -3428,11 +3098,6 @@ crates/engine/tests/acp_registry_rpc.rs	12579
 crates/engine/tests/adapter_chaos_live.rs	55281	
 crates/engine/tests/auth.rs	36225	
 crates/engine/tests/born_chat2_race.rs	7278	
-crates/engine/tests/cloud_delegates.rs	7341	
-crates/engine/tests/cloud_rpc.rs	24661	
-crates/engine/tests/cloud_runner.rs	49664	
-crates/engine/tests/cloud_side_chats.rs	2990	
-crates/engine/tests/cloud_sleep_quiesce.rs	7559	
 crates/engine/tests/codex_catalog.rs	2346	
 crates/engine/tests/codex_login_resolution.rs	5298	
 crates/engine/tests/codex_login_resolver.rs	1641	
@@ -3475,13 +3140,11 @@ crates/engine/tests/steer_now_live.rs	9124
 crates/engine/tests/steer_tool_live.rs	8026	
 crates/engine/tests/steering_live.rs	9500	
 crates/engine/tests/subagent_idle_reap.rs	10020	
-crates/engine/tests/support/voice_relay.rs	3929	
 crates/engine/tests/sync_resources.rs	6388	
 crates/engine/tests/terminal_link_p2p.rs	4593	
 crates/engine/tests/transcript_salvage.rs	4525	
 crates/engine/tests/turn_quiesce.rs	17062	
 crates/engine/tests/unarchive_on_send.rs	5744	
-crates/engine/tests/voice_runtime.rs	16531	
 crates/engine/tests/workspace_files.rs	33651	
 crates/engine/tests/workspace_sync.rs	31818	
 crates/engine/tests/worktree_on_run.rs	21579	
@@ -3528,8 +3191,6 @@ crates/harness/src/codex/elicitation.rs	14391
 crates/harness/src/codex/mod.rs	152502	
 crates/harness/src/codex/normalize.rs	60254	
 crates/harness/src/codex/npm_repair.rs	17601	
-crates/harness/src/codex/realtime.rs	28632	
-crates/harness/src/codex/realtime_host.rs	216	
 crates/harness/src/codex/subagents.rs	8469	
 crates/harness/src/cursor/catalog.rs	1594	
 crates/harness/src/cursor/mod.rs	51393	
@@ -3598,7 +3259,6 @@ crates/harness/tests/fixtures/codex/child-identity.jsonl	1942
 crates/harness/tests/fixtures/codex/live-0.146.1-multi-agent.jsonl	47157	
 crates/harness/tests/fixtures/codex/v1-subagents.jsonl	2612	
 crates/harness/tests/fixtures/codex/v2-lifecycle.jsonl	4140	
-crates/harness/tests/fixtures/codex/voice-0.159.0.json	13463	
 crates/harness/tests/fixtures/cursor-auth-clock.mjs	978	
 crates/harness/tests/fixtures/cursor-steering-peer.mjs	1016	
 crates/harness/tests/fixtures/cursor-stress-proxy.py	925	
@@ -3609,8 +3269,6 @@ crates/harness/tests/fixtures/fake-antigravity-auth-path.sh	701
 crates/harness/tests/fixtures/fake-claude-models.py	652	
 crates/harness/tests/fixtures/fake-claude.sh	50876	
 crates/harness/tests/fixtures/fake-codex-voice-host.py	2478	
-crates/harness/tests/fixtures/fake-codex-voice-native.py	5168	
-crates/harness/tests/fixtures/fake-codex-voice.py	966	
 crates/harness/tests/fixtures/fake-codex.sh	50285	
 crates/harness/tests/fixtures/fake-cursor-sdk.mjs	9958	
 crates/harness/tests/fixtures/fake-cursor-shim.sh	7810	
@@ -3674,13 +3332,11 @@ crates/mobile-bindgen/src/main.rs	48
 crates/mobile/Cargo.toml	1172	
 crates/mobile/src/bin/uniffi-bindgen.rs	48	
 crates/mobile/src/caption.rs	3050	
-crates/mobile/src/client_ffi/cloud.rs	17466	
 crates/mobile/src/client_ffi/companions.rs	3053	
 crates/mobile/src/client_ffi/mod.rs	22887	
 crates/mobile/src/client_ffi/providers.rs	9802	
 crates/mobile/src/client_ffi/session.rs	21591	
 crates/mobile/src/client_ffi/types.rs	35667	
-crates/mobile/src/client_ffi/voice.rs	18871	
 crates/mobile/src/layout/display.rs	14193	
 crates/mobile/src/layout/file_icons.rs	2726	
 crates/mobile/src/layout/fixture.md	1494	
@@ -3691,7 +3347,6 @@ crates/mobile/src/layout/style.rs	7964
 crates/mobile/src/layout/tests.rs	67778	
 crates/mobile/src/layout/tools.rs	55713	
 crates/mobile/src/lib.rs	791	
-crates/mobile/src/orb.rs	6474	
 crates/mobile/src/terminal/color.rs	6127	
 crates/mobile/src/terminal/keys.rs	8646	
 crates/mobile/src/terminal/mod.rs	27911	
@@ -3705,23 +3360,6 @@ crates/mobile/src/wallpaper.rs	11223
 crates/mobile/uniffi.toml	655	
 crates/notify/Cargo.toml	236	
 crates/notify/src/lib.rs	21459	
-crates/orb/Cargo.toml	298	
-crates/orb/src/animator.rs	9829	
-crates/orb/src/engine/braid.rs	2316	
-crates/orb/src/engine/concepts.rs	8089	
-crates/orb/src/engine/core.rs	6903	
-crates/orb/src/engine/lattice.rs	10782	
-crates/orb/src/engine/mod.rs	3453	
-crates/orb/src/engine/morph.rs	4982	
-crates/orb/src/engine/orbits.rs	3496	
-crates/orb/src/engine/profiles.rs	13631	
-crates/orb/src/engine/ribbon.rs	3870	
-crates/orb/src/engine/web.rs	5130	
-crates/orb/src/lib.rs	916	
-crates/orb/src/motion.rs	4800	
-crates/orb/src/presets.rs	9746	
-crates/orb/src/types.rs	6990	
-crates/orb/tests/geometry.rs	10747	
 crates/preview/Cargo.toml	930	
 crates/preview/examples/peer-probe.rs	3641	
 crates/preview/src/catalog.rs	19795	
@@ -3749,7 +3387,6 @@ crates/proto/src/annotation.rs	14094
 crates/proto/src/attachment_mentions.rs	11473	
 crates/proto/src/change_request_assessment.rs	14512	
 crates/proto/src/chat_mentions.rs	5522	
-crates/proto/src/cloud.rs	18210	
 crates/proto/src/device_paths.rs	5340	
 crates/proto/src/entities.rs	85760	
 crates/proto/src/file_mentions.rs	5896	
@@ -3764,8 +3401,6 @@ crates/proto/src/providers.rs	4838
 crates/proto/src/run_errors.rs	4018	
 crates/proto/src/sidebar_pins.rs	13565	
 crates/proto/src/view.rs	49467	
-crates/proto/src/voice.rs	7436	
-crates/proto/src/voice/remote.rs	5820	
 crates/proto/src/workspace.rs	6709	
 crates/rpc/Cargo.toml	728	
 crates/rpc/examples/e2e_driver.rs	11667	
@@ -4240,7 +3875,6 @@ crates/ui/assets/icons/claude-mark.svg	1949
 crates/ui/assets/icons/clock-circle.svg	256	
 crates/ui/assets/icons/close-circle.svg	240	
 crates/ui/assets/icons/close.svg	188	
-crates/ui/assets/icons/cloud.svg	273	
 crates/ui/assets/icons/collapse-arrows.svg	216	
 crates/ui/assets/icons/command.svg	267	
 crates/ui/assets/icons/copy.svg	629	
@@ -4408,7 +4042,6 @@ crates/ui/src/browser/view.rs	39788
 crates/ui/src/browser/windows_webview.rs	53547	
 crates/ui/src/change_requests.rs	26852	
 crates/ui/src/changes.rs	245195	
-crates/ui/src/cloud.rs	27555	
 crates/ui/src/comment_ui.rs	11703	
 crates/ui/src/comments.rs	14492	
 crates/ui/src/composer.rs	721869	
@@ -4507,8 +4140,6 @@ crates/ui/src/settings/accounts.rs	119929
 crates/ui/src/settings/appearance.rs	195105	
 crates/ui/src/settings/appshots.rs	13093	
 crates/ui/src/settings/archived.rs	31612	
-crates/ui/src/settings/billing.rs	38401	
-crates/ui/src/settings/cloud.rs	60812	
 crates/ui/src/settings/completion.rs	5341	
 crates/ui/src/settings/composer.rs	12728	
 crates/ui/src/settings/delegation.rs	11995	
@@ -4602,11 +4233,6 @@ crates/visual/src/scene.rs	54450
 crates/visual/src/shader.rs	11177	
 crates/visual/src/style.rs	7539	
 crates/visual/src/tests.rs	15047	
-crates/voice-media/Cargo.toml	408	
-crates/voice-media/src/lib.rs	25549	
-crates/voice-session/Cargo.toml	494	
-crates/voice-session/src/lib.rs	22793	
-crates/voice-session/src/view.rs	18400	
 crates/voice/Cargo.toml	411	
 crates/voice/NOTICE.md	2458	
 crates/voice/examples/verify.rs	1119	
@@ -4647,8 +4273,6 @@ dist/macos/dmg-background.png	22764
 dist/macos/dmg-background@2x.png	82723	
 dist/macos/icon-1024.png	1369459	
 dist/macos/icon-preview-1024.png	1048541	untracked
-dist/voice/Codex-LICENSE.txt	10926	
-dist/voice/README.md	1557	
 dist/windows/README.md	520	
 dist/windows/zeron.ico	161180	
 dist/windows/zeron.iss	3959	
@@ -4661,10 +4285,8 @@ docs/adr/0001-custom-themes-compile-to-resolved-families.md	2588
 docs/adr/0002-separate-surface-preference-from-theme-selection.md	799	
 docs/appshots.md	4296	
 docs/background-processes.md	5810	
-docs/card-vectors.json	5132	
 docs/chat2-sync.md	13831	
 docs/context-usage.md	2575	
-docs/design/cloud-device.md	45344	
 docs/design/desktop-parakeet-v3.md	2275	
 docs/file-tree-interactions.md	8598	
 docs/generated-images-validation.md	8062	
@@ -4828,9 +4450,6 @@ docs/remote-send-delivery.md	11154
 docs/research/acp.md	13866	
 docs/research/appshots.md	24370	
 docs/research/codex-subagents.md	5626	
-docs/research/codex-voice-ios.md	3482	
-docs/research/codex-voice-remote.md	9043	
-docs/research/codex-voice.md	13501	
 docs/research/cursor-auth-incident/README.md	9034	
 docs/research/cursor-auth-incident/results.json	3549	
 docs/research/cursor-stability/README.md	9848	
@@ -4849,7 +4468,6 @@ docs/research/model-discovery-reliability.md	3798
 docs/research/mugen-pretext.md	8783	
 docs/research/pi-rpc.md	14551	
 docs/research/sidebar-view-options.md	15181	
-docs/research/voice-remote-testing.md	8783	
 docs/research/windows-click-drag-audit.md	9394	
 docs/screenshot.png	1456490	
 docs/screenshots/access-modes/README.md	1650	
@@ -4957,10 +4575,6 @@ docs/screenshots/icon-tooltips/appearance-accent-swatch.png	220537
 docs/screenshots/icon-tooltips/background-close.png	277499	
 docs/screenshots/icon-tooltips/background-zoom-in.png	277529	
 docs/screenshots/icon-tooltips/background-zoom-out.png	277387	
-docs/screenshots/icon-tooltips/billing-fewer-packs.png	216272	
-docs/screenshots/icon-tooltips/billing-more-packs.png	215434	
-docs/screenshots/icon-tooltips/cloud-copy-code.png	161000	
-docs/screenshots/icon-tooltips/cloud-repositories-refresh.png	200824	
 docs/screenshots/icon-tooltips/compact-picker-back.png	330126	
 docs/screenshots/icon-tooltips/diff-add-comment.png	280494	
 docs/screenshots/icon-tooltips/editor-add-comment.png	276607	
@@ -5173,7 +4787,6 @@ docs/whale-startup-reliability.md	6164
 docs/whale-ui-responsiveness.md	3892	
 edge/package-lock.json	161974	
 edge/package.json	1062	
-edge/scripts/card-assets.mjs	674	
 edge/scripts/chat2-check.mjs	20855	
 edge/scripts/chat2-crosscheck.mjs	5841	
 edge/scripts/chat2-persist-check.mjs	4687	
@@ -5191,38 +4804,12 @@ edge/src/apns.ts	2881
 edge/src/auth-routes.ts	42054	
 edge/src/auth.ts	4040	
 edge/src/blobs.ts	2106	
-edge/src/card-cache.ts	1641	
-edge/src/card-gate.ts	1924	
-edge/src/card-image.ts	4194	
-edge/src/card-routes.ts	9610	
-edge/src/card.ts	2465	
 edge/src/chat-frames.test.ts	3233	
 edge/src/chat-frames.ts	4072	
 edge/src/chat-log.ts	6955	
 edge/src/chat-room.ts	29837	
 edge/src/chat-route.ts	2006	
 edge/src/chat-wakes.ts	2283	
-edge/src/cloud/billing.ts	15103	
-edge/src/cloud/cloud-account.ts	86034	
-edge/src/cloud/cloud-index.ts	6569	
-edge/src/cloud/crypto.ts	2592	
-edge/src/cloud/install-script.ts	8997	
-edge/src/cloud/machine-size.test.ts	728	
-edge/src/cloud/metering.test.ts	9338	
-edge/src/cloud/metering.ts	25143	
-edge/src/cloud/models.ts	3969	
-edge/src/cloud/policy.test.ts	3793	
-edge/src/cloud/policy.ts	6739	
-edge/src/cloud/providers/boat.test.ts	7442	
-edge/src/cloud/providers/boat.ts	12206	
-edge/src/cloud/providers/fake.ts	6312	
-edge/src/cloud/providers/index.ts	1743	
-edge/src/cloud/routes.ts	21808	
-edge/src/cloud/sandbox-provider.test.ts	2364	
-edge/src/cloud/sandbox-provider.ts	8033	
-edge/src/cloud/stripe.test.ts	5927	
-edge/src/cloud/stripe.ts	16039	
-edge/src/cloud/workflows.ts	21687	
 edge/src/device-frame.test.ts	843	
 edge/src/device-host-liveness.test.ts	3069	
 edge/src/device-nudges.ts	2241	
@@ -5244,14 +4831,7 @@ edge/src/push-notify.ts	4012
 edge/src/registry-core.test.ts	10807	
 edge/src/registry-core.ts	7521	
 edge/src/registry-room.ts	33212	
-edge/src/registry-runner.test.ts	7270	
-edge/src/registry-runner.ts	5381	
 edge/src/releases.ts	1656	
-edge/src/runner-access.ts	4852	
-edge/src/runner-policy.test.ts	4242	
-edge/src/runner-policy.ts	5242	
-edge/src/runner-token.test.ts	3562	
-edge/src/runner-token.ts	4759	
 edge/src/session-doc/constants.ts	4572	
 edge/src/session-doc/control-types.ts	4299	
 edge/src/session-doc/generated-images.test.ts	1267	
@@ -5268,41 +4848,23 @@ edge/src/user-directory.ts	62340
 edge/src/username.ts	1947	
 edge/src/vault-routes.ts	12595	
 edge/src/workos.ts	15399	
-edge/test/unit/card-web.test.ts	5422	
-edge/test/unit/card.test.ts	4772	
-edge/test/unit/cloud-access.test.ts	1062	
-edge/test/unit/install-script.test.ts	8258	
 edge/test/unit/loro-persistence.test.ts	4321	
-edge/test/unit/sandbox-providers.test.ts	3423	
 edge/test/workerd/boat-fake.ts	9707	
-edge/test/workerd/card-pages.workerd.test.ts	6355	
 edge/test/workerd/chat-checkpoint.workerd.test.ts	1831	
 edge/test/workerd/chat-log.workerd.test.ts	6837	
 edge/test/workerd/chat-wakes.workerd.test.ts	12451	
-edge/test/workerd/cloud-billing.workerd.test.ts	11218	
-edge/test/workerd/cloud-cleanup.workerd.test.ts	3645	
-edge/test/workerd/cloud-delegates.workerd.test.ts	8936	
-edge/test/workerd/cloud-helpers.ts	6803	
-edge/test/workerd/cloud-metering.workerd.test.ts	11473	
-edge/test/workerd/cloud.workerd.test.ts	40448	
 edge/test/workerd/device-nudges.workerd.test.ts	5153	
 edge/test/workerd/env.d.ts	965	
 edge/test/workerd/fixture.ts	10728	
 edge/test/workerd/onboarding.workerd.test.ts	5645	
-edge/test/workerd/org-creation.workerd.test.ts	7466	
-edge/test/workerd/org-invitations.workerd.test.ts	7744	
-edge/test/workerd/org-settings.workerd.test.ts	19368	
 edge/test/workerd/plugin-keys.workerd.test.ts	11643	
 edge/test/workerd/preview.workerd.test.ts	2448	
 edge/test/workerd/profile.workerd.test.ts	20504	
 edge/test/workerd/push-notify.workerd.test.ts	3819	
 edge/test/workerd/releases.workerd.test.ts	1423	
-edge/test/workerd/runner-boundary.workerd.test.ts	11287	
 edge/test/workerd/sidebar-pins.workerd.test.ts	3748	
-edge/test/workerd/stripe-fake.ts	1427	
 edge/test/workerd/update-log.workerd.test.ts	3905	
 edge/test/workerd/user-directory.workerd.test.ts	20857	
-edge/test/workerd/usernames.workerd.test.ts	29071	
 edge/test/workerd/vault-routes.workerd.test.ts	6788	
 edge/test/workerd/workos-fake.ts	12811	
 edge/tsconfig.json	620	
@@ -5373,10 +4935,6 @@ scripts/ci/plan.py	26348
 scripts/ci/reuse.py	15051	
 scripts/ci/run-macos-fixture.sh	2266	
 scripts/ci/test-core.sh	3124	
-scripts/cloud-dev.sh	12442	
-scripts/codex-voice-probe.py	2881	
-scripts/codex-voice-remote-smoke.py	18559	
-scripts/codex-voice-smoke.py	8101	
 scripts/cursor-cli-history-probe.py	2387	
 scripts/dev-demo.sh	5875	modified
 scripts/dmg-background.py	8224	
@@ -5403,7 +4961,6 @@ scripts/markdown-profile.rs	2450
 scripts/onboarding-demo.sh	844	
 scripts/package-linux.sh	6408	
 scripts/package-macos.sh	6190	
-scripts/package-voice-runtime.py	7263	
 scripts/package-windows.ps1	5206	
 scripts/package-zgx-preview.sh	8221	untracked
 scripts/preview-icon.py	2556	untracked
@@ -5429,9 +4986,6 @@ scripts/test-windows-startup.ps1	1796
 scripts/tests/test_ci_admit.py	24549	
 scripts/tests/test_ci_plan.py	11714	
 scripts/tests/test_ci_reuse.py	17969	
-scripts/tests/test_voice_packaging.py	7959	
-scripts/tests/test_voice_remote.py	10503	
-scripts/tests/voice_remote_fixture.py	4529	
 scripts/transport-proxy.py	7075	
 scripts/update-cursor-sdk.py	987	
 apps/zgx/target/.future-incompat-report.json	1762	ignored
@@ -5482,7 +5036,6 @@ edge/node_modules/chai/	0	ignored
 edge/node_modules/cjs-module-lexer/	0	ignored
 edge/node_modules/cliui/	0	ignored
 edge/node_modules/color-convert/	0	ignored
-edge/public/card/	0	ignored
 target/.future-incompat-report.json	14565	ignored
 target/.rustc_info.json	1966	ignored
 target/CACHEDIR.TAG	177	ignored
@@ -5491,14 +5044,9 @@ target/package-preview/	0	ignored
 target/tmp/	0	ignored]],
 	images = {
 		["apps/android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_foreground.png"] = { 512, 512 },
-		["apps/android/screenshots/accounts-cloud.png"] = { 445, 1000 },
 		["apps/android/screenshots/accounts-device.png"] = { 445, 1000 },
 		["apps/android/screenshots/attach-staged.png"] = { 445, 1000 },
-		["apps/android/screenshots/billing-plans.png"] = { 445, 1000 },
-		["apps/android/screenshots/billing.png"] = { 445, 1000 },
 		["apps/android/screenshots/chat.png"] = { 445, 1000 },
-		["apps/android/screenshots/cloud-repos.png"] = { 445, 1000 },
-		["apps/android/screenshots/cloud.png"] = { 445, 1000 },
 		["apps/android/screenshots/companions-expanded.png"] = { 445, 1000 },
 		["apps/android/screenshots/companions.png"] = { 445, 1000 },
 		["apps/android/screenshots/composer-focused.png"] = { 445, 1000 },
@@ -5513,7 +5061,6 @@ target/tmp/	0	ignored]],
 		["apps/android/screenshots/model-picker-new-session.png"] = { 445, 1000 },
 		["apps/android/screenshots/model-picker-provider.png"] = { 445, 1000 },
 		["apps/android/screenshots/model-picker.png"] = { 445, 1000 },
-		["apps/android/screenshots/new-session-cloud.png"] = { 445, 1000 },
 		["apps/android/screenshots/new-session.png"] = { 445, 1000 },
 		["apps/android/screenshots/project-sheet.png"] = { 445, 1000 },
 		["apps/android/screenshots/providers.png"] = { 445, 1000 },
@@ -5799,10 +5346,6 @@ target/tmp/	0	ignored]],
 		["docs/screenshots/icon-tooltips/background-close.png"] = { 2560, 1640 },
 		["docs/screenshots/icon-tooltips/background-zoom-in.png"] = { 2560, 1640 },
 		["docs/screenshots/icon-tooltips/background-zoom-out.png"] = { 2560, 1640 },
-		["docs/screenshots/icon-tooltips/billing-fewer-packs.png"] = { 2560, 1640 },
-		["docs/screenshots/icon-tooltips/billing-more-packs.png"] = { 2560, 1640 },
-		["docs/screenshots/icon-tooltips/cloud-copy-code.png"] = { 2560, 1640 },
-		["docs/screenshots/icon-tooltips/cloud-repositories-refresh.png"] = { 2560, 1640 },
 		["docs/screenshots/icon-tooltips/compact-picker-back.png"] = { 2560, 1640 },
 		["docs/screenshots/icon-tooltips/diff-add-comment.png"] = { 2560, 1640 },
 		["docs/screenshots/icon-tooltips/editor-add-comment.png"] = { 2560, 1640 },
@@ -6401,7 +5944,7 @@ rusqlite = { version = "0.32", features = ["bundled", "limits"] }
 # and plugins granted "network". Nothing else of the runner.
 zgx-run = { git = "https://github.com/zeronsh/zgx", rev = "a2c9cf1e68b7ac2c4e100b5951f10f64af33f42b", default-features = false, features = ["fetch"] }
 # `webp`: `ui.image` decodes through this crate, by what its features
-# allow, so turning WebP on here is all it takes (the member cards' art).
+# allow, so turning WebP on here is all it takes (demo wallpaper images).
 # `ico`: sites' favicons (the browser tab's: src/favicons.rs), most of
 # which are .ico files (Facebook's; any site with only /favicon.ico).
 image = { version = "0.25.10", default-features = false, features = ["webp", "ico"] }
@@ -6495,12 +6038,18 @@ codegen-units = 1
 		["apps/zgx/README.md"] = [[
 # Zeron in zgx
 
-Zeron's interface rebuilt on [zgx](https://zgx.zeron.sh), starting with
-onboarding. The interface is Luau (`ui/`): it hot-reloads as it is saved,
-keeping its state, so most work never rebuilds Rust. The Rust host
-(`src/main.rs`) makes windows, registers fonts and answers the scripts'
-actions, and speaks to a Zeron engine (`src/engine/`), which owns the
-account, this Mac's agents and GitHub for Cloud.
+Zeron's desktop app, built on [zgx](https://zgx.zeron.sh). The interface is
+Luau (`ui/`): it hot-reloads as it is saved, keeping its state, so most work
+never rebuilds Rust. The Rust host (`src/main.rs`) makes windows, registers
+fonts, answers the scripts' actions, and speaks to a Zeron engine
+(`src/engine/`), which manages the account, this machine's agents, and plugins.
+
+The personal desktop build runs chats on your own computers. It keeps optional
+device sync and Git cloning by URL. Hosted sandboxes and billing are unavailable.
+Deleting a synced chat does not delete any associated hosted machine.
+
+Subsystem guides: [Composer](docs/composer.md) · [Plugins](docs/plugins.md) ·
+[Templates](docs/templates.md) · [Themes](docs/themes.md) · [i18n](docs/i18n.md).
 
 ## Running it
 
@@ -6508,24 +6057,27 @@ account, this Mac's agents and GitHub for Cloud.
 uses staging's edge (`https://staging.zeron.sh`) and sign-in client, and
 the engine zgx starts keeps its data in `~/.zeron-staging`: your production
 account, chats and devices aren't there. `ZERON_ZGX_ENV=production` points a
-build at production instead (`src/auth.rs` lists the other overrides).
+build at production instead (`src/auth.rs` lists the other overrides). Release
+packages build with `--features beta`, which targets production only and uses
+the installed `~/.zeron` data dir and port `27654` (see `dist/README.md`).
 
-You need Rust 1.85 or newer (edition 2024). We develop on macOS; Linux
-should work but is untested. The app is this folder: `apps/zgx` in
-zeronsh/zeron, or the root of zeronsh/zeron-zgx, which is a copy of it.
+You need Rust 1.85 or newer (edition 2024). The app builds and ships on macOS
+(Apple silicon, macOS 13+), Linux (x86_64 and aarch64), and Windows (x86_64).
+It lives in `apps/zgx` in `zeronsh/zeron`.
 
 On macOS you also need Zig 0.16 (`brew install zig@0.16`): Ghostty draws the
-panel's terminals there (zgx-desktop's `ghostty` feature), and zgx builds it
+panel's terminals there (`zgx-desktop`'s `ghostty` feature), and zgx builds it
 from source. The first build of it takes about six minutes, once; it's then
 cached in `~/Library/Caches/zgx-ghostty` for every checkout. Without Zig 0.16
 the build stops and says so (`ZIG` points it at another Zig executable).
 
 ```sh
-git clone git@github.com:zeronsh/zeron-zgx.git && cd zeron-zgx
-cargo run --release -- gallery      # the workbench: every component and demo
+cargo build -p zeron --bin zeron-engine   # at the repository root
+cd apps/zgx
+cargo run --release -- gallery            # the workbench: every component and demo
 ```
 
-The first build fetches zgx from GitHub (its `main`, pinned in `Cargo.lock`)
+The first build fetches zgx from GitHub (pinned in `Cargo.toml` / `Cargo.lock`)
 and takes a few minutes. After that, edits to `ui/` hot-reload in the running
 window without rebuilding. Pages worth a look, in the gallery's sidebar:
 
@@ -6555,20 +6107,22 @@ cargo run --release -- gallery --inspect   # devtools for `zgx inspect` / its MC
 ```
 
 A launch signed in goes straight to setup, and once setup has been finished
-on this Mac (its "Open Zeron"), to the main window; finishing setup opens it
+on this machine (its "Open Zeron"), to the main window; finishing setup opens it
 too. Signed out, or new, it's the intro and setup again.
 
 ### The engine
 
 Sign-in, Your agents and Connect GitHub are the engine's, over its local
 IPC: the engine keeps the session (zgx keeps none of its own), finds the
-agents and runs their sign-ins, and runs GitHub's device flow. zgx uses
+agents and runs their sign-ins, and runs GitHub's device flow. Dev builds use
 the staging engine, port 27871 with its data in `~/.zeron-staging`
 (`scripts/staging-app.sh`'s): one already running is used as it is,
 otherwise zgx starts `target/debug/zeron-engine` from this checkout's root
 (`cargo build -p zeron --bin zeron-engine` there first), detached, against
-zgx's edge and sign-in client. Signing in restarts it once, to sync. Never
-the production engine: port 27654 and `~/.comet-native` are refused.
+zgx's edge and sign-in client. Signing in restarts it once, to sync. Dev builds
+never touch the production engine unless explicitly requested
+(`ZERON_ZGX_ENGINE_PRODUCTION=1`): ports 27654/27655, `~/.zeron`,
+`~/.comet-native`, and `%LOCALAPPDATA%\Zeron` are refused by default.
 
 ```sh
 ZERON_ZGX_ENGINE_PORT=27881 ZERON_ZGX_ENGINE_DATA=/tmp/zgx-engine \
@@ -6578,21 +6132,20 @@ ZERON_ZGX_ENGINE_HOME=/tmp/zgx-home \
 
 `ZERON_ZGX_ENGINE_HOME` gives the engine zgx starts a home of its own
 (`HOME`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`), so the agents' logins it reads
-and writes are that folder's, not this Mac's. `ZERON_ZGX_ENGINE_BIN` picks
+and writes are that folder's, not this machine's. `ZERON_ZGX_ENGINE_BIN` picks
 another engine; `ZERON_ZGX_ENGINE_SPAWN=0` only uses one that's running.
 `ZERON_ZGX_NO_BROWSER=1` opens no browser for a sign-in (a path instead
 writes the page there, for a test rig). See `src/engine/manager.rs`.
 `ZERON_ZGX_MOCK=1` offers the engine's mock agent in the model picker
-(src/chat.rs), to run a chat without a paid one; `ZERON_MOCK_DELAY_MS`
+(`src/chat.rs`), to run a chat without a paid one; `ZERON_MOCK_DELAY_MS`
 and `ZERON_MOCK_REPEAT` on the engine it starts pace and lengthen its replies.
 
-This is a cargo workspace of its own (in zeronsh/zeron, not a member of the
-root one). zgx
-builds against patched crates (winit, wgpu-hal, accesskit), and a git
-dependency does not carry a patch, so `Cargo.toml` repeats zgx's. Patching
-those in the root workspace would also change gpui's wgpu renderer. It
-tracks zgx's `main` branch: `cargo update -p zgx` moves `Cargo.lock` to the
-latest commit.
+This is a Cargo workspace of its own (not a member of the root workspace). zgx
+builds against patched crates (`winit`, `wgpu-hal`, `accesskit_*`), and a git
+dependency does not carry a patch, so `Cargo.toml` repeats zgx's. Keeping it
+separate isolates those patches from the engine and shared crates in the root
+workspace. `Cargo.toml` pins a zgx commit; bump the rev and run
+`cargo update -p zgx` to move `Cargo.lock`.
 
 ## Layout
 
@@ -6603,10 +6156,15 @@ ui/
   gallery.luau       every ds component in both themes: work on it here first
   intro.luau         the onboarding intro (zgx's agents_intro): art, outside the ds;
                      its exit decodes setup's first screen into the real window
+  consent.luau       isolated plugin permission consent window
+  template_consent.luau  isolated consent window for keeping/installing templates
+  locales/           ICU MessageFormat catalogs (en.json, zh-Hans.json)
+  templates/         built-in template overlays (zeron-v2/, workspace-rail/)
   ds/                the design system: the only place values live
-    init.luau        what screens import: Text, Button, Surface, Mark, Steps, setup
+    init.luau        what screens import: Text, Button, Surface, Mark, Steps, setup…
     tokens.luau      app tokens (zeron.*), declared in standard tokens; loads themes
     themes/          zeron-dark.json, zeron-light.json (restyle in place as saved)
+    palettes.luau    applies chosen light/dark themes over any active template
     text.luau        type styles × tones (ui.variants)
     button.luau      primary / secondary / ghost / accent × sm / md / lg
     surface.luau     plain / raised / sunken / overlay; interactive; selected
@@ -6614,33 +6172,30 @@ ui/
     steps.luau       progress dots
     decode.luau      a screen decoding out of characters (layer shader): transitions
     onboarding_frame.luau  setup's window and its steps (ds.Onboarding: Frame,
-                     Step and its footer pills, Form), the app's and the
-                     gallery's examples' alike
-    card_wall.luau   columns of member cards drifting beside a screen's words
+                     Step and its footer pills, Form)
   screens/
     onboarding/      init.luau (the steps in ds.Onboarding.Frame), state.luau,
                      actions.luau, one module per step: signin first
     shell/           the main window: init.luau (the frame), route.luau (where
                      it is: ui.router, the project, session and device open),
                      sidebar.luau (ds.Sidebar on @account/sessions), page.luau
-                     (the routed page, the composer, the files pane),
-                     title_bar.luau, settings.luau (its pages: `settings.add`),
-                     appearance.luau; ui/shell_fixture.luau runs it headless
-files/           the session page's files (Pane { project, session }):
-                     workspace.luau (a folder read as it opens, the file open,
-                     saves, what changes on disk), api.luau (src/files.rs's
-                     calls; ui/files_fixture.luau stubs them)
-    settings/        Settings' pages (init.luau adds them to the shell's list):
-                     General, Appearance, Notifications, Files, Profile (your
-                     account too: `settings/account` lands there), Providers,
-                     Devices, Members, About & updates (the engine's
-                     updater, src/about.rs); wallpaper.luau (a new
-                     chat's own picture, kept by the host); search.luau (⌘F, each page indexes
-                     its rows), store.luau (the account and organization),
-                     prefs.luau (this Mac's preferences, for other screens),
-                     chimes.luau; host.luau's calls, src/settings.rs's
-                     (ui/settings_stub.luau answers them headless)
+                     (the routed page, cards, split chats), split.luau,
+                     title_bar.luau, palette.luau, settings.luau, appearance.luau
+    chat/            home.luau (new chat), session.luau, composer.luau, store.luau,
+                     lanes.luau, dictation.luau, appshots.luau
+    files/           the session page's files (Pane { project, session }):
+                     workspace.luau, api.luau (src/files.rs's calls)
+    panel/           the companion panel: terminal.luau, browser.luau, previews.luau,
+                     home.luau
+    plugins/         Settings → Plugins UI (never overridden by templates)
+    templates/       Settings → Templates UI (never overridden by templates)
+    themes/          Settings → Themes UI
+    settings/        Settings' pages (General, Appearance, Notifications, Files,
+                     Profile, Providers, Devices, Voice,
+                     Appshots, Shortcuts, Archived, About & updates, …)
   assets/            art, icons (paths resolve from ui/)
+plugins-builtin/     built-in plugins shipped with the app (git, github, parallax-scenes)
+plugins-dev/         example plugins and staging rig
 fonts/               Instrument Serif (Geist comes from apps/ios/Zeron/Fonts)
 ```
 
@@ -6700,10 +6255,9 @@ Screens import only from `@ds` plus zgx's layout primitives
 (`ui.column`, `ui.row`, `ui.presence`…). Anything a second screen would want
 moves into `ds/`, and into the gallery, before it is used.
 
-The settled glass values from the shipping app carry over. There is one
-wash for hover, pressed and selected; selection adds only a ring, never a
-drop shadow. The dark window is a #080808 scrim at 90% over the under-window
-blur. Light is provisional.
+Glass uses one wash for hover, pressed and selected; selection adds only a
+ring, never a drop shadow. The dark window is a #080808 scrim at 90% over the
+under-window blur.
 
 ## Patterns
 
@@ -6760,26 +6314,19 @@ scene, at a rect the intro picks (`prepare`, staged while only the drift
 moves). The scene is opaque there, so the window's first frame and macOS's
 open animation stay hidden. The intro draws setup's first screen, sign-in,
 over that rect: the same `@screens/onboarding` module in the same theme.
-The moment is built round sign-in's member card:
+The transition reveals the sign-in screen.
 
 - A still picture of the scene, taken at the click, closes onto the
   window's rounded rect through characters from the screen's edges inward
   (`decode.collapse`): the sunrise's light ends at the window's edge.
-- Sign-in decodes out of the same characters from its card outward
-  (`decode.shader`, opened off-centre, `decode.full`): the card's sky is
-  drawn in them, so the sea's glyphs settle into the card first.
+- Sign-in decodes from the center outward using `decode.full`.
 - "Your agents, anywhere.", "Get started" (ds.Onboarding.WayIn, the
   forward pill in glass) and the agents are in that picture too (it is the
   window as last shown, `snapshot`), so the live ones stop drawing as it
   stands in, and they go with it: with the closing front, or under the
   screen decoding over them. Kept live and moving, they left the picture's
   copies doubled behind them.
-- The decoded screen fades onto the real window, which shows the same
-  pixels: while the host's `onboarding.arrived` is false, setup holds its
-  card wall at its start and its frame opaque, and the cards' art drifts by
-  the clock, so both copies are on one frame. The host sets it at `done`:
-  the card catches the light once, the wall starts drifting and a frosted
-  window clears to its glass.
+- The decoded screen fades onto the real window.
 
 The collapse runs on a still picture, never on the live scene: a layer
 shader over the live scene would push it through an offscreen layer every
@@ -6810,10 +6357,17 @@ it opened on. From a fullscreen app it is covered and waits; zgx's
 - Allowing happens in a window of its own with no plugins (`ui/consent.luau`).
 
 **Templates are whole interfaces**, like WordPress themes. Each is a folder, `<data>/templates/<id>/`, holding `zeron-template.json` and any part of Zeron's UI (`app.luau`, `screens/`, `ds/`, `assets/`…). A file it leaves out is Zeron's own.
-- One template is in use at a time. "Zeron", Zeron's own, is always there.
-- Settings → Templates lists them as Plugins lists plugins: Installed (Zeron's own, built in, first) and Yours, a row each with Use and a ⋯ menu (its folder, Duplicate, Delete), and New template (a copy of Zeron's own).
+- One template is in use at a time. The default, "Zeron v3" (id `zeron`), is always there. "Zeron v2" (id `zeron-v2`), the single-page layout from before v3, and "Workspace Rail" (id `workspace-rail`), a workspace rail with a focused chat and file panel, are Zeron's too. Their files live under `ui/templates/<id>/`, installed into `<data>/templates/<id>/` and kept current with each version, built in and trusted only while exactly as this build wrote them (`src/plugins/official.rs`). Tests fail when a default file they replace changes, until their copies are brought in step (`zeron_v2_is_in_step_with_the_default`, `workspace_rail_is_in_step_with_the_default`). Each overlay's `.base.json` records hashes of the corresponding default files, not the overlay contents; custom-only files record the hash of empty bytes. The tests normalize CRLF to LF and use `live::hash`. After reviewing changes, regenerate with `ZERON_V2_BLESS=1` or `WORKSPACE_RAIL_BLESS=1` when running the respective test.
+- Settings → Templates lists them as Plugins lists plugins: Installed (the default, Zeron v2 and Workspace Rail, built in, first) and Yours, a row each with Use and a ⋯ menu (its folder, Duplicate, Delete), and New template (a copy of Zeron's own).
 - One is out of date when it was made for another version of Zeron: its manifest's `zeron_version` against this build's (the root workspace's version, which `build.rs` hands zgx as `ZERON_VERSION`). A save to Zeron's own while developing never makes one out of date; `template_status` still names the files whose Zeron original changed.
 - Agents make and change them through Zeron's MCP server: `list_templates`, `create_template`, `use_template`, `template_status`, `delete_template` and `describe_app`.
+
+**Themes are colours, apart from templates** (`src/themes.rs`, `ui/screens/themes/`, `ui/ds/palettes.luau`).
+- Settings → Themes lists Zeron's built-in themes (crates/theme: each family's light and dark together, any other variant alone), each template's own `theme.luau` (read as data), and VS Code themes you import (a `.json` or an extension's folder, by Import theme or dropped on the page; rename and remove). Settings → Appearance has a quick pick for each scheme.
+- You choose one theme for light and one for dark, kept in `<data>/theme-choice.json`. `ds/palettes` wears them as the window's two themes (`theme-light`, `theme-dark`) over whichever template runs. A scheme with nothing chosen wears the running template's own theme, else Zeron's.
+- A theme is data, so it needs no consent and can't run code.
+- The catalogue (what's listed, the library, the choice, palettes and what the window moves to keep them legible) is `zeron_theme::catalog`, shared with the engine. Agents read, make, change, delete and wear themes with Zeron's MCP tools (`list_themes`, `get_theme`, `create_theme`, `update_theme`, `delete_theme`, `use_theme`; guide: `docs/themes.md`). The engine tells the window after each change (`WatchThemes`), and the window reads the files again: a theme changed while it's worn restyles in place.
+- Built-in themes were templates once (`theme-<key>`). Each launch moves anyone on one to the default template with that theme chosen, and deletes only the folders shaped exactly as Zeron wrote them (`src/plugins/retired_themes.rs`).
 
 **How the window runs one** (`src/plugins/live.rs`):
 - The main window always runs from `<data>/templates/.live/`: Zeron's own (`.zeron/`, copied from `ui/`) with the template in use laid over it.
@@ -6825,7 +6379,7 @@ it opened on. From a fullscreen app it is covered and waits; zgx's
 - A file that fails (at load, at build or later) falls back to Zeron's own for that module alone, with one notice.
 - If its `app.luau` fails, the whole window goes back to Zeron's own and the template shows as broken.
 - Saving the file again retries it.
-- **The way back from any template:** View → **Use Default Interface** (the host's own menu item, which no template can remove), `zeron template use zeron`, or launching with `--zeron-template`.
+- **The way back from any template:** View → **Use Zeron v3** (the host's own menu item, which no template can remove; on Windows and Linux, which have no menu bar, it's "Use Zeron v3" in the command palette, and Revert in a preview's toast), `zeron template use zeron`, or launching with `--zeron-template`.
 
 **Plugins layer on whatever template is in use.** One that aims at an element the template dropped (its id or class) says "Not shown in this template" on the Plugins page. That check is static: only literal selectors are seen. A placed node that needs what its place doesn't give draws nothing, and its row says why.
 
@@ -6842,30 +6396,26 @@ ZERON_ZGX_PLUGIN_LOG=1 …            # (dev) tool calls and answers
 zeron template list|use <id>|create <id> [--from F]|status <id>|delete <id>
 ```
 
-## Not yet
+## Packaging and updates
 
-- Release bundles: Zeron's own copy that templates inherit from (`.zeron/`) is made from `ui/`'s source, so a bundled build must ship that source too.
-- Templates from others: only templates made on this device (by you or your agents) can be used. A template runs with all of the app's powers, so importing someone else's waits for signing and consent like plugins have.
-- The per-screen templates of Oct 31 (`<data>/templates/screens/…`) were development-only and aren't carried over.
-- The engine's manager in full (the shipping app's `managed.rs`: the
-  installed engine, updates), and Sync's one-time import of a local
-  workspace on signing in.
-- Release bundling of `ui/` (`zgx_script::build::bundle` + `ScriptHost::bundled`).
-- Light theme neutrals against the shipping app.
-- Settings → Profile's photo, title and Delete account work against an
-  edge that has them (`PUT|DELETE /auth/me/photo`, `GET /auth/avatars/{key}`,
-  `PATCH /auth/me {title}`, `DELETE /auth/me {confirm}`): staging does,
-  production not until it's deployed there (until then the page says the
-  change didn't go through).
-- Settings → About & updates updates the engine only where the engine
-  manages its own install (a service install on Linux or a Mac); the Zeron
-  app's own engine is updated from the app. No download progress: the
-  engine's `ApplyUpdate` answers once it's done. "Check for updates" asks
-  the public release feed itself (the engine has no call to check now).
-  zgx isn't packaged, so nothing updates it.
-- Clicking a desktop banner opens the shipping app on its chat: the engine
-  posts the banners, and opens whichever app is registered as Zeron. zgx
-  needs registering as the app first.
+Release builds compile with `--features beta` (which enables production-only
+endpoints, `zeron` app identity, and managed engine lifecycle) and ship `ui/`
+and `plugins-builtin/` beside the binary so templates inherit from Zeron's
+packaged scripts:
+
+- **macOS:** `scripts/package-zgx-macos.sh` builds `Zeron.app` with
+  `Contents/MacOS/zeron`, `Contents/MacOS/Zeron Engine`, and
+  `Contents/Resources/{ui,plugins-builtin}` (requires macOS 13+).
+- **Linux:** `ZGX_VERSION=… ZGX_ENGINE=… scripts/package-linux.sh` packages
+  `zeron`, `zeron-engine`, `ui/`, and `plugins-builtin/`.
+- **Windows:** `scripts/package-windows.ps1 -ReleasesUrl … -ZgxVersion … -ZgxEngine …`
+  packages `zeron.exe` with `beta/<version>/{ui,plugins-builtin,engine/zeron.exe}`.
+
+Packaged builds manage the installed engine (`src/engine/manager.rs`), handle
+`zeron://` links including clicked desktop notification banners
+(`src/links.rs`), and self-update across release channels via `crates/update`
+(`src/about.rs`). See [`dist/README.md`](../../dist/README.md) for full
+packaging commands and release artifacts.
 ]],
 		["apps/zgx/src/agent_logos.rs"] = [[
 //! Agents from the ACP registry in their own colours: each agent's real
@@ -11461,59 +11011,6 @@ if __name__ == "__main__":
 	}
 }
 ]],
-		["apps/zgx/ui/account/billing.luau"] = [[
--- Billing, as the host reads it from the engine (src/cloud.rs): the
--- credits that run Cloud chats, the plan, and the packs of extra credits.
--- Buying and changing a plan happen on Stripe's own pages in the browser;
--- the host opens them.
---
---   billing.status()           a promise of { available, plan?, credits,
---                              plans, pack, has_customer }
---   billing.subscribe(plan)    Stripe's page for that plan (its id)
---   billing.buy(packs)         Stripe's page for that many packs
---   billing.manage()           Stripe's page for the plan you're on
---
--- `credits`: { monthly, monthly_total, monthly_ends?, extra, total };
--- `plan`: a plan's { id, name, price_cents, monthly_credits } and its
--- { status, period_end, cancel_at_period_end }; `pack`: { price_cents,
--- credits }. Times are Unix seconds. Every function here is a field, so a
--- fixture answers in the host's place.
-
-local M = {}
-
-export type Plan = { id: string, name: string, price_cents: number, monthly_credits: number }
-export type Current = Plan & { status: string, period_end: number?, cancel_at_period_end: boolean }
-export type Credits = { monthly: number, monthly_total: number, monthly_ends: number?, extra: number, total: number }
-export type Status = {
-	available: boolean,
-	plan: Current?,
-	credits: Credits,
-	plans: { Plan },
-	pack: { price_cents: number, credits: number },
-	has_customer: boolean,
-}
-
--- Most packs one purchase buys (the edge's cap).
-M.MAX_PACKS = 20
-
-function M.status(): any
-	return ui.call("billing.status", nil)
-end
-
-function M.subscribe(plan: string): any
-	return ui.call("billing.checkout", { kind = "subscription", plan = plan })
-end
-
-function M.buy(packs: number): any
-	return ui.call("billing.checkout", { kind = "credits", packs = packs })
-end
-
-function M.manage(): any
-	return ui.call("billing.portal", nil)
-end
-
-return M
-]],
 		["apps/zgx/ui/account/registry.luau"] = [[
 -- The ACP registry's agents on the device Providers shows, as the host
 -- keeps them (src/acp_registry.rs): every agent that speaks the Agent
@@ -11642,249 +11139,6 @@ local actions = require("@app/screens/onboarding/actions")
 actions.appearance(state.appearance:peek())
 
 return onboarding()
-]],
-		["apps/zgx/ui/cloud_stub.luau"] = [[
--- Cloud, Billing and GitHub for Cloud, answered here as the host would (no
--- engine or edge in a test host): account/cloud, account/billing and
--- account/github's calls. Required by ui/settings_stub.luau (the shell's
--- fixture) and ui/chat_fixture.luau; tests/cloud_billing.test.luau and
--- tests/chat_where_cloud.test.luau drive it.
---
--- The account has no Cloud until `cloud_stub.offer`. What was asked, in
--- order, is `cloud_stub_calls` (a state). `ui.command`s change the data as
--- the edge would on its own:
---   cloud_stub.offer           the account has Cloud, on, GitHub connected,
---                              acme/atlas and two more repositories reachable
---   cloud_stub.reload          Cloud's status read again
---   cloud_stub.last_7_days     Settings → Cloud's usage over the last 7 days
---   cloud_stub.no_github       GitHub not connected (no repositories)
---   cloud_stub.purchase_lands  a Stripe page's purchase lands: 12,000 extra
---   cloud_stub.fail_next       the next Cloud or Billing call fails ("failed")
-
-local auth = require("@account/auth")
-local cloud = require("@account/cloud")
-local billing = require("@account/billing")
-local github = require("@account/github")
-
-local calls = ui.state("cloud_stub_calls", {} :: { string })
-local function log(entry: string)
-	calls:push(entry)
-end
-
-local offered = ui.state("cloud_stub_offered", false)
-local connected = ui.state("cloud_stub_github", true)
-local fail = ui.state("cloud_stub_fail", false)
-
--- A promise already settled, as the host's settle: `:after` at once.
-local function settled(value: any, word: string?): any
-	local p = { done = true }
-	function p.after(_self: any, ok: ((any) -> ())?, bad: ((any) -> ())?)
-		if word then
-			if bad then
-				bad({ message = word })
-			end
-		elseif ok then
-			ok(value)
-		end
-	end
-	return p
-end
-local function answer(value: any): any
-	if fail:peek() then
-		fail:set(false)
-		return settled(nil, "failed")
-	end
-	return settled(value)
-end
-
-local DEVICE = "cloud-account-1"
-local state = "ready"
-local function status(): cloud.Status
-	if not offered:peek() then
-		return { state = "off", available = false }
-	end
-	return {
-		state = state,
-		available = true,
-		device = if state == "off" then nil else DEVICE,
-		credits = 44095,
-		awake = 0,
-		max_awake = 5,
-	}
-end
-
-local REPOS: { cloud.Repo } = {
-	{ name = "acme/atlas", private = true, branch = "main", pushed = 3000 },
-	{ name = "acme/site", private = false, branch = "main", pushed = 2000 },
-	{ name = "octo/tools", private = false, branch = "trunk", pushed = 1000 },
-}
-
-local c = cloud :: any
-c.load = function()
-	log("cloud.status")
-	local r = answer(status())
-	r:after(function(s: any)
-		cloud.take(s)
-	end, function(e: any)
-		cloud.now:set { phase = "failed", repos_loading = false, failure = e.message }
-	end)
-end
-c.load_repos = function()
-	log("cloud.repos")
-	local now = table.clone(cloud.now:peek()) :: any
-	now.repos = if connected:peek() then table.clone(REPOS) else {}
-	now.repos_loading = false
-	cloud.now:set(now)
-end
-c.usage = function(from: string, to: string): any
-	log(`cloud.usage:{from}:{to}`)
-	-- Thirty days, three of them busy.
-	local days = {}
-	for i = 1, 30 do
-		local credits = if i == 17 then 604 elseif i == 19 then 786 elseif i == 20 then 115 else 0
-		table.insert(days, { day = string.format("2026-10-%02d", i), credits = credits })
-	end
-	return answer { days = days, credits = 1505, balance = 44095, available = true }
-end
-c.branches = function(repo: string, default: string?): any
-	log(`cloud.branches:{repo}`)
-	return answer {
-		{ name = default or "main", current = true },
-		{ name = "release/3.0", current = false },
-	}
-end
-
-local plans: { billing.Plan } = {
-	{ id = "base", name = "Base", price_cents = 2000, monthly_credits = 45000 },
-	{ id = "pro", name = "Pro", price_cents = 5000, monthly_credits = 112500 },
-	{ id = "max", name = "Max", price_cents = 20000, monthly_credits = 450000 },
-}
-local extra = 0
-local function billing_status(): billing.Status
-	return {
-		available = true,
-		plan = {
-			id = "base",
-			name = "Base",
-			price_cents = 2000,
-			monthly_credits = 45000,
-			status = "active",
-			-- (Nov 25, 2026, noon UTC.)
-			period_end = 1795608000,
-			cancel_at_period_end = false,
-		},
-		credits = { monthly = 44099, monthly_total = 45000, monthly_ends = 1795608000, extra = extra, total = 44099 + extra },
-		plans = plans,
-		pack = { price_cents = 1000, credits = 12000 },
-		has_customer = true,
-	}
-end
-
-local b = billing :: any
-b.status = function(): any
-	log("billing.status")
-	return answer(billing_status())
-end
-b.subscribe = function(plan: string): any
-	log(`billing.subscribe:{plan}`)
-	return answer(true)
-end
-b.buy = function(packs: number): any
-	log(`billing.buy:{packs}`)
-	return answer(true)
-end
-b.manage = function(): any
-	log("billing.portal")
-	return answer(true)
-end
-
-local function publish_github()
-	if connected:peek() then
-		github.now:set({ phase = "connected", account = "octo-example", repos = { "acme/atlas", "acme/site", "octo/tools" } } :: any)
-	else
-		github.now:set({ phase = "idle", repos = {} } :: any)
-	end
-end
-local g = github :: any
-g.load = function()
-	log("github.load")
-	publish_github()
-end
-g.connect = function()
-	log("github.connect")
-	github.now:set({ phase = "waiting", code = "WDJB-MJHT", repos = {} } :: any)
-end
-g.cancel = function()
-	log("github.cancel")
-	publish_github()
-end
-g.open = function()
-	log("github.open")
-end
-g.choose = function()
-	log("github.choose")
-end
-g.disconnect = function()
-	log("github.disconnect")
-	connected:set(false)
-	publish_github()
-end
-
-ui.command {
-	id = "cloud_stub.offer",
-	title = "The account has Cloud",
-	run = function()
-		offered:set(true)
-		state = "ready"
-		-- (Cloud is an account's: signed in, if the fixture isn't yet.)
-		if auth.state:peek() ~= "signed_in" then
-			auth.account:set({ state = "signed_in", env = "staging", user = { id = "user_ada", email = "ada@example.net", first_name = "Ada" } } :: any)
-		end
-		cloud.load()
-		publish_github()
-	end,
-}
-ui.command {
-	id = "cloud_stub.reload",
-	title = "Cloud's status read again (as turning off is followed)",
-	run = function()
-		cloud.load()
-	end,
-}
--- (The usage range picked: Select's menu is the platform's, out of a test's
--- reach.)
-ui.command {
-	id = "cloud_stub.last_7_days",
-	title = "Usage over the last 7 days",
-	run = function()
-		require("@app/screens/settings/cloud").range:set("7d")
-	end,
-}
-ui.command {
-	id = "cloud_stub.no_github",
-	title = "GitHub isn't connected for Cloud",
-	run = function()
-		connected:set(false)
-		publish_github()
-		cloud.load_repos()
-	end,
-}
-ui.command {
-	id = "cloud_stub.purchase_lands",
-	title = "A purchase on Stripe's page lands",
-	run = function()
-		extra += 12000
-	end,
-}
-ui.command {
-	id = "cloud_stub.fail_next",
-	title = "The next Cloud or Billing call fails",
-	run = function()
-		fail:set(true)
-	end,
-}
-
-return {}
 ]],
 		["apps/zgx/ui/demos/choices.luau"] = [[
 -- Select, slider and number stepper.
@@ -12546,17 +11800,13 @@ return {
 }
 ]],
 		["apps/zgx/ui/demos/example_done.luau"] = [[
--- Setup, the last step: the organization is made. What was set up, in
--- three lines (its name and address, who was invited, where its chats
--- live), and the way into it. Nothing to go back to.
-
 local ds = require("@ds")
 local kit = require("@demos/example_kit")
 
 return {
 	id = "ex_done",
 	title = "All set",
-	about = "The last step of setup: the organization made, what was set up in three lines, and the way in. After it the window closes and Zeron opens on the organization.",
+	about = "The last step of setup confirms that your devices are connected.",
 	demo = function()
 		return kit.stage {
 			w = 680,
@@ -12564,23 +11814,12 @@ return {
 			kit.step {
 				step = 3,
 				count = 3,
-				continue = { label = "Open Halcyon Labs" },
+				continue = { label = "Open Zeron" },
 				kit.form {
 					wide = true,
-					title = "Halcyon Labs is ready",
-					body = "You're its owner. Here's what was set up.",
+					title = "You’re all set",
+					body = "Here’s what was set up.",
 					ds.Settings.Group {
-						ds.Settings.Row {
-							label = "Halcyon Labs",
-							description = "zeron.sh/halcyon-labs",
-							lead = ds.Tile { label = "Halcyon Labs", hue = "violet", size = 32 },
-							badge = ds.Badge { "Owner" },
-						},
-						ds.Settings.Row {
-							label = "2 invites sent",
-							description = "Theo Lindqvist and Priya Raman join as members once they accept.",
-							lead = ds.AvatarStack { people = { { id = "theo", name = "Theo Lindqvist" }, { id = "priya", name = "Priya Raman" } }, size = 24 },
-						},
 						ds.Settings.Row {
 							label = "Chats stay in step",
 							description = "Your chats and agents sync across all your devices.",
@@ -13001,191 +12240,7 @@ return {
 	end,
 }
 ]],
-		["apps/zgx/ui/demos/example_members.luau"] = [[
--- Settings: members. Who's in the organization, who's been asked, and what
--- each can do, with seats counted and the ways out asked twice.
-
-local ds = require("@ds")
-local kit = require("@demos/example_kit")
-
-local query = ui.state("ex_mem_query", "")
-local shown = ui.state("ex_mem_state", "ready")
-local removing = ui.state("ex_mem_removing", false)
-local inviting = ui.state("ex_mem_inviting", false)
-local invitees = ui.state("ex_mem_invitees", {} :: { string })
-
-type Member = { id: string, name: string, email: string, role: string, you: boolean?, seen: string }
-
-local MEMBERS: { Member } = {
-	{ id = "mara", name = "Mara Okafor", email = "mara@halcyon.dev", role = "owner", you = true, seen = "Active now" },
-	{ id = "theo", name = "Theo Lindqvist", email = "theo@halcyon.dev", role = "admin", seen = "Active 2 hours ago" },
-	{ id = "priya", name = "Priya Raman", email = "priya@halcyon.dev", role = "member", seen = "Active yesterday" },
-	{ id = "jonas", name = "Jonas Weber", email = "jonas@halcyon.dev", role = "member", seen = "Active 3 days ago" },
-	{ id = "ines", name = "Ines Duarte", email = "ines@halcyon.dev", role = "viewer", seen = "Active last week" },
-}
-local INVITES = {
-	{ email = "sam@halcyon.dev", when = "Invited 2 days ago · Member" },
-	{ email = "lena@northwind.io", when = "Invite expired · Viewer", expired = true },
-}
-local ROLES = {
-	{ value = "admin", label = "Admin" },
-	{ value = "member", label = "Member" },
-	{ value = "viewer", label = "Viewer" },
-}
-
--- The members the search finds.
-local found = ui.computed(function(): { Member }
-	local q = string.lower(query:get())
-	local out: { Member } = {}
-	for _, m in MEMBERS do
-		if q == "" or string.find(string.lower(m.name .. " " .. m.email), q, 1, true) then
-			table.insert(out, m)
-		end
-	end
-	return out
-end)
-
-local function row(m: Member): Node
-	local control: Node
-	if m.role == "owner" then
-		control = ds.Badge { "Owner", size = "md" }
-	else
-		control = ui.row {
-			gap = "$space.1",
-			items = "center",
-			ds.Select { value = ui.state(`ex_mem_role_{m.id}`, m.role), name = `{m.name}'s role`, size = "sm", w = 108, options = ROLES },
-			ds.IconButton { icon = "more-horizontal", label = `More for {m.name}`, size = "md", tone = "quiet", on_click = function() removing:set(true) end },
-		}
-	end
-	return ds.Settings.Row {
-		label = m.name,
-		description = `{m.email} · {m.seen}`,
-		lead = ds.Avatar { seed = m.id, size = 32 },
-		badge = if m.you then ds.Badge { "You" } else nil,
-		control = control,
-	}
-end
-
--- A pending invitation: who, and the ways to send it again or take it back.
-local function invitation(i: any): Node
-	return ds.Settings.Row {
-		label = i.email,
-		description = i.when,
-		lead = ds.Avatar { seed = i.email, size = 32 },
-		badge = if i.expired then ds.Badge { "Expired", tone = "warning" } else nil,
-		control = ui.row {
-			gap = "$space.1",
-			ds.Button { "Resend", tone = "ghost", size = "sm" },
-			ds.Button { "Revoke", tone = "ghost", size = "sm" },
-		},
-	}
-end
-
-return {
-	id = "ex_members",
-	title = "Members",
-	about = "Settings → Members: everyone in the organization, found by name, each with a role to change and a way out; the invitations still open, with the seats they hold. And what shows while they load, when they fail, and when a search finds no one.",
-	demo = function()
-		local function body(key: string): Node
-			if key == "loading" then
-				return ds.Settings.Group { ds.SkeletonRow { trail = 108 }, ds.SkeletonRow { title = 110, line = 200, trail = 108 }, ds.SkeletonRow { title = 130, line = 220, trail = 108 }, ds.SkeletonRow { title = 100, line = 180, trail = 108 } }
-			elseif key == "failed" then
-				return ds.Callout { tone = "danger", title = "Couldn't load members", body = "Something went wrong on our side. Your team's access hasn't changed.", action = { label = "Try again", on_click = function() shown:set("ready") end } }
-			end
-			if key == "nobody" then
-				return ds.EmptyState { icon = "search", title = "No one by that name", body = "Check the spelling, or invite them.", size = "sm", action = { label = "Invite someone", on_click = function() inviting:set(true) end } }
-			end
-			-- Those the search finds, each row its member's as the search
-			-- narrows and widens.
-			return ds.Settings.Each(found, row, {
-				key = function(m: any): string
-					return m.id
-				end,
-			})
-		end
-		return kit.stage {
-			states = {
-				{ value = "ready", label = "Ready" },
-				{ value = "loading", label = "Loading" },
-				{ value = "failed", label = "Failed" },
-			},
-			state = shown,
-			w = 900,
-			h = 640,
-			overlays = {
-				ds.Dialog {
-					open = removing,
-					title = "Remove Priya Raman?",
-					body = "They lose access to Halcyon Labs at once. Chats they started stay with the team.",
-					tone = "danger",
-					confirm = { label = "Remove" },
-				},
-				ds.Dialog {
-					open = inviting,
-					title = "Invite to Halcyon Labs",
-					body = "3 seats left. Each invitation holds one for 7 days.",
-					size = "md",
-					confirm = { label = "Send invites" },
-					ds.TokenField { value = invitees, name = "Email addresses", placeholder = "name@company.com", w_full = true, autofocus = true },
-				},
-			},
-			kit.settings {
-				page = "members",
-				ds.Settings.Page {
-					title = "Members",
-					description = "Everyone in Halcyon Labs, and what they can do here.",
-					-- The search beside the one action, over the list it filters.
-					trail = ui.row {
-						gap = "$space.2",
-						items = "center",
-						ds.SearchField { value = query, placeholder = "Find someone", size = "sm", w = 180 },
-						ds.Button { "Invite", size = "sm", on_click = function() inviting:set(true) end },
-					},
-					ds.Settings.Section {
-						ui.presence(function(): string
-							local s = shown:get()
-							if s ~= "ready" then
-								return s
-							end
-							return if #found:get() > 0 then "found" else "nobody"
-						end, body, { w_full = true, enter = { opacity = { 0, 1 }, duration = 120 }, exit = { opacity = 0, duration = 60 }, mode = "wait" }),
-					},
-					-- Invitations hold seats, so the seats stand at the head of them.
-					ds.Settings.Section {
-						title = "Invitations",
-						ds.Settings.Group {
-							ds.Settings.Row {
-								label = "7 of 10 seats used",
-								description = "Pending invitations hold a seat until they expire.",
-								control = ui.row { gap = "$space.3", items = "center", ds.ProgressBar { value = function() return 0.7 end, w = 120, label = "Seats used" }, ds.Button { "Add seats", tone = "secondary", size = "sm" } },
-							},
-							invitation(INVITES[1]),
-							invitation(INVITES[2]),
-						},
-					},
-				},
-			},
-		}
-	end,
-}
-]],
 		["apps/zgx/ui/demos/example_profile.luau"] = [[
--- Settings: a profile. Who you are to your team, with your member card
--- beside the fields as the live preview of it: the fields at the left, and
--- at the right the card as it will be, your name on it changing as you
--- type it (one composed object: the card, and the ways to share it in a
--- quiet pill of glyphs under it, as wide as the card; no name or number
--- beside it that the card already says). Live: it tilts and shines under
--- the pointer. Where the
--- window is too narrow for two columns, the card stands centred over the
--- fields instead. Someone with no card yet sees the card's outline in the
--- same place, and the way to one.
---
--- The groups that aren't about how you appear (your preferences, where
--- you're signed in, the way out) stay in the fields' column under the
--- identity group: one column of groups keeps the page's rhythm, and the
--- card's column stays the object's own.
-
 local ds = require("@ds")
 local kit = require("@demos/example_kit")
 
@@ -13195,120 +12250,25 @@ local zone = ui.state("ex_pr_zone", "lisbon")
 local digest = ui.state("ex_pr_digest", true)
 local shown = ui.state("ex_pr_state", "ready")
 local deleting = ui.state("ex_pr_deleting", false)
--- The card's own state: shared, copied, or neither (the control sets it).
-local card_state = ui.state("ex_pr_card", "ready")
--- The window's width (the demo's switch): settings' own, or one too narrow
--- for the list of pages, which goes, and for two columns.
 local width = ui.state("ex_pr_width", "full")
 local function narrow(): boolean
 	return width:get() == "narrow"
 end
 local FULL, NARROW = 900, 560
 
--- Your card, as the directory has it: the next number on the day the
--- account was made (there were 1,373 members on Oct 28, 2026), and the
--- badges given since (none yet). Its name is the display name's, as typed.
-local YOU = {
-	number = 1378,
-	-- The username: the card's address (zeron.sh/c/mara), chosen once.
-	username = "mara",
-	since = "Oct 30, 2026",
-	layers = {
-		{ src = "assets/cards/blossom/sky.webp", depth = 0 },
-		{ src = "assets/cards/blossom/far.webp", depth = 1 },
-		{ src = "assets/cards/blossom/near.webp", depth = 2 },
-		{ src = "assets/cards/blossom/detail.webp", depth = 3 },
-	},
-	holo = "glyph",
-	badges = {} :: { ds.CardBadge },
-}
-
--- The card beside the fields: a card's 300 by 420 at this, the column it
--- stands in as wide as it.
-local ZOOM = 0.6
-local W, H = 300, 420
-local CARD_W = W * ZOOM
-
--- A card's outline where a card would be, for someone without one yet: a
--- dashed hairline on the card's own shape, the mark faint in its corner.
-local function outline(): Node
-	return ui.div {
-		w = CARD_W,
-		h = H * ZOOM,
-		shrink = 0,
-		p = "$space.3",
-		rounded = "$zeron.card.radius",
-		border = 1,
-		border_dash = { 4, 4 },
-		border_color = "$border.strong",
-		ui.text { "zeron", font = "$font.sans", weight = "$font.weight.bold", text_size = "$font.size.xs", color = "$text.disabled" },
-	}
-end
-
 return {
 	id = "ex_profile",
 	title = "Profile",
-	about = "Settings → Profile: your photo, name and title as your team sees them, with your member card beside the fields as the live preview (your name on it as you type), the ways to share it under it, your preferences, the devices you're signed in on, and an account deletion that makes you type your email. A save that says how it went; a profile with no card yet.",
+	about = "Personal profile and account settings.",
 	demo = function()
 		local function name_error(): string?
-			return if string.match(name:get(), "%S") then nil else "Your teammates need something to call you."
-		end
-		local function has_card(): boolean
-			return shown:get() ~= "nocard"
-		end
-		-- The card as it will be, your name on it as you type it; under it,
-		-- the ways to share it, glyphs alone, the card's width.
-		local function preview(): Node
-			return ui.column {
-				w = CARD_W,
-				shrink = 0,
-				gap = "$space.3",
-				items = "center",
-				ui.div {
-					zoom = ZOOM,
-					shrink = 0,
-					ds.MemberCard {
-						number = YOU.number,
-						name = function(): string
-							local n = name:get()
-							return if string.match(n, "%S") then n else "—"
-						end,
-						since = YOU.since,
-						layers = YOU.layers,
-						holo = YOU.holo,
-						badges = if #YOU.badges > 0 then YOU.badges else nil,
-					},
-				},
-				-- Its address, the username: where the card lives, what the
-				-- ways under it share.
-				ui.text { `zeron.sh/c/{YOU.username}`, text_size = "$font.size.sm", line_height = "$font.line.sm", color = "$text.tertiary" },
-				ds.CardActions { state = card_state, form = "glyphs", w = CARD_W },
-			}
-		end
-		-- No card yet (no username chosen, or no account): its outline in the
-		-- same place, and the way to one, which is a username.
-		local function missing(): Node
-			return ui.column {
-				w = CARD_W,
-				shrink = 0,
-				gap = "$space.3",
-				items = "center",
-				outline(),
-				ui.text { "No card yet", text_size = "$font.size.sm", line_height = "$font.line.sm", color = "$text.tertiary" },
-				ds.Button { "Claim a username", tone = "secondary", size = "sm" },
-			}
-		end
-		local function aside(): Node
-			return ui.presence(has_card, function(with_card: boolean): Node
-				return if with_card then preview() else missing()
-			end, { enter = { opacity = { 0, 1 }, duration = 160 }, exit = { opacity = 0, duration = 80 }, mode = "wait" })
+			return if string.match(name:get(), "%S") then nil else "Enter a name."
 		end
 		return kit.stage {
 			states = {
 				{ value = "ready", label = "Ready" },
 				{ value = "saving", label = "Saving" },
 				{ value = "failed", label = "Failed" },
-				{ value = "nocard", label = "No card" },
 			},
 			state = shown,
 			also = ds.Segmented {
@@ -13324,7 +12284,7 @@ return {
 				ds.Dialog {
 					open = deleting,
 					title = "Delete your account?",
-					body = "You'll leave Halcyon Labs and be signed out everywhere. This can't be undone.",
+					body = "You'll be signed out everywhere. This can't be undone.",
 					tone = "danger",
 					size = "md",
 					confirm_text = "mara@halcyon.dev",
@@ -13333,18 +12293,13 @@ return {
 			},
 			kit.settings {
 				page = "profile",
-				-- (Built again as the width switches: the aside moves.)
 				ui.presence(narrow, function(is_narrow: boolean): Node
 					return ds.Settings.Page {
 						title = "Profile",
-						description = "How you appear to everyone in Halcyon Labs.",
-						aside = aside(),
-						aside_w = CARD_W,
-						aside_top = is_narrow,
+						description = "Your personal details.",
 						ui.show(function()
 							return shown:get() == "failed"
 						end, ds.Callout { tone = "danger", title = "Couldn't save your profile", body = "Your changes are still here. Check your connection and try again.", action = { label = "Try again", on_click = function() shown:set("ready") end } }),
-						-- Who you are: what the card beside it previews.
 						ds.Settings.Section {
 							ds.Settings.Group {
 								ds.Settings.Row {
@@ -13355,7 +12310,6 @@ return {
 								},
 								ds.Settings.Row {
 									label = "Name",
-									description = "What your teammates call you. It's on your card.",
 									stacked = true,
 									control = ds.TextField { value = name, name = "Name", w_full = true, error = name_error },
 								},
@@ -13364,14 +12318,6 @@ return {
 									description = "Under your name, wherever it shows.",
 									stacked = true,
 									control = ds.TextField { value = title, name = "Title", placeholder = "What you do", w_full = true },
-								},
-								-- The username: chosen once, so no control; what it is,
-								-- or that it isn't yet (the card's column offers it).
-								ds.Settings.Row {
-									label = "Username",
-									description = function()
-										return if has_card() then `zeron.sh/c/{YOU.username}` else "Not chosen yet. Your card needs one."
-									end,
 								},
 								ds.Settings.Row {
 									label = "Email",
@@ -13425,7 +12371,7 @@ return {
 						},
 						ds.Settings.Section {
 							ds.Settings.Group {
-								ds.Settings.Row { label = "Delete account", description = "Your chats stay with your team. This can't be undone.", danger = true, on_click = function() deleting:set(true) end },
+								ds.Settings.Row { label = "Delete account", description = "This can't be undone.", danger = true, on_click = function() deleting:set(true) end },
 							},
 						},
 					}
@@ -13436,17 +12382,6 @@ return {
 }
 ]],
 		["apps/zgx/ui/demos/example_setup_done.luau"] = [[
--- Setup's ending for this device (onboarding.rs render_done): what was set
--- up, a line each (the look, sync, GitHub when you're signed in, the
--- agents), and the way into Zeron. Not a numbered step, so no dots. With
--- no project yet, the way on is adding one (a project is a folder on one
--- of your devices) and I'll do this later stands beside it; with projects
--- already (synced from another device), it's simply Start using Zeron.
--- Anything skipped says where it waits ("Not yet · Settings → Cloud").
---
--- Each line keeps its place whatever it says; signed out, GitHub's line
--- isn't there at all, as GitHub isn't a step then.
-
 local ds = require("@ds")
 local kit = require("@demos/example_kit")
 local setup = require("@demos/setup_parts")
@@ -13460,7 +12395,6 @@ local function projects(): boolean
 	return shown:get() == "projects"
 end
 
--- A line of the summary (ds.Onboarding.Fact, the app's own step's).
 local function fact(label: string, value: () -> string): Node
 	return ds.Onboarding.Fact { label = label, value = value }
 end
@@ -13468,7 +12402,7 @@ end
 return {
 	id = "ex_setup_done",
 	title = "You're all set",
-	about = "The ending of this device's setup: the look, sync, GitHub (signed in only) and the agents, a line each, anything skipped saying where it waits; then Add a project (or I'll do this later), or Start using Zeron when projects came with the account.",
+	about = "The ending of this device's setup: the look, sync and the agents, a line each, anything skipped saying where it waits; then Add a project (or I'll do this later), or Start using Zeron when projects came with the account.",
 	demo = function()
 		local function view(account: string): Node
 			local inside = account == "in"
@@ -13480,11 +12414,6 @@ return {
 					return if inside then "On" else "Only on this Mac"
 				end),
 			}
-			if inside then
-				table.insert(rows, fact("GitHub", function()
-					return if skipped() then "Not yet · Settings → Cloud" else "Connected"
-				end))
-			end
 			table.insert(rows, fact("Agents", function()
 				return if skipped() then "None yet" else "Claude Code, Codex and Cursor"
 			end))
@@ -16711,345 +15640,6 @@ return function(props: Props): Node
 	end
 	return ui.button(p)
 end
-]],
-		["apps/zgx/ui/ds/card_wall.luau"] = [[
--- A wall of member cards beside a screen's words: columns of cards drifting
--- up, each at its own pace, held still under the pointer. The wall runs the
--- window's full height, under the title bar's strip, and ends above the
--- footer's buttons, dissolving into the window as it goes, so it is cut by
--- nothing. Each card stands under a scrim of the window's colour
--- (`zeron.wall.scrim`: in the dark, a printed card is dimmed to the room's
--- light and no brighter than the way on; in light the paper is near the
--- window's own white and the scrim is clear), lifted from the one card under
--- the pointer, which then tilts and shows its foil as a card does.
---
---   CardWall {
---   	z = 0.78, over = 36,
---   	columns = { { members = { … }, cycle = 104000, start = 40 } },
---   }
---
--- It lays itself over its nearest positioned box (setup's Frame, the
--- gallery's stage), taking no room in the column it is put in. Its last
--- column runs past that box's right edge by `over`, cropped as a wall that
--- goes on would be. `CardWall.width(z, columns)` is how wide it is.
---
--- Reduce motion: nothing drifts, nothing rises in; the wall stands.
-
-local motion = require("@self/motion")
-local MemberCard = require("@self/member_card")
-local prefers = require("@self/prefers")
-
-export type Member = {
-	number: number,
-	name: string,
-	since: string,
-	layers: { MemberCard.Layer },
-	holo: MemberCard.Holo,
-	badges: { MemberCard.Badge }?,
-}
-
--- A column: its cards (shown twice over, so its loop never shows a join),
--- the ms it takes to rise by one set of them, and where it starts (points
--- from the wall's top; negative, up into the window's edge, so no two
--- columns line up).
-export type Column = { members: { Member }, cycle: number, start: number }
-
-export type Props = {
-	columns: { Column },
-	-- The cards' size, of their own.
-	z: number,
-	-- How far the wall runs past its box's right edge.
-	over: number,
-	-- The cards' art holds still (a wall of many small cards).
-	still: boolean?,
-	-- Wallpaper: each card under a thicker veil, kept whole down the card
-	-- (the words stand on it).
-	veiled: boolean?,
-	-- A wall that must show the same frame as another copy of it (the
-	-- intro's stand-in for setup's window, and that window): its columns
-	-- stand at their starts until this gives a time (`ui.now()`'s), then
-	-- drift as reckoned from it, so every copy given the same time stands
-	-- where the others do, whenever each mounted, with nothing held or
-	-- started later. It doesn't rise in.
-	epoch: (() -> number?)?,
-	-- The first column's first card catches the light as this turns true.
-	glint: (() -> boolean)?,
-}
-
--- A card's own size (member_card's), and the gap between cards in a column
--- (space.3, in points for the loop's sum).
-local W, H = 300, 420
-local GAP = 12
-
-local function reduced(): boolean
-	return motion.reduced()
-end
-
--- A card in the wall, at `z` of its size, under its scrim (or the thicker
--- veil of a wall that is wallpaper). The scrim lies on the art and thins out
--- down the card (its own clip fades it over the card's lower part), so the
--- sky steps back into the room's light while the paper keeps near its own
--- cream: dimmed paper read as grey, and the name on it as mud. It lifts
--- while the pointer is on the card (the card's own tilt and foil follow
--- it), and settles back a little more slowly than it lifted.
---
--- The wall holds still only while the pointer is on a card (`anims`, the
--- columns' drifts): over a gap, between the columns or between two cards of
--- one, it drifts on, and a card that drifts under a resting pointer stops
--- there, under it, as a card met by the hand does; off the card, it goes on
--- at once. (Nothing can flutter: a held card doesn't move, so it can't leave
--- the pointer by itself, and a moving one stops within a frame of meeting
--- it.)
-local ART_FADE = 260
--- How the scrim goes as the pointer comes (ms), and comes back as it goes.
-local LIFT, SETTLE = 160, 360
-type CardProps = {
-	m: Member,
-	z: number,
-	still: boolean,
-	veiled: boolean?,
-	anims: { any },
-	standing: () -> boolean,
-	glint: (() -> boolean)?,
-}
-local Card = ui.component(function(p: CardProps): Node
-	-- The scrim's fade, a tween each way: a tween has one duration, so the
-	-- scrim nests two, `lift` (inside) and `settle` (outside), their
-	-- opacities multiplying. Lifted, the pair re-arm out of sight (`settle`
-	-- down, then `lift` back up), so a leave is `settle`'s alone. (A leave
-	-- within half a second eases both back at once.) Per hover, not an
-	-- animation started on each: a pointer crossing a card again and again
-	-- had each one replace the last before it finished.
-	local lift = ui.use_state(1)
-	local settle = ui.use_state(1)
-	-- Which hover the timers belong to: a later one disowns them.
-	local turn = 0
-	-- The card's own hover (the one that tilts it): the scrim lifts and the
-	-- wall holds; off it, the scrim settles and the wall goes on.
-	local function hover(inside: boolean)
-		turn += 1
-		local mine = turn
-		if inside then
-			lift:set(0)
-			ui.after(LIFT, function()
-				if turn == mine then
-					settle:set(0)
-				end
-			end)
-			ui.after(LIFT + SETTLE, function()
-				if turn == mine then
-					lift:set(1)
-				end
-			end)
-		else
-			lift:set(1)
-			settle:set(1)
-		end
-		for _, a in p.anims do
-			if inside then
-				a:pause()
-			elseif not p.standing() then
-				a:play()
-			end
-		end
-	end
-	return ui.div {
-		zoom = p.z,
-		relative = true,
-		shrink = 0,
-		MemberCard {
-			number = p.m.number,
-			name = p.m.name,
-			since = p.m.since,
-			layers = p.m.layers,
-			holo = p.m.holo,
-			badges = p.m.badges,
-			still = p.still,
-			shadow = "$zeron.wall.shadow",
-			on_hover = hover,
-			glint = p.glint,
-		},
-		ui.div {
-			absolute = true,
-			left = 0,
-			right = 0,
-			top = 0,
-			bottom = 0,
-			rounded = "$zeron.card.radius",
-			overflow = "hidden",
-			-- (Wallpaper keeps its veil whole: the words stand on it.)
-			fade = if p.veiled then nil else { 0, ART_FADE },
-			pointer_events = "none",
-			opacity = ui.tween(settle, { duration = SETTLE, ease = "outQuad" }),
-			ui.div {
-				w_full = true,
-				h_full = true,
-				bg = if p.veiled then "$zeron.wall.veil" else "$zeron.wall.scrim",
-				opacity = ui.tween(lift, { duration = LIFT, ease = "outQuad" }),
-			},
-		},
-	}
-end)
-
--- One column of cards, drifting up for ever: the cards twice over, moved by
--- one set's height each cycle so the join never shows. Given an epoch, it
--- stands at its start until there is one, then drifts as reckoned from it
--- (its time into the cycle, `(now - epoch) % cycle`, the engine's from
--- there). Its start is a margin, not a move: standing, it is no layer.
-type ColumnProps = {
-	c: Column,
-	z: number,
-	still: boolean,
-	veiled: boolean?,
-	anims: { any },
-	epoch: (() -> number?)?,
-	standing: () -> boolean,
-	glint: (() -> boolean)?,
-}
-local ColumnOf = ui.component(function(p: ColumnProps): Node
-	local start = p.c.start
-	local step = H * p.z + GAP
-	local loop = #p.c.members * step
-	local kids: { Node } = {}
-	for _ = 1, 2 do
-		for i, m in p.c.members do
-			table.insert(kids, Card {
-				m = m,
-				z = p.z,
-				still = p.still,
-				veiled = p.veiled,
-				anims = p.anims,
-				standing = p.standing,
-				glint = if i == 1 and #kids == 0 then p.glint else nil,
-			})
-		end
-	end
-	local drift: any = nil
-	-- Given an epoch, the drift goes where it reckons and on from there.
-	local function reckon(epoch: number?)
-		if epoch and drift then
-			drift.currentTime = (ui.now() - epoch) % p.c.cycle
-			drift:play()
-		end
-	end
-	ui.effect(function()
-		reckon(if p.epoch then p.epoch() else nil)
-	end)
-	return ui.column {
-		gap = "$space.3",
-		items = "center",
-		shrink = 0,
-		w = W * p.z,
-		mt = ui.raw(start, "where the column starts: its drift's origin"),
-		on_mount = function(el)
-			if reduced() then
-				return
-			end
-			drift = anime.animate(el, {
-				y = { 0, -loop },
-				duration = p.c.cycle,
-				ease = "linear",
-				loop = true,
-				autoplay = p.epoch == nil,
-			})
-			table.insert(p.anims, drift)
-			reckon(if p.epoch then p.epoch() else nil)
-		end,
-		table.unpack(kids),
-	}
-end)
-
--- The light across the wall: from above. The cards run to the window's top
--- edge (a long, gradual fade over the top, so a card rising out of the
--- window melts away rather than meeting an edge),
--- stand in full light through the window's upper half, and darken on the
--- way down into the footer, gone before its buttons, so the way on sits on
--- the window itself. A card drifting up rises out of the dark into the
--- light. (One long fall-off, not a band at each end: a short band dissolves
--- a card's paper into grey mid-card; this reads as a room lit from above.)
--- The fade is the clip's own, so it is the window's colour in either theme.
--- (The fall-off is short on purpose: a cream card over a dark window must
--- pass through grey as it goes, so a card is in that grey for as little of
--- its drift as the eased edge allows, and the two cards above it stand in
--- full light.)
-local BREATH, FALL = 44, 130
--- Where the wall ends: above the footer's buttons (the footer's 72 less its
--- buttons' 32, halved, is where they begin: 52 up from the window's foot;
--- the wall stops a little above, so nothing of it stands under them).
-local BUTTONS = 56
-
-local M = {}
-
--- How wide a wall of `columns` columns of cards at `z` is.
-function M.width(z: number, columns: number): number
-	return W * z * columns + GAP * (columns - 1)
-end
-
--- The wall: its columns, laid over its box's full height, clipped to it and
--- lit from above (each card holds it while the pointer is on it). It rises
--- into place as it opens, unless it's a copy given an epoch. (The fade is
--- the clip's; the rise is the box around it, so it doesn't fade.)
-function M.Wall(props: Props): Node
-	local anims: { any } = {}
-	ui.on_cleanup(function()
-		for _, a in anims do
-			a:cancel()
-		end
-	end)
-	local epoch = props.epoch
-	-- Standing at its start: a copy given an epoch, with none yet.
-	local function standing(): boolean
-		return epoch ~= nil and epoch() == nil
-	end
-	local still = props.still == true
-	local columns: { Node } = {}
-	for i, c in props.columns do
-		table.insert(columns, ColumnOf {
-			c = c,
-			z = props.z,
-			still = still,
-			veiled = props.veiled,
-			anims = anims,
-			epoch = epoch,
-			standing = standing,
-			glint = if i == 1 then props.glint else nil,
-		})
-	end
-	local rises = not reduced() and epoch == nil
-	return ui.div {
-		id = "wall",
-		absolute = true,
-		left = 0,
-		right = 0,
-		top = 0,
-		bottom = 0,
-		opacity = if rises then 0 else 1,
-		on_mount = function(el)
-			if rises then
-				anime.animate(el, { opacity = { 0, 1 }, y = { 28, 0 }, duration = 900, ease = "out(3)" })
-			end
-		end,
-		ui.div {
-			absolute = true,
-			left = 0,
-			right = 0,
-			top = 0,
-			bottom = BUTTONS,
-			overflow = "hidden",
-			fade = { BREATH, FALL },
-			ui.row {
-				absolute = true,
-				top = 0,
-				right = -props.over,
-				gap = "$space.3",
-				items = "start",
-				table.unpack(columns),
-			},
-		},
-	}
-end
-
-return M
 ]],
 		["apps/zgx/ui/ds/code_view.luau"] = [[
 -- What a code editor shows of its file. zgx's textarea has no way to hide a
@@ -24444,17 +23034,6 @@ return function(props: Props): Node
 end
 ]],
 		["apps/zgx/ui/ds/init.luau"] = [[
--- Zeron's design system, on zgx's primitives. Three layers, as zgx's
--- design guide has them: the theme (tokens.luau, themes/*.json) holds every
--- value; the components here turn tokens into styles with `ui.variants`;
--- the design lint (`ui.theme.strict`, on in every entry but the intro)
--- keeps screens from going around them.
---
--- Screens take what they need from here:
---   local ds = require("@ds")
---   ds.Text { "Welcome", style = "display" }
-
--- (First: the words' catalog, before any module makes a message.)
 local locale = require("@self/locale")
 local tokens = require("@self/tokens")
 local mark = require("@self/mark")
@@ -24462,7 +23041,6 @@ local surface = require("@self/surface")
 
 export type MarkName = mark.Name
 export type SurfaceKind = surface.Kind
-local member_card = require("@self/member_card")
 local composer = require("@self/composer")
 local model_picker = require("@self/model_picker")
 local status = require("@self/status")
@@ -24472,20 +23050,16 @@ export type SidebarProject = sidebar.Project
 export type StatusKind = status.Kind
 export type Harness = model_picker.Harness
 export type Model = model_picker.Model
+export type UpdateRequired = model_picker.UpdateRequired
+export type ComposerSizes = composer.Sizes
 export type ComposerDevice = composer.Device
 export type ComposerUsage = composer.Usage
 export type ComposerFixed = composer.Fixed
-export type CardLayer = member_card.Layer
-export type CardBadge = member_card.Badge
-local card_wall = require("@self/card_wall")
 local onboarding_frame = require("@self/onboarding_frame")
 export type OnboardingStep = onboarding_frame.StepProps
 export type OnboardingForward = onboarding_frame.Forward
 export type OnboardingQuiet = onboarding_frame.Quiet
 export type OnboardingForm = onboarding_frame.FormProps
-export type CardMember = card_wall.Member
-export type CardColumn = card_wall.Column
--- The primitives' modules that export several pieces.
 local badge = require("@self/badge")
 local people = require("@self/people")
 local banner = require("@self/banner")
@@ -24499,51 +23073,33 @@ local onboarding = require("@self/onboarding")
 local skeleton = require("@self/skeleton")
 
 return {
-	-- Loads the themes and declares the app's tokens: an entry calls it
-	-- first, before it builds anything.
 	setup = tokens.setup,
-	-- Dates and times in the locale's words (ds/locale).
 	Locale = locale,
 	Text = require("@self/text"),
 	Button = require("@self/button"),
 	Surface = surface,
 	Mark = mark,
 	Icon = require("@self/icon"),
-	MemberCard = member_card,
-	-- The ways to share a card, as one control (under a card, or beside one).
-	CardActions = require("@self/card_actions"),
-	-- A card from a seed (a user id): its scene, foil and sky, as the
-	-- backend and the web compute them; and the scenes a seed picks among.
-	CardSeed = require("@self/card_seed"),
-	-- Columns of member cards drifting beside a screen's words.
-	CardWall = card_wall,
-	CardScenes = require("@self/card_scenes"),
 	Steps = require("@self/steps"),
 	Switch = require("@self/switch"),
 	Segmented = require("@self/segmented"),
 	Dropdown = require("@self/dropdown"),
 	Composer = composer,
-	-- What shows as the pointer rests on something: every node tooltip's
-	-- frame (`HoverCard.Card`, `HoverCard.Tip`).
 	HoverCard = require("@self/hover_card"),
-	-- How full a model's context is: the composer ring's card and its words.
 	context_usage = require("@self/context_usage"),
 	ModelPicker = model_picker,
 	EffortSlider = require("@self/effort_slider"),
 	RollText = require("@self/roll_text"),
 	SidebarIcon = require("@self/sidebar_icon"),
 	Sidebar = sidebar,
-	-- A session's hover card (the sidebar's rest on a row; the shell places it).
 	SessionCard = require("@self/session_card"),
 	FadeText = require("@self/fade_text"),
-	-- An email address that can be hidden, blurred (Settings → General).
 	PrivateText = require("@self/private_text"),
 	Tooltip = require("@self/tooltip"),
 	AccountRow = require("@self/account_row"),
 	Avatar = require("@self/avatar"),
 	Tile = require("@self/tile"),
 	TitleBar = require("@self/title_bar"),
-	-- Controls and pieces every surface shares.
 	IconButton = require("@self/icon_button").IconButton,
 	ToggleButton = require("@self/toggle_button"),
 	Menu = require("@self/menu"),
@@ -24551,8 +23107,6 @@ return {
 	glass = require("@self/glass").style,
 	SectionTitle = require("@self/section_title"),
 	Hint = require("@self/hint"),
-	-- Primitives: fields, choices, notices, overlays, and the pieces
-	-- settings, onboarding and the git pages are built from.
 	Kbd = require("@self/kbd"),
 	TextField = require("@self/text_field"),
 	TextArea = require("@self/text_area"),
@@ -24563,6 +23117,7 @@ return {
 	Select = require("@self/select"),
 	Slider = require("@self/slider"),
 	NumberStepper = require("@self/stepper"),
+	DatePicker = require("@self/date_picker"),
 	Tabs = require("@self/tabs"),
 	Badge = badge.Badge,
 	Tag = badge.Tag,
@@ -24596,7 +23151,6 @@ return {
 	ToolbarSpacer = toolbar.Spacer,
 	CommentCard = comment.CommentCard,
 	CommentThread = comment.Thread,
-	-- What stands between two lines of code.
 	InlineBlock = inline_block.InlineBlock,
 	InlineComposer = inline_block.Composer,
 	InlineThread = inline_block.Thread,
@@ -24604,42 +23158,27 @@ return {
 	InlineAdd = inline_block.Add,
 	ReplyComposer = comment.ReplyComposer,
 	Settings = require("@self/settings"),
-	-- A new chat's wallpaper: a picture, or a plugin's, under an effect.
 	Wallpaper = require("@self/wallpaper").Wallpaper,
 	wallpaper = require("@self/wallpaper"),
-	-- A project's files beside the one they show, the tree hideable.
 	FilesPane = require("@self/files_pane"),
-	-- The app's scrollbar, floating over a scroll view's trailing edge.
 	Rail = require("@self/rail"),
 	Hero = onboarding.Hero,
 	StepHeader = onboarding.StepHeader,
 	OptionCards = onboarding.OptionCards,
-	-- Setup's window and its steps: the frame, a step with its footer, the
-	-- footer's pills, a step's form.
 	Onboarding = onboarding_frame,
-	-- Make it yours: the scheme, the window's material and the accent.
 	AppearancePicker = require("@self/appearance_picker"),
-	-- The organizations someone is in, and invitations, to choose one.
-	OrgList = require("@self/org_list"),
-	-- The address a name makes, and whether it's free.
 	AddressLine = require("@self/address_line"),
-	-- GitHub for Cloud agents: Settings → Cloud's block, in setup too.
 	GitHubBlock = require("@self/github_block"),
-	-- An agent on a device and its accounts (Settings → Providers' cards).
 	ProviderCard = require("@self/provider_card"),
-	-- An agent's mark: Zeron's own, a registry agent's icon, or its initial.
 	AgentMark = require("@self/agent_mark"),
-	-- The accent the app is drawn in, as the material is (ds.material).
 	look = require("@self/look"),
 	Status = status.Status,
 	StatusDot = status.StatusDot,
 	StatusIcon = status.StatusIcon,
 	StatusTag = status.StatusTag,
-	-- Effects.
 	decode = require("@self/decode"),
 	effects = require("@self/effects"),
 	island = require("@self/island"),
-	-- Frosted or opaque, for the whole app.
 	material = require("@self/material"),
 }
 ]],
@@ -27916,33 +26455,6 @@ end, function(): Node
 	}
 end, { w_full = true, h_full = true })
 ]],
-		["apps/zgx/ui/invite_fixture.luau"] = [[
--- Invite your teammates, mounted on its own, for
--- tests/invite_in_place.test.luau: who was sent one is the screen's own
--- state (`invited`), set here as a send that worked sets it. Here, beside
--- app.luau, as a mounted script loads modules from its own directory down.
-
-ui.theme.strict("warn")
-local ds = require("@ds")
-ds.setup()
--- Addresses plain to start (hiding is the app's default): the tests read
--- them, and private_text's turn hiding on themselves.
-ds.PrivateText.hidden:set(false)
-local invite = ui.component(require("@screens/onboarding/invite"))
-
-return ui.column {
-	w_full = true,
-	h_full = true,
-	ds.Onboarding.Frame {
-		invite {
-			step = 3,
-			count = 4,
-			on_back = function() end,
-			on_continue = function() end,
-		},
-	},
-}
-]],
 		["apps/zgx/ui/math_fixture.luau"] = [[
 -- LaTeX math in a reply (ds/math through ds/markdown), mounted on its own
 -- for tests/math_in_place.test.luau. A test host has no `math.layout`
@@ -29621,24 +28133,13 @@ end
 return M
 ]],
 		["apps/zgx/ui/screens/onboarding/done.luau"] = [[
--- Setup's ending. Signed in: the organization is ready, and what was set up
--- in a few lines (the organization and your place in it, who was invited
--- in this run, where its chats live), and the way into it. Without an
--- account: the chats stay on this Mac, and the way into Zeron. Not a
--- numbered step, so no dots. The gallery's All set is the design.
---
--- Not wired yet: the shell doesn't exist in this app, so the way in
--- finishes setup (the window closes; the shell opens here once it exists).
-
 local ds = require("@ds")
-local people_ds = require("@ds/people")
 local Onboarding = ds.Onboarding
 local state = require("./state")
 local actions = require("./actions")
 
 export type Props = { on_back: () -> () }
 
--- A row's lead for a fact rather than a thing: the gallery's tick.
 local function tick(): Node
 	return ui.row {
 		w = 32,
@@ -29653,45 +28154,10 @@ local function tick(): Node
 	}
 end
 
--- "a", "a and b", "a, b and 3 more". (Read where it's drawn: it follows
--- the language.)
-local function who(list: { string }): string
-	if #list == 1 then
-		return list[1]
-	elseif #list == 2 then
-		return ui.t("onboarding.done.who.two", { a = list[1], b = list[2] }):get()
-	end
-	return ui.t("onboarding.done.who.more", { a = list[1], b = list[2], n = #list - 2 }):get()
-end
-
 return function(props: Props): Node
 	local signed_in = state.path:peek() == "signed_in"
-	local org = state.org_name:peek()
-	local owner = state.org_admin:peek()
-	local invited = state.invited:peek()
 
 	local rows: { Node } = {}
-	if signed_in and org ~= "" then
-		table.insert(rows, ds.Settings.Row {
-			label = org,
-			truncate = true,
-			lead = ds.Tile { label = org, hue = "violet", size = 32 },
-			badge = ds.Badge { if owner then ui.t("onboarding.done.owner") else ui.t("onboarding.done.member") },
-		})
-	end
-	if signed_in and #invited > 0 then
-		local people: { people_ds.Who } = {}
-		for _, e in invited do
-			table.insert(people, { id = e, name = e })
-		end
-		table.insert(rows, ds.Settings.Row {
-			label = ui.t("onboarding.done.invites_sent", { n = #invited }),
-			description = function()
-				return ui.t("onboarding.done.invites_join", { n = #invited, who = who(invited) }):get()
-			end,
-			lead = ds.AvatarStack { people = people, size = 24 },
-		})
-	end
 	if signed_in then
 		table.insert(rows, ds.Settings.Row {
 			label = ui.t("onboarding.done.synced.label"),
@@ -29706,450 +28172,19 @@ return function(props: Props): Node
 		})
 	end
 
-	local named = signed_in and org ~= ""
 	return Onboarding.Step {
 		back = Onboarding.Back { on_click = props.on_back },
 		continue = {
-			label = (if named then ui.t("onboarding.done.open_org", { org = org }) else ui.t("onboarding.done.open_zeron")) :: any,
+			label = ui.t("onboarding.done.open_zeron") :: any,
 			max_w = 260,
 			on_click = actions.finish,
 		},
 		Onboarding.Form {
 			wide = true,
-			title = (if named then ui.t("onboarding.done.title_org", { org = org }) else ui.t("onboarding.done.title")) :: any,
-			body = (if not named
-				then ui.t("onboarding.done.body")
-				elseif owner then ui.t("onboarding.done.body_owner")
-				else ui.t("onboarding.done.body_member")) :: any,
+			title = ui.t("onboarding.done.title") :: any,
+			body = ui.t("onboarding.done.body") :: any,
 			ds.Settings.Group(rows :: any),
 		},
-	}
-end
-]],
-		["apps/zgx/ui/screens/onboarding/org.luau"] = [[
--- Naming your organization, for someone signed in and in none: one field,
--- the address the name makes on the line under it, and the way on, which
--- makes it (Zeron's `POST /auth/orgs`, you its first member), works in it
--- from now on and goes on to inviting to it. An account makes one of its
--- own; one already in an organization works in that one and passes over
--- this step and inviting (asked at sign-in, and again here in case the
--- answer came late). The gallery's Name your organization is the design. Zeron has no address to check yet, so
--- the line says the address and nothing of whether it's free. Gone wrong,
--- the line under the title says so in the danger's ink and the button
--- offers another go; nothing else moves.
-
-local ds = require("@ds")
-local Onboarding = ds.Onboarding
-local api = require("@account/api")
-local state = require("./state")
-local actions = require("./actions")
-
-export type Props = { step: number?, count: number?, on_back: () -> () }
-
-local function slug(s: string): string
-	local out = string.gsub(string.lower(s), "[^%w]+", "-")
-	return (string.gsub(out, "^%-*(.-)%-*$", "%1"))
-end
-
--- The edge's limit on a name.
-local MAX = 80
-
-return function(props: Props): Node
-	local name = ui.use_state("")
-	local saving = ui.use_state(false)
-	local failed = ui.use_state(nil :: string?)
-
-	-- Already in one (the answer at sign-in came late, or never came): work
-	-- in it, and on. The field stays hidden until that's known, so an
-	-- account in one never sees it.
-	-- (Asked once a visit: a hot reload doesn't ask again, the answer kept.)
-	local known = {
-		get = function(_): boolean
-			return state.answered("orgs")
-		end,
-	}
-	-- (Its answer heard only while the step is here: Back while it's asked
-	-- leaves it unanswered.)
-	local here = true
-	ui.on_cleanup(function()
-		here = false
-	end)
-	state.ask_until_answered("orgs", function()
-	api.orgs():after(function(orgs: { api.Org })
-		if not here then
-			return
-		end
-		local org = actions.existing_org(orgs)
-		if org and not saving:peek() and state.step:peek() == "org" then
-			actions.work_in(org)
-			actions.next()
-		else
-			state.answer("orgs")
-		end
-	end, function(err: any)
-		if not here then
-			return
-		end
-		if err.message == "signed_out" then
-			actions.signed_out()
-		else
-			state.answer("orgs")
-		end
-	end)
-	end)
-
-	local function trimmed(): string
-		return (string.gsub(name:get(), "^%s*(.-)%s*$", "%1"))
-	end
-
-	local function create()
-		local n = trimmed()
-		if saving:peek() or n == "" then
-			return
-		end
-		saving:set(true)
-		failed:set(nil)
-		api.create_org(n):after(function(made: { organization_id: string, existing: boolean? })
-			-- Already made (an account makes one of its own): work in that
-			-- one, past inviting, as an account already in one does.
-			if made.existing then
-				saving:set(false)
-				actions.work_in({ id = made.organization_id, organization_id = made.organization_id, name = n, role = "admin" })
-				actions.next()
-				return
-			end
-			-- Made: work in it (a refused scope still leaves the account in
-			-- it; on as well), then invite to it.
-			api.choose_org(made.organization_id):after(function()
-				saving:set(false)
-				actions.org_made(made.organization_id, n)
-			end, function()
-				saving:set(false)
-				actions.org_made(made.organization_id, n)
-			end)
-		end, function(err: any)
-			saving:set(false)
-			if err.message == "signed_out" then
-				actions.signed_out()
-			else
-				failed:set(err.message)
-			end
-		end)
-	end
-
-	return Onboarding.Step {
-		step = props.step,
-		count = props.count,
-		back = Onboarding.Back { on_click = props.on_back },
-		continue = {
-			label = function()
-				return if saving:get()
-					then ui.t("onboarding.org.creating"):get()
-					elseif failed:get() then ui.t("onboarding.try_again"):get()
-					else ui.t("common.continue"):get()
-			end,
-			disabled = function()
-				local n = trimmed()
-				return saving:get() or n == "" or #n > MAX
-			end,
-			on_click = create,
-		},
-		ui.show(function()
-			return known:get()
-		end, Onboarding.Form {
-			title = ui.t("onboarding.org.title") :: any,
-			body = function()
-				return if failed:get()
-					then ui.t("onboarding.org.failed", { name = trimmed() }):get()
-					else ui.t("onboarding.org.body"):get()
-			end,
-			tone = function()
-				return if failed:get() then "$zeron.tone.danger.ink" else "$text.secondary"
-			end,
-			ui.column {
-				w_full = true,
-				gap = "$space.2",
-				ds.TextField {
-					value = name,
-					name = ui.t("onboarding.org.field") :: any,
-					placeholder = ui.t("onboarding.org.placeholder") :: any,
-					size = "lg",
-					w_full = true,
-					autofocus = true,
-				},
-				ds.AddressLine {
-					prefix = "zeron.sh/",
-					value = function()
-						return slug(name:get())
-					end,
-					status = function()
-						return ""
-					end,
-				},
-			},
-		}),
-	}
-end
-]],
-		["apps/zgx/ui/screens/onboarding/username.luau"] = [[
--- Right after sign-in, for an account with no username yet: choosing one.
--- It's the card's address (zeron.sh/c/mara), so there's no card without
--- one, and it's chosen once. The gallery's Claim your username
--- (demos/example_username) is the design; this asks Zeron for real.
---
--- One field; under it the address it makes, then, a beat after the typing
--- stops, what Zeron says of it (free, taken, reserved) or what keeps it
--- from being a username yet, said before anyone is asked. The way on opens
--- only once it's free; it claims the name and goes on to the card. Gone
--- wrong, the line under the title says so and the button offers another
--- go; nothing else moves. Signed into the wrong account: Sign out is on
--- the look (Make it yours), one step back.
-
-local ds = require("@ds")
-local Onboarding = ds.Onboarding
-local api = require("@account/api")
-local Icon = require("@ds/icon")
-local state = require("./state")
-
-export type Props = {
-	-- Its place among setup's numbered steps, and the way back.
-	step: number?,
-	count: number?,
-	on_back: () -> (),
-	-- Claimed: on to the card, with it.
-	on_claimed: (card: api.Card) -> (),
-	-- Signed out from here (or the session went): back to the start.
-	on_signed_out: () -> (),
-	-- Already has one (claimed elsewhere a moment ago): past this step.
-	on_has_one: () -> (),
-}
-
--- How long the typing has to rest before Zeron is asked.
-local REST = 400
-
-return function(props: Props): Node
-	local typed = ui.use_state("")
-	-- What the address line says: a problem (empty, invalid, start, short,
-	-- long), or "checking", "available", "taken", "reserved", "unknown"
-	-- (Zeron couldn't be asked).
-	local check = ui.use_state("empty")
-	-- Claiming, and what the last claim ended in (an api word), if not a card.
-	local saving = ui.use_state(false)
-	local failed = ui.use_state(nil :: string?)
-	-- Whether the account has one is asked at sign-in, but the answer can
-	-- come after this step opens (or not at all): asked again here, and the
-	-- field stays hidden until it's known, so an account with a username
-	-- never sees it.
-	-- (Asked once a visit: a hot reload doesn't ask again, the answer kept.)
-	local known = {
-		get = function(_): boolean
-			return state.answered("username")
-		end,
-	}
-	-- (Answers heard only while the step is here: Back while one is asked
-	-- leaves it unanswered.)
-	local here = true
-	ui.on_cleanup(function()
-		here = false
-	end)
-	state.ask_until_answered("username", function()
-		api.username():after(function(name: string?)
-			if not here then
-				return
-			end
-			state.answer("username")
-			if name then
-				props.on_has_one()
-			end
-		end, function(err: any)
-			if not here then
-				return
-			end
-			if err.message == "signed_out" then
-				props.on_signed_out()
-			else
-				state.answer("username")
-			end
-		end)
-	end)
-
-	local function handle(): string
-		return api.normalise(typed:get())
-	end
-
-	-- Asked a beat after the typing stops; only the last question asked
-	-- is answered.
-	local asked = 0
-	ui.effect(function()
-		local u = api.normalise(typed:get())
-		asked += 1
-		local mine = asked
-		local why = api.problem(u)
-		if why then
-			check:set(why)
-			return
-		end
-		check:set("checking")
-		ui.after(REST, function()
-			if mine ~= asked or not here then
-				return
-			end
-			api.check(u):after(function(answer: api.Check)
-				if mine == asked and here then
-					check:set(if answer.available then "available" else answer.reason or "taken")
-				end
-			end, function(err: any)
-				if mine ~= asked or not here then
-					return
-				end
-				if err.message == "signed_out" then
-					props.on_signed_out()
-				else
-					check:set("unknown")
-				end
-			end)
-		end)
-	end)
-
-	local function claim()
-		if saving:peek() then
-			return
-		end
-		local u = handle()
-		saving:set(true)
-		failed:set(nil)
-		api.claim(u):after(function(card: api.Card)
-			saving:set(false)
-			props.on_claimed(card)
-		end, function(err: any)
-			saving:set(false)
-			local word = err.message
-			if word == "taken" or word == "reserved" or word == "invalid" then
-				-- Said where it's said for a name: on the address line.
-				check:set(if word == "invalid" then "invalid" else word)
-			elseif word == "already_claimed" then
-				props.on_has_one()
-			elseif word == "signed_out" then
-				props.on_signed_out()
-			else
-				failed:set(word)
-			end
-		end)
-	end
-
-	local function free(): boolean
-		return check:get() == "available"
-	end
-
-	-- What the address line says at its end: a glyph and a word in the ink
-	-- of the news, one at a time, in a slot that keeps one line's height
-	-- whatever it says.
-	local function status(kind: string, glyph: Node?, label: Label, ink: string): Node
-		return ui.show(function()
-			return check:get() == kind
-		end, ui.row {
-			gap = "$space.1",
-			items = "center",
-			shrink = 0,
-			color = ink,
-			glyph,
-			ui.text { label, text_size = "$font.size.sm", line_height = "$font.line.sm" },
-		})
-	end
-	local function mark(name: Icon.Name): Node
-		return ui.div { y = -0.5, ds.Icon { name = name, size = 12 } }
-	end
-
-	local address = ui.row {
-		w_full = true,
-		items = "center",
-		justify = "between",
-		gap = "$space.3",
-		ui.row {
-			items = "center",
-			min_w = 0,
-			ui.text { "zeron.sh/c/", text_size = "$font.size.sm", line_height = "$font.line.sm", color = "$text.tertiary" },
-			ds.FadeText {
-				handle,
-				text_size = "$font.size.sm",
-				line_height = "$font.line.sm",
-				color = function()
-					local c = check:get()
-					return if c == "taken" or c == "reserved" or c == "invalid" or c == "start" then "$zeron.tone.danger.ink" else "$text.secondary"
-				end,
-			},
-		},
-		ui.row {
-			items = "center",
-			-- (The ring's name is a string, read as it's built: it says it with
-			-- its progress.)
-			-- zgx-lint: allow(untracked-get)
-			status("checking", ds.ProgressRing { size = 12, tone = "neutral", label = ui.t("onboarding.username.checking_label"):get() }, ui.t("onboarding.username.checking"), "$text.tertiary"),
-			status("available", mark("check-circle"), ui.t("onboarding.username.available"), "$zeron.tone.success.ink"),
-			status("taken", mark("close-circle"), ui.t("onboarding.username.taken"), "$zeron.tone.danger.ink"),
-			status("reserved", mark("close-circle"), ui.t("onboarding.username.reserved"), "$zeron.tone.danger.ink"),
-			status("invalid", mark("info-circle"), ui.t("onboarding.username.invalid"), "$zeron.tone.danger.ink"),
-			status("start", mark("info-circle"), ui.t("onboarding.username.start"), "$zeron.tone.danger.ink"),
-			status("short", nil, ui.t("onboarding.username.short", { n = api.MIN }), "$text.tertiary"),
-			status("long", nil, ui.t("onboarding.username.long", { n = api.MAX }), "$text.tertiary"),
-			status("unknown", mark("info-circle"), ui.t("onboarding.username.unknown"), "$text.tertiary"),
-		},
-	}
-
-	return Onboarding.Step {
-		step = props.step,
-		count = props.count,
-		-- Back to the look, and no skipping (a username is the card;
-		-- skipping was at sign-in). Signed into the wrong account: Sign out
-		-- is on the look, one step back.
-		back = Onboarding.Back { on_click = props.on_back },
-		continue = {
-			label = function()
-				return if saving:get()
-					then ui.t("onboarding.username.saving"):get()
-					elseif failed:get() then ui.t("onboarding.try_again"):get()
-					else ui.t("common.continue"):get()
-			end,
-			disabled = function()
-				return saving:get() or not known:get() or not free()
-			end,
-			on_click = claim,
-		},
-		ui.show(function()
-			return known:get()
-		end, Onboarding.Form {
-			title = ui.t("onboarding.username.title") :: any,
-			body = function()
-				local word = failed:get()
-				return if word
-					then ui.t("onboarding.username.failed", { name = handle(), says = api.says(word) }):get()
-					else ui.t("onboarding.username.body"):get()
-			end,
-			tone = function()
-				return if failed:get() then "$zeron.tone.danger.ink" else "$text.secondary"
-			end,
-			ui.column {
-				w_full = true,
-				gap = "$space.2",
-				ds.TextField {
-					value = typed,
-					name = ui.t("onboarding.username.field") :: any,
-					placeholder = ui.t("onboarding.username.placeholder") :: any,
-					size = "lg",
-					w_full = true,
-					autofocus = true,
-					-- Enter claims it, once it's free (as the way on would).
-					on_key = function(e)
-						if e.key == "Enter" and check:peek() == "available" and not saving:peek() then
-							claim()
-							return true
-						end
-						return nil
-					end,
-				},
-				address,
-			},
-		}),
 	}
 end
 ]],
@@ -31554,545 +29589,6 @@ function M.view(): Node
 				}),
 			},
 		},
-	}
-end
-
-return M
-]],
-		["apps/zgx/ui/screens/settings/members.luau"] = [[
--- Settings → Members: the organization you work in, everyone in it and
--- what they can do, found by name, and the invitations still open: the
--- gallery's Members (demos/example_members) and its invite dialog
--- (example_invite's chips), on the edge's organization (store.luau).
--- Admins rename it, change roles, remove people, invite, resend and revoke;
--- everyone else sees who's there.
---
--- The lists are keyed by membership and invitation id (`Settings.Each`),
--- so one leaving, arriving or changing role changes that row alone. Only
--- the list's own states swap: loading, failed, found, no one by that name.
-
-local ds = require("@ds")
-local Menu = require("@ds/menu")
-local api = require("@account/api")
-local store = require("@app/screens/settings/store")
-local search = require("@app/screens/settings/search")
-local locale = require("@ds/locale")
-local visits = require("@app/screens/settings/visits")
-
-local M = {}
-
-M.ID = "members"
-M.TITLE = "Members"
-
-search.index(M.ID, ui.t("settings.members.title"), ui.t("settings.members.terms"), {
-	{
-		key = "org_name",
-		title = ui.t("settings.members.org_name.label"),
-		section = ui.t("settings.members.org_section"),
-		terms = ui.t("settings.members.org_name.terms"),
-	},
-	{ key = "people", title = ui.t("settings.members.people.label"), terms = ui.t("settings.members.people.terms") },
-	{ key = "people", title = ui.t("settings.members.invite.label"), terms = ui.t("settings.members.invite.terms") },
-	{ key = "invitations", title = ui.t("settings.members.invitations.label"), terms = ui.t("settings.members.invitations.terms") },
-})
-
-local query = ui.state("settings_members_query", "")
--- Whose removal is being asked (a membership id; "" none).
-local removing = ui.state("settings_members_removing", "")
-local removing_open = ui.state("settings_members_removing_open", false)
-local inviting = ui.state("settings_members_inviting", false)
-local invitees = ui.state("settings_members_invitees", {} :: { string })
-local invite_error = ui.state("settings_members_invite_error", nil :: string?)
-local sending = ui.state("settings_members_sending", false)
-local org_name = ui.state("settings_org_name", "")
-local org_touched = ui.state("settings_org_touched", false)
-
--- (In the locale shown: read where they're drawn.)
-local function ROLES(): { any }
-	return {
-		{ value = "admin", label = ui.t("settings.members.admin"):get() },
-		{ value = "member", label = ui.t("settings.members.member"):get() },
-	}
-end
-local function role_label(role: string?): string
-	return if role == "admin" then ui.t("settings.members.admin"):get() elseif role == "member" or role == nil then ui.t("settings.members.member"):get() else role
-end
-
--- Those the search finds.
-local found = ui.computed(function(): { store.Member }
-	local q = string.lower(query:get())
-	local out = {}
-	for _, m in store.members:get() do
-		local hay = string.lower(`{m.name or ""} {m.email or ""} {m.username or ""}`)
-		if q == "" or string.find(hay, q, 1, true) then
-			table.insert(out, m)
-		end
-	end
-	return out
-end)
-
-local function by_id(item: any): string
-	return item.id
-end
-
-local function member_name(m: store.Member): string
-	return m.name or m.email or ui.t("settings.members.someone"):get()
-end
-
--- A member's row: who, and (for an admin, about anyone else) their role
--- and the way out.
-local function member_row(_m: store.Member, _i: number, m: State<store.Member>): Node
-	local first = m:peek()
-	local id = first.id
-	local function can_change(): boolean
-		return store.admin:get() and not m:get().you
-	end
-	local role = ui.use_state(first.role or "member")
-	ui.effect(function()
-		local r = m:get().role or "member"
-		if r ~= role:peek() then
-			role:set(r)
-		end
-	end)
-	local menu_open = ui.use_state(false)
-	local more = ds.IconButton {
-		icon = "more-horizontal",
-		label = ui.t("settings.members.more_for", { name = member_name(first) }),
-		size = "md",
-		tone = "quiet",
-		on_click = function()
-			menu_open:set(not menu_open:peek())
-		end,
-	}
-	return ds.Settings.Row {
-		label = function()
-			return member_name(m:get())
-		end,
-		-- (An address: blurred while addresses are hidden.)
-		description = function()
-			return m:get().email or ""
-		end,
-		private_description = true,
-		-- What they do, on a line of its own.
-		detail = function(): string?
-			return m:get().title
-		end,
-		lead = ds.Avatar {
-			seed = first.username or id,
-			size = 32,
-			label = member_name(first),
-			-- Their photo, as it changes.
-			src = function(): string
-				return store.photo_file(m:get().avatar)
-			end,
-		},
-		badge = ui.show(function()
-			return m:get().you == true
-		end, ds.Badge { ui.t("settings.members.you") }),
-		control = ui.row {
-			gap = "$space.1",
-			items = "center",
-			ui.show(can_change, ui.row {
-				gap = "$space.1",
-				items = "center",
-				ds.Select {
-					value = role,
-					name = ui.t("settings.members.role_of", { name = member_name(first) }),
-					size = "sm",
-					w = 108,
-					options = ROLES,
-					on_change = function(v: string)
-						store.set_role(id, v)
-					end,
-				},
-				ui.menu(Menu.panel {
-					open = menu_open,
-					anchor = more,
-					placement = { side = "bottom", align = "end", offset = 4 },
-					w = 200,
-					Menu.Group {
-						Menu.Row {
-							icon = "trash-bin-minimalistic",
-							-- (A string, read as the menu is made: Menu.Row names
-							-- itself only by one.)
-							label = locale.s("settings.members.remove_from_org"),
-							danger = true,
-							on_click = function()
-								menu_open:set(false)
-								removing:set(id)
-								removing_open:set(true)
-							end,
-						},
-					},
-				}),
-			}),
-			ui.show(function()
-				return not can_change()
-			end, ds.Badge {
-				function()
-					return role_label(m:get().role)
-				end,
-				size = "md",
-			}),
-		},
-	}
-end
-
--- An open invitation: who, when, and the ways to send it again or take it
--- back.
-local function invitation_row(_i: store.Invitation, _n: number, inv: State<store.Invitation>): Node
-	local id = inv:peek().id
-	return ds.Settings.Row {
-		label = function()
-			return inv:get().email
-		end,
-		private_label = true,
-		description = function()
-			local i = inv:get()
-			local day = if i.created_at then api.since(string.sub(i.created_at, 1, 10)) else nil
-			if i.state == "expired" then
-				return ui.t("settings.members.member"):get()
-			end
-			return if day then ui.t("settings.members.invited_on", { day = day }):get() else ui.t("settings.members.invited"):get()
-		end,
-		lead = ds.Avatar { seed = inv:peek().email, size = 32 },
-		badge = ui.show(function()
-			return inv:get().state == "expired"
-		end, ds.Badge { ui.t("settings.members.expired"), tone = "warning" }),
-		control = ui.row {
-			gap = "$space.1",
-			ds.Button {
-				ui.t("settings.members.resend"),
-				tone = "ghost",
-				size = "sm",
-				on_click = function()
-					store.resend(id)
-				end,
-			},
-			ds.Button {
-				ui.t("settings.members.revoke"),
-				tone = "ghost",
-				size = "sm",
-				on_click = function()
-					store.revoke(id)
-				end,
-			},
-		},
-	}
-end
-
-local function list_kind(): string
-	local s = store.state("members")
-	if s == "failed" then
-		return "failed"
-	elseif s ~= "ready" and #store.members:get() == 0 then
-		return "loading"
-	end
-	return if #found:get() > 0 then "found" else "nobody"
-end
-
-local function list_body(key: string): Node
-	if key == "loading" then
-		return ds.Settings.Group {
-			ds.SkeletonRow { trail = 108 },
-			ds.SkeletonRow { title = 110, line = 200, trail = 108 },
-			ds.SkeletonRow { title = 130, line = 220, trail = 108 },
-		}
-	elseif key == "failed" then
-		return ds.Callout {
-			tone = "danger",
-			title = ui.t("settings.members.couldnt_load") :: any,
-			body = ui.t("settings.members.couldnt_load_body") :: any,
-			action = {
-				label = ui.t("common.retry") :: any,
-				on_click = function()
-					visits.again("members", store.load_org)
-				end,
-			},
-		}
-	elseif key == "nobody" then
-		return ds.EmptyState {
-			icon = "search",
-			title = ui.t("settings.members.nobody") :: any,
-			body = (if store.admin:peek() then ui.t("settings.members.nobody_admin") else ui.t("settings.members.nobody_member")) :: any,
-			size = "sm",
-			action = if store.admin:peek()
-				then {
-					label = ui.t("settings.members.invite_someone") :: any,
-					on_click = function()
-						inviting:set(true)
-					end,
-				}
-				else nil,
-		}
-	end
-	return ds.Settings.Each(found, member_row, { key = by_id })
-end
-
-local function valid(s: string): boolean
-	return string.match(s, "^[^@%s]+@[^@%s]+%.[^@%s]+$") ~= nil
-end
-
-local function send_invites()
-	local list = invitees:peek()
-	if #list == 0 or sending:peek() then
-		return
-	end
-	for _, e in list do
-		if not valid(e) then
-			invite_error:set(ui.t("settings.members.bad_address"):get())
-			return
-		end
-	end
-	sending:set(true)
-	invite_error:set(nil)
-	store.invite(list, function(invited: api.Invited?, word: string?)
-		sending:set(false)
-		if not invited then
-			invite_error:set(store.says(word))
-			return
-		end
-		-- Those that didn't go stay, saying why; the rest are done.
-		local left: { string } = {}
-		for _, f in invited.failed do
-			table.insert(left, f.email)
-		end
-		invitees:set(left)
-		local n = #invited.sent
-		if #left == 0 then
-			inviting:set(false)
-			require("@ds/toast").show {
-				title = ui.t("settings.members.sent", { n = n }):get(),
-				body = ui.t("settings.members.sent_body"):get(),
-				tone = "success",
-			}
-		else
-			local exists = 0
-			for _, f in invited.failed do
-				exists += if f.error == "exists" then 1 else 0
-			end
-			invite_error:set(
-				if exists == #left
-					then (if exists == 1 then ui.t("settings.members.exists_one"):get() else ui.t("settings.members.exists_many"):get())
-					else ui.t("settings.members.some_failed"):get()
-			)
-		end
-	end)
-end
-
-local function dialogs(): Node
-	return ui.column {
-		ds.Dialog {
-			open = removing_open,
-			title = (function(): string
-				for _, m in store.members:get() do
-					if m.id == removing:get() then
-						return ui.t("settings.members.remove_name", { name = member_name(m) }):get()
-					end
-				end
-				return ui.t("settings.members.remove_them"):get()
-			end) :: any,
-			body = ui.t("settings.members.remove_body"),
-			tone = "danger",
-			confirm = {
-				label = ui.t("settings.members.remove") :: any,
-				on_click = function()
-					local id = removing:peek()
-					if id ~= "" then
-						store.remove(id)
-					end
-				end,
-			},
-		},
-		ds.Dialog {
-			open = inviting,
-			title = (function(): string
-				local o = store.org:get()
-				return if o then ui.t("settings.members.invite_to", { org = o.name }):get() else ui.t("settings.members.invite_teammates"):get()
-			end) :: any,
-			body = ui.t("settings.members.invite_body"),
-			size = "md",
-			confirm = {
-				label = ui.t("settings.members.send_invites") :: any,
-				keep_open = true,
-				on_click = send_invites,
-			},
-			ds.TokenField {
-				value = invitees,
-				name = ui.t("settings.members.addresses"),
-				placeholder = "name@company.com",
-				valid = valid,
-				error = function()
-					return invite_error:get()
-				end,
-				hint = ui.t("settings.members.addresses_hint"),
-				w_full = true,
-				autofocus = true,
-			},
-		},
-	}
-end
-
--- Untouched, the name field follows the organization's.
-ui.effect(function()
-	local o = store.org:get()
-	local n = if o then o.name else ""
-	if not org_touched:peek() and org_name:peek() ~= n then
-		org_name:set(n)
-	end
-end)
-ui.effect(function()
-	local typed = org_name:get()
-	local o = store.org:peek()
-	if o and typed ~= o.name and not org_touched:peek() then
-		org_touched:set(true)
-	end
-end)
-
-local function rename_org()
-	local n = string.match(org_name:peek(), "^%s*(.-)%s*$") or ""
-	if n == "" or #n > 80 then
-		return
-	end
-	store.rename_org(n, function(ok: boolean)
-		if ok then
-			org_touched:set(false)
-		end
-	end)
-end
-
-local function page_kind(): string
-	local s = store.state("org")
-	if s == "failed" then
-		return "failed"
-	elseif store.org:get() == nil then
-		return if s == "ready" then "none" else "loading"
-	end
-	return "org"
-end
-
-local function page_body(key: string): Node
-	if key == "loading" then
-		return ds.Settings.Group { ds.SkeletonRow { trail = 108 }, ds.SkeletonRow { title = 130, line = 220, trail = 108 } }
-	elseif key == "failed" then
-		return ds.Callout {
-			tone = "danger",
-			title = ui.t("settings.members.couldnt_load_org") :: any,
-			body = ui.t("settings.members.couldnt_load_org_body") :: any,
-			action = {
-				label = ui.t("common.retry") :: any,
-				on_click = function()
-					visits.again("members", store.load_org)
-				end,
-			},
-		}
-	elseif key == "none" then
-		return ds.EmptyState {
-			icon = "users-group-rounded",
-			title = ui.t("settings.members.no_org") :: any,
-			body = ui.t("settings.members.no_org_body") :: any,
-			size = "sm",
-		}
-	end
-	return ui.column {
-		w_full = true,
-		gap = "$space.6",
-		search.anchor(
-			"people",
-			ds.Settings.Section {
-				ui.presence(list_kind, list_body, { w_full = true, enter = { opacity = { 0, 1 }, duration = 120 }, exit = { opacity = 0, duration = 60 }, mode = "wait" }),
-			}
-		),
-		-- (An admin's only: the open invitations.)
-		ui.show(
-			function()
-				return store.admin:get() and #store.invitations:get() > 0
-			end,
-			search.anchor(
-				"invitations",
-				ds.Settings.Section {
-					title = ui.t("settings.members.invitations.label") :: any,
-					description = ui.t("settings.members.invitations.description") :: any,
-					ds.Settings.Each(store.invitations, invitation_row, { key = by_id }),
-				}
-			)
-		),
-		search.anchor(
-			"org_name",
-			ds.Settings.Section {
-				title = ui.t("settings.members.org_section") :: any,
-				ds.Settings.Group {
-					ds.Settings.Row {
-						label = ui.t("settings.members.name") :: any,
-						description = function()
-							return if store.admin:get() then ui.t("settings.members.name_admin"):get() else ui.t("settings.members.name_member"):get()
-						end,
-						stacked = true,
-						control = ui.row {
-							w_full = true,
-							gap = "$space.2",
-							items = "center",
-							ds.TextField {
-								value = org_name,
-								name = ui.t("settings.members.org_name.label"),
-								grow = 1,
-								disabled = function(): boolean
-									return not store.admin:get()
-								end,
-								on_commit = function()
-									rename_org()
-								end,
-							},
-							ui.show(function()
-								return store.admin:get()
-							end, ds.Button {
-								ui.t("common.save"),
-								tone = "secondary",
-								disabled = function()
-									local o = store.org:get()
-									local n = string.match(org_name:get(), "^%s*(.-)%s*$") or ""
-									return o == nil or n == "" or n == o.name
-								end,
-								on_click = rename_org,
-							}),
-						},
-					},
-				},
-			}
-		),
-	}
-end
-
-function M.view(): Node
-	visits.once("members", store.load_org)
-	return ui.column {
-		w_full = true,
-		items = "center",
-		ds.Settings.Page {
-			title = ui.t("settings.members.title"),
-			description = function()
-				local o = store.org:get()
-				return if o then ui.t("settings.members.everyone_in", { org = o.name }):get() else ui.t("settings.members.everyone"):get()
-			end :: any,
-			-- The search beside the one action, over the list it filters.
-			trail = ui.row {
-				gap = "$space.2",
-				items = "center",
-				ds.SearchField { value = query, placeholder = ui.t("settings.members.find") :: any, size = "sm", w = 180, name = ui.t("settings.members.find") :: any },
-				ui.show(function()
-					return store.admin:get()
-				end, ds.Button {
-					ui.t("settings.members.invite.label"),
-					size = "sm",
-					on_click = function()
-						invite_error:set(nil)
-						inviting:set(true)
-					end,
-				}),
-			},
-			ui.presence(page_kind, page_body, { w_full = true, enter = { opacity = { 0, 1 }, duration = 120 }, exit = { opacity = 0, duration = 60 }, mode = "wait" }),
-		},
-		dialogs(),
 	}
 end
 
@@ -34186,21 +31682,6 @@ end
 return M
 ]],
 		["apps/zgx/ui/settings_stub.luau"] = [[
--- Settings' host calls, answered here as the host would (no engine or edge
--- in a test host): your profile and card, your organization, its members
--- and invitations, this Mac's engine settings and banners. The shell's
--- fixture requires it, so Settings' pages build headless; the tests drive
--- it (tests/settings_in_place.test.luau).
---
--- What was asked, in order, is `settings_stub_calls` (a state, "name" or
--- "name:detail" each). `ui.command`s change the data as the edge would on
--- its own, or make the next change fail:
---   settings_stub.sign_in          signed in as Ada, in org_1 (else signed out)
---   settings_stub.open_account     a way in to `settings/account` (a link)
---   settings_stub.member_joins     someone accepts an invitation
---   settings_stub.refuse_next      the next change is refused ("refused")
---   settings_stub.not_admin        you're a member, not an admin, from now on
-
 local host = require("@app/screens/settings/host")
 local api = require("@account/api")
 local auth = require("@account/auth")
@@ -34208,21 +31689,59 @@ local auth = require("@account/auth")
 local M = {}
 
 local calls = ui.state("settings_stub_calls", {} :: { string })
+local voice = ui.state("settings_stub_voice", { cohere = "absent", supported = true } :: any)
 local refuse = ui.state("settings_stub_refuse", false)
-local role = ui.state("settings_stub_role", "admin")
 local about_next = ui.state("settings_stub_about_next", "ok")
 local delete_word = ui.state("settings_stub_delete_word", "ok")
--- What the next photo upload answers ("ok", or a refusal like "too_large").
+local step_up_word = ui.state("settings_stub_step_up_word", "ok")
+local keys_mode = ui.state("settings_stub_keys", "some")
+local signing_keys = {
+	{ key = "k_dev", fingerprint = "9f3a 21c0 77be 04d1 aa10 bb20 cc30 dd40", device_name = "dev", device_id = "d_dev", this_device = false, created_at = 1793600000 },
+	{ key = "k_old", fingerprint = "0b0b 1c1c 2d2d 3e3e 4f4f 5a5a 6b6b 7c7c", device_name = "old-laptop", device_id = "d_old", this_device = false, created_at = 1780000000, revoked_at = 1785000000 },
+	{ key = "k_mac", fingerprint = "a1b2 c3d4 e5f6 0718 2930 4a5b 6c7d 8e9f", device_name = "Ada's MacBook Pro", device_id = "d_mac", this_device = true, created_at = 1790000000 },
+}
+local signing_in: { ok: any, bad: any }? = nil
+local function waiting(): any
+	local p = {}
+	function p.after(_self: any, ok: ((any) -> ())?, bad: ((any) -> ())?)
+		signing_in = { ok = ok, bad = bad }
+	end
+	return p
+end
+local function signed_in_again(word: string?)
+	local w = signing_in
+	signing_in = nil
+	if not w then
+		return
+	end
+	if word then
+		if w.bad then
+			w.bad({ message = word })
+		end
+	elseif w.ok then
+		w.ok(true)
+	end
+end
 local photo_word = ui.state("settings_stub_photo_word", "ok")
--- The last square a photo was cut at, for a test to read.
+local launch_mode = ui.state("settings_stub_launch_mode", "ok")
+local launch_get_wait = ui.state("settings_stub_launch_get_wait", false)
+local launch_not_added = ui.state("settings_stub_launch_not_added", false)
+local launch_save_wait = ui.state("settings_stub_launch_save_wait", false)
+local pending_launch_get: any = nil
+local pending_launch_saves: { any } = {}
+local model_lists = ui.state("settings_stub_models", {} :: { [string]: any })
+local models_mode = ui.state("settings_stub_models_mode", "ok")
+local models_wait = ui.state("settings_stub_models_wait", false)
+local pending_models: any = nil
 local last_crop = ui.state("settings_stub_last_crop", {} :: any)
+local box_gemini = ui.state("settings_stub_box_gemini", false)
+local agents_both = ui.state("settings_stub_agents_both", false)
 local photo_n = 0
 
 local function log(entry: string)
 	calls:push(entry)
 end
 
--- A promise already settled, as the host's settle: `:after` at once.
 local function settled(value: any, word: string?): any
 	local p = { done = true, value = if word then nil else value, error = if word then { message = word } else nil }
 	function p.after(self: any, ok: ((any) -> ())?, bad: ((any) -> ())?)
@@ -34237,7 +31756,6 @@ local function settled(value: any, word: string?): any
 	return p
 end
 
--- A change: refused if asked to be, else `value`.
 local function change(value: any): any
 	if refuse:peek() then
 		refuse:set(false)
@@ -34247,27 +31765,8 @@ local function change(value: any): any
 end
 
 local me = { first_name = "Ada", last_name = "Lovelace", name = "Ada Lovelace", email = "ada@example.net" }
-local card: api.Card = {
-	username = "ada",
-	first_name = "Ada",
-	number = 1815,
-	joined_on = "2026-10-31",
-	badges = {},
-	scene = 0,
-	holo = "glyph",
-	sky = 0,
-}
-local members = {
-	{ id = "om_ada", name = "Ada Lovelace", email = "ada@example.net", role = "admin", you = true, username = "ada" },
-	{ id = "om_grace", name = "Grace Hopper", email = "grace@example.net", role = "member" },
-	{ id = "om_alan", name = "Alan Turing", email = "alan@example.net", role = "member" },
-}
-local invitations = {
-	{ id = "inv_1", email = "edsger@example.net", state = "pending", created_at = "2026-10-30T10:00:00Z" },
-	{ id = "inv_2", email = "barbara@example.net", state = "expired", created_at = "2026-10-01T10:00:00Z" },
-}
 local engine: { [string]: any } = {
-	GetCommitCredit = { enabled = false, cloud = false },
+	GetCommitCredit = { enabled = false },
 	GetWorktreeSettings = {
 		settings = { useCustomDirectory = false },
 		defaultDirectory = "~/.zeron/worktrees",
@@ -34275,8 +31774,845 @@ local engine: { [string]: any } = {
 	},
 	GetTitleSettings = {},
 	GetNativeSubagents = { switchable = { "claude-code" }, off = {} },
+	GetCodeMode = { supported = { "codex", "muse" }, enabled = {} },
+	GetZeronMcpOnly = { supported = { "claude-code", "codex", "pi" }, on = {} },
+	GetBackgroundSettings = { keepRunningAfterQuit = true },
 }
 local banners = { desktop = true, background_only = true, agent_updates = true }
+local error_reporting = { enabled = true, envDisabled = false }
+
+local launch_old = ui.state("settings_stub_launch_old", false)
+local launch_set_aside = ui.state("settings_stub_launch_set_aside", "")
+
+local function copy_launch(v: any): any
+	local out = table.clone(v)
+	if launch_set_aside:peek() ~= "" then
+		out.settingsProblem = { kind = "set_aside", path = launch_set_aside:peek() }
+	end
+	if launch_old:peek() then
+		out.fields = nil
+		out.options = nil
+	elseif type(v.options) == "table" then
+		out.options = {}
+		for i, o in v.options do
+			out.options[i] = table.clone(o)
+		end
+	end
+	if type(v.resolved) == "table" then
+		out.resolved = table.clone(v.resolved)
+	end
+	if type(v.env) == "table" then
+		out.env = {}
+		for i, row in v.env do
+			out.env[i] = if row.secret then { name = row.name, secret = true, problem = row.problem } else table.clone(row)
+		end
+	end
+	return out
+end
+
+local BASE_FIELDS = { "binary", "args", "env" }
+local CLAUDE_FIELDS = { "binary", "args", "env", "config_dir", "auto_compact_window" }
+local CONFIG_DIR_FIELDS = { "binary", "args", "env", "config_dir" }
+local LAUNCH_FIELDS: { [string]: { string } } = {
+	["claude-code"] = CLAUDE_FIELDS,
+	codex = CONFIG_DIR_FIELDS,
+	pi = CONFIG_DIR_FIELDS,
+	opencode = CONFIG_DIR_FIELDS,
+	fx = BASE_FIELDS,
+	hermes = CONFIG_DIR_FIELDS,
+	devin = BASE_FIELDS,
+	grok = CONFIG_DIR_FIELDS,
+	muse = CONFIG_DIR_FIELDS,
+}
+
+local function launch_fields(harness: string): { string }
+	if LAUNCH_FIELDS[harness] then
+		return LAUNCH_FIELDS[harness]
+	elseif string.sub(harness, 1, 8) == "acp.own." then
+		return { "binary", "args", "env", "sign_in_method" }
+	elseif string.sub(harness, 1, 4) == "acp." then
+		return { "binary", "env", "sign_in_method" }
+	end
+	return {}
+end
+
+local function automatic_launch(harness: string): any
+	local program = if harness == "claude-code" then "claude" else harness
+	local fields = launch_fields(harness)
+	return {
+		supported = #fields > 0,
+		fields = fields,
+		binary = "",
+		args = "",
+		env = {},
+		options = if table.find(fields, "config_dir")
+			then { { key = "config_dir", kind = "text", value = nil } }
+			elseif table.find(fields, "sign_in_method") then {
+				{
+					key = "sign_in_method",
+					kind = "select",
+					choices = {
+						{ value = "oauth-personal", label = "Log in with Google" },
+						{ value = "vertex-ai", label = "Vertex AI" },
+					},
+					value = nil,
+				},
+			}
+			else nil,
+		resolved = { path = `/usr/local/bin/{program}`, version = "2.1.0", source = "found" },
+	}
+end
+
+local launch_views: { [string]: any } = {
+	["|claude-code"] = {
+		supported = true,
+		fields = CLAUDE_FIELDS,
+		options = {
+			{ key = "config_dir", kind = "text", value = nil },
+			{ key = "auto_compact_window", kind = "text", min = 100000, max = 1000000, value = nil },
+		},
+		binary = "",
+		args = "",
+		env = {
+			{ name = "PLAIN", secret = false, value = "plain-old" },
+			{ name = "TOKEN", secret = true, value = "token-value" },
+		},
+		resolved = { path = "/usr/local/bin/claude", version = "2.1.0", source = "found" },
+	},
+	["|codex"] = automatic_launch("codex"),
+	["box|codex"] = {
+		supported = true,
+		fields = BASE_FIELDS,
+		binary = "/opt/codex/bin/codex",
+		args = "--remote",
+		env = {
+			{ name = "BOX_VAR", secret = false, value = "box-value" },
+		},
+		resolved = { path = "/opt/codex/bin/codex", version = "9.0.0", source = "custom" },
+	},
+	["|pi"] = {
+		supported = true,
+		fields = CONFIG_DIR_FIELDS,
+		options = { { key = "config_dir", kind = "text", value = nil } },
+		binary = "",
+		args = "--no-skills",
+		env = {
+			{ name = "PI_TOKEN", secret = true, value = "pi-token-value" },
+		},
+		resolved = { path = "/usr/local/bin/pi", version = "0.4.0", source = "environment" },
+	},
+}
+
+local function launch_key(params: any): string
+	return `{params.targetDeviceId or ""}|{params.harness or ""}`
+end
+
+local function launch_view(params: any): any
+	local key = launch_key(params)
+	if not launch_views[key] then
+		launch_views[key] = automatic_launch(params.harness or "pi")
+	end
+	return launch_views[key]
+end
+
+local function encode_env_patch(patch: any): string
+	local out: { string } = {}
+	for _, p in patch.put or {} do
+		local value = if p.value == nil then "keep" else "set"
+		table.insert(out, `put:{p.was or ""}>{p.name}:{value}:{tostring(p.secret)}`)
+	end
+	for _, name in patch.remove or {} do
+		table.insert(out, `remove:{name}`)
+	end
+	return table.concat(out, "|")
+end
+
+local function log_launch(method: string, params: any)
+	local target = params.targetDeviceId or "here"
+	if method == "GetAgentLaunch" then
+		log(`settings.engine:GetAgentLaunch:{params.harness}:{target}`)
+		return
+	end
+	local patch = params.patch or {}
+	if patch.env ~= nil then
+		log(`settings.engine:SetAgentLaunch:{params.harness}:env:{encode_env_patch(patch.env)}:{target}`)
+		return
+	end
+	if patch.options ~= nil then
+		for key, value in patch.options do
+			log(`settings.engine:SetAgentLaunch:{params.harness}:option:{key}={tostring(value)}:{target}`)
+		end
+		return
+	end
+	local name = if patch.binary ~= nil then "binary" else "args"
+	log(`settings.engine:SetAgentLaunch:{params.harness}:{name}:{patch[name] or ""}:{target}`)
+end
+
+local function binary_problem(text: string): (string?, string?)
+	if text == "" then
+		return nil, nil
+	elseif string.find(text, "not_absolute", 1, true) then
+		return "not_absolute", nil
+	elseif string.find(text, "missing", 1, true) then
+		return "not_found", nil
+	elseif string.find(text, "noexec", 1, true) then
+		return "not_executable", nil
+	elseif string.find(text, "too_long", 1, true) then
+		return "too_long", nil
+	elseif string.find(text, "couldnt", 1, true) then
+		return "couldnt_save", nil
+	end
+	return nil, nil
+end
+
+local function args_problem(text: string): (string?, string?)
+	if text == "unclosed_quote" then
+		return "unclosed_quote", nil
+	elseif text == "shell_syntax" then
+		return "shell_syntax", nil
+	elseif text == "too_long" then
+		return "too_long", nil
+	elseif string.find(text, "couldnt", 1, true) then
+		return "couldnt_save", nil
+	elseif text == "not_a_flag" then
+		return "not_a_flag", text
+	elseif text == "--reserved" then
+		return "reserved_flag", text
+	end
+	return nil, nil
+end
+
+local function env_name_code(harness: string, name: string): string?
+	if (harness == "claude-code" and name == "CLAUDE_CONFIG_DIR") or (harness == "codex" and name == "CODEX_HOME") then
+		return "use_config_dir"
+	elseif name == "BAD_NAME" then
+		return "bad_name"
+	elseif name == "RESERVED_NAME" then
+		return "reserved_name"
+	elseif name == "SIGN_IN_NAME" then
+		return "use_accounts"
+	elseif name == "SIGNED_IN_NAME" then
+		return "use_sign_in"
+	end
+	return nil
+end
+
+local function env_error(name: string?, code: string): any
+	return { field = "env", name = name, code = code }
+end
+
+local function find_env(env: { any }, name: string): number?
+	for i, row in env do
+		if row.name == name then
+			return i
+		end
+	end
+	return nil
+end
+
+local function apply_env_patch(current: any, harness: string, patch: any): ({ any }?, any?)
+	local env = {}
+	for _, row in current or {} do
+		table.insert(env, table.clone(row))
+	end
+	for _, name in patch.remove or {} do
+		local at = find_env(env, name)
+		if at then
+			table.remove(env, at)
+		end
+	end
+	for _, put in patch.put or {} do
+		local code = env_name_code(harness, put.name)
+		if code then
+			return nil, env_error(put.name, code)
+		end
+		if put.name == "TOO_MANY" then
+			return nil, env_error(put.name, "too_many")
+		end
+		if put.value ~= nil and string.find(put.value, "couldnt", 1, true) then
+			return nil, env_error(put.name, "couldnt_save")
+		end
+		if put.value == "bad_value" then
+			return nil, env_error(put.name, "bad_value")
+		end
+		local at: number? = nil
+		if put.was ~= nil then
+			at = find_env(env, put.was)
+			if not at then
+				return nil, env_error(put.name, "changed")
+			end
+			if put.was ~= put.name and find_env(env, put.name) then
+				return nil, env_error(put.name, "duplicate")
+			end
+		elseif put.add then
+			if find_env(env, put.name) then
+				return nil, env_error(put.name, "duplicate")
+			end
+		else
+			at = find_env(env, put.name)
+		end
+		if at then
+			local row = table.clone(env[at])
+			if put.value ~= nil then
+				row.value = put.value
+			elseif row.secret and not put.secret then
+				return nil, env_error(put.name, "value_needed")
+			end
+			row.name = put.name
+			row.secret = put.secret
+			row.problem = nil
+			env[at] = row
+		else
+			if put.value == nil then
+				return nil, env_error(put.name, "value_needed")
+			end
+			table.insert(env, { name = put.name, value = put.value, secret = put.secret })
+		end
+	end
+	local seen: { [string]: boolean } = {}
+	for _, row in env do
+		if seen[row.name] then
+			return nil, env_error(row.name, "duplicate")
+		end
+		seen[row.name] = true
+	end
+	return env, nil
+end
+
+local function save_env_launch(params: any, view: any, patch: any): any
+	local next_env, problem = apply_env_patch(view.env, params.harness or "", patch)
+	if problem then
+		return settled({ ok = false, errors = { problem } })
+	end
+	view.env = next_env
+	return settled({ ok = true, view = copy_launch(view), warnings = {} })
+end
+
+local function answer_launch_now(params: any): any
+	local mode = launch_mode:peek()
+	if mode ~= "ok" then
+		if mode == "fail_once" then
+			launch_mode:set("ok")
+		end
+		return settled(nil, if mode == "outdated" then "outdated" else "offline")
+	end
+	local view = copy_launch(launch_view(params))
+	return settled(view)
+end
+
+local function answer_launch(params: any): any
+	if launch_get_wait:peek() then
+		launch_get_wait:set(false)
+		local answer = answer_launch_now(params)
+		local p = { done = false }
+		function p.after(_self: any, ok: ((any) -> ())?, bad: ((any) -> ())?)
+			pending_launch_get = { answer = answer, ok = ok, bad = bad }
+		end
+		return p
+	end
+	local mode = launch_mode:peek()
+	if mode ~= "ok" then
+		if mode == "fail_once" then
+			launch_mode:set("ok")
+		end
+		local word = if mode == "outdated" then "outdated" else "offline"
+		return {
+			after = function(_self: any, _ok: ((any) -> ())?, bad: ((any) -> ())?)
+				ui.after(0, function()
+					if bad then
+						bad({ message = word })
+					end
+				end)
+			end,
+		}
+	end
+	local view = copy_launch(launch_view(params))
+	return {
+		after = function(_self: any, ok: ((any) -> ())?, _bad: ((any) -> ())?)
+			ui.after(0, function()
+				if ok then
+					ok(view)
+				end
+			end)
+		end,
+	}
+end
+
+local function save_option_launch(view: any, options: any): any
+	for key, value in options do
+		local option = nil
+		for _, o in view.options or {} do
+			if o.key == key then
+				option = o
+			end
+		end
+		if not option then
+			return settled({ ok = false, errors = { { field = key, code = "unsupported" } } })
+		end
+		local text = if type(value) == "string" then string.match(value, "^%s*(.-)%s*$") else value
+		if text == "" then
+			option.value = nil
+		elseif option.kind == "text" and option.min == nil then
+			text = string.gsub(text, "^~/", "/Users/me/")
+			if string.sub(text, 1, 1) ~= "/" then
+				return settled({ ok = false, errors = { { field = key, code = "not_absolute_dir" } } })
+			end
+			local code = string.match(text, "^/error/([a-z_]+)$")
+			if code then
+				return settled({ ok = false, errors = { { field = key, code = code } } })
+			end
+			option.value = text
+		elseif option.kind == "text" then
+			local n = if string.match(text, "^%d+$") then tonumber(text) else nil
+			if not n then
+				return settled({ ok = false, errors = { { field = key, code = "not_a_number" } } })
+			elseif n < option.min or n > option.max then
+				return settled({ ok = false, errors = { { field = key, code = "out_of_range" } } })
+			end
+			option.value = tostring(n)
+		else
+			option.value = text
+		end
+		option.problem = nil
+	end
+	return settled({ ok = true, view = copy_launch(view), warnings = {} })
+end
+
+local function save_launch_now(params: any): any
+	local mode = launch_mode:peek()
+	if mode ~= "ok" then
+		if mode == "fail_once" then
+			launch_mode:set("ok")
+		end
+		return settled(nil, if mode == "outdated" then "outdated" else "offline")
+	end
+	local refused = change(nil)
+	if refused.error then
+		return refused
+	end
+	if launch_not_added:peek() then
+		return settled({ ok = false, errors = { { field = "agent", code = "not_added" } } })
+	end
+	local view = launch_view(params)
+	local patch = params.patch or {}
+	if patch.env ~= nil then
+		return save_env_launch(params, view, patch.env)
+	end
+	if patch.options ~= nil then
+		return save_option_launch(view, patch.options)
+	end
+	local name = if patch.binary ~= nil then "binary" else "args"
+	local text = patch[name] or ""
+	local code: string?, detail: string? = nil, nil
+	if name == "binary" then
+		code, detail = binary_problem(text)
+	else
+		code, detail = args_problem(text)
+	end
+	if code then
+		return settled({ ok = false, errors = { { field = name, code = code, detail = detail } } })
+	end
+	view[name] = text
+	local warnings = {}
+	if name == "binary" then
+		view.problem = nil
+		if text == "" then
+			view.resolved = automatic_launch(params.harness or "pi").resolved
+		else
+			view.resolved = { path = text, version = if string.find(text, "noversion", 1, true) then nil else "9.9.9", source = "custom" }
+		end
+		if string.find(text, "noversion", 1, true) then
+			table.insert(warnings, { field = "binary", code = "version_unknown" })
+		end
+	else
+		view.argsProblem = nil
+	end
+	return settled({ ok = true, view = copy_launch(view), warnings = warnings })
+end
+
+local function save_launch(params: any): any
+	if launch_save_wait:peek() then
+		launch_save_wait:set(false)
+		local answer = save_launch_now(params)
+		local p = { done = false }
+		function p.after(_self: any, ok: ((any) -> ())?, bad: ((any) -> ())?)
+			table.insert(pending_launch_saves, { answer = answer, ok = ok, bad = bad })
+		end
+		return p
+	end
+	return save_launch_now(params)
+end
+
+local function answer_pending(pending: any, answer: any)
+	if not pending then
+		return
+	end
+	if answer.error then
+		if pending.bad then
+			pending.bad(answer.error)
+		end
+	elseif pending.ok then
+		pending.ok(answer.value)
+	end
+end
+
+local function answer_launch_save_at(at: number)
+	if #pending_launch_saves == 0 then
+		return
+	end
+	local pending = table.remove(pending_launch_saves, at)
+	if pending then
+		answer_pending(pending, pending.answer)
+	end
+end
+
+local function copy_models(list: any): any
+	if type(list) == "table" and type(list.models) == "table" then
+		local out = table.clone(list)
+		local rows = {}
+		for _, m in list.models do
+			table.insert(rows, table.clone(m))
+		end
+		out.models = rows
+		return out
+	end
+	local out = {}
+	for _, m in list or {} do
+		table.insert(out, table.clone(m))
+	end
+	return out
+end
+
+local function answer_models_now(params: any): any
+	local mode = models_mode:peek()
+	if mode ~= "ok" then
+		return settled(nil, mode)
+	end
+	local key = `{params.targetDeviceId or ""}|{params.harness or ""}`
+	return settled(copy_models(model_lists:peek()[key]))
+end
+
+local function answer_models(params: any): any
+	log(`settings.engine:ListModels:{params.harness or ""}:{params.targetDeviceId or "here"}{if params.force then ":force" else ""}`)
+	if models_wait:peek() then
+		models_wait:set(false)
+		local answer = answer_models_now(params)
+		local p = { done = false }
+		function p.after(_self: any, ok: ((any) -> ())?, bad: ((any) -> ())?)
+			pending_models = { answer = answer, ok = ok, bad = bad }
+		end
+		return p
+	end
+	return answer_models_now(params)
+end
+
+local agent_models = ui.state("settings_stub_agent_models", {} :: { [string]: any })
+local agent_models_mode = ui.state("settings_stub_agent_models_mode", "ok")
+local agent_models_wait = ui.state("settings_stub_agent_models_wait", false)
+local pending_agent_models: { any } = {}
+local usage_fallbacks = ui.state("settings_stub_usage_fallbacks", {} :: { [string]: any })
+
+local CUSTOM_EFFORTS = {
+	{ id = "low", label = "Low" },
+	{ id = "medium", label = "Medium" },
+	{ id = "high", label = "High" },
+	{ id = "xhigh", label = "Extra high" },
+	{ id = "max", label = "Max" },
+}
+local CLAUDE_CUSTOM_OPTIONS = {
+	{ id = "fastMode", label = "Fast Mode", optionId = "fastMode" },
+	{ id = "thinking", label = "Thinking", optionId = "thinking" },
+	{ id = "contextWindow", label = "200K Context Window", optionId = "contextWindow" },
+	{ id = "contextWindow1m", label = "1M Context Window", optionId = "contextWindow" },
+}
+local CODEX_CUSTOM_OPTIONS = {
+	{ id = "serviceTier", label = "Service Tier", optionId = "serviceTier" },
+}
+local ALL_CUSTOM_OPTIONS = { "fastMode", "thinking", "contextWindow", "contextWindow1m", "serviceTier" }
+
+local function clone_rows(list: { any }?): { any }
+	local out = {}
+	for _, row in list or {} do
+		local copy = table.clone(row)
+		copy.efforts = table.clone(if type(row.efforts) == "table" then row.efforts else {})
+		copy.options = table.clone(if type(row.options) == "table" then row.options else {})
+		table.insert(out, copy)
+	end
+	return out
+end
+
+local function clone_presets(list: { any }?): { any }
+	local out = {}
+	for _, row in list or {} do
+		table.insert(out, table.clone(row))
+	end
+	return out
+end
+
+local function custom_options_for(harness: string): { any }
+	return if harness == "claude-code"
+		then CLAUDE_CUSTOM_OPTIONS
+		elseif harness == "codex" then CODEX_CUSTOM_OPTIONS
+		else {}
+end
+
+local function canonical_presets(names: { string }?, presets: { any }): { string }
+	local out: { string } = {}
+	local groups: { [string]: boolean } = {}
+	for _, preset in presets do
+		if table.find(names or {}, preset.id) then
+			local group = preset.optionId or preset.id
+			if not groups[group] then
+				groups[group] = true
+				table.insert(out, preset.id)
+			end
+		end
+	end
+	return out
+end
+
+local function preset_error(id: string, names: { string }, presets: { any }, kind: string): any?
+	if #names > 8 then
+		return { field = "custom", id = id, code = `too_many_{kind}` }
+	end
+	local seen: { [string]: boolean } = {}
+	local groups: { [string]: boolean } = {}
+	for _, name in names do
+		local preset = nil
+		for _, row in presets do
+			if row.id == name then
+				preset = row
+				break
+			end
+		end
+		if kind == "efforts" then
+			if not preset then
+				return { field = "custom", id = id, code = "unknown_effort" }
+			end
+		elseif not table.find(ALL_CUSTOM_OPTIONS, name) then
+			return { field = "custom", id = id, code = "unknown_option" }
+		elseif not preset then
+			return { field = "custom", id = id, code = "unsupported_option" }
+		end
+		local group = if preset then preset.optionId or preset.id else name
+		if seen[name] or (kind == "options" and groups[group]) then
+			return { field = "custom", id = id, code = `duplicate_{if kind == "efforts" then "effort" else "option"}` }
+		end
+		seen[name] = true
+		groups[group] = true
+	end
+	return nil
+end
+
+local function models_view(params: any, raw: boolean?): any
+	local key = `{params.targetDeviceId or ""}|{params.harness or ""}`
+	local v = agent_models:peek()[key]
+	local custom_ok = params.harness == "claude-code" or params.harness == "codex"
+	local custom = clone_rows(if v and v.custom then v.custom else {})
+	if not raw then
+		for _, row in custom do
+			row.efforts = canonical_presets(row.efforts, CUSTOM_EFFORTS)
+			row.options = canonical_presets(row.options, custom_options_for(params.harness or ""))
+		end
+	end
+	return {
+		customSupported = custom_ok,
+		default = if v then v.default else nil,
+		custom = custom,
+		order = table.clone(if v and v.order then v.order else {}),
+		hidden = table.clone(if v and v.hidden then v.hidden else {}),
+		favorites = table.clone(if v and v.favorites then v.favorites else {}),
+		customEfforts = if custom_ok then clone_presets(CUSTOM_EFFORTS) else nil,
+		customOptions = if custom_ok then clone_presets(custom_options_for(params.harness or "")) else nil,
+	}
+end
+
+local function answer_agent_models_now(method: string, params: any): any
+	local target = params.targetDeviceId or "here"
+	local mode = agent_models_mode:peek()
+	if mode ~= "ok" then
+		log(`settings.engine:{method}:{params.harness or ""}:{target}`)
+		return settled(nil, mode)
+	end
+	if method == "GetAgentModels" then
+		log(`settings.engine:GetAgentModels:{params.harness or ""}:{target}`)
+		return settled(models_view(params))
+	end
+	local patch = params.patch or {}
+	local v = models_view(params, true)
+	local errors = {}
+	local parts: { string } = {}
+	if patch.custom then
+		if not v.customSupported then
+			return settled({ ok = false, errors = { { field = "custom", code = "unsupported" } } })
+		end
+		for _, id in patch.custom.remove or {} do
+			table.insert(parts, `custom-remove={id}`)
+			for i, m in v.custom do
+				if m.id == id then
+					table.remove(v.custom, i)
+					break
+				end
+			end
+			local at = table.find(v.order, id)
+			if at then
+				table.remove(v.order, at)
+			end
+			local favorite_at = table.find(v.favorites, id)
+			if favorite_at then
+				table.remove(v.favorites, favorite_at)
+			end
+			if v.default == id then
+				v.default = nil
+			end
+		end
+		for _, put in patch.custom.put or {} do
+			table.insert(parts, `custom-put={put.id}`)
+			if string.sub(put.id, 1, 1) == "-" then
+				table.insert(errors, { field = "custom", id = put.id, code = "dash" })
+			else
+				local options_presets = custom_options_for(params.harness or "")
+				local effort_problem = if put.efforts then preset_error(put.id, put.efforts, CUSTOM_EFFORTS, "efforts") else nil
+				local option_problem = if put.options then preset_error(put.id, put.options, options_presets, "options") else nil
+				if effort_problem then
+					table.insert(errors, effort_problem)
+				elseif option_problem then
+					table.insert(errors, option_problem)
+				else
+					local at = nil
+					for i, m in v.custom do
+						if m.id == put.id then
+							at = i
+							break
+						end
+					end
+					local row = if at then v.custom[at] else { id = put.id, efforts = {}, options = {} }
+					row.label = put.label
+					if put.efforts then
+						row.efforts = canonical_presets(put.efforts, CUSTOM_EFFORTS)
+					end
+					if put.options then
+						row.options = canonical_presets(put.options, options_presets)
+					end
+					if not at then
+						table.insert(v.custom, row)
+					end
+				end
+			end
+		end
+	end
+	if patch.order then
+		table.insert(parts, `order={table.concat(patch.order, ",")}`)
+		v.order = table.clone(patch.order)
+		if #v.order > 500 then
+			table.insert(errors, { field = "order", code = "too_many" })
+		end
+	end
+	if patch.hidden then
+		for _, id in patch.hidden.remove or {} do
+			table.insert(parts, `hidden-remove={id}`)
+			local at = table.find(v.hidden, id)
+			if at then
+				table.remove(v.hidden, at)
+			end
+		end
+		for _, id in patch.hidden.add or {} do
+			table.insert(parts, `hidden-add={id}`)
+			local invalid = nil
+			if string.find(id, "%S") == nil then
+				invalid = "empty"
+			elseif #id > 256 then
+				invalid = "too_long"
+			elseif string.find(id, "%c") ~= nil then
+				invalid = "control"
+			end
+			if invalid then
+				table.insert(errors, { field = "hidden", id = id, code = invalid })
+			elseif not table.find(v.hidden, id) then
+				table.insert(v.hidden, id)
+			end
+		end
+	end
+	if patch.hidden and #v.hidden > 500 then
+		table.insert(errors, { field = "hidden", code = "too_many" })
+	end
+	if patch.favorite then
+		for _, change in patch.favorite do
+			table.insert(parts, `favorite-{if change.favorite then "add" else "remove"}={change.id}`)
+			local at = table.find(v.favorites, change.id)
+			if change.favorite and not at then
+				table.insert(v.favorites, change.id)
+			elseif not change.favorite and at then
+				table.remove(v.favorites, at)
+			end
+		end
+		if #v.favorites > 500 then
+			table.insert(errors, { field = "favorite", code = "too_many" })
+		end
+	end
+	if patch.default ~= nil then
+		table.insert(parts, `default={patch.default}`)
+		v.default = if patch.default == "" then nil else patch.default
+	end
+	if v.default and table.find(v.hidden, v.default) then
+		table.insert(errors, { field = "default", id = v.default, code = "hidden" })
+	end
+	log(`settings.engine:SetAgentModels:{params.harness or ""}:{table.concat(parts, "&")}:{target}`)
+	if #errors > 0 then
+		return settled({ ok = false, errors = errors })
+	end
+	agent_models:set_key({ `{params.targetDeviceId or ""}|{params.harness or ""}` }, { default = v.default, custom = v.custom, order = v.order, hidden = v.hidden, favorites = v.favorites })
+	return settled({ ok = true, view = models_view(params) })
+end
+
+local function answer_agent_models(method: string, params: any): any
+	local answer = answer_agent_models_now(method, params)
+	if not agent_models_wait:peek() then
+		return answer
+	end
+	local p = { done = false }
+	function p.after(_self: any, ok: ((any) -> ())?, bad: ((any) -> ())?)
+		table.insert(pending_agent_models, { answer = answer, ok = ok, bad = bad })
+	end
+	return p
+end
+
+local function copy_fallback(value: any): any
+	if type(value) ~= "table" then
+		return nil
+	end
+	return { harness = value.harness, model = value.model }
+end
+
+local function usage_fallback_view(params: any): any
+	local key = params.targetDeviceId or ""
+	return { usageFallback = copy_fallback(usage_fallbacks:peek()[key]) }
+end
+
+local function answer_usage_fallback(method: string, params: any): any
+	local key = params.targetDeviceId or ""
+	log(`settings.engine:{method}:{key}`)
+	if method == "GetUsageFallback" then
+		return settled(usage_fallback_view(params))
+	end
+	local fallback = params.fallback
+	if fallback == ui.null then
+		fallback = nil
+	end
+	if fallback ~= nil then
+		local good = type(fallback) == "table"
+			and type(fallback.harness) == "string"
+			and fallback.harness ~= ""
+			and not string.find(fallback.harness, "/", 1, true)
+			and type(fallback.model) == "string"
+			and fallback.model ~= ""
+		if not good then
+			return settled({ ok = false, errors = { { field = "fallback", code = "empty" } } })
+		end
+	end
+	usage_fallbacks:set_key({ key }, copy_fallback(fallback))
+	return settled({ ok = true, view = usage_fallback_view(params) })
+end
 
 local function find(list: { any }, id: string): number?
 	for i, item in list do
@@ -34287,9 +32623,25 @@ local function find(list: { any }, id: string): number?
 	return nil
 end
 
+local PARAKEET_LANGUAGES = { "bg", "cs", "da", "de", "el", "en", "es", "et", "fi", "fr", "hr", "hu", "it", "lt", "lv", "mt", "nl", "pl", "pt", "ro", "ru", "sk", "sl", "sv", "uk" }
+local COHERE_LANGUAGES = { "ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh" }
 local answers: { [string]: (arg: any) -> any } = {
 	["account.me"] = function()
 		return settled(table.clone(me))
+	end,
+	["dictation.call"] = function(arg: any)
+		local v = voice:peek()
+		return settled(if arg.op == "status"
+			then {
+				supported = v.supported,
+				models = {
+					{ id = "parakeet-ultra-q8", name = "Parakeet Ultra", size = 740363168, memory = 1150000000, installed = true, present = true, marks = { "nvidia", "moondream" }, languages = PARAKEET_LANGUAGES },
+					{ id = "cohere-transcribe-2-nano-q6", name = "Cohere Transcribe 2 Nano", size = 447513632, memory = 700000000, installed = false, present = false, clean = true, marks = { "cohere" }, languages = COHERE_LANGUAGES },
+					{ id = "cohere-transcribe-2-q6", name = "Cohere Transcribe 2", size = 1864739200, memory = 2200000000, installed = v.cohere == "installed", present = v.cohere ~= "absent", slow = true, clean = true, marks = { "cohere" }, languages = COHERE_LANGUAGES },
+				},
+			}
+			elseif arg.op == "inputs" then {}
+			else nil)
 	end,
 	["account.rename"] = function(name: string)
 		local r = change(nil)
@@ -34300,10 +32652,6 @@ local answers: { [string]: (arg: any) -> any } = {
 		me.name, me.first_name, me.last_name = name, first or name, rest or ""
 		return settled(table.clone(me))
 	end,
-	-- Profile's title, photo and deleting the account, as the edge answers
-	-- (src/settings.rs). `settings_stub_delete_word`: what the next delete
-	-- answers ("ok", or a refusal like "last_admin");
-	-- `settings_stub_photo_word`: the next photo upload's.
 	["account.set_title"] = function(title: string)
 		local r = change(nil)
 		if r.error then
@@ -34330,7 +32678,6 @@ local answers: { [string]: (arg: any) -> any } = {
 		last_crop:set({ x = arg.x, y = arg.y, side = arg.side })
 		return settled(table.clone(me))
 	end,
-	-- A photo's file: the app's own PNG, whatever the address.
 	["account.photo_file"] = function()
 		return settled("assets/favicons/zeron.png")
 	end,
@@ -34347,75 +32694,87 @@ local answers: { [string]: (arg: any) -> any } = {
 		end
 		return settled(true)
 	end,
-	["account.members"] = function()
+	["account.delete_signed_in"] = function(arg: any)
+		local word = step_up_word:peek()
+		if arg.confirm ~= me.email then
+			return settled(nil, "invalid")
+		elseif word == "wait" then
+			return waiting()
+		elseif word ~= "ok" then
+			return settled(nil, word)
+		end
+		return settled(true)
+	end,
+	["account.signing_keys"] = function()
+		if keys_mode:peek() == "none" then
+			return settled({ keys = {}, new_keys = {} })
+		end
 		local out = {}
-		for _, m in members do
-			table.insert(out, table.clone(m))
+		for _, k in signing_keys do
+			table.insert(out, table.clone(k))
 		end
-		return settled(out)
+		return settled({ keys = out, new_keys = { "k_dev" } })
 	end,
-	["account.invitations"] = function()
-		if role:peek() ~= "admin" then
-			return settled(nil, "refused")
-		end
-		local out = {}
-		for _, i in invitations do
-			table.insert(out, table.clone(i))
-		end
-		return settled(out)
-	end,
-	["account.remove_member"] = function(arg: any)
-		local r = change(nil)
-		if not r.error then
-			local at = find(members, arg.id)
-			if at then
-				table.remove(members, at)
+	["account.revoke_key"] = function(key: string)
+		for _, k in signing_keys do
+			if k.key == key then
+				k.revoked_at = 1793700000
 			end
 		end
-		return r
-	end,
-	["account.set_role"] = function(arg: any)
-		local r = change(nil)
-		if not r.error then
-			local at = find(members, arg.id)
-			if at then
-				members[at].role = arg.role
-			end
-		end
-		return r
-	end,
-	["account.revoke_invite"] = function(arg: any)
-		local r = change(nil)
-		if not r.error then
-			local at = find(invitations, arg.id)
-			if at then
-				table.remove(invitations, at)
-			end
-		end
-		return r
-	end,
-	["account.resend_invite"] = function()
-		return change(nil)
-	end,
-	["account.rename_org"] = function()
-		return change(nil)
+		return settled(true)
 	end,
 	["settings.engine"] = function(arg: any)
 		local m = arg.method
+		if m == "ListModels" then
+			return answer_models(arg.params or {})
+		end
+		if m == "GetAgentModels" or m == "SetAgentModels" then
+			return answer_agent_models(m, arg.params or {})
+		end
+		if m == "GetUsageFallback" or m == "SetUsageFallback" then
+			return answer_usage_fallback(m, arg.params or {})
+		end
+		if m == "GetAgentLaunch" or m == "SetAgentLaunch" then
+			log_launch(m, arg.params or {})
+			return if m == "GetAgentLaunch" then answer_launch(arg.params or {}) else save_launch(arg.params or {})
+		end
 		if string.sub(m, 1, 3) == "Set" then
 			local r = change(nil)
 			if r.error then
 				return r
 			end
 			local get = "Get" .. string.sub(m, 4)
+			if m == "SetZeronMcpOnly" or m == "SetCodeMode" or m == "SetNativeSubagents" then
+				log(`settings.engine:{m}:{arg.params.harness}:{arg.params.targetDeviceId or ""}`)
+			end
 			if m == "SetCommitCredit" then
-				engine[get] = { enabled = arg.params.enabled, cloud = false }
+				engine[get] = { enabled = arg.params.enabled }
 			elseif m == "SetWorktreeSettings" then
 				local w = table.clone(engine[get])
 				w.settings = arg.params
 				engine[get] = w
-			elseif m == "SetTitleSettings" then
+			elseif m == "SetTitleSettings" or m == "SetBackgroundSettings" then
 				engine[get] = arg.params
+			elseif m == "SetZeronMcpOnly" then
+				local cur = engine[get]
+				local on = table.clone(cur.on)
+				local idx = table.find(on, arg.params.harness)
+				if arg.params.enabled and not idx then
+					table.insert(on, arg.params.harness)
+				elseif not arg.params.enabled and idx then
+					table.remove(on, idx)
+				end
+				engine[get] = { supported = cur.supported, on = on }
+			elseif m == "SetCodeMode" then
+				local cur = engine[get]
+				local enabled = table.clone(cur.enabled)
+				local idx = table.find(enabled, arg.params.harness)
+				if arg.params.enabled and not idx then
+					table.insert(enabled, arg.params.harness)
+				elseif not arg.params.enabled and idx then
+					table.remove(enabled, idx)
+				end
+				engine[get] = { supported = cur.supported, enabled = enabled }
 			end
 			return settled(engine[get])
 		end
@@ -34437,19 +32796,34 @@ local answers: { [string]: (arg: any) -> any } = {
 		end
 		return r
 	end,
-	["agents.update"] = function()
+	["errors.get"] = function()
+		return settled({
+			enabled = error_reporting.enabled and not error_reporting.envDisabled,
+			envDisabled = error_reporting.envDisabled,
+		})
+	end,
+	["errors.set"] = function(on: any)
+		local r = change(nil)
+		if r.error then
+			return r
+		end
+		error_reporting.enabled = on == true
+		return settled({
+			enabled = error_reporting.enabled and not error_reporting.envDisabled,
+			envDisabled = error_reporting.envDisabled,
+		})
+	end,
+	["agents.update"] = function(id: any)
+		local harness = if type(id) == "table" then id.id else id
+		log(`agents.update:{harness or ""}`)
 		return settled(nil)
 	end,
 	["agents.set_update_policy"] = function()
 		return settled(nil)
 	end,
-	-- The release feed and the engine's updater (src/about.rs): what the
-	-- next check and update answer is `settings_stub_about_next`
-	-- ("ok", "pending", or an outcome word).
 	["about.check"] = function()
 		local next = about_next:peek()
 		if next == "pending" then
-			-- (Still on its way: never settles.)
 			return { done = false, after = function() end }
 		elseif next ~= "ok" then
 			return settled(nil, next)
@@ -34459,15 +32833,20 @@ local answers: { [string]: (arg: any) -> any } = {
 	["about.apply"] = function()
 		local next = about_next:peek()
 		if next == "pending" then
-			-- (Still on its way: never settles.)
 			return { done = false, after = function() end }
 		elseif next ~= "ok" then
 			return settled(nil, next)
 		end
 		return settled({ version = "0.2.140" })
 	end,
-	-- A background image kept: the picked file itself (the app's own PNG,
-	-- so a headless host can draw it), 512 square.
+	["fonts.list"] = function()
+		return settled({
+			{ family = "Fira Code", mono = true },
+			{ family = "Inter", mono = false },
+			{ family = "JetBrains Mono", mono = true },
+			{ family = "Noto Serif", mono = false },
+		})
+	end,
 	["wallpaper.keep"] = function(arg: any)
 		local name = string.match(arg.path, "[^/]+$") or arg.path
 		return settled({ path = arg.path, name = name, w = 512, h = 512 })
@@ -34479,6 +32858,8 @@ local function detail(arg: any): string
 		return arg
 	elseif type(arg) == "table" then
 		return arg.id or arg.method or arg.name or arg.path or ""
+	elseif type(arg) == "boolean" then
+		return tostring(arg)
 	end
 	return ""
 end
@@ -34491,73 +32872,48 @@ stub.call = function(name: string, arg: any?): any
 end
 stub.invoke = function(name: string, arg: any?)
 	log(if detail(arg) ~= "" then `{name}:{detail(arg)}` else name)
+	if name == "account.cancel_step_up" then
+		signed_in_again("cancelled")
+	end
 end
--- A photo picked: the app's own PNG, so a headless host can draw it.
 stub.open_files = function(_opts: any): any
 	log("open_files")
 	return settled({ { path = "assets/favicons/zeron.png", name = "zeron.png", size = 1, type = "image/png" } })
 end
 
--- The account's own calls (account/api), the same way.
 local apis = api :: any
--- (No username yet: a card's art is WebP, which a headless host can't
--- draw, so Profile shows the way to one.)
-apis.username = function(): any
-	log("account.username")
-	return settled(nil)
-end
-apis.check = function(name: string): any
-	log(`account.check_username:{name}`)
-	return settled({ available = true })
-end
-apis.card = function(name: string): any
-	log(`account.card:{name}`)
-	return settled(table.clone(card))
-end
-apis.orgs = function(): any
-	log("account.orgs")
-	return settled({ { id = "om_ada", organization_id = "org_1", name = "Analytical Engines", role = role:peek() } })
-end
-apis.invite = function(_org: string, emails: { string }): any
-	log(`account.invite:{#emails}`)
-	if refuse:peek() then
-		refuse:set(false)
-		return settled(nil, "refused")
-	end
-	local sent, failed = {}, {}
-	for _, e in emails do
-		if string.find(e, "taken", 1, true) then
-			table.insert(failed, { email = e, error = "exists" })
-		else
-			table.insert(sent, e)
-			table.insert(invitations, 1, { id = `inv_{e}`, email = e, state = "pending", created_at = "2026-10-31T10:00:00Z" })
-		end
-	end
-	return settled({ sent = sent, failed = failed })
-end
--- This Mac's agents and another device's (account/agents): one each, so
--- a switch of device shows whose.
 local agents = require("@account/agents")
 local function agents_of(target: string?): any
 	local name = if target then "Codex" else "Claude Code"
 	local id = if target then "codex" else "claude-code"
+	local function listed_agent(agent_id: string, agent_name: string, mark: string): any
+		return {
+			id = agent_id,
+			name = agent_name,
+			mark = mark,
+			installed = true,
+			can_install = true,
+			enabled = true,
+			version = "1.0.0",
+			installing = false,
+			login = "idle",
+			accounts = {},
+			fields = launch_fields(agent_id),
+		}
+	end
+	local list = { listed_agent(id, name, if target then "openai" else "claude") }
+	if agents_both:peek() then
+		table.insert(list, listed_agent(if target then "claude-code" else "codex", if target then "Claude Code" else "Codex", if target then "claude" else "openai"))
+	end
+	if target == "box" and box_gemini:peek() then
+		local gemini = listed_agent("acp.gemini", "Gemini CLI", "")
+		gemini.registry = true
+		table.insert(list, gemini)
+	end
 	return {
 		state = "ready",
 		target = target,
-		list = {
-			{
-				id = id,
-				name = name,
-				mark = if target then "openai" else "claude",
-				installed = true,
-				can_install = true,
-				enabled = true,
-				version = "1.0.0",
-				installing = false,
-				login = "idle",
-				accounts = {},
-			},
-		},
+		list = list,
 	}
 end
 local agent_stub = agents :: any
@@ -34569,8 +32925,6 @@ agent_stub.target = function(device: string?)
 	log(`agents.target:{device or ""}`)
 	agents.now:set(agents_of(device))
 end
--- A sign-in here is Claude's that asks for a code pasted back (no loopback
--- port free); the code finishes it with an account, or Cancel gives it up.
 local function set_login(id: string, login: string, account: any?)
 	local now = table.clone(agents.now:peek())
 	local list = {}
@@ -34587,6 +32941,19 @@ local function set_login(id: string, login: string, account: any?)
 	now.list = list
 	agents.now:set(now)
 end
+agent_stub.add_key = function(id: string, provider: string, _key: string, name: string?): any
+	log(if name then `agents.add_key:{id}:{provider}:{name}` else `agents.add_key:{id}:{provider}`)
+	local p = {}
+	function p.after(_self: any, ok: ((any) -> ())?, _bad: ((any) -> ())?)
+		if ok then
+			ok(nil)
+		end
+	end
+	return p
+end
+agent_stub.sign_in_to = function(id: string, provider: string)
+	log(`agents.sign_in_to:{id}:{provider}`)
+end
 agent_stub.sign_in = function(id: string)
 	log(`agents.sign_in:{id}`)
 	set_login(id, "code")
@@ -34600,7 +32967,260 @@ agent_stub.complete = function(id: string, code: string)
 	set_login(id, "idle", { id = "acc_1", email = "ada@example.net", plan = "Max", session = 0.2, week = 0.4, active = true })
 end
 
--- Renaming a device (account/sessions), as the engine would answer.
+local function patch_agent(id: string, change: (any) -> ())
+	local current = table.clone(agents.now:peek())
+	local list = {}
+	for _, a in current.list do
+		local one = table.clone(a)
+		if one.id == id then
+			change(one)
+		end
+		table.insert(list, one)
+	end
+	current.list = list
+	agents.now:set(current)
+end
+
+agent_stub.set_enabled = function(id: string, on: boolean)
+	log(`agents.set_enabled:{id}:{tostring(on)}`)
+	local r = change(nil)
+	if r.error then
+		return r
+	end
+	patch_agent(id, function(one: any)
+		one.enabled = on
+	end)
+	return settled(nil)
+end
+
+ui.command {
+	id = "settings_stub.answer_launch_get",
+	title = "Answer the waiting launch load",
+	run = function()
+		local pending = pending_launch_get
+		pending_launch_get = nil
+		if pending then
+			answer_pending(pending, pending.answer)
+		end
+	end,
+}
+ui.command {
+	id = "settings_stub.answer_launch_save",
+	title = "Answer the waiting launch save",
+	run = function()
+		answer_launch_save_at(1)
+	end,
+}
+ui.command {
+	id = "settings_stub.answer_last_launch_save",
+	title = "Answer the newest waiting launch save",
+	run = function()
+		answer_launch_save_at(#pending_launch_saves)
+	end,
+}
+ui.command {
+	id = "settings_stub.answer_agent_models",
+	title = "Answer the oldest waiting model choices call",
+	run = function()
+		local pending = table.remove(pending_agent_models, 1)
+		if pending then
+			answer_pending(pending, pending.answer)
+		end
+	end,
+}
+ui.command {
+	id = "settings_stub.answer_last_agent_models",
+	title = "Answer the newest waiting model choices call",
+	run = function()
+		local pending = table.remove(pending_agent_models)
+		if pending then
+			answer_pending(pending, pending.answer)
+		end
+	end,
+}
+ui.command {
+	id = "settings_stub.answer_models",
+	title = "Answer the waiting model list",
+	run = function()
+		local pending = pending_models
+		pending_models = nil
+		if pending then
+			answer_pending(pending, pending.answer)
+		end
+	end,
+}
+
+local function claude_launch(): any
+	return launch_view({ harness = "claude-code" })
+end
+
+ui.command {
+	id = "settings_stub.env_elsewhere",
+	title = "Remove Claude's token elsewhere",
+	run = function()
+		local view = claude_launch()
+		for i, row in view.env do
+			if row.name == "TOKEN" then
+				table.remove(view.env, i)
+				return
+			end
+		end
+	end,
+}
+
+ui.command {
+	id = "settings_stub.launch_elsewhere",
+	title = "Change Claude's launch elsewhere",
+	run = function()
+		local view = claude_launch()
+		view.binary = "/elsewhere/claude"
+		view.args = "--elsewhere"
+		view.argsProblem = nil
+		view.problem = nil
+		view.resolved = { path = "/elsewhere/claude", version = "3.0.0", source = "custom" }
+	end,
+}
+
+ui.command {
+	id = "settings_stub.launch_saved_by_cli",
+	title = "Save Claude's config folder with zeron provider",
+	run = function()
+		claude_launch().options = { { key = "config_dir", kind = "text", value = "/from-cli/claude" } }
+		local now = table.clone(agents.now:peek())
+		now.launch_changes = (now.launch_changes or 0) + 1
+		agents.now:set(now)
+	end,
+}
+
+local function launch_problem(kind: string, path: string)
+	local view = claude_launch()
+	view.binary = path
+	view.problem = kind
+	view.resolved = { path = path, source = "custom" }
+end
+
+ui.command {
+	id = "settings_stub.launch_not_found",
+	title = "Claude's saved binary is missing",
+	run = function()
+		launch_problem("not_found", "/missing/claude")
+	end,
+}
+ui.command {
+	id = "settings_stub.launch_not_executable",
+	title = "Claude's saved binary cannot run",
+	run = function()
+		launch_problem("not_executable", "/noexec/claude")
+	end,
+}
+
+ui.command {
+	id = "settings_stub.launch_option_problem",
+	title = "Claude's saved auto-compact window is refused",
+	run = function()
+		local view = claude_launch()
+		view.options[2].value = "50"
+		view.options[2].problem = "out_of_range"
+	end,
+}
+
+ui.command {
+	id = "settings_stub.launch_args_problem",
+	title = "Claude's saved arguments are refused",
+	run = function()
+		local view = claude_launch()
+		view.args = "--chrome --print"
+		view.argsProblem = { code = "reserved_flag", detail = "--print" }
+	end,
+}
+
+ui.command {
+	id = "settings_stub.codex_sign_in_env",
+	title = "Codex has a stored sign-in variable",
+	run = function()
+		local view = launch_views["|codex"]
+		view.env = { { name = "OPENAI_API_KEY", secret = true, value = "sk-stored-value", problem = "use_accounts" } }
+	end,
+}
+
+ui.command {
+	id = "settings_stub.custom_binary",
+	title = "An agent's custom binary is missing",
+	run = function()
+		patch_agent("claude-code", function(one: any)
+			one.installed = false
+			one.enabled = false
+			one.problem = "custom_binary"
+			one.version = "1.0.0"
+			one.latest = "1.1.0"
+		end)
+	end,
+}
+ui.command {
+	id = "settings_stub.missing_binary",
+	title = "Claude's binary is outside PATH",
+	run = function()
+		patch_agent("claude-code", function(one: any)
+			one.installed = false
+			one.enabled = false
+			one.problem = nil
+			one.version = nil
+		end)
+	end,
+}
+ui.command {
+	id = "settings_stub.binary_found",
+	title = "Claude's chosen binary is found",
+	run = function()
+		patch_agent("claude-code", function(one: any)
+			one.installed = true
+			one.enabled = false
+			one.problem = nil
+			one.version = "1.0.0"
+		end)
+	end,
+}
+ui.command {
+	id = "settings_stub.custom_binary_on",
+	title = "An enabled agent's custom binary is missing",
+	run = function()
+		patch_agent("claude-code", function(one: any)
+			one.installed = false
+			one.enabled = true
+			one.problem = "custom_binary"
+			one.version = "1.0.0"
+		end)
+	end,
+}
+ui.command {
+	id = "settings_stub.agent_off",
+	title = "Claude is off",
+	run = function()
+		patch_agent("claude-code", function(one: any)
+			one.enabled = false
+		end)
+	end,
+}
+
+ui.command {
+	id = "settings_stub.empty_problem",
+	title = "An agent has no problem",
+	run = function()
+		patch_agent("claude-code", function(one: any)
+			one.problem = ""
+		end)
+	end,
+}
+ui.command {
+	id = "settings_stub.no_problem_field",
+	title = "An agent's record has no problem field",
+	run = function()
+		patch_agent("claude-code", function(one: any)
+			one.problem = nil
+		end)
+	end,
+}
+
 local sessions_stub = require("@account/sessions") :: any
 sessions_stub.rename_device = function(id: string, name: string): any
 	log(`sessions.rename_device:{id}:{name}`)
@@ -34617,18 +33237,25 @@ auths.sign_out = function(done: (() -> ())?)
 end
 
 ui.command {
-	id = "settings_stub.member_joins",
-	title = "A member joins",
+	id = "settings_stub.restoring",
+	title = "The engine hasn't answered yet",
 	run = function()
-		table.insert(members, { id = "om_edsger", name = "Edsger Dijkstra", email = "edsger@example.net", role = "member" })
-		local at = find(invitations, "inv_1")
-		if at then
-			table.remove(invitations, at)
-		end
-		-- (The page asks again: the edge doesn't tell.)
-		local store = require("@app/screens/settings/store")
-		store.load_members()
-		store.load_invitations()
+		auth.account:set({ state = "restoring", env = "staging" } :: any)
+	end,
+}
+ui.command {
+	id = "settings_stub.signed_out",
+	title = "The engine says signed out",
+	run = function()
+		auth.account:set({ state = "signed_out", env = "staging" } :: any)
+	end,
+}
+
+ui.command {
+	id = "settings_stub.signed_in_again",
+	title = "Signed in again in the browser",
+	run = function()
+		signed_in_again(nil)
 	end,
 }
 ui.command {
@@ -34650,8 +33277,6 @@ ui.command {
 		require("@app/screens/shell/route").settings("account")
 	end,
 }
--- What the main window's theme overrides now (ds.look): its accent and a
--- syntax colour, for a test to read.
 local window_theme = ui.state("settings_stub_window_theme", {} :: { [string]: any })
 ui.command {
 	id = "settings_stub.read_theme",
@@ -34663,6 +33288,20 @@ ui.command {
 			keyword = t["zeron.syntax.keyword"],
 			body = t["font.size.md"],
 			window = t["zeron.window"],
+			sans = t["font.sans"],
+			mono = t["font.mono"],
+			secondary = t["text.secondary"],
+			tertiary = t["text.tertiary"],
+			page_bg = t["zeron.inset.bg"],
+			page_edge = t["zeron.inset.edge"],
+			working_dot = t["zeron.status.dot.working"],
+			working = t["zeron.status.working"],
+			find = t["zeron.editor.match"],
+			file_token = t["zeron.composer.token.file"],
+			marker = t["zeron.prose.marker"],
+			link = require("@ds/look").accented_ink(nil)(),
+			accented_ink = ui.theme.get("zeron.accented.ink"),
+			accent_ink = ui.theme.get("accent"),
 		})
 	end,
 }
@@ -34674,18 +33313,31 @@ ui.command {
 	end,
 }
 ui.command {
-	id = "settings_stub.not_admin",
-	title = "Not an admin",
+	id = "settings_stub.error_reporting_env_disabled",
+	title = "Error reporting disabled by env",
 	run = function()
-		role:set("member")
+		error_reporting.envDisabled = true
 	end,
 }
 
--- Cloud, Billing and GitHub for Cloud (Settings → Cloud and → Billing),
--- the same way: none until `cloud_stub.offer`.
-require("./cloud_stub")
--- The ACP registry's agents (Settings → Providers → Add an agent).
 require("./registry_stub")
+
+local set_key_before = agent_stub.set_key
+agent_stub.set_key = function(id: string, var: string, value: string, done: (() -> ())?)
+	set_key_before(id, var, value)
+	local view = launch_view({ harness = id, targetDeviceId = agents.now:peek().target })
+	local env = {}
+	for _, row in view.env or {} do
+		if row.name ~= var then
+			table.insert(env, row)
+		end
+	end
+	table.insert(env, { name = var, secret = true, value = value })
+	view.env = env
+	if done then
+		done()
+	end
+end
 
 return M
 ]],

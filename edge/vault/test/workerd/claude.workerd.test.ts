@@ -60,8 +60,8 @@ describe("claude OAuth login", () => {
 
   it("single-flights the refresh and persists the rotated refresh token", async () => {
     const { userId, caller, device, blob } = await withClaude(5 * MINUTE);
-    const cloud = await enroll(caller, "cloud");
-    value(await vault().authorize(caller, "claude", [device.deviceId, cloud.deviceId]));
+    const secondDevice = await enroll(caller, "laptop");
+    value(await vault().authorize(caller, "claude", [device.deviceId, secondDevice.deviceId]));
 
     let release!: () => void;
     const held = new Promise<void>((resolve) => (release = resolve));
@@ -82,7 +82,7 @@ describe("claude OAuth login", () => {
     await vi.waitFor(() => expect(upstream.count(CLAUDE_TOKEN_URL)).toBe(1));
     let secondSettled = false;
     const second = vault()
-      .grant(caller, await signedGrant(cloud, userId, "claude"))
+      .grant(caller, await signedGrant(secondDevice, userId, "claude"))
       .finally(() => (secondSettled = true));
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(secondSettled).toBe(false);

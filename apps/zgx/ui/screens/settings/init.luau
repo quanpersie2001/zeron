@@ -22,11 +22,7 @@ local browser_history = require("@app/screens/settings/browser_history")
 local shortcuts = require("@app/screens/settings/shortcuts")
 local voice = require("@app/screens/settings/voice")
 local appshots = require("@app/screens/settings/appshots")
-local members = require("@app/screens/settings/members")
 local about = require("@app/screens/settings/about")
-local cloud_page = require("@app/screens/settings/cloud")
-local billing_page = require("@app/screens/settings/billing")
-local cloud = require("@account/cloud")
 
 type Module = { ID: string, TITLE: string, view: () -> Node }
 
@@ -65,7 +61,6 @@ add(providers, "widget", "Devices")
 add(mcp_page, "remote-server", "Devices")
 add(devices, "laptop", "Devices")
 add(projects_page, "folder-with-files", "Devices")
-add(members, "users-group-rounded", "Organization")
 settings.add {
 	id = about.ID,
 	title = about.TITLE,
@@ -73,38 +68,6 @@ settings.add {
 	group = "Zeron",
 	view = about.view,
 }
-
-settings.extra("cloud", function(): { any }
-	if not cloud.offered() then
-		return {}
-	end
-	return {
-		{ id = cloud_page.ID, title = cloud_page.TITLE, icon = "cloud", group = "Cloud", view = cloud_page.view },
-		{ id = billing_page.ID, title = billing_page.TITLE, icon = "wallet", group = "Cloud", view = billing_page.view },
-	}
-end)
-ui.effect(function()
-	if cloud.offered() then
-		search.index(cloud_page.ID, ui.t("settings.cloud.title"), cloud_page.TERMS, cloud_page.ROWS)
-		search.index(billing_page.ID, ui.t("settings.billing.title"), billing_page.TERMS, billing_page.ROWS)
-	else
-		search.unindex(cloud_page.ID)
-		search.unindex(billing_page.ID)
-	end
-end)
-local cloud_for = ui.state("settings_cloud_for", "")
-ui.effect(function()
-	local u = auth.user:get()
-	if auth.state:get() == "signed_in" and u then
-		if cloud_for:peek() ~= u.id or cloud.now:peek().phase == "unknown" then
-			cloud_for:set(u.id)
-			cloud.load()
-		end
-	elseif cloud_for:peek() ~= "" then
-		cloud_for:set("")
-		cloud.forget()
-	end
-end)
 
 settings.head(search.Field, {
 	replaces = function(): boolean

@@ -1,5 +1,5 @@
 import type { Verified } from "./auth";
-import { parseEd25519PublicKey, verifyEd25519 } from "./cloud/crypto";
+import { parseEd25519PublicKey, verifyEd25519 } from "./device-crypto";
 import type { Env } from "./env";
 import { forward } from "./forward";
 import { userDirectoryStub } from "./user-directory";
@@ -19,7 +19,6 @@ export const callerDevice = async (
   target: string,
   connId: string
 ): Promise<string | undefined> => {
-  if (auth.kind === "runner") return auth.deviceId && ID_RE.test(auth.deviceId) ? auth.deviceId : undefined;
   const device = url.searchParams.get("callerDevice");
   const key = url.searchParams.get("callerKey");
   const tsRaw = url.searchParams.get("callerTs");
@@ -45,7 +44,6 @@ export const dialDeviceRoom = async (
   request: Request,
   url: URL,
   deviceId: string,
-  runnerEpoch?: number
 ): Promise<Response> => {
   const role = url.searchParams.get("role") === "host" ? "host" : "client";
   const connId = url.searchParams.get("connId") ?? crypto.randomUUID();
@@ -60,6 +58,5 @@ export const dialDeviceRoom = async (
     `?role=${role}&connId=${encodeURIComponent(connId)}${nudgeAck}`,
     undefined,
     caller,
-    runnerEpoch
   );
 };

@@ -7,7 +7,6 @@ pub mod registry;
 pub mod schema;
 pub mod transcript_delta;
 pub mod turns;
-pub mod voice;
 pub mod workspace;
 
 pub use commands::*;

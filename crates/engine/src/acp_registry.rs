@@ -80,9 +80,6 @@ static SERVICE: OnceLock<Arc<AcpRegistry>> = OnceLock::new();
 pub fn start(data_dir: &Path, registry: &HarnessRegistry) {
     reg::set_agents_root(data_dir.join("agents"));
     let _ = SERVICE.set(Arc::new(AcpRegistry::new(data_dir.join("acp-registry"))));
-    if crate::runner::is_cloud_platform() {
-        return;
-    }
     for record in reg::records() {
         registry.register_registry_agent(&record);
     }
@@ -91,9 +88,6 @@ pub fn start(data_dir: &Path, registry: &HarnessRegistry) {
 /// Variables an older Zeron kept in an agent's `env` file move to the launch
 /// settings, once.
 pub(crate) fn import_env_files(launches: &AgentLaunches) {
-    if crate::runner::is_cloud_platform() {
-        return;
-    }
     for record in reg::records() {
         let Some(agent) = RegistryAgent::new(&record.id) else {
             continue;
@@ -466,9 +460,6 @@ pub(crate) async fn dispatch(
     method: &str,
     params: Value,
 ) -> Result<RpcReply, RpcError> {
-    if crate::runner::is_cloud_platform() {
-        return Err(RpcError::Failed("Cloud runs only the agents it's provisioned with".into()));
-    }
     let service = service()?;
     let agent_reply = |id: &str| {
         let agent = service

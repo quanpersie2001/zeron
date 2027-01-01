@@ -169,7 +169,6 @@ async fn run_to_end(home: Option<&str>) {
     }
     let (_steer, steer_rx) = mpsc::channel(8);
     let controls = RunControls {
-        realtime: None,
         execution_lease: None,
         request_input: Box::new(move |questions| {
             let (tx, rx) = oneshot::channel();

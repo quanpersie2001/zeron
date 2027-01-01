@@ -33,7 +33,6 @@ fn request(log: &Path, prompt: &str) -> RunRequest {
 fn controls() -> RunControls {
     let (_, rx) = mpsc::channel(8);
     RunControls {
-        realtime: None,
         execution_lease: None,
         steering: rx,
         interrupt: CancellationToken::new(),

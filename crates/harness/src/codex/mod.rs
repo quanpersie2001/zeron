@@ -2,7 +2,6 @@ pub(crate) mod catalog;
 mod elicitation;
 mod normalize;
 pub mod npm_repair;
-pub mod realtime;
 mod recovery;
 mod subagents;
 
@@ -819,7 +818,7 @@ impl Harness for CodexHarness {
         request: RunRequest,
         controls: RunControls,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
-        self.run_with_mode(request, controls, false, false, None).await
+        self.run_with_mode(request, controls, false, None).await
     }
 
     fn prewarms(&self) -> bool {
@@ -895,7 +894,7 @@ impl Harness for CodexHarness {
             }
             None => None,
         };
-        self.run_with_mode(request, controls, false, false, server).await
+        self.run_with_mode(request, controls, false, server).await
     }
 
     async fn discard_warm(&self, key: &str) {
@@ -903,14 +902,6 @@ impl Harness for CodexHarness {
         if let Some(warm) = warm {
             retire(warm, self.kill_grace).await;
         }
-    }
-
-    async fn start_idle(
-        &self,
-        request: RunRequest,
-        controls: RunControls,
-    ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
-        self.run_with_mode(request, controls, false, true, None).await
     }
 
     async fn run_title(
@@ -929,7 +920,7 @@ impl Harness for CodexHarness {
         request.plan = false;
         request.system_instructions = None;
         request.disable_native_subagents = false;
-        self.run_with_mode(request, controls, true, false, None).await
+        self.run_with_mode(request, controls, true, None).await
     }
 }
 
@@ -961,7 +952,6 @@ impl CodexHarness {
         mut request: RunRequest,
         controls: RunControls,
         title_only: bool,
-        idle: bool,
         warm: Option<WarmServer>,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
         let native = command_request(&request.prompt, "")?;
@@ -1007,7 +997,6 @@ impl CodexHarness {
         let (event_tx, event_rx) = mpsc::channel::<Result<AgentEvent, HarnessError>>(256);
         tokio::spawn(run_session(Session {
             title_only,
-            idle,
             initialized,
             executable: exe,
             launch,
@@ -1223,7 +1212,6 @@ struct Session {
     executable: PathBuf,
     launch: Arc<AgentLaunch>,
     title_only: bool,
-    idle: bool,
     initialized: bool,
     child: Child,
     client: RpcClient,
@@ -1406,7 +1394,6 @@ async fn run_session(session: Session) {
         executable,
         launch,
         title_only,
-        idle,
         initialized,
         mut child,
         mut client,
@@ -1419,7 +1406,6 @@ async fn run_session(session: Session) {
         mut stderr_tail,
     } = session;
     let RunControls {
-        realtime,
         execution_lease: _execution_lease,
         request_input,
         mut steering,
@@ -1636,12 +1622,6 @@ async fn run_session(session: Session) {
     }
 
     let setup = async {
-        if realtime.is_some() {
-            let _ = client
-                .request("account/read", json!({"refreshToken": false}))
-                .await;
-        }
-
         let mut start_params = start_params.clone();
         if title_only || request.zeron_mcp_only {
             let config = client
@@ -1708,10 +1688,6 @@ async fn run_session(session: Session) {
         let thread_id = thread["thread"]["id"].as_str().unwrap_or("").to_owned();
         let mut children = subagents::Subagents::new(thread_id.clone());
         children.restore(&thread["thread"]);
-        let voice_context = realtime::ThreadContext {
-            cwd: thread["cwd"].as_str().unwrap_or(&request.cwd).to_owned(),
-            model_provider: thread["modelProvider"].as_str().map(str::to_owned),
-        };
         let thread_mode = ThreadMode {
             model: thread["model"].as_str().unwrap_or_default().to_owned(),
             effort: thread["reasoningEffort"].as_str().map(str::to_owned),
@@ -1720,12 +1696,11 @@ async fn run_session(session: Session) {
         Ok::<_, HarnessError>((
             thread_id,
             children,
-            voice_context,
             restore_failure,
             thread_mode,
         ))
     };
-    let (thread_id, mut children, voice_context, restore_failure, thread_mode) = tokio::select! {
+    let (thread_id, mut children, restore_failure, thread_mode) = tokio::select! {
         res = setup => match res {
             Ok(thread_id) => thread_id,
             Err(e) => {
@@ -1759,7 +1734,6 @@ async fn run_session(session: Session) {
     };
 
     let recovered = restore_failure
-        .filter(|_| !idle)
         .and_then(|_| turn.take_recovery_prompt_for(HarnessId::Codex));
     let mut live = request.clone();
     let mut names_mode = thread_mode.plan;
@@ -1837,35 +1811,24 @@ async fn run_session(session: Session) {
     }
 
     let mut router = TurnRouter::default();
-    let _voice_bridge = realtime.map(|controls| {
-        realtime::attach(
-            client.clone(),
-            thread_id.clone(),
-            executable,
-            voice_context,
-            controls,
-        )
-    });
-    if !idle {
-        // A skill quoted in recovered history is not a selection for this turn.
-        let prompt = recovered.as_deref().unwrap_or(&request.prompt);
-        let input = prompt_input_with_selections(prompt, &request.prompt);
-        match start_turn(&client, turn_params(&live, input)).await {
-            Ok(id) => router.adopt_started(id),
-            Err(e) => {
-                let error = setup_failure(e, &client, &mut child, &stderr_tail).await;
-                let _ = event_tx
-                    .send(Ok(AgentEvent::Done {
-                        status: DoneStatus::Errored,
-                        result: None,
-                        error: Some(error),
-                        session_id: Some(thread_id.clone()),
-                    }))
-                    .await;
-                client.close_stdin_for_teardown();
-                shutdown_child(&mut child, kill_grace).await;
-                return;
-            }
+    // A skill quoted in recovered history is not a selection for this turn.
+    let prompt = recovered.as_deref().unwrap_or(&request.prompt);
+    let input = prompt_input_with_selections(prompt, &request.prompt);
+    match start_turn(&client, turn_params(&live, input)).await {
+        Ok(id) => router.adopt_started(id),
+        Err(e) => {
+            let error = setup_failure(e, &client, &mut child, &stderr_tail).await;
+            let _ = event_tx
+                .send(Ok(AgentEvent::Done {
+                    status: DoneStatus::Errored,
+                    result: None,
+                    error: Some(error),
+                    session_id: Some(thread_id.clone()),
+                }))
+                .await;
+            client.close_stdin_for_teardown();
+            shutdown_child(&mut child, kill_grace).await;
+            return;
         }
     }
 
@@ -1887,7 +1850,7 @@ async fn run_session(session: Session) {
     let mut interrupted = false;
     let mut interrupt_sent = false;
     let mut stopping = false;
-    let mut done_current = idle;
+    let mut done_current = false;
     let mut current_native = command_request(&request.prompt, &thread_id)
         .ok()
         .flatten()

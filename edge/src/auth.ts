@@ -1,14 +1,11 @@
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import type { Env } from "./env";
-import { claimsRunnerIssuer, parseDevRunnerBearer, verifyRunnerJwt } from "./runner-token";
 
 export interface Verified {
   readonly userId: string;
   readonly sessionId?: string;
   readonly orgId?: string;
-  readonly kind: "user" | "runner";
-  readonly deviceId?: string;
-  readonly accountDeviceId?: string;
+  readonly kind: "user";
 }
 
 const jwksCache = new Map<string, ReturnType<typeof createRemoteJWKSet>>();
@@ -31,15 +28,8 @@ export const bearerFromRequest = (request: Request): string | undefined => {
 
 export const verifyToken = async (env: Env, token: string): Promise<Verified | undefined> => {
   if (!token) return undefined;
-  if (env.RUNNER_JWT_PUBLIC_KEY && claimsRunnerIssuer(token)) {
-    const runner = await verifyRunnerJwt(env.RUNNER_JWT_PUBLIC_KEY, token);
-    return runner && { ...runner, kind: "runner" };
-  }
   if (env.AUTH_MODE === "dev") {
-    if (token.startsWith("runner:")) {
-      const runner = parseDevRunnerBearer(token);
-      return runner && { ...runner, kind: "runner" };
-    }
+    if (token.startsWith("runner:")) return undefined;
     const at = token.indexOf("@");
     if (at > 0) return { userId: token.slice(0, at), orgId: token.slice(at + 1), kind: "user" };
     return { userId: token, kind: "user" };

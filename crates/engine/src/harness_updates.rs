@@ -854,14 +854,7 @@ impl HarnessUpdateCoordinator {
             return;
         }
         let coordinator = self.clone();
-        let settle = crate::runner::is_cloud_platform().then_some(crate::runner::CLOUD_BOOT_SETTLE);
         *worker = Some(tokio::spawn(async move {
-            if let Some(settle) = settle {
-                tokio::select! {
-                    _ = coordinator.inner.shutdown.cancelled() => return,
-                    _ = tokio::time::sleep(settle) => {}
-                }
-            }
             let mut retry = FIRST_RETRY;
             'checks: loop {
                 let snapshot = tokio::select! {

@@ -18,7 +18,7 @@ end
 return {
 	id = "ex_setup_done",
 	title = "You're all set",
-	about = "The ending of this device's setup: the look, sync, GitHub (signed in only) and the agents, a line each, anything skipped saying where it waits; then Add a project (or I'll do this later), or Start using Zeron when projects came with the account.",
+	about = "The ending of this device's setup: the look, sync and the agents, a line each, anything skipped saying where it waits; then Add a project (or I'll do this later), or Start using Zeron when projects came with the account.",
 	demo = function()
 		local function view(account: string): Node
 			local inside = account == "in"
@@ -30,11 +30,6 @@ return {
 					return if inside then "On" else "Only on this Mac"
 				end),
 			}
-			if inside then
-				table.insert(rows, fact("GitHub", function()
-					return if skipped() then "Not yet · Settings → Cloud" else "Connected"
-				end))
-			end
 			table.insert(rows, fact("Agents", function()
 				return if skipped() then "None yet" else "Claude Code, Codex and Cursor"
 			end))

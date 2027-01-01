@@ -60,7 +60,7 @@ const tokenRows = (userId: string) =>
   );
 
 const connected = async (routes: Parameters<typeof mockUpstream>[0]) => {
-  const ctx = await setup("cloud");
+  const ctx = await setup("laptop");
   const upstream = mockUpstream({ ...githubConnectRoutes(), ...routes });
   await connectGithub(ctx.caller, ctx.device.deviceId);
   const grant = async (repo?: string) =>

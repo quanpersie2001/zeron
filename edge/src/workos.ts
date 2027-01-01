@@ -165,46 +165,6 @@ export const createOrg = async (
   return { organizationId: org.id };
 };
 
-export type InvitationOutcome = "sent" | "invalid" | "exists" | "failed";
-
-export const sendInvitation = async (
-  apiKey: string,
-  invitation: { readonly email: string; readonly organizationId: string; readonly inviterUserId: string }
-): Promise<InvitationOutcome> => {
-  const send = (roleSlug?: string) =>
-    post(apiKey, "/user_management/invitations", {
-      email: invitation.email,
-      organization_id: invitation.organizationId,
-      inviter_user_id: invitation.inviterUserId,
-      ...(roleSlug ? { role_slug: roleSlug } : {})
-    });
-  try {
-    let res = await send("member");
-    let code = res.ok ? undefined : await errorCode(res);
-    if (code === "invalid_role") {
-      res = await send();
-      code = res.ok ? undefined : await errorCode(res);
-    }
-    if (res.ok) return "sent";
-    if (code === "invalid_request_parameters") return "invalid";
-    if (code === "email_already_invited_to_organization" || code === "user_already_organization_member") return "exists";
-    console.warn("workos: invitation failed", res.status, code ?? "no code");
-    return "failed";
-  } catch (e) {
-    console.warn("workos: invitation failed", e instanceof Error ? e.name : "error");
-    return "failed";
-  }
-};
-
-const errorCode = async (res: Response): Promise<string | undefined> => {
-  try {
-    const body = (await res.json()) as { code?: unknown };
-    return typeof body.code === "string" ? body.code : undefined;
-  } catch {
-    return undefined;
-  }
-};
-
 export interface WireProfile {
   readonly id: string;
   readonly email: string;
@@ -222,21 +182,6 @@ export interface OrgMember {
   readonly role: string | null;
   readonly status: string;
   readonly createdAt: string;
-}
-
-export interface MembershipRef {
-  readonly membershipId: string;
-  readonly organizationId: string;
-  readonly userId: string;
-}
-
-export interface WireInvitation {
-  readonly id: string;
-  readonly email: string;
-  readonly state: string;
-  readonly organization_id: string | null;
-  readonly expires_at: string;
-  readonly created_at: string;
 }
 
 export const SETTINGS_LIST_CAP = 200;
@@ -324,58 +269,7 @@ export const listOrgMembers = async (apiKey: string, organizationId: string): Pr
   }));
 };
 
-export const getMembership = async (apiKey: string, membershipId: string): Promise<MembershipRef | undefined> => {
-  const res = await call(apiKey, "GET", `/user_management/organization_memberships/${encodeURIComponent(membershipId)}`);
-  if (res.status === 404) return undefined;
-  const m = await ok<{ id: string; organization_id: string; user_id: string }>(res);
-  return { membershipId: m.id, organizationId: m.organization_id, userId: m.user_id };
-};
-
-export const removeMembership = async (apiKey: string, membershipId: string): Promise<void> => {
-  const res = await call(apiKey, "DELETE", `/user_management/organization_memberships/${encodeURIComponent(membershipId)}`);
-  if (!res.ok) return failed(res);
-};
-
-export const setMembershipRole = async (apiKey: string, membershipId: string, roleSlug: string): Promise<void> => {
-  const res = await call(apiKey, "PUT", `/user_management/organization_memberships/${encodeURIComponent(membershipId)}`, {
-    role_slug: roleSlug
-  });
-  if (!res.ok) return failed(res);
-};
-
-export const listInvitations = async (apiKey: string, organizationId: string): Promise<WireInvitation[]> =>
-  listAll<WireInvitation>(apiKey, "/user_management/invitations", { organization_id: organizationId, order: "desc" });
-
-export const getInvitation = async (apiKey: string, invitationId: string): Promise<WireInvitation | undefined> => {
-  const res = await call(apiKey, "GET", `/user_management/invitations/${encodeURIComponent(invitationId)}`);
-  if (res.status === 404) return undefined;
-  return ok<WireInvitation>(res);
-};
-
-export const revokeInvitation = async (apiKey: string, invitationId: string): Promise<void> => {
-  const res = await call(apiKey, "POST", `/user_management/invitations/${encodeURIComponent(invitationId)}/revoke`, {});
-  if (!res.ok) return failed(res);
-};
-
-export const resendInvitation = async (apiKey: string, invitationId: string): Promise<"sent" | "unsupported"> => {
-  const res = await call(apiKey, "POST", `/user_management/invitations/${encodeURIComponent(invitationId)}/resend`, {});
-  if (res.status === 404) return "unsupported";
-  if (!res.ok) return failed(res);
-  return "sent";
-};
-
 export const deleteOrg = async (apiKey: string, organizationId: string): Promise<void> => {
   const res = await call(apiKey, "DELETE", `/organizations/${encodeURIComponent(organizationId)}`);
   if (!res.ok && res.status !== 404) await failed(res);
-};
-
-export const renameOrg = async (
-  apiKey: string,
-  organizationId: string,
-  name: string
-): Promise<{ organizationId: string; name: string }> => {
-  const org = await ok<{ id: string; name: string }>(
-    await call(apiKey, "PUT", `/organizations/${encodeURIComponent(organizationId)}`, { name })
-  );
-  return { organizationId: org.id, name: org.name };
 };

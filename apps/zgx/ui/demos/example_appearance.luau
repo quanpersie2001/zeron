@@ -7,7 +7,7 @@ local scheme = ui.state("ex_ap_scheme", "system")
 local frosted = ui.state("ex_ap_frosted", true)
 local accent = ui.state("ex_ap_accent", "default")
 
-local DESKTOP = "assets/cards/violet-dusk/sky.webp"
+local DESKTOP = "assets/wallpapers/violet-dusk/sky.webp"
 local DESKTOP_BLUR = 48
 local BLEED = 96
 

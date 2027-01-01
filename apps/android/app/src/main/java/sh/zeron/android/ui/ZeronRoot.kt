@@ -81,7 +81,6 @@ fun ZeronRoot(model: AppModel) {
                 AnimatedContent(client != null, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "root") { signedIn ->
                     if (signedIn) MainNav(model) else SignInScreen(model)
                 }
-                sh.zeron.android.voice.VoiceHost(model.voice)
             }
         }
     }
@@ -94,12 +93,7 @@ object Routes {
     const val SEARCH = "search"
     const val SETTINGS = "settings"
     const val ARCHIVED = "archived"
-    const val VOICE = "voice"
-    const val VOICE_SETTINGS = "voice-settings"
     const val PROVIDERS = "providers?target={target}"
-    const val CLOUD = "cloud"
-    const val BILLING = "billing"
-    const val CLOUD_REPOS = "cloud-repos"
     const val ACCOUNTS = "accounts/{target}?signin={signin}"
     const val WELCOME = "welcome?step={step}"
     const val TERMINAL = "terminal/{chat}?id={id}"
@@ -149,12 +143,8 @@ private fun MainNav(model: AppModel) {
             "archived" -> nav.navigate(Routes.ARCHIVED)
             "chat" -> open(route.removePrefix("chat:"))
             "welcome" -> nav.navigate(Routes.welcome(parts.getOrNull(1)))
-            "cloud", "billing", "providers", "accounts" -> {
+            "providers", "accounts" -> {
                 val target = when {
-                    parts[0] == "cloud" && parts.getOrNull(1) == "billing" -> Routes.BILLING
-                    parts[0] == "cloud" && parts.getOrNull(1) == "repos" -> Routes.CLOUD_REPOS
-                    parts[0] == "cloud" -> Routes.CLOUD
-                    parts[0] == "billing" -> Routes.BILLING
                     parts[0] == "providers" -> Routes.providers(parts.getOrNull(1))
                     else -> Routes.accounts(route.removePrefix("accounts:"), signIn = false)
                 }
@@ -166,11 +156,6 @@ private fun MainNav(model: AppModel) {
     LaunchedEffect(client) {
         if (client != null && model.launch.route == null && shouldShowOnboarding(context, model)) nav.navigate(Routes.welcome(null))
     }
-    LaunchedEffect(Unit) {
-        model.voice.stageRequests.collect {
-            if (nav.currentDestination?.route != Routes.VOICE) nav.navigate(Routes.VOICE) { launchSingleTop = true }
-        }
-    }
     var companionPending by rememberSaveable { mutableStateOf(model.launch.companion) }
     var sendPending by rememberSaveable { mutableStateOf(model.launch.sendOnOpen) }
 
@@ -181,8 +166,6 @@ private fun MainNav(model: AppModel) {
             model,
             id,
             onBack = onBack,
-            onOpenVoice = { nav.navigate(Routes.VOICE) { launchSingleTop = true } },
-            onVoiceSettings = { nav.navigate(Routes.VOICE_SETTINGS) },
             onOpenSideChat = { side -> if (beside) shell.push(id, InspectorPage.SideChat(side)) else nav.navigate(Routes.chat(side)) },
             onOpenChat = { chat -> if (beside) shell.select(chat) else nav.navigate(Routes.chat(chat)) },
             onOpenTerminal = { chat, terminal -> if (beside) shell.push(chat, InspectorPage.Terminal(terminal)) else nav.navigate(Routes.terminal(chat, terminal)) },
@@ -193,7 +176,6 @@ private fun MainNav(model: AppModel) {
             openCompanion = companionPending?.takeIf { id == launchChat }?.also { companionPending = null },
             sendOnOpen = sendPending?.takeIf { id == launchChat }?.also { sendPending = null },
             onOpenAccounts = { target, signIn -> nav.navigate(Routes.accounts(target.encode(), signIn)) },
-            onOpenBilling = { if (wide) shell.settings = Routes.BILLING else nav.navigate(Routes.BILLING) },
             onShowCompanions = if (beside) ({ section -> shell.toggleCompanions(id, section) }) else null,
         )
     }
@@ -225,8 +207,6 @@ private fun MainNav(model: AppModel) {
                     onSearch = { nav.navigate(Routes.SEARCH) },
                     onNew = { nav.navigate(Routes.NEW) },
                     onArchived = { nav.navigate(Routes.ARCHIVED) },
-                    onVoice = { nav.navigate(Routes.VOICE) { launchSingleTop = true } },
-                    onVoiceSettings = { nav.navigate(Routes.VOICE_SETTINGS) },
                 )
             } else {
                 TabletShell(
@@ -249,8 +229,6 @@ private fun MainNav(model: AppModel) {
                                 onSearch = { shell.searching = true },
                                 onNew = { shell.newSession() },
                                 onArchived = { shell.settings = Routes.ARCHIVED },
-                                onVoice = { nav.navigate(Routes.VOICE) { launchSingleTop = true } },
-                                onVoiceSettings = { nav.navigate(Routes.VOICE_SETTINGS) },
                             )
                         }
                     },
@@ -260,7 +238,6 @@ private fun MainNav(model: AppModel) {
                             model,
                             onClose = null,
                             onCreated = { id -> shell.select(id) },
-                            onOpenBilling = { shell.settings = Routes.BILLING },
                             focusOnAppear = shell.draftToken > 0,
                         )
                     },
@@ -317,17 +294,6 @@ private fun MainNav(model: AppModel) {
                 onOpenSubagent = { parent, doc, title, running -> nav.navigate(Routes.subagent(parent, doc, title, running)) },
             )
         }
-        composable(Routes.VOICE) {
-            sh.zeron.android.voice.VoiceStageScreen(
-                model.voice,
-                onClose = { nav.popBackStack() },
-                onOpenChat = { chatId ->
-                    nav.popBackStack()
-                    open(chatId)
-                },
-                wallpaper = model.wallpaper,
-            )
-        }
         composable(Routes.NEW) {
             NewSessionScreen(
                 model,
@@ -336,7 +302,6 @@ private fun MainNav(model: AppModel) {
                     nav.popBackStack()
                     open(id)
                 },
-                onOpenBilling = { nav.navigate(Routes.BILLING) },
             )
         }
         composable(Routes.SEARCH) {
@@ -381,19 +346,13 @@ private fun androidx.navigation.NavGraphBuilder.settingsGraph(
             SettingsScreen(
                 model,
                 onArchived = { nav.navigate(Routes.ARCHIVED) },
-                onOpenVoiceSettings = { nav.navigate(Routes.VOICE_SETTINGS) },
                 onBack = ::back,
                 onOpenProviders = { nav.navigate(Routes.providers(null)) },
-                onOpenCloud = { nav.navigate(Routes.CLOUD) },
-                onOpenBilling = { nav.navigate(Routes.BILLING) },
             )
         }
     }
     composable(Routes.ARCHIVED) {
         ArchivedScreen(model, onBack = ::back, onOpen = openChat)
-    }
-    composable(Routes.VOICE_SETTINGS) {
-        sh.zeron.android.voice.VoiceSettingsScreen(model.voice, onBack = ::back)
     }
     composable(Routes.PROVIDERS, arguments = listOf(navArgument("target") { type = NavType.StringType; nullable = true })) { entry ->
         ProvidersScreen(
@@ -401,23 +360,7 @@ private fun androidx.navigation.NavGraphBuilder.settingsGraph(
             entry.arguments?.getString("target"),
             onBack = ::back,
             onOpenAccounts = { target -> nav.navigate(Routes.accounts(target.encode(), signIn = false)) },
-            onOpenCloud = { nav.navigate(Routes.CLOUD) },
         )
-    }
-    composable(Routes.CLOUD) {
-        CloudSettingsScreen(
-            model,
-            onBack = ::back,
-            onOpenBilling = { nav.navigate(Routes.BILLING) },
-            onOpenAccounts = { target -> nav.navigate(Routes.accounts(target.encode(), signIn = false)) },
-            onOpenRepoPicker = { nav.navigate(Routes.CLOUD_REPOS) },
-        )
-    }
-    composable(Routes.BILLING) {
-        BillingScreen(model, onBack = ::back)
-    }
-    composable(Routes.CLOUD_REPOS) {
-        CloudRepoPickerScreen(model, onBack = ::back, onCreated = { back() })
     }
     composable(
         Routes.ACCOUNTS,
@@ -480,8 +423,6 @@ private fun Home(
     onSearch: () -> Unit,
     onNew: () -> Unit,
     onArchived: () -> Unit,
-    onVoice: () -> Unit,
-    onVoiceSettings: () -> Unit,
 ) {
     var fabExpanded by rememberSaveable { mutableStateOf(true) }
     val fabScroll = remember {
@@ -501,17 +442,6 @@ private fun Home(
                 selected = selected,
                 onSearch = onSearch,
                 onSettings = onSettings,
-                searchActions = {
-                    if (sh.zeron.android.voice.rememberVoiceVisible(model.voice)) {
-                        sh.zeron.android.voice.VoiceHeaderButton(
-                            model.voice,
-                            onOpenStage = onVoice,
-                            onOpenSettings = onVoiceSettings,
-                            size = 40.dp,
-                            container = Color.Transparent,
-                        )
-                    }
-                },
             )
         }
         ExtendedFloatingActionButton(
