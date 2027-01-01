@@ -1273,3 +1273,133 @@ async fn direct_worktree_rpc_reports_hook_failure_and_never_runs_setup() {
     assert!(!setup_started, "setup must not start after a hook failure");
     assert!(!path.join("setup-must-not-run").exists());
 }
+
+async fn checkout_child(root: &std::path::Path) -> (EngineCore, PathBuf, Arc<Mutex<Vec<String>>>) {
+    let repo = root.join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["-c", "user.name=Test", "-c", "user.email=t@example.test", "commit", "-q", "--allow-empty", "-m", "base"]);
+    let cwds = Arc::new(Mutex::new(Vec::new()));
+    let registry = HarnessRegistry::new();
+    registry.register(Arc::new(RecordingHarness { cwds: cwds.clone() }));
+    let core = EngineCore::assemble(&root.join("data"), Arc::new(registry), HarnessId::Mock, None).unwrap();
+    core.repos.set_worktree_settings(zeron_proto::WorktreeSettings {
+        use_custom_directory: true,
+        custom_directory: Some(root.join("worktrees").to_string_lossy().into_owned()),
+    }).await.unwrap();
+    core.workspace.create_space("space", &core.device_id, &repo.to_string_lossy(), None, true).unwrap();
+    core.workspace.create_chat("parent", Some("space"), Some(&core.device_id), None, None).unwrap();
+    core.workspace.create_chat_hosted(CHAT, Some("space"), Some(&core.device_id), None, None, None,
+        Some("parent".into()), Some(zeron_proto::ChildKind::Subagent)).unwrap();
+    (core, repo, cwds)
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_checkout_hook_keeps_one_checkout_for_retry() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let (core, repo, cwds) = checkout_child(tmp.path()).await;
+    let hook = repo.join(".git/hooks/post-checkout");
+    std::fs::write(&hook, "#!/bin/sh\nexit 2\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let first = core.doc_host.queue_command(CHAT, run_payload("first", &repo.to_string_lossy(), Some("space"))).unwrap();
+    wait_for(|| command_state(&core, CHAT, &first).is_some_and(|(s, _)| s == SessionCommandStatus::Rejected), "hook failure rejects the first send").await;
+    let checkout = core.workspace.chat(CHAT).unwrap().unwrap().cwd.unwrap();
+    assert_ne!(PathBuf::from(&checkout), repo);
+    assert!(cwds.lock().unwrap().is_empty());
+    let retry = core.doc_host.queue_command(CHAT, plain_run_payload("retry", &repo.to_string_lossy())).unwrap();
+    wait_for(|| command_state(&core, CHAT, &retry).is_some_and(|(s, _)| s == SessionCommandStatus::Applied), "retry uses the kept checkout").await;
+    assert_eq!(cwds.lock().unwrap().as_slice(), &[checkout]);
+    assert_eq!(std::fs::read_dir(tmp.path().join("worktrees/repo")).unwrap().count(), 1);
+    core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unmarked_child_checkout_keeps_ongoing_work_after_a_branch_change() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (core, repo, cwds) = checkout_child(tmp.path()).await;
+    let checkout = tmp.path().join("legacy");
+    git(&repo, &["worktree", "add", "-b", "old-child", checkout.to_str().unwrap()]);
+    core.workspace.set_chat_cwd(CHAT, checkout.to_str().unwrap()).unwrap();
+    std::fs::write(checkout.join("ongoing"), "work in progress").unwrap();
+    git(&checkout, &["checkout", "-b", "another-branch"]);
+    let command = core.doc_host.queue_command(CHAT, run_payload("go", &repo.to_string_lossy(), Some("space"))).unwrap();
+    wait_for(|| command_state(&core, CHAT, &command).is_some_and(|(s, _)| s == SessionCommandStatus::Applied), "registered checkout runs").await;
+    assert_eq!(core.workspace.chat(CHAT).unwrap().unwrap().cwd.as_deref(), checkout.to_str());
+    assert_eq!(std::fs::read_to_string(checkout.join("ongoing")).unwrap(), "work in progress");
+    assert_eq!(cwds.lock().unwrap().as_slice(), &[checkout.to_string_lossy().into_owned()]);
+    core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_a_child_removes_only_its_unshared_local_checkout() {
+    for case in ["clean", "shared", "remote", "home-relative", "alias"] {
+        if case == "home-relative" && cfg!(windows) { continue; }
+        if case == "alias" && !cfg!(target_os = "macos") { continue; }
+        let home = std::fs::canonicalize(std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap()).unwrap();
+        let tmp = tempfile::tempdir_in(&home).unwrap();
+        let (core, repo, _) = checkout_child(tmp.path()).await;
+        let command = core.doc_host.queue_command(CHAT, run_payload("go", &repo.to_string_lossy(), Some("space"))).unwrap();
+        wait_for(|| command_state(&core, CHAT, &command).is_some_and(|(s, _)| s == SessionCommandStatus::Applied), "child ran").await;
+        let cwd = core.workspace.chat(CHAT).unwrap().unwrap().cwd.unwrap();
+        core.workspace.set_chat_archived(CHAT, true).unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(std::path::Path::new(&cwd).is_dir());
+        match case {
+            "remote" => { core.workspace.set_chat_host(CHAT, "other-device").unwrap(); },
+            "clean" => (),
+            _ => {
+                let other = match case {
+                    "home-relative" => format!("~/{}", std::path::Path::new(&cwd).strip_prefix(&home).unwrap().display()),
+                    "alias" => format!("/System/Volumes/Data{cwd}"),
+                    _ => cwd.clone(),
+                };
+                core.workspace.create_chat_hosted("other", None, Some(&core.device_id), None, None, Some(other), None, None).unwrap();
+            }
+        }
+        assert!(core.workspace.delete_chat(CHAT).unwrap());
+        if case == "clean" {
+            wait_for(|| !std::path::Path::new(&cwd).exists(), "unshared checkout removed").await;
+        } else {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            assert!(std::path::Path::new(&cwd).is_dir(), "{case}");
+        }
+        core.shutdown().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_remote_parent_does_not_authorize_a_local_child_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let registry = HarnessRegistry::new();
+    let cwds = Arc::new(Mutex::new(Vec::new()));
+    registry.register(Arc::new(RecordingHarness { cwds: cwds.clone() }));
+    let core = EngineCore::assemble(&tmp.path().join("data"), Arc::new(registry), HarnessId::Mock, None).unwrap();
+    core.workspace.create_chat("parent", None, Some("other-device"), None, None).unwrap();
+    core.workspace.create_chat_hosted(CHAT, None, Some(&core.device_id), None, None,
+        Some(tmp.path().to_string_lossy().into_owned()), Some("parent".into()), Some(zeron_proto::ChildKind::Subagent)).unwrap();
+    let command = core.doc_host.queue_command(CHAT, plain_run_payload("raw", "")).unwrap();
+    wait_for(|| command_state(&core, CHAT, &command).is_some_and(|(s, _)| s == SessionCommandStatus::Rejected), "remote parent cannot grant a local folder").await;
+    assert!(cwds.lock().unwrap().is_empty());
+    core.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_symlinked_data_directory_keeps_its_assigned_scratch_access() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    std::fs::create_dir_all(root.join("real/scratch")).unwrap();
+    let dir = root.join("link");
+    std::os::unix::fs::symlink(root.join("real"), &dir).unwrap();
+    let core = EngineCore::assemble(&dir, Arc::new(HarnessRegistry::new()), HarnessId::Mock, None).unwrap();
+    let person = zeron_rpc::memory_client(core.rpc_service());
+    person.call(zeron_rpc::methods::MUTATE, serde_json::json!({"op":"createChat","chatId":"parent","deviceId":core.device_id,
+        "config":{"harness":"mock","sandbox":"workspace-write","access":"full-access"}})).await.unwrap();
+    let agent = zeron_rpc::memory_client(zeron_rpc::agent_service(core.rpc_service(), "parent".into()));
+    agent.call(zeron_rpc::methods::MUTATE, serde_json::json!({"op":"createChat","chatId":"child","deviceId":core.device_id,
+        "parentChatId":"parent","childKind":"subagent","cwd":"~/.zeron/scratch/assigned",
+        "config":{"harness":"mock","sandbox":"workspace-write","access":"supervised"}})).await.unwrap();
+    core.shutdown().await;
+}
