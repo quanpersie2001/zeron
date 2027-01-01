@@ -33,9 +33,9 @@ pub fn github_session_refusal(reason: &str) -> Option<String> {
 }
 
 pub const CODEX_NOT_SIGNED_IN: &str = "Codex isn't signed in on Cloud. Sign in with ChatGPT, pick an \
-     account or add an OpenAI API key in Settings → Providers → Cloud, then send again.";
+     account or add an OpenAI API key in Settings → Harnesses → Cloud, then send again.";
 pub const CLAUDE_NOT_SIGNED_IN: &str = "Claude Code isn't signed in on Cloud. Sign in with Claude, pick an \
-     account or add an Anthropic API key in Settings → Providers → Cloud, then send again.";
+     account or add an Anthropic API key in Settings → Harnesses → Cloud, then send again.";
 
 const GRANT_SLACK: Duration = Duration::from_secs(5 * 60);
 const REFRESH_AHEAD: Duration = Duration::from_secs(10 * 60);
@@ -1661,7 +1661,7 @@ impl CredentialBroker {
         if zeron_harness::agent_launch::has_custom_binary(harness) {
             let name = zeron_proto::providers::provider_name(harness);
             return Err(format!(
-                "{name} uses a binary set in Settings › Providers, so Zeron won't install one. \
+                "{name} uses a binary set in Settings › Harnesses, so Zeron won't install one. \
                  Clear the path to install it here."
             ));
         }
@@ -1904,7 +1904,7 @@ pub fn not_signed_in(harness: HarnessId) -> String {
         (true, None) => "Connect it".to_string(),
     };
     format!(
-        "{name} isn't signed in on Cloud. {action} in Settings → Providers → Cloud, then send again."
+        "{name} isn't signed in on Cloud. {action} in Settings → Harnesses → Cloud, then send again."
     )
 }
 
@@ -3487,7 +3487,7 @@ mod tests {
             agent,
             zeron_harness::agent_launch::AgentLaunch::default(),
         );
-        assert!(error.contains("Settings › Providers"), "{error}");
+        assert!(error.contains("Settings › Harnesses"), "{error}");
         assert!(error.contains("won't install"), "{error}");
     }
 

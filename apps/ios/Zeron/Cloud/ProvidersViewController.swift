@@ -44,7 +44,7 @@ final class ProvidersViewController: UIViewController, UICollectionViewDelegate 
             ?? computers.first?.id
             ?? Self.cloud
         super.init(nibName: nil, bundle: nil)
-        title = "Providers"
+        title = "Harnesses"
     }
 
     required init?(coder: NSCoder) { fatalError() }

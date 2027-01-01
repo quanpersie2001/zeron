@@ -517,7 +517,7 @@ async fn a_side_chat_stays_a_side_chat_when_switching_provider() {
     rig.turn(HarnessId::Mock, "Explain", "u1").await;
     let switched = rig.turn(HarnessId::Codex, "Different view?", "u2").await;
     assert_eq!(switched.resume, None);
-    assert!(switched.prompt.starts_with("This conversation was started with a different AI provider"));
+    assert!(switched.prompt.starts_with("This conversation was started with a different agent harness"));
     let returned = rig.turn(HarnessId::Mock, "What did I miss?", "u3").await;
     assert_eq!(returned.resume.as_deref(), Some("mock-session"));
     assert!(returned.prompt.starts_with("While you were away"));

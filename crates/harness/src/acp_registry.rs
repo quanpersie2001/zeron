@@ -674,7 +674,7 @@ pub fn launch_with(
     let (program, mut args) = match &settings.binary {
         Some(binary) if !agent_launch::launchable_file(binary) => {
             return Err(HarnessError::NotInstalled(format!(
-                "{} can't be run. Change it in Settings › Providers › {}.",
+                "{} can't be run. Change it in Settings › Harnesses › {}.",
                 binary.display(),
                 record.name
             )));

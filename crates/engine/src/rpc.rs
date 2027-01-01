@@ -2389,12 +2389,12 @@ impl EngineRpc {
                     .is_some_and(|current| current.harness != config.harness);
                 if switching && self.sessions.turn_in_flight(&chat_id) {
                     return Err(RpcError::Failed(
-                        "Wait for the current turn to finish before switching provider".into(),
+                        "Wait for the current turn to finish before switching harness".into(),
                     ));
                 }
                 if switching && !self.host_switches_providers(&chat_id) {
                     return Err(RpcError::Failed(
-                        "This chat's computer needs a newer Zeron to switch provider".into(),
+                        "This chat's computer needs a newer Zeron to switch harness".into(),
                     ));
                 }
                 self.voice.retire_chat(&chat_id);
@@ -2701,7 +2701,7 @@ fn warm_signed_out(
 }
 
 const CLOUD_KEYS_IN_VAULT: &str =
-    "Cloud keeps API keys in its vault — add one in Settings → Providers → Cloud.";
+    "Cloud keeps API keys in its vault — add one in Settings → Harnesses → Cloud.";
 
 fn older_key_engine(error: RpcError) -> RpcError {
     if error.to_string().contains("only answered over this device's local IPC") {
@@ -4246,7 +4246,7 @@ impl RpcService for EngineRpc {
                         .is_some_and(|current| current.harness != cfg.harness);
                     if switching && !self.host_switches_providers(&p.chat_id) {
                         return Err(RpcError::Failed(
-                            "This chat's computer needs a newer Zeron to switch provider".into(),
+                            "This chat's computer needs a newer Zeron to switch harness".into(),
                         ));
                     }
                 }

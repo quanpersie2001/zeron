@@ -1,4 +1,4 @@
--- Settings → Providers → an agent's Runtime fields, in the order they show; the engine says which ones an agent has
+-- Settings → Harnesses → an agent's Runtime fields, in the order they show; the engine says which ones an agent has
 
 local M = {}
 

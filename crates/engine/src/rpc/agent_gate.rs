@@ -265,7 +265,7 @@ impl EngineRpc {
             });
             if !full {
                 return Err(refused(
-                    "A command runs as the person, unconfined: only a chat with full access runs one or changes a provider. Ask the person to give this chat full access, or to run it themselves",
+                    "A command runs as the person, unconfined: only a chat with full access runs one or changes a harness. Ask the person to give this chat full access, or to run it themselves",
                 ));
             }
             if let Some(chat) = chat

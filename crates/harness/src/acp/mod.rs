@@ -280,7 +280,7 @@ fn registry_spec(agent: zeron_proto::RegistryAgent, name: &str) -> AcpAgentSpec 
         extra_paths: Vec::new,
         cli_executable: agent.registry_id(),
         cli_extra_paths: Vec::new,
-        install_hint: "Add it again from Settings → Providers → Add an agent.",
+        install_hint: "Add it again from Settings → Harnesses → Add an agent.",
         models: Vec::new,
         steering_mode: SteeringMode::TurnBoundary,
         reasoning_levels: &[],
@@ -5567,7 +5567,7 @@ fn handle_server_request_live(
 
 fn not_signed_in(agent_name: &str) -> String {
     format!(
-        "{agent_name} isn't signed in. Open Settings → Providers → {agent_name} and connect an account."
+        "{agent_name} isn't signed in. Open Settings → Harnesses → {agent_name} and connect an account."
     )
 }
 

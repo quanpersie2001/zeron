@@ -156,7 +156,7 @@ fun ProvidersScreen(model: AppModel, target: String?, onBack: () -> Unit, onOpen
         },
         modifier = Modifier.fillMaxSize(),
     ) {
-        CloudPage("Providers", "Agents and their accounts on each device", onBack) {
+        CloudPage("Harnesses", "Agents and their accounts on each device", onBack) {
             item("devices") {
                 Row(
                     Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),

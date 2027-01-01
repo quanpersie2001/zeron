@@ -565,7 +565,7 @@ fn a_sessions_copy_menu_copies_and_says_so() {
     assert!(app.wait_until(|app| app.find("role:menuitem \"Copy\"").is_some()));
     app.frames(20);
     app.click("role:menuitem \"Copy\"");
-    assert!(app.wait_until(|app| app.find("role:menuitem \"Provider session ID\"").is_some()), "the submenu:\n{}", app.tree());
+    assert!(app.wait_until(|app| app.find("role:menuitem \"Harness session ID\"").is_some()), "the submenu:\n{}", app.tree());
     assert!(app.find("role:menuitem \"Codex conversation link\"").is_some(), "a Codex thread's link");
     app.frames(20);
     app.click("role:menuitem \"Codex conversation link\"");
@@ -581,7 +581,7 @@ fn a_sessions_copy_menu_copies_and_says_so() {
     app.frames(20);
     app.click("role:menuitem \"Copy\"");
     assert!(app.wait_until(|app| app.find("role:menuitem \"Chat ID\"").is_some()));
-    assert!(app.find("role:menuitem \"Provider session ID\"").is_none(), "no harness id, none offered");
+    assert!(app.find("role:menuitem \"Harness session ID\"").is_none(), "no harness id, none offered");
     app.frames(20);
     app.click("role:menuitem \"Zeron conversation link\"");
     assert!(

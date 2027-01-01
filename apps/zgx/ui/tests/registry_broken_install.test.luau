@@ -12,7 +12,7 @@ local function open(): any
 	app:command("settings_stub.sign_in")
 	app:command("shell.settings")
 	app:frames(20)
-	app:click(`{NAV} >> role:tab "Providers"`)
+	app:click(`{NAV} >> role:tab "Harnesses"`)
 	settle(app)
 	return app
 end

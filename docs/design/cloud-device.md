@@ -12,7 +12,7 @@ reaches. Picked, the composer drops the checkout menu (the machine clones the pi
 fresh), and the model menu offers only the agents Cloud has an active account for. A session started there runs in its own sandbox — which clones the repository, sleeps
 when the session is idle and wakes when the chat is sent to — instead of on the computer the
 project lives on, which may then be offline. Cloud has its own providers: a provider works there
-only once an account has been connected *for Cloud* (Settings → Providers, with Cloud picked in
+only once an account has been connected *for Cloud* (Settings → Harnesses, with Cloud picked in
 the device switcher). Cloud is listed there as one entry, never its session machines; no other
 device list shows it.
 
@@ -614,7 +614,7 @@ new upload becomes active. Forgetting the active account leaves none active (gra
 unique across accounts. The daily canary refreshes every account. A pre-accounts single
 `record` row migrates into one active account with the same generation and envelope.
 
-Settings → Providers shows Cloud's Claude Code and Codex cards like any device's: each card's
+Settings → Harnesses shows Cloud's Claude Code and Codex cards like any device's: each card's
 accounts are its subscription logins plus its API keys (`anthropic-key` / `openai-key`), one of
 them active. The engine answers account calls aimed at `targetDeviceId: "cloud"` from the vault
 (`cloud_accounts`); activating a key clears the active subscription login, since machines

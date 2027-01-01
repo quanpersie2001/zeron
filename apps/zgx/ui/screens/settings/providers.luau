@@ -1,4 +1,4 @@
--- Settings → Providers: the coding agents on this Mac and the accounts they sign in with, the gallery's Providers (demos/example_providers) on the engine's data (
+-- Settings → Harnesses: the coding agents on this Mac and the accounts they sign in with, the gallery's Providers (demos/example_providers) on the engine's data (
 
 local host = require("@app/screens/settings/host")
 local ds = require("@ds")
@@ -23,7 +23,7 @@ local M = {}
 local settings_rule = ds.Settings.Rule or search_card.Rule
 
 M.ID = "providers"
-M.TITLE = "Providers"
+M.TITLE = "Harnesses"
 
 local SEARCH_ROWS = {
 	{ key = "agents", title = ui.t("settings.providers.agents.label"), terms = ui.t("settings.providers.agents.terms") },

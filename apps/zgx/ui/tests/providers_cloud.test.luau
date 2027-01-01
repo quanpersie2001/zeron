@@ -24,12 +24,12 @@ local function open(with_cloud: boolean): any
 	end
 	app:command("shell.settings")
 	app:frames(20)
-	app:click(`{NAV} >> role:tab "Providers"`)
+	app:click(`{NAV} >> role:tab "Harnesses"`)
 	app:frames(30)
 	return app
 end
 
-test("with Cloud on, Providers offers Cloud: its agents' accounts, no switch or settings, keys added on each card", function()
+test("with Cloud on, Harnesses offers Cloud: its agents' accounts, no switch or settings, keys added on each card", function()
 	local app = open(true)
 	app:click(`{PAGE} >> role:button "Device"`)
 	app:frames(10)
@@ -49,7 +49,7 @@ test("with Cloud on, Providers offers Cloud: its agents' accounts, no switch or 
 	app:click(`{PAGE} >> role:switch "Only Zeron's MCP servers"`)
 	app:frames(10)
 	expect(asked(app, "settings.engine:SetZeronMcpOnly:codex:cloud")).to_be(true)
-	app:click(`{PAGE} >> "Providers"`)
+	app:click(`{PAGE} >> "Harnesses"`)
 	app:frames(30)
 	expect(shows(app, PAGE, "Add Muse Code account")).to_be(true)
 	expect(shows(app, PAGE, "Add Claude Code account")).to_be(true)
@@ -84,14 +84,14 @@ test("opening one agent's settings then another's shows each one's own switches"
 	app:frames(30)
 	app:click(`{PAGE} >> role:switch "Only Zeron's MCP servers"`)
 	app:frames(10)
-	app:click(`{PAGE} >> "Providers"`)
+	app:click(`{PAGE} >> "Harnesses"`)
 	app:frames(30)
 	app:click(`{PAGE} >> role:button "Claude Code settings"`)
 	app:frames(30)
 	expect(shows(app, PAGE, "Hide Claude Code's own MCP servers")).to_be(true)
 	expect(shows(app, PAGE, "Hide Codex's own MCP servers")).to_be(false)
 	expect(app:tree(`{PAGE} >> role:switch "Only Zeron's MCP servers"`)).to_contain("unchecked")
-	app:click(`{PAGE} >> "Providers"`)
+	app:click(`{PAGE} >> "Harnesses"`)
 	app:frames(30)
 	app:click(`{PAGE} >> role:button "Codex settings"`)
 	app:frames(30)
@@ -105,7 +105,7 @@ test("an agent's settings are ruled between the rows that show, never under the 
 		app:click(`{PAGE} >> role:button "{agent} settings"`)
 		app:frames(30)
 		expect(app:count(`{PAGE} >> .settings-rule`)).to_be(rows - 1)
-		app:click(`{PAGE} >> "Providers"`)
+		app:click(`{PAGE} >> "Harnesses"`)
 		app:frames(30)
 	end
 	ruled("Claude Code", 5)
@@ -117,7 +117,7 @@ test("an agent's settings are ruled between the rows that show, never under the 
 	ruled("Codex", 5)
 end)
 
-test("without Cloud, Providers offers no Cloud", function()
+test("without Cloud, Harnesses offers no Cloud", function()
 	local app = open(false)
 	app:click(`{PAGE} >> role:button "Device"`)
 	app:frames(10)

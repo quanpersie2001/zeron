@@ -1,10 +1,10 @@
 # Delegating in the background
 
-A chat hands work to child chats, on any provider and any of the person's devices, and ends its turn. Zeron's engine on
+A chat hands work to child chats, on any harness and any of the person's devices, and ends its turn. Zeron's engine on
 the parent's device watches the children, the parent reads **Waiting**, and it is woken once with what settled. Nothing
 in it needs a live runtime or a blocking tool call, so it works the same for every harness.
 
-The UI calls a delegated chat a **Child chat**. **Subagent** means a provider's
+The UI calls a delegated chat a **Child chat**. **Subagent** means a harness's
 own child agent (Claude, Codex, and so on). The wire value stays `kind: "subagent"`.
 Only the person opens side chats. Agents cannot create them, and sending to a
 side chat does not register delegated work.

@@ -270,7 +270,7 @@ pub fn validate_configured_binary(
         id.as_str()
     };
     Err(crate::HarnessError::NotInstalled(format!(
-        "{} can't be run. Change it in Settings › Providers › {agent}.",
+        "{} can't be run. Change it in Settings › Harnesses › {agent}.",
         path.display()
     )))
 }
@@ -736,7 +736,7 @@ mod tests {
             assert_eq!(
                 error.to_string(),
                 crate::HarnessError::NotInstalled(format!(
-                    "{} can't be run. Change it in Settings › Providers › {name}.",
+                    "{} can't be run. Change it in Settings › Harnesses › {name}.",
                     missing.display()
                 ))
                 .to_string()
