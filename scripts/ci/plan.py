@@ -282,6 +282,7 @@ def main() -> int:
     with open(os.environ["GITHUB_EVENT_PATH"]) as f:
         payload = json.load(f)
 
+    default_ref = "refs/heads/" + (payload.get("repository", {}).get("default_branch") or "main")
     tier = "full"
     nightly = event in ("schedule", "workflow_dispatch")
     files: list[dict] | None = None
@@ -298,14 +299,14 @@ def main() -> int:
                 head_repo = (pr.get("head", {}).get("repo") or {}).get("full_name")
                 fork = head_repo != repo
                 own = not fork or os.environ.get("CI_FORK_REUSE", "") == "own"
-                trusted = {ref, "refs/heads/main"} if own else {"refs/heads/main"}
+                trusted = {ref, default_ref} if own else {default_ref}
                 if os.environ.get("CI_PR_TIER", "fast") == "full":
                     why = "CI_PR_TIER=full"
                 else:
                     tier = "fast"
             files = pull_request_files(repo, pr["number"], pr.get("changed_files", 0))
         elif event == "push":
-            trusted = {"refs/heads/main"}
+            trusted = {default_ref}
             files = compare_files(repo, payload.get("before", ""), payload.get("after", ""))
         elif event == "merge_group":
             group = payload["merge_group"]
@@ -325,6 +326,8 @@ def main() -> int:
     except (OSError, ValueError, KeyError) as error:
         print(f"::warning::could not read the workspace ({error}); using the static zgx crate list")
     selected = plan(files, tier, mobile, nightly, zgx)
+    if os.environ.get("CI_MOBILE_ENABLED") != "true":
+        selected["ios"] = selected["android"] = False
     off, flags = gated(files, tier, selected, nightly)
     variants = {suite: " ".join(f"-{j}" for j in off.get(suite, [])) + " " + " ".join(flags.get(suite, []))
                 for suite, on in selected.items() if on}

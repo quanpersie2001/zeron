@@ -1,10 +1,10 @@
 param(
-    [Parameter(Mandatory)][string]$ReleasesUrl,
+    [Parameter(Mandatory)][AllowEmptyString()][string]$ReleasesUrl,
     [string]$ZgxVersion,
     [string]$ZgxEngine
 )
 $ErrorActionPreference = 'Stop'
-if (-not $ReleasesUrl.StartsWith('https://')) { throw 'Release feed must use HTTPS' }
+if ($ReleasesUrl -and -not $ReleasesUrl.StartsWith('https://')) { throw 'Release feed must use HTTPS' }
 if ($ZgxVersion -and -not (Test-Path -LiteralPath $ZgxEngine -PathType Leaf)) {
     throw "-ZgxEngine: the engine's zeron.exe"
 }
@@ -146,7 +146,7 @@ function Copy-BuiltinPlugins([string]$From, [string]$To) {
 Push-Location $root
 try {
     if ($ZgxVersion) {
-        $env:ZERON_BETA_VERSION = $ZgxVersion
+        $env:DESKTOP_VERSION = $ZgxVersion
         Push-Location (Join-Path $root 'apps/zgx')
         try {
             cargo build --release --locked --features beta --manifest-path Cargo.toml --target-dir target

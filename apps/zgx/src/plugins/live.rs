@@ -9,7 +9,7 @@ pub const LIVE: &str = ".live";
 pub const ACTIVE: &str = ".active";
 pub const STATUS: &str = ".status.json";
 pub const BUILTIN: &str = "zeron";
-pub const ZERON_VERSION: &str = env!("ZERON_VERSION");
+pub const WORKSPACE_VERSION: &str = env!("DESKTOP_WORKSPACE_VERSION");
 
 pub const NEVER_TEMPLATED: &[&str] = &["screens/plugins/", "screens/templates/", "account/", ".luaurc"];
 
@@ -168,8 +168,8 @@ pub fn sync_zeron(ui: &Path, templates: &Path) -> std::io::Result<usize> {
             "name": super::official::DEFAULT_NAME,
             "description": super::official::DEFAULT_DESCRIPTION,
             "author": "Zeron",
-            "version": ZERON_VERSION,
-            "zeron_version": ZERON_VERSION,
+            "version": WORKSPACE_VERSION,
+            "zeron_version": WORKSPACE_VERSION,
         })),
     )?;
     super::official::install(ui, templates);
@@ -346,7 +346,7 @@ pub struct LaunchStamp {
 impl LaunchStamp {
     pub fn now(ui: &Path, templates: &Path, id: &str) -> Self {
         Self {
-            zeron: ZERON_VERSION.to_string(),
+            zeron: WORKSPACE_VERSION.to_string(),
             ui: ui_stamp(ui),
             id: id.to_string(),
             template: if id == BUILTIN { String::new() } else { template_stamp(&templates.join(id)) },
@@ -918,8 +918,8 @@ mod tests {
         assert!(z.join(".hashes.json").is_file() && z.join(".catalog.json").is_file());
         let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(z.join("zeron-template.json")).unwrap()).unwrap();
         let root = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.toml")).unwrap();
-        assert!(!ZERON_VERSION.is_empty() && root.contains(&format!("version = \"{ZERON_VERSION}\"")));
-        assert_eq!(manifest["zeron_version"], ZERON_VERSION);
+        assert!(!WORKSPACE_VERSION.is_empty() && root.contains(&format!("version = \"{WORKSPACE_VERSION}\"")));
+        assert_eq!(manifest["zeron_version"], WORKSPACE_VERSION);
         assert_eq!(sync_zeron(&ui, &t).unwrap(), 0, "nothing new, nothing written");
     }
 

@@ -20,7 +20,7 @@ fn zeron_in(dir: &Path) -> PathBuf {
 fn every_subcommand_s_help_is_the_shared_command_line_s() {
     let dir = scratch("help");
     let zeron = zeron_in(&dir);
-    let version = env!("ZERON_APP_VERSION");
+    let version = env!("DESKTOP_APP_VERSION");
     for path in zeron_cli::subcommand_paths(version) {
         let out = Command::new(&zeron)
             .args(&path)
@@ -45,7 +45,7 @@ fn version_is_zeron_and_this_build_s() {
     assert!(out.status.success());
     assert_eq!(
         String::from_utf8_lossy(&out.stdout).trim(),
-        format!("zeron {}", env!("ZERON_APP_VERSION"))
+        format!("zeron {}", env!("DESKTOP_APP_VERSION"))
     );
 }
 

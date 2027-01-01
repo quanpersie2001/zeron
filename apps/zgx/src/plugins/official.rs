@@ -50,8 +50,8 @@ pub fn manifest(o: &Official, id: &str) -> serde_json::Value {
         "name": o.name,
         "description": o.description,
         "author": "Zeron",
-        "version": live::ZERON_VERSION,
-        "zeron_version": live::ZERON_VERSION,
+        "version": live::WORKSPACE_VERSION,
+        "zeron_version": live::WORKSPACE_VERSION,
         MARK: o.id,
     })
 }
@@ -341,7 +341,7 @@ mod tests {
         assert_eq!(held, want, "its interface, its .base.json and its manifest: nothing else");
         let m = read_json(&at.join(MANIFEST));
         assert_eq!((m["name"].as_str(), m["author"].as_str(), m[MARK].as_str()), (Some("Zeron v2"), Some("Zeron"), Some("zeron-v2")));
-        assert_eq!(m["zeron_version"], live::ZERON_VERSION);
+        assert_eq!(m["zeron_version"], live::WORKSPACE_VERSION);
         let stamp = live::template_stamp(&at);
         assert_eq!(install(&ui(), &t), ids);
         assert_eq!(live::template_stamp(&at), stamp);

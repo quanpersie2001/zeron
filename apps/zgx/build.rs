@@ -30,16 +30,16 @@ fn main() {
     let dir = std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR");
     let manifest = std::path::Path::new(&dir).join("../../Cargo.toml");
     println!("cargo:rerun-if-changed={}", manifest.display());
-    println!("cargo:rerun-if-env-changed=ZERON_BETA_VERSION");
+    println!("cargo:rerun-if-env-changed=DESKTOP_VERSION");
     let text = std::fs::read_to_string(&manifest).unwrap_or_default();
     let version = workspace_version(&text).unwrap_or_default();
-    let app = std::env::var("ZERON_BETA_VERSION")
+    let app = std::env::var("DESKTOP_VERSION")
         .ok()
         .map(|v| v.trim().to_owned())
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| version.clone());
-    println!("cargo:rustc-env=ZERON_VERSION={version}");
-    println!("cargo:rustc-env=ZERON_APP_VERSION={app}");
+    println!("cargo:rustc-env=DESKTOP_WORKSPACE_VERSION={version}");
+    println!("cargo:rustc-env=DESKTOP_APP_VERSION={app}");
 
     println!("cargo:rerun-if-changed=../../dist/windows/zeron.rc");
     println!("cargo:rerun-if-changed=../../dist/windows/zeron.ico");

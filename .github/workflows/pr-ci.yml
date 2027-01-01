@@ -26,8 +26,8 @@ jobs:
       edge: ${{ steps.paths.outputs.edge }}
       installer: ${{ steps.paths.outputs.installer }}
       windows-package: ${{ steps.paths.outputs.windows-package }}
-      ios: ${{ steps.paths.outputs.ios }}
-      android: ${{ steps.paths.outputs.android }}
+      ios: ${{ vars.CI_MOBILE_ENABLED == 'true' && steps.paths.outputs.ios || 'false' }}
+      android: ${{ vars.CI_MOBILE_ENABLED == 'true' && steps.paths.outputs.android || 'false' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:

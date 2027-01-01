@@ -9,7 +9,7 @@ ARCH="$(uname -m)"
 VERSION="$(grep -m1 '^version' "$ROOT/Cargo.toml" | sed 's/.*"\(.*\)".*/\1/')"
 ZGX_VERSION="${ZGX_VERSION:-}"
 if [[ -n "$ZGX_VERSION" ]]; then
-  [[ "$ZGX_VERSION" == "$VERSION" || "$ZGX_VERSION" =~ ^"$VERSION"-(beta|dev)\.[0-9]+$ ]] ||
+  [[ ( "$ZGX_VERSION" == "${DESKTOP_VERSION:-}" && "$ZGX_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ) || "$ZGX_VERSION" == "$VERSION" || "$ZGX_VERSION" =~ ^"$VERSION"-(beta|dev)\.[0-9]+$ ]] ||
     { echo "ZGX_VERSION $ZGX_VERSION isn't the workspace's $VERSION, a beta of it or a staging build of it" >&2; exit 1; }
   [[ -f "${ZGX_ENGINE:-}" ]] || { echo "ZGX_ENGINE: a zeron-engine binary, or a release's linux tarball" >&2; exit 1; }
   if [[ "$ZGX_ENGINE" != /* ]]; then
@@ -66,7 +66,7 @@ sys.exit(r.returncode)' "$ENGINE_BIN" "$@"
   # A workspace of its own (its own lock, patches). Built from its folder:
   # cargo reads .cargo/config.toml by where it runs, not by the manifest, and
   # the build's flags are there (Luau's NDEBUG), as scripts/package-zgx-macos.sh.
-  (cd "$ROOT/apps/zgx" && ZERON_BETA_VERSION="$ZGX_VERSION" cargo build --release --locked --features beta \
+  (cd "$ROOT/apps/zgx" && DESKTOP_VERSION="$ZGX_VERSION" cargo build --release --locked --features beta \
     --manifest-path "$ROOT/apps/zgx/Cargo.toml" --target-dir "$ROOT/apps/zgx/target")
   BIN="$ROOT/apps/zgx/target/release/zeron-zgx"
   [[ "$("$BIN" --version)" == "zeron $ZGX_VERSION" ]] ||

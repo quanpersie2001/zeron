@@ -21,7 +21,7 @@ pub use channel::Channel;
 pub use transaction::{UpdateReport, UpdateState};
 
 pub const fn current_version() -> &'static str {
-    match option_env!("ZERON_ENGINE_VERSION") {
+    match option_env!("DESKTOP_ENGINE_VERSION") {
         Some(version) => version,
         None => env!("CARGO_PKG_VERSION"),
     }
@@ -420,11 +420,19 @@ pub const RELEASES_PAGE: &str = "https://github.com/zeronsh/zeron/releases";
 
 pub const LATEST_RELEASE_PAGE: &str = "https://github.com/zeronsh/zeron/releases/latest";
 
+const BUILD_FEED: Option<&str> = option_env!("DESKTOP_UPDATE_URL");
+
+pub fn self_updates_enabled() -> bool {
+    BUILD_FEED.is_some_and(|url| !url.is_empty() && validate_release_override(url).is_ok())
+}
+
 fn release_base(edge_url: &str) -> anyhow::Result<String> {
-    if let Ok(url) = std::env::var("ZERON_RELEASES_URL")
-        && !url.trim().is_empty()
-    {
-        return validate_release_override(&url);
+    #[cfg(test)]
+    if edge_url.starts_with("http://127.0.0.1:") {
+        return Ok(format!("{}/releases", edge_url.trim_end_matches('/')));
+    }
+    if let Some(url) = BUILD_FEED.filter(|url| !url.is_empty()) {
+        return validate_release_override(url);
     }
     #[cfg(windows)]
     if let Some(url) = windows::release_url()? {
@@ -2878,7 +2886,8 @@ impl UpdateStatus {
 }
 
 pub fn can_update_at_boot() -> bool {
-    auto_update_enabled()
+    self_updates_enabled()
+        && auto_update_enabled()
         && matches!(detect_install(), InstallKind::Managed { .. })
         && UpdateAbility::current().can_apply_remotely
 }
@@ -2890,7 +2899,7 @@ fn auto_update_enabled() -> bool {
 }
 
 pub fn desktop_auto_update_enabled() -> bool {
-    std::env::var("ZERON_AUTO_UPDATE")
+    std::env::var("DESKTOP_AUTO_UPDATE")
         .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no"))
         .unwrap_or(true)
 }
@@ -2923,7 +2932,7 @@ impl Updater {
         let version: Arc<str> = current_version().into();
         let initial = UpdateStatus {
             can_apply_remotely: Some(false),
-            cannot_apply_reason: Some("Self-update is disabled in this personal build.".into()),
+            cannot_apply_reason: Some("Self-update is disabled in this build.".into()),
             app_version: installed_app_version(),
             ..UpdateStatus::initial(&version)
         };
@@ -3377,7 +3386,7 @@ impl Updater {
 
     pub async fn apply(&self) -> anyhow::Result<AppliedUpdate> {
         if self.edge_url.is_empty() {
-            bail!("self-update is disabled in this personal build");
+            bail!("self-update is disabled in this build");
         }
         self.apply_inner(false)
             .await?
@@ -4326,6 +4335,16 @@ mod tests {
         .unwrap_err();
         assert!(error.is_timeout());
         server.abort();
+    }
+
+    #[test]
+    fn packaged_feed_is_independent_of_the_edge_server() {
+        if let Some(url) = BUILD_FEED.filter(|url| !url.is_empty()) {
+            assert!(self_updates_enabled());
+            assert_eq!(release_base("https://edge.invalid").unwrap(), url.trim_end_matches('/'));
+        } else {
+            assert!(!self_updates_enabled());
+        }
     }
 
     #[test]

@@ -42,7 +42,7 @@ function start(e) {
       ZERON_EDGE_URL: STAGING.edge,
       ZERON_WORKOS_CLIENT_ID: STAGING.client,
       ZERON_CALLBACK_PORT: String(STAGING.callbackPort),
-      ZERON_AUTO_UPDATE: "0",
+      ZERON_AUTO_UPDATE: "0", DESKTOP_AUTO_UPDATE: "0",
     },
   });
   writePrivate(e.pidFile, String(child.pid));

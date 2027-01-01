@@ -4,7 +4,7 @@ on:
   workflow_call:
     inputs:
       version:
-        description: The app's version, the workspace's or a beta of it.
+        description: Desktop package version.
         type: string
         required: true
       platforms:
@@ -19,12 +19,16 @@ on:
 permissions:
   contents: read
 
+env:
+  DESKTOP_UPDATE_URL: ${{ vars.DESKTOP_UPDATE_URL }}
+  DESKTOP_VERSION: ${{ inputs.version }}
+
 jobs:
   macos:
     if: contains(inputs.platforms, 'macos')
     runs-on: macos-latest
     timeout-minutes: 120
-    environment: ${{ (startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/beta-v')) && 'apple-release' || '' }}
+    environment: ${{ (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/beta-v')) && 'apple-release' || '' }}
     env:
       MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
       MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
@@ -52,7 +56,7 @@ jobs:
             apps/zgx -> target
       - name: the engine, from this commit
         env:
-          ZERON_ENGINE_VERSION: ${{ inputs.version }}
+          DESKTOP_ENGINE_VERSION: ${{ inputs.version }}
           LUAU_CXXFLAGS: -DNDEBUG
         run: cargo build --release --locked -p zeron --bin zeron-engine
       - name: import Developer ID certificate
@@ -156,7 +160,7 @@ jobs:
             apps/zgx -> target
       - name: the engine, from this commit
         env:
-          ZERON_ENGINE_VERSION: ${{ inputs.version }}
+          DESKTOP_ENGINE_VERSION: ${{ inputs.version }}
           LUAU_CXXFLAGS: -DNDEBUG
         run: cargo build --release --locked -p zeron --bin zeron-engine
       - name: package
@@ -212,7 +216,7 @@ jobs:
             apps/zgx -> target
       - name: the engine, from this commit
         env:
-          ZERON_ENGINE_VERSION: ${{ inputs.version }}
+          DESKTOP_ENGINE_VERSION: ${{ inputs.version }}
           LUAU_CXXFLAGS: -DNDEBUG
         run: |
           cargo build --release --locked -p zeron
@@ -221,7 +225,7 @@ jobs:
       - name: package installer and portable app
         env:
           FEED: ${{ inputs.windows-feed }}
-        run: ./scripts/package-windows.ps1 -ReleasesUrl $env:FEED -ZgxVersion $env:ZGX_VERSION -ZgxEngine $env:ZGX_ENGINE
+        run: ./scripts/package-windows.ps1 -ReleasesUrl "$env:FEED" -ZgxVersion $env:ZGX_VERSION -ZgxEngine $env:ZGX_ENGINE
       - name: inspect the package
         env:
           FEED: ${{ inputs.windows-feed }}
@@ -239,7 +243,7 @@ jobs:
           }
           if (Test-Path -LiteralPath "$files/ui/tests") { throw 'the tests are in the package' }
           $feed = (Get-Content -Raw "$dir/zeron-update.json" | ConvertFrom-Json).releases_url
-          if ($feed -ne $env:FEED) { throw "the feed is $feed" }
+          if ($feed -ne "$env:FEED") { throw "the feed is $feed" }
           $standalone = "target/package/zeron-$env:ZGX_VERSION-windows-x86_64.exe"
           if (-not $beta) {
             if ((Get-FileHash $standalone).Hash -ne (Get-FileHash "$dir/zeron.exe").Hash) { throw 'the standalone .exe is not the zip''s' }

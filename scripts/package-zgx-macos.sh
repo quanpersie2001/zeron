@@ -12,7 +12,7 @@ VERSION="${ZGX_VERSION:-}"
   die "ZGX_VERSION must be <x.y.z> or <x.y.z>-beta.<n>, not '$VERSION'"
 CORE="${BASH_REMATCH[1]}"
 NUMBER="${BASH_REMATCH[3]}"
-[[ "$CORE" == "$WORKSPACE" ]] || die "ZGX_VERSION $VERSION isn't the workspace's $WORKSPACE or a beta of it"
+[[ "$CORE" == "$WORKSPACE" || "$VERSION" == "${DESKTOP_VERSION:-}" ]] || die "ZGX_VERSION $VERSION isn't the workspace's $WORKSPACE or a beta of it"
 ARCH="$(uname -m)"
 OUT_DIR="$ROOT/target/package-zgx"
 APP="$OUT_DIR/Zeron.app"
@@ -54,7 +54,7 @@ ZGX_BIN="${ZGX_BIN:-}"
 if [[ -z "$ZGX_BIN" ]]; then
   target_dir="${ZGX_TARGET_DIR:-$ROOT/apps/zgx/target}"
   [[ "$target_dir" == /* ]] || target_dir="$PWD/$target_dir"
-  (cd "$ROOT/apps/zgx" && ZERON_BETA_VERSION="$VERSION" cargo build --release ${CARGO_EXTRA[@]+"${CARGO_EXTRA[@]}"} \
+  (cd "$ROOT/apps/zgx" && DESKTOP_VERSION="$VERSION" cargo build --release ${CARGO_EXTRA[@]+"${CARGO_EXTRA[@]}"} \
     --features beta --target-dir "$target_dir")
   ZGX_BIN="$target_dir/release/zeron-zgx"
 fi

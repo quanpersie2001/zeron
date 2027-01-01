@@ -149,7 +149,7 @@ def engine_env(home, data, port, path, harness, extra_env, root):
         "HOME": home, "PATH": path, "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
         "ZERON_DATA_DIR": data, "ZERON_IPC_PORT": str(port), "ZERON_NO_LOGIN_SHELL": "1",
         "ZERON_WORKOS_CLIENT_ID": "", "ZERON_EDGE_URL": "http://127.0.0.1:1",
-        "ZERON_DISABLE_NOTIFICATIONS": "1", "ZERON_AUTO_UPDATE": "0",
+        "ZERON_DISABLE_NOTIFICATIONS": "1", "ZERON_AUTO_UPDATE": "0", "DESKTOP_AUTO_UPDATE": "0",
         "XDG_CONFIG_HOME": f"{home}/.config", "XDG_DATA_HOME": f"{home}/.local/share",
         "XDG_CACHE_HOME": f"{home}/.cache", "RUST_LOG": "warn",
         **pins, **extra_env,
