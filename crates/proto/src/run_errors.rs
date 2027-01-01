@@ -73,8 +73,8 @@ mod tests {
     #[test]
     fn reads_the_errors_the_harnesses_and_engine_write() {
         for signed_out in [
-            "Claude Code isn't signed in on Cloud. Sign in with Claude, pick an account or add an Anthropic API key in Settings → Providers → Cloud, then send again.",
-            "Codex isn't signed in on Cloud. Sign in with ChatGPT, pick an account or add an OpenAI API key in Settings → Providers → Cloud, then send again.",
+            "Claude Code isn't signed in on Cloud. Sign in with Claude, pick an account or add an Anthropic API key in Settings → Harnesses → Cloud, then send again.",
+            "Codex isn't signed in on Cloud. Sign in with ChatGPT, pick an account or add an OpenAI API key in Settings → Harnesses → Cloud, then send again.",
             "Authentication failed — sign in to Claude again.",
             "Invalid API key · Please run /login",
             "OAuth token has expired. Please obtain a new token or refresh your existing token.",

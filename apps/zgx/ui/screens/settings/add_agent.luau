@@ -1,4 +1,4 @@
--- Settings → Providers → Add an agent: every agent that speaks the Agent Client Protocol (the ACP registry, account/registry), a page of its own inside Providers
+-- Settings → Harnesses → Add an agent: every agent that speaks the Agent Client Protocol (the ACP registry, account/registry), a page of its own inside Providers
 
 local ds = require("@ds")
 local search_card = require("@ds/search_card")

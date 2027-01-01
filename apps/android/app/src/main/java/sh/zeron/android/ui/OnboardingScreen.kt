@@ -454,7 +454,7 @@ private fun AgentsPage(model: AppModel, cloudWithheld: Boolean) {
         hosts.isEmpty() -> "Zeron runs the coding agents you already use. Install Zeron on a computer and they'll show up here."
         found.values.any { it == null } -> "Looking for coding agents…"
         names.isEmpty() -> "Zeron runs the coding agents you already use, and none are on your computers yet."
-        else -> "Found ${if (names.size > 3) "${names.size} agents" else join(names)} on your computers. Turn them on or off any time in Settings → Providers."
+        else -> "Found ${if (names.size > 3) "${names.size} agents" else join(names)} on your computers. Turn them on or off any time in Settings → Harnesses."
     }
     Heading("Your agents", detail)
     if (cloudShown) {
@@ -558,7 +558,7 @@ private fun DonePage(model: AppModel, cloudWithheld: Boolean, finish: (Boolean) 
         if (!cloudWithheld) {
             val agents = CloudStore.agents.filter { cloud.activeAccount(it) != null }.map { it.name }
             add("GitHub" to if (cloud.githubConnected) "Connected" else "Not yet · Settings → Cloud")
-            add("Cloud agents" to if (agents.isEmpty()) "Not yet · Settings → Providers" else join(agents))
+            add("Cloud agents" to if (agents.isEmpty()) "Not yet · Settings → Harnesses" else join(agents))
         }
     }
     Surface(shape = RoundedCornerShape(24.dp), color = cardColor(), modifier = Modifier.fillMaxWidth()) {

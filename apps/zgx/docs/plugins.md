@@ -441,7 +441,7 @@ Zeron's Git plugin (`plugins-builtin/git`) is built this way: its service does e
 
 ## Your agents: usage, accounts and models
 
-A plugin can watch how much of your agents' plans you've used, switch which saved account a provider uses (as Settings → Providers' switcher does), and choose a chat's model, and hear each of those change. The same calls work in a window and in `service.luau`; each is a promise, and a refusal fails it with `"<reason>: <words>"` (`zeron.reason(err)`).
+A plugin can watch how much of your agents' plans you've used, switch which saved account a harness uses (as Settings → Harnesses' switcher does), and choose a chat's model, and hear each of those change. The same calls work in a window and in `service.luau`; each is a promise, and a refusal fails it with `"<reason>: <words>"` (`zeron.reason(err)`).
 
 | call | what | needs |
 |---|---|---|

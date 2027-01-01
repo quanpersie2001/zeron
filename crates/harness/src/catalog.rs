@@ -102,7 +102,7 @@ impl Catalog {
         let prechecked = waited || state.context.is_some();
         if prechecked && !matches!(recheck().await, Ok(next) if next == key) {
             return Err(HarnessError::Protocol(
-                "Provider credentials changed during model discovery; retry".into(),
+                "Harness credentials changed during model discovery; retry".into(),
             ));
         }
         if state.context == Some(key)
@@ -134,7 +134,7 @@ impl Catalog {
                     Ok(_) => {
                         error = CatalogFailure {
                             code: CatalogFailureCode::Failed,
-                            message: "Provider returned an empty model catalog".into(),
+                            message: "Harness returned an empty model catalog".into(),
                         }
                     }
                     Err(e) => error = e.into(),
@@ -150,13 +150,13 @@ impl Catalog {
             .unwrap_or_else(|_| {
                 Err(CatalogFailure {
                     code: CatalogFailureCode::Timeout,
-                    message: "Provider model discovery timed out".into(),
+                    message: "Harness model discovery timed out".into(),
                 })
             });
         if !matches!(recheck().await, Ok(next) if next == key) {
             *state = State::default();
             return Err(HarnessError::Protocol(
-                "Provider credentials changed during model discovery; retry".into(),
+                "Harness credentials changed during model discovery; retry".into(),
             ));
         }
         let source = if result.is_ok() { "live" } else { "cache" };
@@ -210,7 +210,7 @@ fn cached(state: &State) -> Result<Vec<Model>, HarnessError> {
             .clone()
             .unwrap_or_else(|| CatalogFailure {
                 code: CatalogFailureCode::Failed,
-                message: "Provider model catalog is unavailable; retry".into(),
+                message: "Harness model catalog is unavailable; retry".into(),
             })
             .into()
     })

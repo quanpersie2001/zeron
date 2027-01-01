@@ -1,4 +1,4 @@
--- Settings → Providers → an agent's settings: its engine switches, completion, updates, environment and removal
+-- Settings → Harnesses → an agent's settings: its engine switches, completion, updates, environment and removal
 
 local host = require("@app/screens/settings/host")
 local ds = require("@ds")

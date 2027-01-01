@@ -37,7 +37,7 @@ local function open(with_cloud: boolean?): any
 	end
 	app:command("shell.settings")
 	app:frames(20)
-	app:click(`{NAV} >> role:tab "Providers"`)
+	app:click(`{NAV} >> role:tab "Harnesses"`)
 	app:frames(30)
 	return app
 end
@@ -547,7 +547,7 @@ test("models tab ignores a late answer after leaving the device", function()
 	box(app)
 	models_tab(app, "Codex")
 	expect(call_count(app, "settings.engine:ListModels:codex:box")).to_be(1)
-	app:click(`{PAGE} >> role:button "Back to Providers"`)
+	app:click(`{PAGE} >> role:button "Back to Harnesses"`)
 	app:frames(20)
 	mac(app)
 	app:command("settings_stub.answer_models")

@@ -480,7 +480,7 @@
         "created": "Created",
         "branch": "Branch",
         "pr": "Pull request",
-        "harness": "Provider",
+        "harness": "Harness",
         "project_icon": "Project icon",
         "location": "Location",
         "project_filter": "Project filter",
@@ -1599,7 +1599,7 @@
       }
     },
     "providers": {
-      "title": "Providers",
+      "title": "Harnesses",
       "terms": "providers harnesses agents cli claude code codex cursor devin grok hermes pi opencode antigravity muse omp oh my pi install enable disable accounts sign in login",
       "agent_settings": "Agent settings",
       "runtime": {
@@ -1800,8 +1800,8 @@
         "add": "Add to {device}",
         "adding_hint": "This can take a minute.",
         "added_title": "{name} is ready",
-        "added_body": "It's in your providers on {device}, switched on.",
-        "open_providers": "Open Providers",
+        "added_body": "It's in your harnesses on {device}, switched on.",
+        "open_providers": "Open Harnesses",
         "failed_title": "Couldn't add {name}",
         "failed_offline": "Zeron can't reach {device}. Nothing was changed.",
         "failed_body": "{reason}. Nothing was changed on {device}.",
@@ -1821,7 +1821,7 @@
           "terms": "custom local command own agent",
           "description": "One you built, or one that isn't in the registry yet. It runs on {device}, speaking the Agent Client Protocol.",
           "name": "Name",
-          "name_hint": "How it shows in your providers and the composer.",
+          "name_hint": "How it shows in your harnesses and the composer.",
           "name_placeholder": "Halcyon agent",
           "command": "Command",
           "command_hint": "The program and its arguments, as you'd run them in a terminal.",
@@ -2734,8 +2734,8 @@
     "mcp": {
       "title": "MCP",
       "terms": "mcp servers model context protocol tools connectors integrations oauth vault linear notion sentry stripe vercel",
-      "description_synced": "Tools your agents can use in every chat, with any provider. Sign-ins sync to your devices and Cloud with Zeron Vault.",
-      "description_local": "Tools your agents can use in every chat, with any provider. Kept on this device; sign in to Zeron to sync them to your other devices.",
+      "description_synced": "Tools your agents can use in every chat, with any harness. Sign-ins sync to your devices and Cloud with Zeron Vault.",
+      "description_local": "Tools your agents can use in every chat, with any harness. Kept on this device; sign in to Zeron to sync them to your other devices.",
       "servers": {
         "title": "Your servers",
         "terms": "connected servers accounts sign in sign out enable disable work personal"
@@ -2974,7 +2974,7 @@
         "zeron_link": "Zeron conversation link",
         "link_not_ready": "Conversation link is not ready yet",
         "codex_link": "Codex conversation link",
-        "harness_session_id": "Provider session ID",
+        "harness_session_id": "Harness session ID",
         "session_id": "Chat ID",
         "pin": "Pin",
         "unpin": "Unpin",
@@ -4650,7 +4650,7 @@
     },
     "model_switch": {
       "model_title": "Switch model?",
-      "provider_title": "Switch provider?",
+      "provider_title": "Switch harness?",
       "model_lead": "Your next response will be slower and use more tokens",
       "provider_lead": "{to} starts from a text copy of this chat",
       "model_body": "Switching to {to} means the full history gets re-read on your next message. Changing models mid-conversation may degrade performance.",
@@ -4658,7 +4658,7 @@
       "provider_body": "{to_agent} has never seen this chat. The {from_agent} session is closed; on your next message the conversation so far is handed to {to_agent} as plain text. Tool results, open files and {from_agent}'s cache are not carried over.",
       "yes": "Yes, switch to {to}",
       "model_note": "Model changed from {from} to {to}.",
-      "provider_note": "Provider changed from {from_agent} to {to_agent}."
+      "provider_note": "Harness changed from {from_agent} to {to_agent}."
     },
     "cloud_group": "Cloud · {name}",
     "message_rail": {

@@ -1998,17 +1998,17 @@ async fn an_agent_with_nothing_to_sign_in_with_says_where_to_add_it() {
     assert_eq!(
         refused,
         "Hermes isn't signed in on Cloud. Sign in with ChatGPT, Nous Portal or xAI, or add an \
-         API key for one of its providers, in Settings → Providers → Cloud, then send again."
+         API key for one of its providers, in Settings → Harnesses → Cloud, then send again."
     );
     assert_eq!(
         not_signed_in(HarnessId::Grok),
         "Grok isn't signed in on Cloud. Sign in with Grok or add an xAI API key in \
-         Settings → Providers → Cloud, then send again."
+         Settings → Harnesses → Cloud, then send again."
     );
     assert_eq!(
         not_signed_in(HarnessId::Muse),
         "Muse Code isn't signed in on Cloud. Sign in with Muse Code or add a Meta API key in \
-         Settings → Providers → Cloud, then send again."
+         Settings → Harnesses → Cloud, then send again."
     );
     assert_eq!(
         broker.credential(HarnessId::Hermes).await.as_deref(),

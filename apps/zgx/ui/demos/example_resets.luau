@@ -7,7 +7,7 @@ local shown = ui.state("ex_rs_state", "limit")
 return {
 	id = "ex_resets",
 	title = "Codex resets",
-	about = "Settings → Providers, the Codex card: the resets an account has banked, on the row after it; at a limit, a way to use one there; the dialog that spends it (the soonest to expire first); the row while it's used, once the limits have started over, when no window needed it, and when it couldn't be used; and none banked.",
+	about = "Settings → Harnesses, the Codex card: the resets an account has banked, on the row after it; at a limit, a way to use one there; the dialog that spends it (the soonest to expire first); the row while it's used, once the limits have started over, when no window needed it, and when it couldn't be used; and none banked.",
 	demo = function()
 		ui.effect(function()
 			local s = shown:get()
