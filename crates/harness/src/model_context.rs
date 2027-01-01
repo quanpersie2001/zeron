@@ -776,9 +776,6 @@ fn read_claude_keychain(
     config_dir: Option<&Path>,
     budget: std::time::Duration,
 ) -> KeychainRead {
-    if std::env::var("ZERON_DEVICE_PLATFORM").as_deref() == Ok("cloud") {
-        return KeychainRead::Absent;
-    }
     let service = claude_keychain_service(config_dir);
     let who = current_claude_keychain_account();
     read_claude_keychain_with(Path::new("/usr/bin/security"), &service, &who, budget)

@@ -66,7 +66,6 @@ pub struct SessionSnapshot {
     pub pending: Vec<PendingSend>,
     pub context_usage: Option<ContextUsage>,
     pub hydrated: bool,
-    pub restored_at_ms: Option<i64>,
     pub delta: SnapshotDelta,
     pub(crate) index: Arc<HashMap<String, usize>>,
 }

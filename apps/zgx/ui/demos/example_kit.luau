@@ -141,10 +141,7 @@ local PAGES: { SettingsTypes.NavItem } = {
 	{ value = "shortcuts", label = "Shortcuts", icon = "keyboard" },
 	{ heading = "Devices" },
 	{ value = "providers", label = "Providers", icon = "widget" },
-	{ heading = "Organization" },
-	{ value = "members", label = "Members", icon = "users-group-rounded" },
 	{ value = "plugins", label = "Plugins", icon = "plug-circle" },
-	{ value = "billing", label = "Billing", icon = "wallet" },
 }
 
 function M.settings(props: { page: string, [number]: Child }): Node

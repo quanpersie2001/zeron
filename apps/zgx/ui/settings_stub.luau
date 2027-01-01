@@ -7,7 +7,6 @@ local M = {}
 local calls = ui.state("settings_stub_calls", {} :: { string })
 local voice = ui.state("settings_stub_voice", { cohere = "absent", supported = true } :: any)
 local refuse = ui.state("settings_stub_refuse", false)
-local role = ui.state("settings_stub_role", "admin")
 local about_next = ui.state("settings_stub_about_next", "ok")
 local delete_word = ui.state("settings_stub_delete_word", "ok")
 local step_up_word = ui.state("settings_stub_step_up_word", "ok")
@@ -82,27 +81,8 @@ local function change(value: any): any
 end
 
 local me = { first_name = "Ada", last_name = "Lovelace", name = "Ada Lovelace", email = "ada@example.net" }
-local card: api.Card = {
-	username = "ada",
-	first_name = "Ada",
-	number = 1815,
-	joined_on = "2026-10-31",
-	badges = {},
-	scene = 0,
-	holo = "glyph",
-	sky = 0,
-}
-local members = {
-	{ id = "om_ada", name = "Ada Lovelace", email = "ada@example.net", role = "admin", you = true, username = "ada" },
-	{ id = "om_grace", name = "Grace Hopper", email = "grace@example.net", role = "member" },
-	{ id = "om_alan", name = "Alan Turing", email = "alan@example.net", role = "member" },
-}
-local invitations = {
-	{ id = "inv_1", email = "edsger@example.net", state = "pending", created_at = "2026-10-30T10:00:00Z" },
-	{ id = "inv_2", email = "barbara@example.net", state = "expired", created_at = "2026-10-01T10:00:00Z" },
-}
 local engine: { [string]: any } = {
-	GetCommitCredit = { enabled = false, cloud = false },
+	GetCommitCredit = { enabled = false },
 	GetWorktreeSettings = {
 		settings = { useCustomDirectory = false },
 		defaultDirectory = "~/.zeron/worktrees",
@@ -1059,59 +1039,6 @@ local answers: { [string]: (arg: any) -> any } = {
 		end
 		return settled(true)
 	end,
-	["account.members"] = function()
-		local out = {}
-		for _, m in members do
-			table.insert(out, table.clone(m))
-		end
-		return settled(out)
-	end,
-	["account.invitations"] = function()
-		if role:peek() ~= "admin" then
-			return settled(nil, "refused")
-		end
-		local out = {}
-		for _, i in invitations do
-			table.insert(out, table.clone(i))
-		end
-		return settled(out)
-	end,
-	["account.remove_member"] = function(arg: any)
-		local r = change(nil)
-		if not r.error then
-			local at = find(members, arg.id)
-			if at then
-				table.remove(members, at)
-			end
-		end
-		return r
-	end,
-	["account.set_role"] = function(arg: any)
-		local r = change(nil)
-		if not r.error then
-			local at = find(members, arg.id)
-			if at then
-				members[at].role = arg.role
-			end
-		end
-		return r
-	end,
-	["account.revoke_invite"] = function(arg: any)
-		local r = change(nil)
-		if not r.error then
-			local at = find(invitations, arg.id)
-			if at then
-				table.remove(invitations, at)
-			end
-		end
-		return r
-	end,
-	["account.resend_invite"] = function()
-		return change(nil)
-	end,
-	["account.rename_org"] = function()
-		return change(nil)
-	end,
 	["settings.engine"] = function(arg: any)
 		local m = arg.method
 		if m == "ListModels" then
@@ -1137,7 +1064,7 @@ local answers: { [string]: (arg: any) -> any } = {
 				log(`settings.engine:{m}:{arg.params.harness}:{arg.params.targetDeviceId or ""}`)
 			end
 			if m == "SetCommitCredit" then
-				engine[get] = { enabled = arg.params.enabled, cloud = false }
+				engine[get] = { enabled = arg.params.enabled }
 			elseif m == "SetWorktreeSettings" then
 				local w = table.clone(engine[get])
 				w.settings = arg.params
@@ -1271,70 +1198,8 @@ stub.open_files = function(_opts: any): any
 end
 
 local apis = api :: any
-apis.username = function(): any
-	log("account.username")
-	return settled(nil)
-end
-apis.check = function(name: string): any
-	log(`account.check_username:{name}`)
-	return settled({ available = true })
-end
-apis.card = function(name: string): any
-	log(`account.card:{name}`)
-	return settled(table.clone(card))
-end
-apis.orgs = function(): any
-	log("account.orgs")
-	return settled({ { id = "om_ada", organization_id = "org_1", name = "Analytical Engines", role = role:peek() } })
-end
-apis.invite = function(_org: string, emails: { string }): any
-	log(`account.invite:{#emails}`)
-	if refuse:peek() then
-		refuse:set(false)
-		return settled(nil, "refused")
-	end
-	local sent, failed = {}, {}
-	for _, e in emails do
-		if string.find(e, "taken", 1, true) then
-			table.insert(failed, { email = e, error = "exists" })
-		else
-			table.insert(sent, e)
-			table.insert(invitations, 1, { id = `inv_{e}`, email = e, state = "pending", created_at = "2026-10-31T10:00:00Z" })
-		end
-	end
-	return settled({ sent = sent, failed = failed })
-end
 local agents = require("@account/agents")
 local function agents_of(target: string?): any
-	if target == "cloud" then
-		local function one(id: string, name: string, mark: string, group: any, accounts: { any }): any
-			group.accounts = accounts
-			return {
-				id = id,
-				name = name,
-				mark = mark,
-				installed = true,
-				can_install = false,
-				can_add = true,
-				enabled = #accounts > 0,
-				version = nil,
-				installing = false,
-				login = "idle",
-				accounts = accounts,
-				groups = { group },
-			}
-		end
-		local codex = { { id = "c1", email = "ada@example.com", plan = "Pro", session = 0.1, week = 0.2, active = true } }
-		return {
-			state = "ready",
-			target = target,
-			list = {
-				one("claude-code", "Claude Code", "claude", { id = "anthropic", name = "Anthropic", login = "Claude Code", key = "Anthropic" }, {}),
-				one("codex", "Codex", "openai", { id = "openai", name = "OpenAI", login = "Codex", key = "OpenAI" }, codex),
-				one("muse", "Muse Code", "muse", { id = "meta", name = "Meta", login = "Muse Code", key = "Meta" }, {}),
-			},
-		}
-	end
 	local name = if target then "Codex" else "Claude Code"
 	local id = if target then "codex" else "claude-code"
 	local function listed_agent(agent_id: string, agent_name: string, mark: string): any
@@ -1703,20 +1568,6 @@ ui.command {
 }
 
 ui.command {
-	id = "settings_stub.member_joins",
-	title = "A member joins",
-	run = function()
-		table.insert(members, { id = "om_edsger", name = "Edsger Dijkstra", email = "edsger@example.net", role = "member" })
-		local at = find(invitations, "inv_1")
-		if at then
-			table.remove(invitations, at)
-		end
-		local store = require("@app/screens/settings/store")
-		store.load_members()
-		store.load_invitations()
-	end,
-}
-ui.command {
 	id = "settings_stub.signed_in_again",
 	title = "Signed in again in the browser",
 	run = function()
@@ -1784,15 +1635,7 @@ ui.command {
 		error_reporting.envDisabled = true
 	end,
 }
-ui.command {
-	id = "settings_stub.not_admin",
-	title = "Not an admin",
-	run = function()
-		role:set("member")
-	end,
-}
 
-require("./cloud_stub")
 require("./registry_stub")
 
 local set_key_before = agent_stub.set_key

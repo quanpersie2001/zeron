@@ -1,17 +1,5 @@
 import { applyOp, validateKindFields, validateShape, type Op, type Row } from "./registry-core";
-import {
-  NO_SCOPE,
-  chatHost,
-  isRunnerReach,
-  parentOf,
-  runnerCanSee,
-  runnerOpRefusal,
-  type RunnerReach,
-  type RunnerScope
-} from "./registry-runner";
-import { CLOUD_DEVICE_PREFIX } from "./cloud/policy";
-import { RUNNER_DROP_PATH, type RunnerDrop } from "./runner-revocation";
-import { AUTH_USER_HEADER, RUNNER_ACCOUNT_HEADER, RUNNER_DEVICE_HEADER, apnsConfig, type Env } from "./env";
+import { AUTH_USER_HEADER, apnsConfig, type Env } from "./env";
 import { isDeadToken, sendApns, type ApnsEnvironment } from "./apns";
 import { WriteMeter } from "./write-meter";
 import { isPurged, PURGE_INVENTORY_PATH, PURGE_PATH, purgedResponse, wipeRoom } from "./room-purge";
@@ -24,12 +12,6 @@ import {
   type PushPrefs
 } from "./push-notify";
 
-const RUNNER_FULL_TRIES = 3;
-const runnerSentKey = (device: string): string => `runnerSentAll:${device}`;
-const runnerReachKey = (device: string): string => `runnerReach:${device}`;
-const runnerEpochKey = (device: string): string => `runnerEpoch:${device}`;
-const MAX_DROPS_PER_CALL = 200;
-const REACH_CHANGED = 1012;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const TOMBSTONE_RETAIN_MS = 30 * DAY_MS;
@@ -41,8 +23,6 @@ interface SocketState {
   userId: string;
   device: string;
   ready?: boolean;
-  runner?: string;
-  runnerAccount?: string;
 }
 
 interface RejectedOp {
@@ -63,11 +43,6 @@ interface PushRefusal {
 
 const refusedBatch = (refusal: PushRefusal): { batch?: string; permanent?: true } =>
   refusal.permanent ? { batch: refusal.batch, permanent: true } : {};
-
-interface RunnerView {
-  reach: RunnerReach;
-  scope: RunnerScope;
-}
 
 interface PushOutcome {
   ok: number;
@@ -97,7 +72,6 @@ interface PushLogEntry {
 }
 
 const TOKEN_RE = /^[0-9a-fA-F]{32,512}$/;
-const ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const PUSH_LOG_MAX = 30;
 
 export class RegistryRoom implements DurableObject {
@@ -109,6 +83,13 @@ export class RegistryRoom implements DurableObject {
   private flushAt?: number;
 
   constructor(ctx: DurableObjectState, env: Env) {
+    // Hibernated sockets can predate the removal of hosted machines.
+    for (const socket of ctx.getWebSockets()) {
+      if (socket.deserializeAttachment()?.runner) {
+        socket.serializeAttachment(null);
+        socket.close(1008, "Session retired");
+      }
+    }
     this.ctx = ctx;
     this.env = env;
     this.sql = new WriteMeter(ctx.storage.sql);
@@ -121,9 +102,6 @@ export class RegistryRoom implements DurableObject {
     );
     this.sql.exec(
       "CREATE TABLE IF NOT EXISTS push_targets (device TEXT PRIMARY KEY, token TEXT NOT NULL, environment TEXT NOT NULL, prefs TEXT NOT NULL, updated_at INTEGER NOT NULL)"
-    );
-    this.sql.exec(
-      "CREATE TABLE IF NOT EXISTS runner_rooms (device TEXT NOT NULL, room TEXT NOT NULL, PRIMARY KEY (device, room))"
     );
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
   }
@@ -184,161 +162,6 @@ export class RegistryRoom implements DurableObject {
     );
   }
 
-  private visible(rows: Row[], runner: string | undefined, view = runner === undefined ? undefined : this.runnerView(runner)): Row[] {
-    if (runner === undefined || view === undefined) return rows;
-    return rows.filter((row) => runnerCanSee(runner, row, view.reach, view.scope));
-  }
-
-  private runnerReach(device: string): RunnerReach {
-    return this.getMeta(runnerReachKey(device)) === "isolated" ? "isolated" : "devices";
-  }
-
-  private runnerView(device: string): RunnerView {
-    const reach = this.runnerReach(device);
-    return { reach, scope: reach === "isolated" ? this.runnerScope(device) : NO_SCOPE };
-  }
-
-  private runnerEpoch(device: string): number {
-    return Number(this.getMeta(runnerEpochKey(device)) ?? "0");
-  }
-
-  private runnerBehind(device: string | undefined, cursor: number | null, full: boolean): boolean {
-    if (device === undefined) return full;
-    const key = runnerSentKey(device);
-    const raw = this.getMeta(key);
-    if (full) {
-      if (raw === undefined) this.setMeta(key, JSON.stringify({ from: -1, sent: 0 }));
-      return true;
-    }
-    if (cursor === null) return true;
-    const record = raw === undefined ? undefined : (JSON.parse(raw) as { from: number; sent: number });
-    if (record !== undefined && (cursor > record.from || record.sent >= RUNNER_FULL_TRIES)) return false;
-    this.setMeta(key, JSON.stringify({ from: record?.from ?? cursor, sent: (record?.sent ?? 0) + 1 }));
-    return true;
-  }
-
-  private runnerScope(device: string): RunnerScope {
-    const spaces = new Set<string>();
-    const hosted = new Set<string>();
-    const parents: [string, string][] = [];
-    for (const raw of this.sql.exec<{ id: string; fields: string }>(
-      "SELECT id, fields FROM rows WHERE kind = 'chats' AND deleted = 0"
-    )) {
-      try {
-        const fields = JSON.parse(raw.fields) as Record<string, unknown>;
-        if (fields.deviceId === device) {
-          hosted.add(raw.id);
-          if (typeof fields.spaceId === "string") spaces.add(fields.spaceId);
-        }
-        if (typeof fields.parentChatId === "string") parents.push([raw.id, fields.parentChatId]);
-      } catch {
-      }
-    }
-    const children = new Set(parents.filter(([, parent]) => hosted.has(parent)).map(([id]) => id));
-    return { spaces, children };
-  }
-
-  private delegatesTo(device: string, target: string): boolean {
-    if (!target.startsWith(CLOUD_DEVICE_PREFIX)) return false;
-    for (const raw of this.sql.exec<{ fields: string }>(
-      "SELECT fields FROM rows WHERE kind = 'chats' AND deleted = 0"
-    )) {
-      try {
-        const fields = JSON.parse(raw.fields) as Record<string, unknown>;
-        if (fields.deviceId !== target || typeof fields.parentChatId !== "string") continue;
-        if (chatHost(this.loadRow("chats", fields.parentChatId)) === device) return true;
-      } catch {
-      }
-    }
-    return false;
-  }
-
-  private knownDevice(device: string): boolean {
-    const row = this.loadRow("devices", device);
-    if (row && !row.deleted) return true;
-    for (const raw of this.sql.exec<{ fields: string }>(
-      "SELECT fields FROM rows WHERE kind = 'chats' AND deleted = 0"
-    )) {
-      try {
-        if ((JSON.parse(raw.fields) as Record<string, unknown>).deviceId === device) return true;
-      } catch {
-      }
-    }
-    return false;
-  }
-
-  private admitRunner(device: string, ask: { chat: string } | { target: string }): { ok: boolean; epoch?: number } {
-    if ("chat" in ask) {
-      const row = this.loadRow("chats", ask.chat);
-      const host = chatHost(row);
-      if (host === undefined) return { ok: false };
-      const parent = parentOf(row);
-      if (host === device || (parent !== undefined && chatHost(this.loadRow("chats", parent)) === device)) return { ok: true };
-      if (this.runnerReach(device) === "isolated") return { ok: false };
-    } else {
-      if (this.delegatesTo(device, ask.target)) return { ok: true };
-      if (this.runnerReach(device) === "isolated" || !this.knownDevice(ask.target)) return { ok: false };
-    }
-    const room = "chat" in ask ? `chat:${ask.chat}` : `device:${ask.target}`;
-    this.sql.exec("INSERT OR IGNORE INTO runner_rooms (device, room) VALUES (?, ?)", device, room);
-    return { ok: true, epoch: this.runnerEpoch(device) };
-  }
-
-  private async setRunnerReach(userId: string, device: string, reach: RunnerReach): Promise<number> {
-    if (this.runnerReach(device) !== reach) {
-      if (reach === "isolated") {
-        this.setMeta(runnerReachKey(device), reach);
-        this.setMeta(runnerEpochKey(device), String(this.runnerEpoch(device) + 1));
-      } else {
-        this.sql.exec("DELETE FROM meta WHERE key = ?", runnerReachKey(device));
-      }
-      this.setMeta(runnerSentKey(device), JSON.stringify({ from: this.seq(), sent: 0 }));
-      for (const socket of this.ctx.getWebSockets()) {
-        if ((socket.deserializeAttachment() as SocketState | null)?.runner !== device) continue;
-        try {
-          socket.close(REACH_CHANGED, "this Cloud chat's reach changed");
-        } catch {
-        }
-      }
-    }
-    if (reach !== "isolated") return 0;
-    const drop: RunnerDrop = { device, epoch: this.runnerEpoch(device) };
-    const rooms = [
-      ...this.sql.exec<{ room: string }>(
-        "SELECT room FROM runner_rooms WHERE device = ? LIMIT ?",
-        device,
-        MAX_DROPS_PER_CALL
-      )
-    ].map((raw) => raw.room);
-    const results = await Promise.allSettled(rooms.map((room) => this.dropRunner(userId, room, drop)));
-    rooms.forEach((room, i) => {
-      if (results[i]?.status === "fulfilled") this.sql.exec("DELETE FROM runner_rooms WHERE device = ? AND room = ?", device, room);
-      else console.warn("registry: closing a runner out of a room failed", room, String((results[i] as PromiseRejectedResult).reason));
-    });
-    return [...this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM runner_rooms WHERE device = ?", device)][0]?.n ?? 0;
-  }
-
-  private async dropRunner(userId: string, room: string, drop: RunnerDrop): Promise<void> {
-    const [kind, id] = [room.slice(0, room.indexOf(":")), room.slice(room.indexOf(":") + 1)];
-    const ns = kind === "chat" ? this.env.CHAT_ROOMS : this.env.DEVICE_ROOMS;
-    const stub = ns.get(ns.idFromName(kind === "chat" ? `chat2/${id}` : `d2/${id}`));
-    const reply = await stub.fetch(
-      new Request(`https://room${RUNNER_DROP_PATH}`, {
-        method: "POST",
-        headers: { [AUTH_USER_HEADER]: userId, "content-type": "application/json" },
-        body: JSON.stringify(drop)
-      })
-    );
-    if (!reply.ok) throw new Error(`room ${reply.status}`);
-  }
-
-  private forgetRunner(device: string): void {
-    for (const key of [runnerReachKey(device), runnerEpochKey(device), runnerSentKey(device)]) {
-      this.sql.exec("DELETE FROM meta WHERE key = ?", key);
-    }
-    this.sql.exec("DELETE FROM runner_rooms WHERE device = ?", device);
-  }
-
   private rowsSince(cursor: number): Row[] {
     const out: Row[] = [];
     for (const raw of this.sql.exec(
@@ -362,11 +185,6 @@ export class RegistryRoom implements DurableObject {
     const url = new URL(request.url);
     const userId = request.headers.get(AUTH_USER_HEADER);
     if (!userId) return json({ error: "unauthenticated" }, 401);
-    const runner = request.headers.get(RUNNER_DEVICE_HEADER) || undefined;
-    const runnerAccount = runner === undefined ? undefined : request.headers.get(RUNNER_ACCOUNT_HEADER) || undefined;
-    if (runner !== undefined && !["/ws", "/rows", "/push"].includes(url.pathname)) {
-      return json({ error: "forbidden" }, 403);
-    }
     if (isPurged(this.ctx.storage.sql)) {
       if (url.pathname === PURGE_INVENTORY_PATH) return json({ purged: true, chats: [], devices: [] });
       return url.pathname === PURGE_PATH ? json({ ok: true }) : purgedResponse();
@@ -388,14 +206,12 @@ export class RegistryRoom implements DurableObject {
     }
 
     if (url.pathname === "/ws") {
-      const device = runner ?? url.searchParams.get("device") ?? "";
+      const device = url.searchParams.get("device") ?? "";
       const pair = new WebSocketPair();
       this.ctx.acceptWebSocket(pair[1]);
       const state: SocketState = {
         userId,
         device,
-        ...(runner ? { runner } : {}),
-        ...(runnerAccount ? { runnerAccount } : {})
       };
       pair[1].serializeAttachment(state);
       return new Response(null, { status: 101, webSocket: pair[0] });
@@ -458,7 +274,7 @@ export class RegistryRoom implements DurableObject {
       const sinceRaw = url.searchParams.get("since");
       const sinceNum = sinceRaw === null ? NaN : Number(sinceRaw);
       const cursor = Number.isInteger(sinceNum) && sinceNum >= 0 ? sinceNum : null;
-      const device = runner ?? url.searchParams.get("device") ?? "";
+      const device = url.searchParams.get("device") ?? "";
       if (device !== "" && url.searchParams.get("beat") === "1") {
         const at = Date.now();
         this.presence.set(device, at);
@@ -470,12 +286,12 @@ export class RegistryRoom implements DurableObject {
       }
       const seq = this.seq();
       const gcFloor = this.gcFloor();
-      const full = this.runnerBehind(runner, cursor, cursor === null || cursor < gcFloor || cursor > seq);
+      const full = cursor === null || cursor < gcFloor || cursor > seq;
       return json({
         seq,
         full,
         gcFloor,
-        rows: this.visible(full || cursor === null ? this.rowsSince(0) : this.rowsSince(cursor), runner),
+        rows: full || cursor === null ? this.rowsSince(0) : this.rowsSince(cursor),
         presence: Object.fromEntries(this.presence)
       });
     }
@@ -484,35 +300,13 @@ export class RegistryRoom implements DurableObject {
       const chat = url.searchParams.get("chat") ?? "";
       const row = this.loadRow("chats", chat);
       return json({
-        deviceId: chatHost(row) ?? null,
+        deviceId: row && !row.deleted && typeof row.fields.deviceId === "string" ? row.fields.deviceId : null,
         known: row !== undefined
       });
     }
 
-    if (url.pathname === "/runner-reach" && request.method === "POST") {
-      const body = (await request.json().catch(() => null)) as { device?: unknown; reach?: unknown } | null;
-      const device = typeof body?.device === "string" ? body.device : "";
-      if (!ID_RE.test(device) || !isRunnerReach(body?.reach)) return json({ error: "bad_request" }, 400);
-      return json({ pending: await this.setRunnerReach(userId, device, body.reach) });
-    }
-    if (url.pathname === "/runner-forget" && request.method === "POST") {
-      const body = (await request.json().catch(() => null)) as { device?: unknown } | null;
-      const device = typeof body?.device === "string" ? body.device : "";
-      if (!ID_RE.test(device)) return json({ error: "bad_request" }, 400);
-      this.forgetRunner(device);
-      return json({ ok: true });
-    }
-
-    if (url.pathname === "/runner-admit" && request.method === "GET") {
-      const device = url.searchParams.get("device") ?? "";
-      const chat = url.searchParams.get("chat");
-      const target = url.searchParams.get("target");
-      if (!ID_RE.test(device) || (chat === null) === (target === null)) return json({ error: "bad_request" }, 400);
-      return json(this.admitRunner(device, chat !== null ? { chat } : { target: target! }));
-    }
-
     if (url.pathname === "/push" && request.method === "POST") {
-      const device = runner ?? url.searchParams.get("device") ?? "";
+      const device = url.searchParams.get("device") ?? "";
       const declared = Number(request.headers.get("content-length") ?? "0");
       if (declared > 2 * 1024 * 1024) return json({ error: "too_large" }, 413);
       let frame: Record<string, unknown>;
@@ -521,7 +315,7 @@ export class RegistryRoom implements DurableObject {
       } catch {
         return json({ error: "bad_push", message: "malformed body" }, 400);
       }
-      const outcome = this.applyPushBatch(device, frame, runner);
+      const outcome = this.applyPushBatch(device, frame);
       if (!outcome.ok) return json({ error: outcome.code, message: outcome.message, ...refusedBatch(outcome) }, 400);
       return json({
         batch: outcome.batch,
@@ -595,15 +389,15 @@ export class RegistryRoom implements DurableObject {
 
   private handleHello(ws: WebSocket, state: SocketState, frame: Record<string, unknown>): void {
     const cursor = typeof frame.cursor === "number" && frame.cursor >= 0 ? frame.cursor : null;
-    if (state.runner === undefined && typeof frame.device === "string" && frame.device.length > 0) {
+    if (typeof frame.device === "string" && frame.device.length > 0) {
       state.device = frame.device;
     }
     state.ready = true;
     ws.serializeAttachment(state);
     const seq = this.seq();
     const gcFloor = this.gcFloor();
-    const full = this.runnerBehind(state.runner, cursor, cursor === null || cursor < gcFloor || cursor > seq);
-    const rows = this.visible(full || cursor === null ? this.rowsSince(0) : this.rowsSince(cursor), state.runner);
+    const full = cursor === null || cursor < gcFloor || cursor > seq;
+    const rows = full || cursor === null ? this.rowsSince(0) : this.rowsSince(cursor);
     send(ws, {
       t: "state",
       seq,
@@ -620,7 +414,7 @@ export class RegistryRoom implements DurableObject {
       send(ws, { t: "error", code: "bad_push", message: "hello first / malformed push" });
       return;
     }
-    const outcome = this.applyPushBatch(state.device, frame, state.runner);
+    const outcome = this.applyPushBatch(state.device, frame);
     if (!outcome.ok) {
       send(ws, { t: "error", code: outcome.code, message: outcome.message, ...refusedBatch(outcome) });
       return;
@@ -640,7 +434,6 @@ export class RegistryRoom implements DurableObject {
   private applyPushBatch(
     device: string,
     frame: Record<string, unknown>,
-    runner?: string
   ): PushRefusal | { ok: true; batch: string; seq: number; applied: number; rejected: RejectedOp[] } {
     const batch = typeof frame.batch === "string" ? frame.batch : "";
     if (batch === "" || !Array.isArray(frame.ops)) {
@@ -672,18 +465,9 @@ export class RegistryRoom implements DurableObject {
     const sessionsBefore = new Map<string, Row | undefined>();
     let applied = 0;
     const rejected: RejectedOp[] = [];
-    const reach = runner === undefined ? undefined : this.runnerReach(runner);
-    const children = runner === undefined ? undefined : this.runnerScope(runner).children;
     for (const op of ops) {
       const key = `${op.kind} ${op.id}`;
       const before = touched.get(key) ?? this.loadRow(op.kind, op.id);
-      if (runner !== undefined) {
-        const refusal = runnerOpRefusal(runner, before, op, reach!, children);
-        if (refusal !== null) {
-          rejected.push({ kind: op.kind, id: op.id, error: refusal });
-          continue;
-        }
-      }
       if (op.kind === "sessions" && !sessionsBefore.has(op.id)) sessionsBefore.set(op.id, before);
       const { row, changed } = applyOp(before, op);
       if (!changed || row === undefined) continue;
@@ -694,7 +478,6 @@ export class RegistryRoom implements DurableObject {
     if (applied > 0) {
       for (const row of touched.values()) {
         this.saveRow(row);
-        if (row.kind === "devices" && row.deleted) this.sql.exec("DELETE FROM meta WHERE key = ?", runnerSentKey(row.id));
       }
       if (this.env.REGISTRY_ROOM_WRITE_THROUGH === "1") this.setMeta("seq", String(nextSeq));
       this.markBackupDirty();
@@ -704,17 +487,10 @@ export class RegistryRoom implements DurableObject {
     const seq = applied > 0 ? nextSeq : this.seq();
     if (applied > 0) {
       const rows = [...touched.values()];
-      const views = new Map<string, RunnerView>();
       for (const socket of this.ctx.getWebSockets()) {
         const socketState = socket.deserializeAttachment() as SocketState | null;
         if (!socketState?.ready) continue;
-        const runner = socketState.runner;
-        let view: RunnerView | undefined;
-        if (runner !== undefined) {
-          view = views.get(runner) ?? this.runnerView(runner);
-          views.set(runner, view);
-        }
-        send(socket, { t: "rows", seq, rows: this.visible(rows, runner, view) });
+        send(socket, { t: "rows", seq, rows });
       }
       this.notifySessions(sessionsBefore, touched);
     }

@@ -17,7 +17,6 @@ local M = {}
 type Context = {
 	shown_device: () -> string?,
 	device_name: () -> string,
-	on_cloud: () -> boolean,
 	engine_params: (params: { [string]: any }) -> { [string]: any },
 	picker: () -> Node,
 	current: (id: string) -> boolean,
@@ -61,7 +60,7 @@ end
 
 local function can_rename(id: string): boolean
 	local a = find_agent(id)
-	return own(id) and a ~= nil and a.can_rename == true and not cx().on_cloud()
+	return own(id) and a ~= nil and a.can_rename == true
 end
 
 local function rename_problem(err: any): string
@@ -333,7 +332,7 @@ local function rows(id: string, nav: add_agent.Nav, controls: Controls): Node
 		end
 		table.insert(list, "skills_dollar")
 		table.insert(list, "skills_separate")
-		if a and a.installed and not own(id) and not cx().on_cloud() then
+		if a and a.installed and not own(id) then
 			table.insert(list, "update_policy")
 		end
 		if a and (a :: any).registry == true then
@@ -378,14 +377,11 @@ local function settings_page(id: string, nav: add_agent.Nav, controls: Controls)
 	local fallback = if first then first.name else id
 	local selected = tab(id)
 	local function available(): string
-		if cx().on_cloud() then
-			return "cloud"
-		end
 		return if agents.runtime_agent(id) then "runtime" else "models"
 	end
 	ui.effect(function()
 		local kind = available()
-		if kind == "cloud" or (selected:get() == "runtime" and kind ~= "runtime") then
+		if (selected:get() == "runtime" and kind ~= "runtime") then
 			selected:set("general")
 		end
 	end)
@@ -416,18 +412,14 @@ local function settings_page(id: string, nav: add_agent.Nav, controls: Controls)
 			return if a then a.name else fallback
 		end,
 		description = function(): string
-			return if cx().on_cloud()
-				then ui.t("settings.providers.dialog_body_cloud"):get()
-				else ui.t("settings.providers.dialog_body", { device = cx().device_name() }):get()
+			return ui.t("settings.providers.dialog_body", { device = cx().device_name() }):get()
 		end,
 		trail = cx().picker(),
 		trail_top = true,
 		ui.column {
 			w_full = true,
 			gap = "$space.4",
-			ui.show(function()
-				return not cx().on_cloud()
-			end, ui.presence(available, tab_bar, { w_full = true })),
+			ui.presence(available, tab_bar, { w_full = true }),
 			ui.presence(function(): string
 				return selected:get()
 			end, body, search_card.catalog_motion()),

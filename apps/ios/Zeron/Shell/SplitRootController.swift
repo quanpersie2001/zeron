@@ -347,10 +347,7 @@ final class SidebarViewController: UIViewController, UISearchResultsUpdating {
     private let list: SessionsViewController
     private let nav: UINavigationController
     private let search = UISearchController(searchResultsController: nil)
-    private var voiceBar: VoiceBarItem?
     private let toolbarProbe = UIView(frame: .zero)
-    private var voiceToken: AnyObject?
-    private var workspaceToken: AnyObject?
 
     var currentChatId: String? {
         get { list.currentChatId }
@@ -418,18 +415,6 @@ final class SidebarViewController: UIViewController, UISearchResultsUpdating {
         probe.isAccessibilityElement = false
         list.toolbarItems = [settings, options, .flexibleSpace(), probe, compose]
         nav.isToolbarHidden = false
-        let voiceBar = VoiceBarItem(app: app, host: self)
-        self.voiceBar = voiceBar
-        let syncVoice = { [weak self, weak voiceBar] in
-            guard let self, let voiceBar else { return }
-            let items = voiceBar.visible ? [settings, options, .flexibleSpace(), probe, voiceBar.item, compose] : [settings, options, .flexibleSpace(), probe, compose]
-            if self.list.toolbarItems?.count != items.count {
-                self.list.setToolbarItems(items, animated: self.view.window != nil)
-            }
-        }
-        voiceToken = app.voice.observe(syncVoice)
-        workspaceToken = app.observe(syncVoice)
-        syncVoice()
 
         let edge = UIView()
         edge.backgroundColor = Palette.hairline

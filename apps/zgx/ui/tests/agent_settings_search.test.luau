@@ -2,14 +2,12 @@ local PAGE = "#settings-page"
 local NAV = "#settings-nav"
 local FIELD = `{NAV} >> role:textbox "Search settings"`
 
-local function open(with_cloud: boolean?): any
+local function open(both: boolean?): any
 	local app = mount("shell_fixture.luau")
 	app:resize(1200, 900)
 	app:frames(30)
+	if both then app:set_state("settings_stub_agents_both", true) end
 	app:command("settings_stub.sign_in")
-	if with_cloud then
-		app:command("cloud_stub.offer")
-	end
 	app:command("shell.settings")
 	app:frames(20)
 	return app
@@ -51,10 +49,6 @@ end)
 test("settings search moves from one agent's page to the right one", function()
 	local app = open(true)
 	providers(app)
-	app:click(`{PAGE} >> role:button "Device"`)
-	app:frames(10)
-	app:click('role:menuitem "Cloud"')
-	app:frames(30)
 	app:click(`{PAGE} >> role:button "Codex settings"`)
 	app:frames(30)
 	expect(page(app)).to_contain('heading "Codex"')
@@ -276,17 +270,6 @@ test("settings search prefers an installed agent for runtime rows", function()
 	expect(app:state("settings_search_lit")).to_be("binary_path")
 end)
 
-test("settings search runtime entries do not open on Cloud", function()
-	local app = open(true)
-	providers(app)
-	app:click(`{PAGE} >> role:button "Device"`)
-	app:frames(10)
-	app:click('role:menuitem "Cloud"')
-	app:frames(30)
-	choose(app, "binary path")
-	expect(page(app)).to_contain('heading "Harnesses"')
-	expect(app:has(`{PAGE} >> #setting-binary_path`)).to_be(false)
-end)
 
 test("settings search follows a lit row once while agents publish", function()
 	local app = open()
@@ -429,18 +412,4 @@ test("settings search lists a runtime row only when an agent on the device has i
 	app:set_state("agents", { state = "ready", list = { listed("fx", "Fx", "fx", { "binary", "env" }), gemini } })
 	app:frames(20)
 	expect(offered(app, "sign-in method", "Sign-in method")).to_be(true)
-end)
-
-test("settings search lists no runtime rows on Cloud", function()
-	local app = open(true)
-	providers(app)
-	expect(offered(app, "binary path", "Binary path")).to_be(true)
-	app:fill(FIELD, "")
-	app:frames(10)
-	app:click(`{PAGE} >> role:button "Device"`)
-	app:frames(10)
-	app:click('role:menuitem "Cloud"')
-	app:frames(30)
-	expect(offered(app, "binary path", "Binary path")).to_be(false)
-	expect(offered(app, "config directory", "Config directory")).to_be(false)
 end)

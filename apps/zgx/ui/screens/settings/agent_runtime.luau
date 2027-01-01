@@ -16,7 +16,6 @@ type Context = {
 	engine_params: (params: { [string]: any }) -> { [string]: any },
 	current: (id: string) -> boolean,
 	remote: (() -> boolean)?,
-	on_cloud: (() -> boolean)?,
 }
 
 local function device_key(device: string?): string
@@ -586,9 +585,6 @@ end
 
 local function watch(id: string, c: Context)
 	ui.effect(function()
-		if c.on_cloud and c.on_cloud() then
-			return
-		end
 		local device = device_key(c.shown_device())
 		local ticket = reload_ticket(id):get() + agents.launch_changes:get()
 		if loaded_device(id):peek() ~= device then

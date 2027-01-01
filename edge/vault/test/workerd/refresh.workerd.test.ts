@@ -74,8 +74,8 @@ describe("codex refresh", () => {
 
   it("two concurrent grants share exactly ONE upstream refresh", async () => {
     const { userId, caller, device, tokens } = await withCodex(30 * 60_000);
-    const cloud = await enroll(caller, "cloud");
-    value(await vault().authorize(caller, "codex", [device.deviceId, cloud.deviceId]));
+    const secondDevice = await enroll(caller, "laptop");
+    value(await vault().authorize(caller, "codex", [device.deviceId, secondDevice.deviceId]));
 
     const fresh = fakeJwt({ exp: sec(Date.now() + 10 * DAY), jti: "fresh" });
     let release!: () => void;
@@ -91,7 +91,7 @@ describe("codex refresh", () => {
     await vi.waitFor(() => expect(upstream.count(CODEX_TOKEN_URL)).toBe(1));
     let secondSettled = false;
     const second = vault()
-      .grant(caller, await signedGrant(cloud, userId, "codex"))
+      .grant(caller, await signedGrant(secondDevice, userId, "codex"))
       .finally(() => (secondSettled = true));
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(secondSettled).toBe(false);

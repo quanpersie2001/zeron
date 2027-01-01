@@ -61,7 +61,7 @@ jobs:
             apps/zgx/src apps/zgx/native apps/zgx/pixels apps/zgx/assets apps/zgx/.cargo \
             apps/zgx/build.rs apps/zgx/Cargo.toml apps/zgx/Cargo.lock \
             dist/macos scripts/package-zgx-macos.sh scripts/ci/ghostty-cache.sh .github/actions/setup-sccache "${windows_package_paths[@]}"
-          scope edge edge apps/card-web
+          scope edge edge
           scope installer edge/src/install.sh scripts/package-linux.sh scripts/test-linux-desktop-entry.sh dist/zeron.desktop dist/zeron.png scripts/ci/apt-install.sh
           scope windows-package "${windows_package_paths[@]}"
           mobile_paths=("${toolchain_paths[@]}" crates/mobile crates/mobile-bindgen crates/client assets/fonts .github/actions/setup-sccache)
@@ -91,7 +91,7 @@ jobs:
           save-rust-cache: 'false'
           apt-cache: core
           apt-packages: libasound2-dev libfontconfig1-dev libfreetype-dev pkg-config cmake
-      - name: Harness, engine, sync, update, doc, preview, MCP and voice tests
+      - name: Harness, engine, sync, update, doc, preview, MCP and dictation tests
         if: needs.scope.outputs.engine == 'true'
         run: |
           scripts/ci/test-core.sh -p zeron \
@@ -111,7 +111,7 @@ jobs:
           cache-dependency-path: |
             edge/package-lock.json
             edge/vault/package-lock.json
-      - name: Exercise the coordinator and card pages
+      - name: Exercise the coordinator
         if: needs.scope.outputs.edge == 'true'
         working-directory: edge
         run: |

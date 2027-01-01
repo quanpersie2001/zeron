@@ -99,7 +99,7 @@ setting skips transitions and softens activity indicators.
 ## Verification
 
 [Windows CI](../../.github/workflows/windows.yml) runs the Windows harness,
-CLI, updater, engine, and voice-media suites, builds the release `zeron`
+CLI, updater, and engine suites, builds the release `zeron`
 binary, verifies portable ZIP and Inno Setup installer packaging
 (`scripts/package-windows.ps1` and `scripts/test-windows-installer.ps1`), and
 checks isolated CLI startup without `HOME`. Shared Rust regressions run on

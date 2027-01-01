@@ -30,8 +30,7 @@ export const isCaller = (value: unknown): value is VaultCaller => {
   if (typeof value !== "object" || value === null) return false;
   const caller = value as Partial<VaultCaller>;
   if (!isId(caller.userId) || typeof caller.orgId !== "string") return false;
-  if (caller.kind === "user") return caller.deviceId === undefined || isId(caller.deviceId);
-  return caller.kind === "runner" && isId(caller.deviceId);
+  return caller.kind === "user" && (caller.deviceId === undefined || isId(caller.deviceId));
 };
 
 export const parseDeviceList = (value: unknown): string[] | undefined => {

@@ -36,7 +36,7 @@ function M.back()
 		i -= 1
 		local s = order[i]
 		local signin = s == "signin" and state.path:peek() == "signed_in"
-		if s ~= "username" and s ~= "org" and not signin then
+		if not signin then
 			state.step:set(s)
 			return
 		end
@@ -76,12 +76,7 @@ local ASK = 4000
 
 function M.signed_in()
 	state.path:set("signed_in")
-	state.claimed:set(false)
-	state.card:set(nil)
-	state.card_dealt:set(false)
-	state.name_done:set(false)
-	M.forget_org()
-	local pending = 3
+	local pending = 2
 	local account_done: { string } = {}
 	local went = false
 	asking = true
@@ -105,17 +100,19 @@ function M.signed_in()
 		account_done = ids
 		answered()
 	end, answered)
-	api.username():after(function(name: string?)
-		state.name_done:set(name ~= nil)
+	local current_org = (auth.account:peek() :: any).organization_id
+	if current_org and current_org ~= "" then
+		state.last_org:set(current_org)
 		answered()
-	end, answered)
-	api.orgs():after(function(orgs: { api.Org })
-		local org = M.existing_org(orgs)
-		if org then
-			M.work_in(org)
-		end
-		answered()
-	end, answered)
+	else
+		api.orgs():after(function(orgs: { api.Org })
+			local org = M.existing_org(orgs)
+			if org then
+				M.work_in(org)
+			end
+			answered()
+		end, answered)
+	end
 end
 
 function M.start_run(account_done: { string })
@@ -167,22 +164,11 @@ end
 
 function M.work_in(org: api.Org)
 	state.last_org:set(org.organization_id)
-	state.org_name:set(org.name or "")
-	state.org_admin:set(org.role == "admin")
-	state.org_done:set(true)
 	api.choose_org(org.organization_id):after(function() end, function() end)
-end
-
-function M.forget_org()
-	state.org_done:set(false)
-	state.org_admin:set(false)
-	state.org_name:set("")
-	state.invited:set({})
 end
 
 function M.skip_sign_in()
 	state.path:set("skipped")
-	state.name_done:set(false)
 	M.start_run({})
 end
 
@@ -190,35 +176,10 @@ function M.sign_in_failed()
 	state.signin:set("failed")
 end
 
-function M.claimed_username(card: api.Card)
-	state.card:set(card)
-	state.card_dealt:set(false)
-	state.claimed:set(true)
-	state.step:set("card")
-end
-
-function M.has_username()
-	state.name_done:set(true)
-	M.next()
-end
-
 function M.signed_out()
-	state.wall_again:set(true)
-	state.card:set(nil)
-	state.card_dealt:set(false)
 	state.signin:set("ready")
 	state.path:set("skipped")
-	state.name_done:set(false)
-	state.claimed:set(false)
-	M.forget_org()
 	state.step:set("signin")
-end
-
-function M.org_made(organization_id: string, name: string)
-	state.last_org:set(organization_id)
-	state.org_name:set(name)
-	state.org_admin:set(true)
-	state.step:set("invite")
 end
 
 function M.apply_scheme(mode: state.Appearance)

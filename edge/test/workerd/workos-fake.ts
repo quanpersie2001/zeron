@@ -216,7 +216,12 @@ export const createWorkOsFake = () => {
       const prefix = grant === "authorization_code" ? "code:" : "rt:";
       const user = raw.startsWith(prefix) ? users.find((u) => u.id === raw.slice(prefix.length)) : undefined;
       if (!user) return reply(400, { error: "invalid_grant", error_description: "Invalid code." });
-      return reply(200, { user: { object: "user", ...user }, access_token: user.id, refresh_token: `rt:${user.id}` });
+      const orgId = typeof body.organization_id === "string" && body.organization_id ? body.organization_id : undefined;
+      return reply(200, {
+        user: { object: "user", ...user },
+        access_token: orgId ? `${user.id}@${orgId}` : user.id,
+        refresh_token: `rt:${user.id}`
+      });
     }
     if (request.method === "POST" && url.pathname === "/organizations") {
       const org = { id: `org_fake${++next}`, name: body.name as string };

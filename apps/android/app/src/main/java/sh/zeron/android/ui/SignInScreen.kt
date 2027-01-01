@@ -14,16 +14,13 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -44,7 +41,6 @@ import sh.zeron.android.core.AppModel
 fun SignInScreen(model: AppModel) {
     val context = LocalContext.current
     val error by model.signInError.collectAsState()
-    val orgs by model.orgChoice.collectAsState()
     Column(
         Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 28.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -90,25 +86,5 @@ fun SignInScreen(model: AppModel) {
             Spacer(Modifier.height(20.dp))
             Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
         }
-    }
-    orgs?.let { (list, choice) ->
-        AlertDialog(
-            onDismissRequest = { choice.complete(null) },
-            title = { Text("Choose an organization") },
-            text = {
-                Column {
-                    for (org in list) {
-                        ListItem(
-                            headlineContent = { Text(org.name) },
-                            trailingContent = {
-                                TextButton(onClick = { choice.complete(org) }) { Text("Open") }
-                            },
-                        )
-                    }
-                }
-            },
-            confirmButton = {},
-            dismissButton = { TextButton(onClick = { choice.complete(null) }) { Text("Cancel") } },
-        )
     }
 }

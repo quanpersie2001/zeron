@@ -1,6 +1,6 @@
 # Agent Orchestration · Zeron
 
-Bản thiết kế để thảo luận · Cập nhật 01/01/2027 · Đối chiếu Zeron `a4cea49a6`. Chưa triển khai các thay đổi đề xuất.
+Thiết kế ban đầu đối chiếu Zeron `a4cea49a6`. Đã cập nhật [trạng thái triển khai](roadmap.md) theo `origin/master` tại `4d9625b04` ngày 01/01/2027. [Glossary #25](../../done/glossary.md) và [Take over #26](../../done/take-over.md) đã merge. Tiếp theo là kiểm chứng recovery.
 
 Một chat có thể tìm lại cuộc trao đổi ở project khác, giao hai phần việc độc lập, sửa chỉ dẫn trong lúc chạy và nhận đúng kết quả dù engine khởi động lại. Khi công việc dài qua nhiều phiên hoặc nhiều agent cần nhìn chung tiến độ, người dùng có thể gắn thêm Task.
 

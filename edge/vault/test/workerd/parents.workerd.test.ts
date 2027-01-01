@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { VaultCaller } from "../../src/api";
 import { makeDevice } from "../support";
-import { enroll, runnerCaller, setup, signedGrant, value, vault } from "./helpers";
+import { enroll, setup, signedGrant, value, vault } from "./helpers";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -10,50 +10,49 @@ const KEY = "sk-ant-api03-parents-test-key-4242";
 const enrollChild = async (caller: VaultCaller, parentId: string) => {
   const child = await makeDevice(`session-${crypto.randomUUID()}`);
   value(
-    await vault().enrollDevice(caller, { deviceId: child.deviceId, kind: "cloud", publicKey: child.publicKey, parentId })
+    await vault().enrollDevice(caller, { deviceId: child.deviceId, kind: "laptop", publicKey: child.publicKey, parentId })
   );
   return child;
 };
 
 const connectedForCloud = async () => {
   const ctx = await setup();
-  const cloudId = `cloud-${crypto.randomUUID()}`;
-  value(await vault().putCredential(ctx.caller, "anthropic-key", { material: { key: KEY }, authorizedDevices: [cloudId] }));
-  return { ...ctx, cloudId };
+  const parentId = `device-${crypto.randomUUID()}`;
+  value(await vault().putCredential(ctx.caller, "anthropic-key", { material: { key: KEY }, authorizedDevices: [parentId] }));
+  return { ...ctx, parentId };
 };
 
 describe("parent devices", () => {
   it("a session device is authorized through its parent", async () => {
-    const { userId, caller, device: laptop, cloudId } = await connectedForCloud();
-    const child = await enrollChild(caller, cloudId);
+    const { userId, caller, device: laptop, parentId } = await connectedForCloud();
+    const child = await enrollChild(caller, parentId);
 
     expect(value(await vault().grant(caller, await signedGrant(child, userId, "anthropic-key"))).accessToken).toBe(KEY);
-    const runner = runnerCaller(userId, child.deviceId);
-    expect(value(await vault().grant(runner, await signedGrant(child, userId, "anthropic-key"))).accessToken).toBe(KEY);
+    expect(value(await vault().grant(caller, await signedGrant(child, userId, "anthropic-key"))).accessToken).toBe(KEY);
 
     expect(await vault().grant(caller, await signedGrant(laptop, userId, "anthropic-key"))).toMatchObject({
       ok: false,
       error: "not_authorized"
     });
-    const stray = await enrollChild(caller, "cloud-other");
+    const stray = await enrollChild(caller, "device-other");
     expect(await vault().grant(caller, await signedGrant(stray, userId, "anthropic-key"))).toMatchObject({
       ok: false,
       error: "not_authorized"
     });
 
     const status = value(await vault().status(caller));
-    expect(status.devices.find((d) => d.deviceId === child.deviceId)).toMatchObject({ kind: "cloud", parentId: cloudId });
+    expect(status.devices.find((d) => d.deviceId === child.deviceId)).toMatchObject({ kind: "laptop", parentId: parentId });
     expect(status.devices.find((d) => d.deviceId === laptop.deviceId)?.parentId).toBeUndefined();
   });
 
   it("revoking a parent that never enrolled a key refuses all its children, present and future", async () => {
-    const { userId, caller, cloudId } = await connectedForCloud();
-    const first = await enrollChild(caller, cloudId);
-    const second = await enrollChild(caller, cloudId);
+    const { userId, caller, parentId } = await connectedForCloud();
+    const first = await enrollChild(caller, parentId);
+    const second = await enrollChild(caller, parentId);
     value(await vault().grant(caller, await signedGrant(first, userId, "anthropic-key")));
 
-    const status = value(await vault().revokeDevice(caller, cloudId));
-    expect(status.devices.find((d) => d.deviceId === cloudId)?.revokedAt).toBeTypeOf("number");
+    const status = value(await vault().revokeDevice(caller, parentId));
+    expect(status.devices.find((d) => d.deviceId === parentId)?.revokedAt).toBeTypeOf("number");
     for (const child of [first, second]) {
       expect(status.devices.find((d) => d.deviceId === child.deviceId)?.revokedAt).toBeTypeOf("number");
       expect(await vault().grant(caller, await signedGrant(child, userId, "anthropic-key"))).toMatchObject({
@@ -63,14 +62,14 @@ describe("parent devices", () => {
     }
     const late = await makeDevice("session-late");
     expect(
-      await vault().enrollDevice(caller, { deviceId: late.deviceId, kind: "cloud", publicKey: late.publicKey, parentId: cloudId })
+      await vault().enrollDevice(caller, { deviceId: late.deviceId, kind: "laptop", publicKey: late.publicKey, parentId: parentId })
     ).toMatchObject({ ok: false, error: "device_revoked" });
   });
 
   it("revoking an enrolled parent refuses its children; revoking a child affects only that child", async () => {
     const ctx = await setup();
     const { userId, caller } = ctx;
-    const parent = await enroll(caller, "cloud");
+    const parent = await enroll(caller, "laptop");
     value(await vault().putCredential(caller, "anthropic-key", { material: { key: KEY }, authorizedDevices: [parent.deviceId] }));
     const keep = await enrollChild(caller, parent.deviceId);
     const drop = await enrollChild(caller, parent.deviceId);
@@ -93,22 +92,22 @@ describe("parent devices", () => {
   });
 
   it("parents are one level deep", async () => {
-    const { caller, cloudId } = await connectedForCloud();
-    const child = await enrollChild(caller, cloudId);
+    const { caller, parentId } = await connectedForCloud();
+    const child = await enrollChild(caller, parentId);
     const grandchild = await makeDevice("session-nested");
     expect(
       await vault().enrollDevice(caller, {
         deviceId: grandchild.deviceId,
-        kind: "cloud",
+        kind: "laptop",
         publicKey: grandchild.publicKey,
         parentId: child.deviceId
       })
     ).toMatchObject({ ok: false, error: "bad_request" });
     expect(
-      await vault().enrollDevice(caller, { deviceId: grandchild.deviceId, kind: "cloud", publicKey: grandchild.publicKey, parentId: grandchild.deviceId })
+      await vault().enrollDevice(caller, { deviceId: grandchild.deviceId, kind: "laptop", publicKey: grandchild.publicKey, parentId: grandchild.deviceId })
     ).toMatchObject({ ok: false, error: "bad_request" });
     expect(
-      await vault().enrollDevice(caller, { deviceId: grandchild.deviceId, kind: "cloud", publicKey: grandchild.publicKey, parentId: "bad\nid" })
+      await vault().enrollDevice(caller, { deviceId: grandchild.deviceId, kind: "laptop", publicKey: grandchild.publicKey, parentId: "bad\nid" })
     ).toMatchObject({ ok: false, error: "bad_request" });
   });
 });

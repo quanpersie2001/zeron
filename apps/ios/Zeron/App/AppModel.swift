@@ -67,9 +67,7 @@ final class AppModel {
         var awaiting = 0
     }
 
-    @MainActor lazy var voice = RemoteVoiceController(app: self)
     @MainActor lazy var terminals = TerminalStore(app: self)
-    @MainActor lazy var cloud = CloudStore(app: self)
     private(set) var client: CoreClient?
     private(set) var frontPage = FrontPage()
     private(set) var archived: [SessionRowVM] = []
@@ -225,7 +223,6 @@ final class AppModel {
             if case .workOs = credentials { Credentials.store(credentials) }
             refreshWorkspace()
             client?.preloadSessions()
-            backfillProfile()
             clock?.invalidate()
             clock = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in self?.refreshWorkspace() }
             return true
@@ -257,23 +254,43 @@ final class AppModel {
         return id
     }
 
-    func signIn(code: String, chooseOrg: @escaping ([AuthOrg]) async -> AuthOrg?) async throws {
+    func signIn(code: String) async throws {
         let edge = Self.edgeURL
         let exchange = try await authExchangeCode(edgeUrl: edge, code: code)
-        let orgs = try await authListOrgs(edgeUrl: edge, accessToken: exchange.tokens.accessToken)
-        guard !orgs.isEmpty else { throw CoreError.Auth(message: "This account isn't in an organization yet.") }
-        guard let org = orgs.count == 1 ? orgs[0] : await chooseOrg(orgs) else { return }
-        let tokens = try await authRefresh(edgeUrl: edge, refreshToken: exchange.tokens.refreshToken, organizationId: org.organizationId)
+        let orgId: String
+        let tokens: AuthTokens
+        if let jwtOrg = Self.jwtOrgId(exchange.tokens.accessToken) {
+            orgId = jwtOrg
+            tokens = exchange.tokens
+        } else {
+            let orgs = try await authListOrgs(edgeUrl: edge, accessToken: exchange.tokens.accessToken)
+            guard let org = orgs.first else {
+                throw CoreError.Auth(message: "Couldn't open your workspace. Try signing in again.")
+            }
+            orgId = org.organizationId
+            tokens = try await authRefresh(edgeUrl: edge, refreshToken: exchange.tokens.refreshToken, organizationId: orgId)
+        }
         let user = exchange.user
         let name = [user.firstName, user.lastName].compactMap { $0?.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: " ")
-        AccountProfile(name: name.nonEmpty, email: user.email, orgName: org.name).save()
-        let started = await MainActor.run { start(.workOs(userId: exchange.user.id, orgId: org.organizationId, tokens: tokens)) }
+        AccountProfile(name: name.nonEmpty, email: user.email).save()
+        let started = await MainActor.run { start(.workOs(userId: exchange.user.id, orgId: orgId, tokens: tokens)) }
         guard started else { throw CoreError.Auth(message: "Couldn't open your workspace. Try signing in again.") }
         await MainActor.run { onSignedIn?() }
     }
 
+    private static func jwtOrgId(_ jwt: String) -> String? {
+        let parts = jwt.split(separator: ".")
+        guard parts.count >= 2 else { return nil }
+        var base64 = parts[1].replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        let rem = base64.count % 4
+        if rem > 0 { base64 += String(repeating: "=", count: 4 - rem) }
+        guard let data = Data(base64Encoded: base64),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let org = json["org_id"] as? String, !org.isEmpty else { return nil }
+        return org
+    }
+
     @MainActor func signOut() {
-        voice.stop()
         forgetOnSignOut = true
         onSignOut?()
     }
@@ -281,7 +298,6 @@ final class AppModel {
     private var forgetOnSignOut = false
 
     @MainActor func signOutLocally() {
-        voice.stop()
         terminals.signOut()
         endDeliveryBackgroundTask()
         lastDeliveryActivity = .distantPast
@@ -291,7 +307,6 @@ final class AppModel {
         AccountProfile.clear()
         clock?.invalidate()
         if forgetOnSignOut { try? FileManager.default.removeItem(at: Self.coreDir) }
-        cloud.reset()
         forgetOnSignOut = false
         frontPage = FrontPage()
         archived = []
@@ -717,25 +732,11 @@ final class AppModel {
     var accountDetail: String {
         if isDemo { return "Offline demo workspace" }
         let p = AccountProfile.load()
-        return [p.name != nil ? p.email : nil, p.orgName].compactMap { $0 }.joined(separator: " · ").nonEmpty ?? "Zeron account"
-    }
-
-    private func backfillProfile() {
-        guard case let .workOs(_, orgId, tokens)? = Credentials.stored(), AccountProfile.load().orgName == nil else { return }
-        let edge = Self.edgeURL
-        Task { @MainActor [weak self] in
-            guard let orgs = try? await authListOrgs(edgeUrl: edge, accessToken: tokens.accessToken),
-                  let org = orgs.first(where: { $0.organizationId == orgId })
-            else { return }
-            var p = AccountProfile.load()
-            p.orgName = org.name
-            p.save()
-            self?.observers.values.forEach { $0() }
-        }
+        return (p.name != nil ? p.email : nil)?.nonEmpty ?? "Zeron account"
     }
 
     @MainActor var projectOptions: [ProjectOption] {
-        rawProjects.filter { !$0.isCloud || isDemo || cloud.available }.map { ProjectOption(id: $0.id, name: $0.name, path: $0.path, device: $0.deviceId, deviceName: $0.deviceName ?? deviceName($0.deviceId), online: $0.deviceOnline, git: $0.gitDetected, groupKey: $0.groupKey, groupName: $0.groupName, colorIndex: Int($0.colorIndex), isCloud: $0.isCloud, githubRepo: $0.githubRepo) }
+        rawProjects.filter { !$0.isCloud }.map { ProjectOption(id: $0.id, name: $0.name, path: $0.path, device: $0.deviceId, deviceName: $0.deviceName ?? deviceName($0.deviceId), online: $0.deviceOnline, git: $0.gitDetected, groupKey: $0.groupKey, groupName: $0.groupName, colorIndex: Int($0.colorIndex), githubRepo: $0.githubRepo) }
     }
 
     var hostOptions: [HostOption] {
@@ -755,29 +756,6 @@ final class AppModel {
             out += models.map { ModelChoice(harness: h.id, harnessLabel: h.label, id: $0.id, label: $0.label, efforts: $0.reasoningLevels, detail: $0.description) }
         }
         return out
-    }
-
-    private var unsentCloudChat: (key: String, chatId: String)?
-
-    static let cloudHarnesses = [
-        "claude-code", "codex", "cursor", "devin", "grok", "hermes", "fx", "pi", "opencode", "antigravity", "muse",
-    ]
-
-    func cloudModels() async -> [ModelChoice] {
-        guard let client else { return [] }
-        let lists = await withTaskGroup(of: (Int, [ModelChoice]).self) { group in
-            for (i, h) in Self.cloudHarnesses.enumerated() {
-                group.addTask {
-                    let label = HarnessNames.label(h)
-                    let models = await client.cloudModels(harness: h).map { ModelChoice(harness: h, harnessLabel: label, id: $0.id, label: $0.label, efforts: $0.reasoningLevels, detail: $0.description) }
-                    return (i, models)
-                }
-            }
-            var byIndex: [Int: [ModelChoice]] = [:]
-            for await (i, models) in group { byIndex[i] = models }
-            return byIndex
-        }
-        return Self.cloudHarnesses.indices.flatMap { lists[$0] ?? [] }
     }
 
     func listFolders(deviceId: String, path: String?) async -> FolderListing? {
@@ -806,30 +784,6 @@ final class AppModel {
         guard let client, let p = rawProjects.first(where: { $0.id == projectId }) else { return [] }
         let refs = (try? await client.listRefs(deviceId: p.deviceId, repoPath: p.path)) ?? []
         return refs.sorted { $0.current && !$1.current }.map(\.name)
-    }
-
-    @MainActor
-    func createCloudSession(draft: NewSessionDraft, text: String, images: [StagedImage]) async throws -> String {
-        guard let client, let spaceId = draft.projectId else { throw CoreError.Closed }
-        let config = ChatConfig(harness: draft.harness, model: draft.model, reasoning: draft.effort, modelOptions: [:], sandbox: .workspaceWrite)
-        let chatId: String
-        let key = "\(spaceId)|\(draft.branch ?? "")|\(draft.harness)|\(draft.model ?? "")"
-        if let unsent = unsentCloudChat, unsent.key == key, client.sessionRow(chatId: unsent.chatId) != nil {
-            chatId = unsent.chatId
-        } else {
-            chatId = try await client.createCloudSession(spaceId: spaceId, config: config, branch: draft.branch, title: nil)
-            unsentCloudChat = (key, chatId)
-        }
-        let handle = try client.openSession(chatId: chatId)
-        _ = try handle.send(request: SendRequest(text: text, attachments: images.map(\.outgoing), worktree: nil, busy: .queue))
-        unsentCloudChat = nil
-        noteDeliveryActivity()
-        refreshWorkspace()
-        return chatId
-    }
-
-    func cloudBranches(repo: String) async -> [String] {
-        (try? await client?.githubBranches(repo: repo)) ?? []
     }
 
     static func worktreeSpec(draft: NewSessionDraft, project: ProjectView?) -> WorktreeSpec? {
@@ -965,7 +919,6 @@ enum Keychain {
 struct AccountProfile: Codable {
     var name: String?
     var email: String?
-    var orgName: String?
 
     private static let service = "sh.zeron.ios"
     private static let account = "profile"

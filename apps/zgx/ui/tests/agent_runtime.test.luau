@@ -73,14 +73,11 @@ local function agent(id: string, name: string, mark: string, fields: { string }?
 	}
 end
 
-local function open(with_cloud: boolean?): any
+local function open(): any
 	local app = mount("shell_fixture.luau")
 	app:resize(1200, 900)
 	app:frames(30)
 	app:command("settings_stub.sign_in")
-	if with_cloud then
-		app:command("cloud_stub.offer")
-	end
 	app:command("shell.settings")
 	app:frames(20)
 	app:click(`{NAV} >> role:tab "Harnesses"`)
@@ -104,15 +101,9 @@ local function put_agents(app: any, list: { any })
 	app:frames(20)
 end
 
-local function cloud(app: any)
-	app:click(`{PAGE} >> role:button "Device"`)
-	app:frames(10)
-	app:click('role:menuitem "Cloud"')
-	app:frames(30)
-end
 
-test("runtime tabs show for Claude on General first, and not for an unsupported agent or Cloud", function()
-	local app = open(true)
+test("runtime tabs show for Claude on General first, and not for an unsupported agent", function()
+	local app = open()
 	settings(app, "Claude Code")
 	expect(app:has(`{PAGE} >> role:tab "General"`)).to_be(true)
 	expect(app:has(`{PAGE} >> role:tab "Runtime"`)).to_be(true)
@@ -126,17 +117,10 @@ test("runtime tabs show for Claude on General first, and not for an unsupported 
 	expect(app:has(`{PAGE} >> role:tab "General"`)).to_be(true)
 	expect(app:has(`{PAGE} >> role:tab "Models"`)).to_be(true)
 	expect(call_count(app, "settings.engine:GetAgentLaunch:cursor:here")).to_be(0)
-	app:click(`{PAGE} >> "Harnesses"`)
-	app:frames(30)
-	cloud(app)
-	settings(app, "Codex")
-	expect(app:has(`{PAGE} >> role:tab "Runtime"`)).to_be(false)
-	expect(app:has(`{PAGE} >> role:tab "General"`)).to_be(false)
-	expect(call_count(app, "settings.engine:GetAgentLaunch:codex:cloud")).to_be(0)
 end)
 
 test("runtime tab round trip keeps the General switches without another read", function()
-	local app = open(false)
+	local app = open()
 	settings(app, "Claude Code")
 	local switch = `{PAGE} >> role:switch "Only Zeron's MCP servers"`
 	app:click(switch)
@@ -155,7 +139,7 @@ test("runtime tab round trip keeps the General switches without another read", f
 end)
 
 test("runtime shows binary, arguments after Zeron's own and variables for Fx", function()
-	local app = open(false)
+	local app = open()
 	put_agents(app, { agent("fx", "Fx", "fx", { "binary", "args", "env" }) })
 	runtime(app, "Fx")
 	expect(asked(app, "settings.engine:GetAgentLaunch:fx:here")).to_be(true)
@@ -180,7 +164,7 @@ test("runtime shows binary, arguments after Zeron's own and variables for Fx", f
 end)
 
 test("runtime shows binary, arguments and variables for OpenCode with its own example", function()
-	local app = open(false)
+	local app = open()
 	put_agents(app, { agent("opencode", "OpenCode", "opencode", { "binary", "args", "env" }) })
 	runtime(app, "OpenCode")
 	expect(asked(app, "settings.engine:GetAgentLaunch:opencode:here")).to_be(true)
@@ -192,7 +176,7 @@ test("runtime shows binary, arguments and variables for OpenCode with its own ex
 end)
 
 test("runtime still shows binary, arguments and variables for Claude", function()
-	local app = open(false)
+	local app = open()
 	runtime(app, "Claude Code")
 	expect(app:has(`{PAGE} >> role:textbox "Binary path"`)).to_be(true)
 	expect(app:has(`{PAGE} >> role:textbox "Launch arguments"`)).to_be(true)
@@ -202,14 +186,14 @@ test("runtime still shows binary, arguments and variables for Claude", function(
 end)
 
 test("runtime says when a settings file was set aside", function()
-	local app = open(false)
+	local app = open()
 	app:set_state("settings_stub_launch_set_aside", "/data/agent-launch.json.bad")
 	runtime(app, "Claude Code")
 	expect(shows(app, PAGE, "set aside as /data/")).to_be(true)
 end)
 
 test("runtime an older engine without fields still shows all three for a supported agent", function()
-	local app = open(false)
+	local app = open()
 	app:set_state("settings_stub_launch_old", true)
 	runtime(app, "Claude Code")
 	expect((app:state("settings_agent_runtime_view_claude-code") :: any).fields).to_be(nil)
@@ -227,7 +211,7 @@ end)
 
 for _, mode in { "pending", "offline", "outdated" } do
 	test(`runtime tab stays hidden for Cursor when a launch view would be {mode}`, function()
-		local app = open(false)
+		local app = open()
 		if mode == "pending" then
 			app:set_state("settings_stub_launch_get_wait", true)
 		else
@@ -242,7 +226,7 @@ for _, mode in { "pending", "offline", "outdated" } do
 end
 
 test("runtime tab shows for Fx from its descriptor and loads only when opened", function()
-	local app = open(false)
+	local app = open()
 	put_agents(app, { agent("fx", "Fx", "fx", { "binary", "env" }) })
 	settings(app, "Fx")
 	expect(app:has(`{PAGE} >> role:tab "Runtime"`)).to_be(true)
@@ -253,7 +237,7 @@ test("runtime tab shows for Fx from its descriptor and loads only when opened", 
 end)
 
 test("runtime tab follows the old agent list when an older engine sends no fields", function()
-	local app = open(false)
+	local app = open()
 	put_agents(app, { agent("codex", "Codex", "openai"), agent("fx", "Fx", "fx") })
 	settings(app, "Codex")
 	expect(app:has(`{PAGE} >> role:tab "Runtime"`)).to_be(true)
@@ -263,25 +247,9 @@ test("runtime tab follows the old agent list when an older engine sends no field
 	expect(app:has(`{PAGE} >> role:tab "Runtime"`)).to_be(false)
 end)
 
-test("runtime switches back to General when the device becomes Cloud", function()
-	local app = open(true)
-	runtime(app, "Claude Code")
-	expect(app:has(`{PAGE} >> role:textbox "Binary path"`)).to_be(true)
-	cloud(app)
-	expect(app:has(`{PAGE} >> role:tab "Runtime"`)).to_be(false)
-	expect(app:has(`{PAGE} >> role:textbox "Binary path"`)).to_be(false)
-	expect(shows(app, PAGE, "Native subagents")).to_be(true)
-	app:click(`{PAGE} >> role:button "Device"`)
-	app:frames(10)
-	app:click('role:menuitem "MacBook Pro"')
-	app:frames(30)
-	expect(app:has(`{PAGE} >> role:tab "Runtime"`)).to_be(true)
-	expect(app:has(`{PAGE} >> role:textbox "Binary path"`)).to_be(false)
-	expect(shows(app, PAGE, "Native subagents")).to_be(true)
-end)
 
 test("runtime loads and shows the launch values and notes", function()
-	local app = open(false)
+	local app = open()
 	runtime(app, "Claude Code")
 	expect(asked(app, "settings.engine:GetAgentLaunch:claude-code:here")).to_be(true)
 	expect(app:has(`{PAGE} >> role:textbox "Binary path"`)).to_be(true)
@@ -294,7 +262,7 @@ test("runtime loads and shows the launch values and notes", function()
 end)
 
 test("runtime Enter saves the binary path with the engine params and shows the saved view", function()
-	local app = open(false)
+	local app = open()
 	runtime(app, "Claude Code")
 	app:fill(`{PAGE} >> role:textbox "Binary path"`, "/custom/claude")
 	app:key("Enter")
@@ -305,7 +273,7 @@ test("runtime Enter saves the binary path with the engine params and shows the s
 end)
 
 test("runtime clearing the binary path sends an empty patch and returns to the automatic one", function()
-	local app = open(false)
+	local app = open()
 	runtime(app, "Claude Code")
 	app:fill(`{PAGE} >> role:textbox "Binary path"`, "/custom/claude")
 	app:key("Enter")
@@ -318,7 +286,7 @@ test("runtime clearing the binary path sends an empty patch and returns to the a
 end)
 
 test("runtime the binary clear button saves an empty path once, not the edited text first", function()
-	local app = open(false)
+	local app = open()
 	runtime(app, "Claude Code")
 	local binary = `{PAGE} >> role:textbox "Binary path"`
 	app:fill(binary, "/custom/claude")
@@ -334,7 +302,7 @@ test("runtime the binary clear button saves an empty path once, not the edited t
 end)
 
 test("runtime the binary clear button saves when the field wasn't focused", function()
-	local app = open(false)
+	local app = open()
 	runtime(app, "Claude Code")
 	local binary = `{PAGE} >> role:textbox "Binary path"`
 	app:fill(binary, "/custom/claude")
@@ -348,7 +316,7 @@ test("runtime the binary clear button saves when the field wasn't focused", func
 end)
 
 test("runtime launch arguments save on blur", function()
-	local app = open(false)
+	local app = open()
 	runtime(app, "Claude Code")
 	app:fill(`{PAGE} >> role:textbox "Launch arguments"`, "--chrome")
 	app:click(`{PAGE} >> role:textbox "Binary path"`)
@@ -358,7 +326,7 @@ test("runtime launch arguments save on blur", function()
 end)
 
 test("runtime launch arguments save quoted shell punctuation", function()
-	local app = open(false)
+	local app = open()
 	runtime(app, "Claude Code")
 	local text = '--foo "bar; cat"'
 	app:fill(`{PAGE} >> role:textbox "Launch arguments"`, text)
@@ -369,7 +337,7 @@ test("runtime launch arguments save quoted shell punctuation", function()
 end)
 
 test("runtime shows a stored launch arguments problem", function()
-	local app = open(false)
+	local app = open()
 	app:command("settings_stub.launch_args_problem")
 	runtime(app, "Claude Code")
 	expect(app:text(`{PAGE} >> role:textbox "Launch arguments"`)).to_be("--chrome --print")
@@ -377,7 +345,7 @@ test("runtime shows a stored launch arguments problem", function()
 end)
 
 test("runtime saves Claude's auto-compact window as an option and clears it", function()
-	local app = open(false)
+	local app = open()
 	runtime(app, "Claude Code")
 	local window = `{PAGE} >> role:textbox "Auto-compact window"`
 	expect(app:has(`{PAGE} >> #setting-auto_compact_window`)).to_be(true)
@@ -398,7 +366,7 @@ test("runtime saves Claude's auto-compact window as an option and clears it", fu
 end)
 
 test("runtime shows auto-compact window errors and a stored problem", function()
-	local app = open(false)
+	local app = open()
 	app:command("settings_stub.launch_option_problem")
 	runtime(app, "Claude Code")
 	local window = `{PAGE} >> role:textbox "Auto-compact window"`
@@ -418,7 +386,7 @@ test("runtime shows auto-compact window errors and a stored problem", function()
 end)
 
 test("runtime saves a config directory for Claude Code and Codex and shows its errors", function()
-	local app = open(false)
+	local app = open()
 	runtime(app, "Claude Code")
 	local dir = `{PAGE} >> role:textbox "Config directory"`
 	expect(app:has(`{PAGE} >> #setting-config_dir`)).to_be(true)
@@ -457,7 +425,7 @@ test("runtime saves a config directory for Claude Code and Codex and shows its e
 end)
 
 test("runtime offers a config directory for every agent with a home of its own", function()
-	local app = open(false)
+	local app = open()
 	for _, case in
 		{
 			{ "grok", "Grok", "xai", "Where the agent keeps its login" },
@@ -479,7 +447,7 @@ test("runtime offers a config directory for every agent with a home of its own",
 end)
 
 test("runtime shows Codex's stored sign-in variable as an Accounts one", function()
-	local app = open(false)
+	local app = open()
 	app:command("settings_stub.codex_sign_in_env")
 	put_agents(app, { agent("codex", "Codex", "openai") })
 	runtime(app, "Codex")
@@ -488,7 +456,7 @@ test("runtime shows Codex's stored sign-in variable as an Accounts one", functio
 end)
 
 test("runtime a quiet reload follows an arguments problem both ways", function()
-	local app = open(false)
+	local app = open()
 	runtime(app, "Claude Code")
 	expect(shows(app, PAGE, "Zeron sets --print itself.")).to_be(false)
 	app:click(`{PAGE} >> "Harnesses"`)
@@ -506,7 +474,7 @@ test("runtime a quiet reload follows an arguments problem both ways", function()
 end)
 
 test("runtime shows each validation error under its field", function()
-	local app = open(false)
+	local app = open()
 	runtime(app, "Claude Code")
 	local binary = `{PAGE} >> role:textbox "Binary path"`
 	local args = `{PAGE} >> role:textbox "Launch arguments"`
@@ -536,7 +504,7 @@ test("runtime shows each validation error under its field", function()
 end)
 
 test("runtime keeps the typed text after a validation error", function()
-	local app = open(false)
+	local app = open()
 	runtime(app, "Claude Code")
 	app:fill(`{PAGE} >> role:textbox "Binary path"`, "not_absolute")
 	app:key("Enter")
@@ -546,7 +514,7 @@ test("runtime keeps the typed text after a validation error", function()
 end)
 
 test("runtime keeps the typed text when the connection is lost", function()
-	local app = open(false)
+	local app = open()
 	runtime(app, "Claude Code")
 	app:command("settings_stub.refuse_next")
 	app:fill(`{PAGE} >> role:textbox "Binary path"`, "/custom/claude")
@@ -562,7 +530,7 @@ test("runtime keeps the typed text when the connection is lost", function()
 end)
 
 test("runtime shows the version warning quietly after saving", function()
-	local app = open(false)
+	local app = open()
 	runtime(app, "Claude Code")
 	app:fill(`{PAGE} >> role:textbox "Binary path"`, "/noversion/claude")
 	app:key("Enter")
@@ -571,7 +539,7 @@ test("runtime shows the version warning quietly after saving", function()
 end)
 
 test("runtime says an outdated device must update instead of showing fields", function()
-	local app = open(false)
+	local app = open()
 	app:set_state("settings_stub_launch_mode", "outdated")
 	settings(app, "Claude Code")
 	app:click(`{PAGE} >> role:tab "Runtime"`)
@@ -582,7 +550,7 @@ test("runtime says an outdated device must update instead of showing fields", fu
 end)
 
 test("runtime a failed load uses the providers unavailable state and Try again reloads", function()
-	local app = open(false)
+	local app = open()
 	app:set_state("settings_stub_launch_mode", "fail_once")
 	settings(app, "Claude Code")
 	app:click(`{PAGE} >> role:tab "Runtime"`)
@@ -595,7 +563,7 @@ test("runtime a failed load uses the providers unavailable state and Try again r
 end)
 
 test("runtime switching devices resets and loads that device's values", function()
-	local app = open(false)
+	local app = open()
 	put_agents(app, { agent("codex", "Codex", "openai") })
 	runtime(app, "Codex")
 	app:fill(`{PAGE} >> role:textbox "Binary path"`, "/local/codex")
@@ -614,7 +582,7 @@ test("runtime switching devices resets and loads that device's values", function
 end)
 
 test("runtime switching agents does not mix their values", function()
-	local app = open(false)
+	local app = open()
 	put_agents(app, { agent("claude-code", "Claude Code", "claude"), agent("pi", "Pi", "pi") })
 	runtime(app, "Claude Code")
 	app:fill(`{PAGE} >> role:textbox "Binary path"`, "/custom/claude")
@@ -631,7 +599,7 @@ test("runtime switching agents does not mix their values", function()
 end)
 
 test("runtime a field is locked while its save is on the way", function()
-	local app = open(false)
+	local app = open()
 	runtime(app, "Claude Code")
 	app:set_state("settings_stub_launch_save_wait", true)
 	app:fill(`{PAGE} >> role:textbox "Binary path"`, "/custom/claude")
@@ -647,7 +615,7 @@ test("runtime a field is locked while its save is on the way", function()
 end)
 
 test("runtime opening a page reloads behind the last view", function()
-	local app = open(false)
+	local app = open()
 	runtime(app, "Claude Code")
 	expect(call_count(app, "settings.engine:GetAgentLaunch:claude-code:here")).to_be(1)
 	app:click(`{PAGE} >> "Harnesses"`)
@@ -669,7 +637,7 @@ test("runtime opening a page reloads behind the last view", function()
 end)
 
 test("runtime shows a change made by the CLI while its tab is open", function()
-	local app = open(false)
+	local app = open()
 	runtime(app, "Claude Code")
 	local dir = `{PAGE} >> role:textbox "Config directory"`
 	expect(app:text(dir)).to_be("")
@@ -683,7 +651,7 @@ test("runtime shows a change made by the CLI while its tab is open", function()
 end)
 
 test("runtime typing during a quiet reload survives its reply", function()
-	local app = open(false)
+	local app = open()
 	runtime(app, "Claude Code")
 	app:click(`{PAGE} >> "Harnesses"`)
 	app:frames(30)
@@ -704,7 +672,7 @@ test("runtime typing during a quiet reload survives its reply", function()
 end)
 
 test("runtime an older load reply does not undo a saved value", function()
-	local app = open(false)
+	local app = open()
 	runtime(app, "Claude Code")
 	app:click(`{PAGE} >> "Harnesses"`)
 	app:frames(30)
@@ -727,7 +695,7 @@ test("runtime an older load reply does not undo a saved value", function()
 end)
 
 test("runtime a quiet reload applies binary and environment slices after an arguments save", function()
-	local app = open(false)
+	local app = open()
 	runtime(app, "Claude Code")
 	app:click(`{PAGE} >> "Harnesses"`)
 	app:frames(30)
@@ -751,7 +719,7 @@ test("runtime a quiet reload applies binary and environment slices after an argu
 end)
 
 test("runtime a refused save after leaving toasts and stays on return", function()
-	local app = open(false)
+	local app = open()
 	runtime(app, "Claude Code")
 	app:set_state("settings_stub_launch_save_wait", true)
 	app:fill(`{PAGE} >> role:textbox "Launch arguments"`, "--reserved")
@@ -769,7 +737,7 @@ test("runtime a refused save after leaving toasts and stays on return", function
 end)
 
 test("runtime shows a saved binary problem until the path is edited", function()
-	local app = open(false)
+	local app = open()
 	app:command("settings_stub.launch_not_found")
 	runtime(app, "Claude Code")
 	expect(app:text(`{PAGE} >> role:textbox "Binary path"`)).to_be("/missing/claude")
@@ -782,7 +750,7 @@ test("runtime shows a saved binary problem until the path is edited", function()
 end)
 
 test("runtime a late load answer after a device round trip does not replace typed text", function()
-	local app = open(false)
+	local app = open()
 	put_agents(app, { agent("codex", "Codex", "openai") })
 	app:set_state("settings_stub_agents_both", true)
 	app:set_state("settings_stub_launch_get_wait", true)
@@ -804,7 +772,7 @@ test("runtime a late load answer after a device round trip does not replace type
 end)
 
 test("runtime a late load failure after a device round trip does not replace the newest load", function()
-	local app = open(false)
+	local app = open()
 	put_agents(app, { agent("codex", "Codex", "openai") })
 	app:set_state("settings_stub_agents_both", true)
 	app:set_state("settings_stub_launch_mode", "fail_once")
@@ -826,7 +794,7 @@ test("runtime a late load failure after a device round trip does not replace the
 end)
 
 test("runtime typing the saved value back clears a refusal", function()
-	local app = open(false)
+	local app = open()
 	runtime(app, "Claude Code")
 	local args = `{PAGE} >> role:textbox "Launch arguments"`
 	app:fill(args, "--reserved")
@@ -839,7 +807,7 @@ test("runtime typing the saved value back clears a refusal", function()
 end)
 
 test("runtime a late refusal is only a toast after switching devices", function()
-	local app = open(false)
+	local app = open()
 	put_agents(app, { agent("codex", "Codex", "openai") })
 	runtime(app, "Codex")
 	local args = `{PAGE} >> role:textbox "Launch arguments"`
@@ -866,7 +834,7 @@ test("runtime a late refusal is only a toast after switching devices", function(
 end)
 
 test("runtime a field save reply does not bring back a removed variable", function()
-	local app = open(false)
+	local app = open()
 	runtime(app, "Claude Code")
 	app:set_state("settings_stub_launch_save_wait", true)
 	app:fill(`{PAGE} >> role:textbox "Launch arguments"`, "--chrome")
@@ -884,7 +852,7 @@ test("runtime a field save reply does not bring back a removed variable", functi
 end)
 
 test("runtime the arguments placeholder follows the language", function()
-	local app = open(false)
+	local app = open()
 	runtime(app, "Claude Code")
 	expect(shows(app, PAGE, "e.g. --chrome")).to_be(true)
 	app:set_state("settings_language", "zh-Hans")
@@ -894,7 +862,7 @@ test("runtime the arguments placeholder follows the language", function()
 end)
 
 test("runtime launch arguments carry no version warning state", function()
-	local app = open(false)
+	local app = open()
 	runtime(app, "Claude Code")
 	app:fill(`{PAGE} >> role:textbox "Launch arguments"`, "--chrome")
 	app:click(`{PAGE} >> role:textbox "Binary path"`)

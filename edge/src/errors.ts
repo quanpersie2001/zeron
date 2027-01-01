@@ -701,7 +701,7 @@ export const handleErrorIngest = async (
     userId: verified?.userId ?? null,
     userEmail,
     orgId: verified?.orgId ?? null,
-    runnerDeviceId: verified?.kind === "runner" ? (verified.deviceId ?? null) : null
+    runnerDeviceId: null
   };
 
   const normalized: NormalizedErrorEvent[] = [];

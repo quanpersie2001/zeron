@@ -47,8 +47,8 @@ import {
 } from "./admin-github";
 import { syncPullRequestsService } from "./admin-prs";
 import { loadAdminSettingsStrict, type ReasoningEffort } from "./admin-settings";
-import { BoatProvider } from "./cloud/providers/boat";
-import type { SandboxMachine } from "./cloud/sandbox-provider";
+import { BoatProvider } from "./pr-review/providers/boat";
+import type { SandboxMachine } from "./pr-review/sandbox-provider";
 import type { Env } from "./env";
 import {
   accumulateReviewUsage,

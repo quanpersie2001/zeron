@@ -8,15 +8,13 @@ export function previewRoute(request: Request, env: Pick<Env, "PREVIEW_ROOMS">, 
   const id = /^[A-Za-z0-9_-]{1,128}$/;
   if (parts[0] !== "preview" || parts.length !== 3 || !id.test(parts[1]) || parts[2] !== "ws") return;
   if (auth.orgId !== parts[1]) return new Response("Forbidden", { status: 403 });
-  const runner = auth.kind === "runner";
-  const device = runner ? (auth.deviceId ?? "") : (url.searchParams.get("device") ?? "");
+  const device = url.searchParams.get("device") ?? "";
   if (!id.test(device)) return new Response("Invalid device", { status: 400 });
-  const signIn = !runner && url.searchParams.get("signIn") === "1";
+  const signIn = url.searchParams.get("signIn") === "1";
   url.pathname = "/ws"; url.search = `?device=${device}`;
   const headers = new Headers(request.headers);
   headers.set(AUTH_USER_HEADER, auth.userId); headers.delete(ROOM_KIND_HEADER);
   headers.delete(PREVIEW_PUBLISHER_HEADER); headers.delete(PREVIEW_SIGN_IN_HEADER);
-  if (runner) headers.set(PREVIEW_PUBLISHER_HEADER, "1");
   if (signIn) headers.set(PREVIEW_SIGN_IN_HEADER, "1");
   const target = url.toString();
   return fetchDurableObject(

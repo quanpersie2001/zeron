@@ -33,7 +33,7 @@ jobs:
           apt-cache: core
           apt-packages: libasound2-dev libfontconfig1-dev libfreetype-dev pkg-config cmake
           sccache-write-token: ${{ secrets.CI_CACHE_WRITE_TOKEN }}
-      - name: Harness, engine, sync, update, doc, preview, MCP and voice tests
+      - name: Harness, engine, sync, update, doc, preview, MCP and dictation tests
         run: scripts/ci/test-core.sh
       - name: Seed full workspace check cache
         if: github.ref == 'refs/heads/main'

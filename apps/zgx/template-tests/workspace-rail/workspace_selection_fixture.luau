@@ -1,7 +1,7 @@
 -- Full workspace-rail Transcript; only the native selection boundary is faked.
 ui.theme.strict("warn")
 require("@ds/tokens").setup()
-require("./cloud_stub")
+
 local Selection = require("@ds/selection_menu")
 local payload = nil :: any
 local reads = ui.state("workspace_selection_reads", 0)

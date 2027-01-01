@@ -2,20 +2,15 @@ import {
   AUTH_ORG_HEADER,
   AUTH_USER_HEADER,
   ROOM_KIND_HEADER,
-  RUNNER_ACCOUNT_HEADER,
-  RUNNER_DEVICE_HEADER,
-  RUNNER_EPOCH_HEADER,
   type Env
 } from "./env";
 import { fetchDurableObject } from "./forward";
-import type { RunnerDrop } from "./runner-revocation";
 
 export function chatRoute(
   request: Request,
   env: Pick<Env, "CHAT_ROOMS">,
   userId: string,
   orgId?: string,
-  runner?: RunnerDrop
 ): Promise<Response> | Response | undefined {
   const url = new URL(request.url);
   const parts = url.pathname.split("/").filter(Boolean);
@@ -48,13 +43,6 @@ export function chatRoute(
   url.pathname = `/${route}`;
   const headers = new Headers(request.headers);
   headers.delete(ROOM_KIND_HEADER);
-  headers.delete(RUNNER_DEVICE_HEADER);
-  headers.delete(RUNNER_ACCOUNT_HEADER);
-  headers.delete(RUNNER_EPOCH_HEADER);
-  if (runner) {
-    headers.set(RUNNER_DEVICE_HEADER, runner.device);
-    headers.set(RUNNER_EPOCH_HEADER, String(runner.epoch));
-  }
   headers.set(AUTH_USER_HEADER, userId);
   headers.delete(AUTH_ORG_HEADER);
   if (orgId) headers.set(AUTH_ORG_HEADER, orgId);

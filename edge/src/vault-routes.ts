@@ -18,9 +18,7 @@ import {
 } from "../vault/src/api";
 import type { Verified } from "./auth";
 import type { Env } from "./env";
-import { callDurableObjectRpc } from "./forward";
 import { json, readJsonBody } from "./http";
-import { cloudAccountName } from "./cloud/policy";
 
 const ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const KEY_RE = /^[A-Za-z0-9_-]{1,128}$/;
@@ -109,7 +107,7 @@ export const vaultResponse = <T>(result: VaultResult<T>): Response => {
 
 export const handleVaultRoute = async (
   request: Request,
-  env: Pick<Env, "VAULT" | "CLOUD_ACCOUNTS">,
+  env: Pick<Env, "VAULT">,
   auth: Verified,
   url: URL
 ): Promise<Response | undefined> => {
@@ -126,7 +124,6 @@ export const handleVaultRoute = async (
     userId: auth.userId,
     orgId,
     kind: auth.kind,
-    ...(auth.deviceId ? { deviceId: auth.deviceId } : {})
   };
   const method = request.method;
   const rest = parts.slice(2);
@@ -249,28 +246,7 @@ export const handleVaultRoute = async (
     if (repo !== undefined && (typeof repo !== "string" || repo.length > 200)) return bad("Bad repo.");
     if (forceRefresh !== undefined && typeof forceRefresh !== "boolean") return bad("Bad forceRefresh.");
     if (slot !== undefined && (typeof slot !== "string" || !ID_RE.test(slot))) return bad("Bad slot.");
-    if (auth.kind === "runner" && deviceId !== auth.deviceId) {
-      return json({ error: "forbidden", message: "A runner may only request grants for itself." }, 403);
-    }
-    let inheritFrom: string | undefined;
-    if (auth.kind === "runner" && provider === "github") {
-      const cloudAccounts = env.CLOUD_ACCOUNTS;
-      const cloudOrgId = auth.orgId;
-      const owner = { orgId: cloudOrgId ?? "", userId: auth.userId };
-      const getCloudStub = () =>
-        cloudAccounts!.get(cloudAccounts!.idFromName(cloudAccountName(cloudOrgId!, auth.userId)));
-      const own =
-        cloudAccounts && cloudOrgId
-          ? await callDurableObjectRpc(getCloudStub, (s) => s.repoOfDevice(owner, deviceId), { safeToRetry: true })
-          : undefined;
-      if (!own || typeof repo !== "string" || repo.toLowerCase() !== own.toLowerCase()) {
-        return json({ error: "forbidden", message: "A Cloud machine may only get GitHub access to its own chat's repository." }, 403);
-      }
-      inheritFrom =
-        cloudAccounts && cloudOrgId
-          ? await callDurableObjectRpc(getCloudStub, (s) => s.parentDeviceOf(owner, deviceId), { safeToRetry: true })
-          : undefined;
-    }
+    if (auth.kind !== "user") return json({ error: "forbidden" }, 403);
     const req: GrantRequest = {
       ...(b.supportsClaudeBaseUrl === true ? { supportsClaudeBaseUrl: true } : {}),
       provider,
@@ -278,7 +254,6 @@ export const handleVaultRoute = async (
       ts,
       sig,
       ...(repo !== undefined ? { repo } : {}),
-      ...(inheritFrom !== undefined ? { inheritFrom } : {}),
       ...(forceRefresh !== undefined ? { forceRefresh } : {}),
       ...(slot !== undefined ? { slot } : {})
     };
@@ -300,9 +275,6 @@ export const handleVaultRoute = async (
     if (typeof deviceId !== "string" || !ID_RE.test(deviceId)) return bad("Bad deviceId.");
     if (typeof ts !== "number" || !Number.isSafeInteger(ts)) return bad("Bad ts.");
     if (typeof sig !== "string" || !KEY_RE.test(sig)) return bad("Bad sig.");
-    if (auth.kind === "runner" && deviceId !== auth.deviceId) {
-      return json({ error: "forbidden", message: "A runner may only request grants for itself." }, 403);
-    }
     const req: GrantManyRequest = { providers: providers as VaultProviderId[], deviceId, ts, sig, ...(b.supportsClaudeBaseUrl === true ? { supportsClaudeBaseUrl: true } : {}) };
     return call(() => vault.grantMany(caller, req));
   }
@@ -362,9 +334,6 @@ export const handleVaultRoute = async (
       ) {
         return bad("Bad failedGeneration.");
       }
-      if (auth.kind === "runner" && deviceId !== auth.deviceId) {
-        return json({ error: "forbidden", message: "A runner may only request grants for itself." }, 403);
-      }
       const req: ConnectionGrantRequest = {
         id,
         deviceId,
@@ -391,9 +360,6 @@ export const handleVaultRoute = async (
       if (typeof deviceId !== "string" || !ID_RE.test(deviceId)) return bad("Bad deviceId.");
       if (typeof ts !== "number" || !Number.isSafeInteger(ts)) return bad("Bad ts.");
       if (typeof sig !== "string" || !KEY_RE.test(sig)) return bad("Bad sig.");
-      if (auth.kind === "runner" && deviceId !== auth.deviceId) {
-        return json({ error: "forbidden", message: "A runner may only request grants for itself." }, 403);
-      }
       const req: ConnectionGrantManyRequest = { ids: ids as string[], deviceId, ts, sig };
       return call(() => vault.grantConnections(caller, req));
     }

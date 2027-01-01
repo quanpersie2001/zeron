@@ -31,7 +31,6 @@ local actions = require("@screens/onboarding/actions") :: any
 actions.apply_scheme = function() end
 
 require("./settings_stub")
-require("./cloud_stub")
 
 local store = require("@app/screens/chat/store")
 local lanes = require("@app/screens/chat/lanes")

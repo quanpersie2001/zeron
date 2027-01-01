@@ -262,7 +262,7 @@ describe("Hermes, Antigravity and Muse sign-ins", () => {
         client_id: "1071006060591-abc.apps.googleusercontent.com",
         client_secret: "GOCSPX-test",
         refresh_token: "1//google-rt",
-        scopes: ["https://www.googleapis.com/auth/cloud-platform"],
+        scopes: ["https://www.googleapis.com/auth/device-platform"],
         project_id: "proj-1"
       }
     });
@@ -291,7 +291,7 @@ describe("Hermes, Antigravity and Muse sign-ins", () => {
         client_id: "1071006060591-abc.apps.googleusercontent.com",
         client_secret: "GOCSPX-test",
         refresh_token: "1//google-rt",
-        scopes: ["https://www.googleapis.com/auth/cloud-platform"],
+        scopes: ["https://www.googleapis.com/auth/device-platform"],
         project_id: "proj-1"
       }
     });

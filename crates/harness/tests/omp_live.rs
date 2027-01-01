@@ -50,7 +50,6 @@ fn controls(answer: &'static str) -> (RunControls, mpsc::Sender<SteerMessage>, C
     let interrupt = CancellationToken::new();
     (
         RunControls {
-            realtime: None,
             execution_lease: None,
             steering,
             interrupt: interrupt.clone(),

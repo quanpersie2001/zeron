@@ -316,7 +316,10 @@ async fn a_fresh_ticket_is_used_before_the_sign_in_is_announced() {
     assert_eq!(*state_then, AuthState::SignedOut, "not announced yet");
     assert_eq!(ticket.as_deref(), Some("ticket-1"));
     assert!(bearer);
-    assert!(matches!(auth.state(), AuthState::NeedsOrganization { .. }), "announced after");
+    assert!(
+        matches!(auth.state(), AuthState::SignedIn { org_id: Some(org), .. } if org == "org_1"),
+        "announced after selecting personal org"
+    );
 }
 
 #[tokio::test]
@@ -383,12 +386,12 @@ async fn headless_flow_exchanges_pasted_code_and_gates_on_org() {
     );
     assert_eq!(edge.state.exchanges.load(Ordering::SeqCst), 1);
     assert!(
-        matches!(auth.state(), AuthState::NeedsOrganization { user } if user.email == "w@example.com")
+        matches!(auth.state(), AuthState::SignedIn { user, org_id: Some(org) } if user.email == "w@example.com" && org == "org_1")
     );
 
     let session_file = dir.path().join("session.json");
     let raw = std::fs::read_to_string(&session_file).expect("session persisted");
-    assert!(raw.contains("refresh-1"));
+    assert!(raw.contains("rotated-1"), "rotated refresh token stored: {raw}");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -402,15 +405,6 @@ async fn headless_flow_exchanges_pasted_code_and_gates_on_org() {
     let orgs = auth.list_orgs().await.expect("list orgs");
     assert_eq!(orgs.len(), 1);
     assert_eq!(orgs[0].organization_id, "org_1");
-    let mut token_changes = auth.subscribe().expect("auth token signal");
-    auth.select_org("org_1").await.expect("select org");
-    token_changes
-        .changed()
-        .await
-        .expect("org-scoped token should wake transport supervisors");
-    assert!(
-        matches!(auth.state(), AuthState::SignedIn { org_id: Some(org), .. } if org == "org_1")
-    );
     assert!(auth.token().await.is_ok());
     assert_eq!(
         edge.state
@@ -422,46 +416,10 @@ async fn headless_flow_exchanges_pasted_code_and_gates_on_org() {
         Some("refresh-1"),
         "org refresh presents the stored refresh token"
     );
-    let raw = std::fs::read_to_string(&session_file).expect("session persisted");
-    assert!(
-        raw.contains("rotated-1"),
-        "rotated refresh token stored: {raw}"
-    );
 
     auth.sign_out();
     assert_eq!(auth.state(), AuthState::SignedOut);
     assert!(!session_file.exists());
-}
-
-#[tokio::test]
-async fn creating_a_second_org_continues_in_the_first() {
-    let edge = StubEdge::start().await;
-    let dir = tempfile::tempdir().expect("tempdir");
-    let auth = Auth::new(workos_config(&edge.url(), dir.path()));
-    let url = auth.start_headless_sign_in();
-    let state = query_param(&url, "state").expect("state");
-    auth.complete_sign_in(&format!("{state}.codeX"))
-        .await
-        .expect("sign in");
-    assert!(matches!(auth.state(), AuthState::NeedsOrganization { .. }));
-
-    *edge.state.create_org_conflict.lock().expect("lock") =
-        r#"{"error":"org_exists","organizationId":null}"#.into();
-    let pending = auth.create_org("Acme").await.expect_err("in flight");
-    assert!(
-        pending.to_string().contains("still being created"),
-        "{pending}"
-    );
-    assert!(matches!(auth.state(), AuthState::NeedsOrganization { .. }));
-
-    *edge.state.create_org_conflict.lock().expect("lock") =
-        r#"{"error":"org_exists","organizationId":"org_mine"}"#.into();
-    auth.create_org("Acme again")
-        .await
-        .expect("lands in the existing org");
-    assert!(
-        matches!(auth.state(), AuthState::SignedIn { org_id: Some(org), .. } if org == "org_mine")
-    );
 }
 
 #[tokio::test]

@@ -532,46 +532,6 @@ test("side creation: another device or project starts empty and explains the liv
 	expect(calls(app)).never.to_contain("history:")
 end)
 
-for _, move in { "same", "checkout", "device", "project" } do
-	test(`side creation: a Cloud source keeps its host for local-backed projects unless moved ({move})`, function()
-		local app = open()
-		local now = table.clone(app:state("sessions"))
-		local source = table.clone(app:state("chat.session"))
-		source.device, source.branch, source.cwd = "cloud-1", "cloud-only", "/machine/atlas"
-		now.chats = { table.clone(now.chats[1]) }
-		now.chats[1].device, now.chats[1].branch, now.chats[1].cwd = source.device, source.branch, source.cwd
-		app:set_state("sessions", now)
-		app:set_state("chat.session", source)
-		app:command("launch_side")
-		app:frames(30)
-		local id = unsent(app)
-		expect(app:state(`chat_lane_device_{id}`)).to_be("cloud-1")
-		expect(app:state(`chat_lane_branch_{id}`)).to_be("cloud-only")
-		if move ~= "same" then
-			app:set_state(`chat_lane_{move}_{id}`, if move == "device" then "d" elseif move == "project" then "p2" else "worktree")
-			app:frames(20)
-		end
-		local moved = move == "device" or move == "project"
-		expect(app:tree(".side-chat-tab >> .lane-context")).to_contain(if moved then "Starts empty" else "This side chat knows what's in Parent.")
-		app:fill(BOX, "check the host")
-		app:key("Enter")
-		app:frames(30)
-		if moved then
-			local project = if move == "device" then "p1" else "p2"
-			local cwd = if move == "device" then "/proj" else "/zephyr"
-			expect(calls(app)).to_contain(`place:{id}:{project}:d:main:{cwd}:`)
-			expect(calls(app)).never.to_contain("history:")
-		else
-			expect(calls(app)).to_contain(`history:chat-1:{id}:side`)
-			expect(calls(app)).to_contain("history_device:cloud-1")
-			if move == "same" then expect(calls(app)).never.to_contain(`place:{id}:`) end
-			expect(calls(app)).never.to_contain("/proj")
-			expect(calls(app)).never.to_contain("create:")
-		end
-		expect(calls(app)).to_contain(`send:{id}:check the host:fresh`)
-		expect(app:error()).to_be(nil)
-	end)
-end
 
 for _, move in { "project", "device" } do
 	test(`side creation: a lost history reply cannot turn the same id into an empty chat on another {move}`, function()
@@ -1478,40 +1438,5 @@ test("side creation: delayed remote devices cannot redirect a handed-off questio
 	local id = calls(app):match("history:chat%-1:([%w%-]+)") :: string
 	expect(id).never.to_be(nil)
 	expect(app:state(`chat_lane_device_{id}`)).to_be("remote-later")
-	expect(app:error()).to_be(nil)
-end)
-
-test("side creation: the picker can return to its original Cloud host and project", function()
-	local app = open()
-	local source = table.clone(app:state("chat.session"))
-	local now = table.clone(app:state("sessions"))
-	source.device = "cloud-original"
-	now.chats = { table.clone(now.chats[1]) }
-	now.chats[1].device = source.device
-	app:set_state("sessions", now)
-	app:set_state("chat.session", source)
-	app:command("launch_side")
-	app:frames(30)
-	local id = unsent(app)
-	app:set_state(`chat_lane_project_{id}`, "p2")
-	app:frames(20)
-	expect(app:state(`chat_lane_device_{id}`)).to_be("d")
-	app:click('.side-chat-tab >> role:button "Branch"')
-	app:frames(15)
-	app:click('role:menuitem "Device"')
-	app:frames(15)
-	expect(app:has('role:option "Cloud"')).to_be(true)
-	app:click('role:option "Cloud"')
-	app:frames(20)
-	expect(app:state(`chat_lane_device_{id}`)).to_be("cloud-original")
-	expect(app:state(`chat_lane_project_{id}`)).to_be("p1")
-	app:key("Escape")
-	app:frames(15)
-	app:fill(BOX, "back on the original Cloud host")
-	app:key("Enter")
-	app:frames(30)
-	expect(calls(app)).to_contain(`history:chat-1:{id}:side`)
-	expect(calls(app)).to_contain("history_device:cloud-original")
-	expect(calls(app)).never.to_contain("create:")
 	expect(app:error()).to_be(nil)
 end)

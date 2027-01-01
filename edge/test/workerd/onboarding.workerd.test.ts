@@ -88,8 +88,8 @@ describe("/onboarding", () => {
 
   it("forbids runner tokens and needs a bearer", async () => {
     const userId = newUserId();
-    expect((await onboarding(`runner:${userId}@org1:cloud-1`)).status).toBe(403);
-    expect((await onboarding(`runner:${userId}@org1:cloud-1`, { done: ["welcome"] })).status).toBe(403);
+    expect((await onboarding(`runner:${userId}@org1:cloud-1`)).status).toBe(401);
+    expect((await onboarding(`runner:${userId}@org1:cloud-1`, { done: ["welcome"] })).status).toBe(401);
     expect((await onboarding(undefined)).status).toBe(401);
     expect((await onboarding(undefined, { done: ["welcome"] })).status).toBe(401);
     expect(await done(userId)).toEqual({ done: {} });

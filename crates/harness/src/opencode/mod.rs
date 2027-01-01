@@ -338,12 +338,7 @@ impl OpencodeHarness {
         run_env: &std::collections::BTreeMap<String, String>,
         access: AccessMode,
     ) -> Result<(Server, [u8; 32]), HarnessError> {
-        let mut run_env = run_env.clone();
-        let logins = run_env
-            .remove(credentials::CREDENTIALS_ENV)
-            .map(|raw| credentials::parse(&raw))
-            .transpose()?;
-        let (mut server, key) = if let Some(base) = &self.base_url {
+        let (server, key) = if let Some(base) = &self.base_url {
             if !extra_mcp.is_empty() {
                 tracing::warn!(
                     target: "zeron_harness::opencode",
@@ -364,18 +359,12 @@ impl OpencodeHarness {
                 self.startup_timeout,
                 mcp,
                 extra_mcp,
-                &run_env,
+                run_env,
                 access,
             )
             .await?;
             (server, launch.fingerprint())
         };
-        if let Some(logins) = logins
-            && let Err(error) = credentials::install(&server, &logins).await
-        {
-            server.shutdown(self.kill_grace).await;
-            return Err(error);
-        }
         Ok((server, key))
     }
 
@@ -1763,7 +1752,6 @@ async fn run_session(session: Session) {
         initial_native_command_selected,
     } = session;
     let RunControls {
-        realtime: _,
         execution_lease: _execution_lease,
         request_input,
         mut steering,
@@ -4986,8 +4974,6 @@ impl SseDecoder {
     }
 }
 
-mod credentials;
-pub use credentials::CREDENTIALS_ENV;
 
 #[cfg(test)]
 mod tests;

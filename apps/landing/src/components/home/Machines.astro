@@ -8,12 +8,12 @@ import WorkIn from "../app/WorkIn.astro";
 
 <section class="section" id="machines">
   <div class="wrap">
-    <h2 class="statement"><b>Run agents on any of your machines.</b> Start a session on your laptop, on a server or in the cloud, and follow it from every device you own.</h2>
+    <h2 class="statement"><b>Run agents on any of your machines.</b> Start a session on your laptop or server, and follow it from every device you own.</h2>
     <div class="bento">
       <article class="card span-7">
         <div class="card-copy">
           <h3>Choose where each session runs</h3>
-          <p>Start a session on this computer, on a server you have set up, or on a Zeron Cloud machine created for it.</p>
+          <p>Start a session on this computer or on a server you have set up.</p>
         </div>
         <div class="card-visual"><WorkIn class="piece context" /></div>
       </article>
@@ -38,16 +38,12 @@ import WorkIn from "../app/WorkIn.astro";
         <p>Install the headless engine on a Linux server to keep agents running after you close your laptop.</p>
         <CopyCommand command={INSTALL_COMMAND} />
       </li>
-      <li>
-        <Icon name="cloud" size={18} />
-        <h3>Zeron Cloud</h3>
-        <p>Give a session its own hosted machine, which sleeps while the session is idle.</p>
-      </li>
     </ul>
   </div>
 </section>
 
 <style>
+  @media (min-width: 701px) { .also { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
   :global(.piece.context) { background: #161618; }
   @media (max-width: 700px) {
     :global(.piece.context) { width: 540px; }

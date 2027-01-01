@@ -1,4 +1,4 @@
-local CardSeed = require("@self/card_seed")
+local TextHash = require("@self/text_hash")
 local FadeText = require("@self/fade_text")
 local locale = require("@self/locale")
 
@@ -12,7 +12,7 @@ local STEP = 0x9e3779b9
 local TWO_32 = 0x100000000
 
 function M.stand_in(value: string): string
-	local seed = CardSeed.hash(value)
+	local seed = TextHash.hash(value)
 	local out = table.create(#value)
 	local n = #ALPHABET
 	local place = 0
@@ -21,7 +21,7 @@ function M.stand_in(value: string): string
 		if string.find(ch, KEEP) then
 			table.insert(out, ch)
 		else
-			local h = CardSeed.mix((seed + place * STEP) % TWO_32)
+			local h = TextHash.mix((seed + place * STEP) % TWO_32)
 			local at = (h % n) + 1
 			table.insert(out, string.sub(ALPHABET, at, at))
 		end

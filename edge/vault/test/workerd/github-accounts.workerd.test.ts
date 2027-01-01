@@ -159,14 +159,14 @@ const connect = async (caller: VaultCaller, github: Fake, who: FakeLogin, device
   return done;
 };
 
-const cloudUser = async () => {
-  const ctx = await setup("cloud");
+const deviceUser = async () => {
+  const ctx = await setup("laptop");
   const session = async (): Promise<TestDevice> => {
-    const device = await makeDevice(`cloud-${crypto.randomUUID()}`);
+    const device = await makeDevice(`device-${crypto.randomUUID()}`);
     value(
       await vault().enrollDevice(ctx.caller, {
         deviceId: device.deviceId,
-        kind: "cloud",
+        kind: "laptop",
         publicKey: device.publicKey,
         parentId: ctx.device.deviceId
       })
@@ -191,7 +191,7 @@ const sharedInstall = { id: 300, target: "shared-org" };
 
 describe("connecting several GitHub logins", () => {
   it("adds a login without removing one, and lists them each with its picture", async () => {
-    const { caller, parent } = await cloudUser();
+    const { caller, parent } = await deviceUser();
     const work = person("work-me", 1, [workInstall], { "work-org/api": true });
     const home = person("home-me", 2, [homeInstall], { "home-user/blog": true });
     const github = fakeGithub(work, home);
@@ -204,7 +204,7 @@ describe("connecting several GitHub logins", () => {
   });
 
   it("the same login again replaces itself and says so, so the app can explain", async () => {
-    const { caller, parent } = await cloudUser();
+    const { caller, parent } = await deviceUser();
     const work = person("work-me", 1, [workInstall], {});
     const github = fakeGithub(work);
     await connect(caller, github, work, [parent]);
@@ -215,7 +215,7 @@ describe("connecting several GitHub logins", () => {
   });
 
   it("holds ten logins; an eleventh is refused and the rest stay, while a held one can still sign in again", async () => {
-    const { caller, parent } = await cloudUser();
+    const { caller, parent } = await deviceUser();
     const people = Array.from({ length: 11 }, (_, i) => person(`login-${i}`, i, [], {}));
     const github = fakeGithub(...people);
     for (const who of people.slice(0, 10)) await connect(caller, github, who, [parent]);
@@ -233,7 +233,7 @@ describe("connecting several GitHub logins", () => {
 
 describe("the merged repository list", () => {
   it("merges two logins with distinct repositories; each knows its login and installation", async () => {
-    const { caller, parent } = await cloudUser();
+    const { caller, parent } = await deviceUser();
     const work = person("work-me", 1, [workInstall], { "work-org/api": true });
     const home = person("home-me", 2, [homeInstall], { "home-user/blog": true });
     const github = fakeGithub(work, home);
@@ -267,7 +267,7 @@ describe("the merged repository list", () => {
   });
 
   it("lists a repository two logins reach once, naming the most recently connected", async () => {
-    const { caller, parent } = await cloudUser();
+    const { caller, parent } = await deviceUser();
     const older = person("older", 1, [sharedInstall], { "shared-org/app": true });
     const newer = person("newer", 2, [sharedInstall], { "shared-org/app": true });
     const github = fakeGithub(older, newer);
@@ -281,7 +281,7 @@ describe("the merged repository list", () => {
   });
 
   it("prefers a login that can push over a newer one that can only read", async () => {
-    const { caller, parent } = await cloudUser();
+    const { caller, parent } = await deviceUser();
     const writer = person("writer", 1, [sharedInstall], { "shared-org/app": true });
     const reader = person("reader", 2, [sharedInstall], { "shared-org/app": false });
     const github = fakeGithub(writer, reader);
@@ -291,7 +291,7 @@ describe("the merged repository list", () => {
   });
 
   it("branches come through a login that can see the repository", async () => {
-    const { caller, parent } = await cloudUser();
+    const { caller, parent } = await deviceUser();
     const work = person("work-me", 1, [workInstall], { "work-org/api": true });
     const home = person("home-me", 2, [homeInstall], { "home-user/blog": true });
     const github = fakeGithub(work, home);
@@ -305,7 +305,7 @@ describe("the merged repository list", () => {
 
 describe("a session's login", () => {
   it("a grant uses the login that reaches the repository: its token checks, and it authors", async () => {
-    const { caller, parent, session, grant } = await cloudUser();
+    const { caller, parent, session, grant } = await deviceUser();
     const work = person("work-me", 1, [workInstall], { "work-org/api": true });
     const home = person("home-me", 2, [homeInstall], { "home-user/blog": true });
     const github = fakeGithub(work, home);
@@ -324,7 +324,7 @@ describe("a session's login", () => {
   });
 
   it("records both the login and the installation, apart", async () => {
-    const { caller, userId, parent, session, grant } = await cloudUser();
+    const { caller, userId, parent, session, grant } = await deviceUser();
     const work = person("Work-Me", 1, [workInstall], { "work-org/api": true });
     const github = fakeGithub(work);
     await connect(caller, github, work, [parent]);
@@ -342,7 +342,7 @@ describe("a session's login", () => {
   });
 
   it("stays on the login it started with; a new session takes the most recently connected", async () => {
-    const { caller, parent, session, grant } = await cloudUser();
+    const { caller, parent, session, grant } = await deviceUser();
     const first = person("first", 1, [sharedInstall], { "shared-org/app": true });
     const second = person("second", 2, [sharedInstall], { "shared-org/app": true });
     const github = fakeGithub(first, second);
@@ -359,7 +359,7 @@ describe("a session's login", () => {
   });
 
   it("the user can pick which login new sessions try first, and running ones don't move", async () => {
-    const { caller, parent, session, grant } = await cloudUser();
+    const { caller, parent, session, grant } = await deviceUser();
     const first = person("first", 1, [sharedInstall], { "shared-org/app": true });
     const second = person("second", 2, [sharedInstall], { "shared-org/app": true });
     const github = fakeGithub(first, second);
@@ -375,7 +375,7 @@ describe("a session's login", () => {
   });
 
   it("takes a login that can push; a read-only pick waits while another login can't answer", async () => {
-    const { caller, parent, session, grant } = await cloudUser();
+    const { caller, parent, session, grant } = await deviceUser();
     const writer = person("writer", 1, [sharedInstall], { "shared-org/app": true });
     const reader = person("reader", 2, [sharedInstall], { "shared-org/app": false });
     const github = fakeGithub(writer, reader);
@@ -392,25 +392,8 @@ describe("a session's login", () => {
     expect(value(await grant(device, "shared-org/app")).account).toBe("writer");
   });
 
-  it("a delegate inherits its parent's login, not the most recent", async () => {
-    const { caller, userId, parent, session, grant } = await cloudUser();
-    const first = person("first", 1, [sharedInstall], { "shared-org/app": true });
-    const second = person("second", 2, [sharedInstall], { "shared-org/app": true });
-    const github = fakeGithub(first, second);
-    await connect(caller, github, first, [parent]);
-    const parentSession = await session();
-    value(await grant(parentSession, "shared-org/app"));
-    await connect(caller, github, second, [parent]);
-
-    const child = await session();
-    const runner: VaultCaller = { userId, orgId: "org_test", kind: "runner", deviceId: child.deviceId };
-    const inherited = value(await grant(child, "shared-org/app", parentSession.deviceId, runner));
-    expect(inherited).toMatchObject({ account: "first", installationId: 300 });
-    expect(value(await grant(child, "shared-org/app", undefined, runner)).account).toBe("first");
-  });
-
   it("only a runner's request carries a parent: a user's is ignored", async () => {
-    const { caller, parent, session, grant } = await cloudUser();
+    const { caller, parent, session, grant } = await deviceUser();
     const first = person("first", 1, [sharedInstall], { "shared-org/app": true });
     const second = person("second", 2, [sharedInstall], { "shared-org/app": true });
     const github = fakeGithub(first, second);
@@ -421,31 +404,8 @@ describe("a session's login", () => {
     expect(value(await grant(await session(), "shared-org/app", parentSession.deviceId)).account).toBe("second");
   });
 
-  it("a machine gets grants and nothing else: no listing, no logins, no way to change them", async () => {
-    const { caller, userId, parent, session, grant } = await cloudUser();
-    const work = person("work-me", 1, [workInstall], { "work-org/api": true });
-    const github = fakeGithub(work);
-    await connect(caller, github, work, [parent]);
-    const device = await session();
-    const runner: VaultCaller = { userId, orgId: "org_test", kind: "runner", deviceId: device.deviceId };
-    const slot = value(await vault().accounts(caller, "github"))[0]!.slot;
-    for (const refused of [
-      await vault().githubListing(runner),
-      await vault().githubRepos(runner),
-      await vault().githubBranches(runner, "work-org/api"),
-      await vault().accounts(runner, "github"),
-      await vault().forgetAccount(runner, "github", slot),
-      await vault().activateAccount(runner, "github", slot)
-    ]) {
-      expect(refused).toMatchObject({ ok: false, error: "forbidden", status: 403 });
-    }
-    const granted = value(await grant(device, "work-org/api", undefined, runner));
-    expect(granted.accessToken).toMatch(/^ghs_/);
-    expect(JSON.stringify(granted)).not.toContain(work.token);
-  });
-
   it("refuses a device no login authorizes", async () => {
-    const { caller, session, grant } = await cloudUser();
+    const { caller, session, grant } = await deviceUser();
     const work = person("work-me", 1, [workInstall], { "work-org/api": true });
     const github = fakeGithub(work);
     await connect(caller, github, work, ["some-other-device"]);
@@ -455,7 +415,7 @@ describe("a session's login", () => {
 
 describe("one login's failure", () => {
   it("refreshes each login on its own, one refresh per login however many ask", async () => {
-    const { caller, parent, session, grant } = await cloudUser();
+    const { caller, parent, session, grant } = await deviceUser();
     const work = person("work-me", 1, [workInstall], { "work-org/api": true }, { refreshToken: "ghr_work_0" });
     const home = person("home-me", 2, [homeInstall], { "home-user/blog": true }, { refreshToken: "ghr_home_0" });
     const github = fakeGithub(work, home);
@@ -470,7 +430,7 @@ describe("one login's failure", () => {
   });
 
   it("a refused refresh marks that login; the other keeps working and the app can say which", async () => {
-    const { caller, parent, session, grant } = await cloudUser();
+    const { caller, parent, session, grant } = await deviceUser();
     const dead = person("dead-me", 1, [workInstall], { "work-org/api": true }, { refreshToken: "ghr_dead", refreshAnswer: "bad_refresh_token" });
     const fine = person("fine-me", 2, [homeInstall], { "home-user/blog": true }, { refreshToken: "ghr_fine" });
     const github = fakeGithub(dead, fine);
@@ -496,7 +456,7 @@ describe("one login's failure", () => {
   });
 
   it("a session on a dead login stays there with a clear error, never moving to another that reaches it", async () => {
-    const { caller, parent, session, grant } = await cloudUser();
+    const { caller, parent, session, grant } = await deviceUser();
     const first = person("first", 1, [sharedInstall], { "shared-org/app": true });
     const second = person("second", 2, [sharedInstall], { "shared-org/app": true });
     const github = fakeGithub(first, second);
@@ -516,7 +476,7 @@ describe("one login's failure", () => {
   });
 
   it("a login GitHub isn't answering for is a retry, and the others list", async () => {
-    const { caller, parent } = await cloudUser();
+    const { caller, parent } = await deviceUser();
     const flaky = person("flaky", 1, [workInstall], { "work-org/api": true });
     const fine = person("fine", 2, [homeInstall], { "home-user/blog": true });
     const github = fakeGithub(flaky, fine);
@@ -530,7 +490,7 @@ describe("one login's failure", () => {
   });
 
   it("an unreadable login's record doesn't stop the others", async () => {
-    const { caller, userId, parent, session, grant } = await cloudUser();
+    const { caller, userId, parent, session, grant } = await deviceUser();
     const broken = person("broken", 1, [sharedInstall], { "shared-org/app": true });
     const fine = person("fine", 2, [sharedInstall], { "shared-org/app": true });
     const github = fakeGithub(broken, fine);
@@ -544,7 +504,7 @@ describe("one login's failure", () => {
   });
 
   it("when every login fails the listing fails as it always did", async () => {
-    const { caller, parent } = await cloudUser();
+    const { caller, parent } = await deviceUser();
     const a = person("a-me", 1, [], {});
     const b = person("b-me", 2, [], {});
     const github = fakeGithub(a, b);
@@ -560,7 +520,7 @@ describe("one login's failure", () => {
 
 describe("disconnecting one login", () => {
   it("leaves the others; its sessions get a clear error and come back when it does", async () => {
-    const { caller, userId, parent, session, grant } = await cloudUser();
+    const { caller, userId, parent, session, grant } = await deviceUser();
     const work = person("work-me", 1, [workInstall], { "work-org/api": true });
     const home = person("home-me", 2, [homeInstall], { "home-user/blog": true });
     const github = fakeGithub(work, home);
@@ -595,7 +555,7 @@ describe("disconnecting one login", () => {
   });
 
   it("doesn't move a session to another login that reaches its repository", async () => {
-    const { caller, parent, session, grant } = await cloudUser();
+    const { caller, parent, session, grant } = await deviceUser();
     const first = person("first", 1, [sharedInstall], { "shared-org/app": true });
     const second = person("second", 2, [sharedInstall], { "shared-org/app": true });
     const github = fakeGithub(first, second);
@@ -611,7 +571,7 @@ describe("disconnecting one login", () => {
   });
 
   it("forgetting the login tried first hands that place to another", async () => {
-    const { caller, parent } = await cloudUser();
+    const { caller, parent } = await deviceUser();
     const first = person("first", 1, [workInstall], { "work-org/api": true });
     const second = person("second", 2, [homeInstall], { "home-user/blog": true });
     const github = fakeGithub(first, second);
@@ -625,7 +585,7 @@ describe("disconnecting one login", () => {
   });
 
   it("forgetting a login that's already gone changes nothing", async () => {
-    const { caller, parent } = await cloudUser();
+    const { caller, parent } = await deviceUser();
     const work = person("work-me", 1, [workInstall], {});
     const github = fakeGithub(work);
     await connect(caller, github, work, [parent]);
@@ -647,7 +607,7 @@ describe("what's already stored", () => {
     });
 
   it("a single login from before keeps working untouched: same list, same grants", async () => {
-    const { caller, userId, parent, session, grant } = await cloudUser();
+    const { caller, userId, parent, session, grant } = await deviceUser();
     const only = person("only-me", 1, [workInstall], { "work-org/api": true });
     const github = fakeGithub(only);
     await connect(caller, github, only, [parent]);
@@ -657,7 +617,7 @@ describe("what's already stored", () => {
   });
 
   it("the single-record layout migrates into a login that signs in to itself", async () => {
-    const { caller, userId, parent, session, grant } = await cloudUser();
+    const { caller, userId, parent, session, grant } = await deviceUser();
     const only = person("only-me", 1, [workInstall], { "work-org/api": true });
     const github = fakeGithub(only);
     await connect(caller, github, only, [parent]);
@@ -692,7 +652,7 @@ describe("what's already stored", () => {
   });
 
   it("merges a login stored twice, keeping the newest and a working session's standing", async () => {
-    const { caller, userId, parent, session, grant } = await cloudUser();
+    const { caller, userId, parent, session, grant } = await deviceUser();
     const only = person("only-me", 1, [workInstall], { "work-org/api": true });
     const github = fakeGithub(only);
     await connect(caller, github, only, [parent]);
@@ -707,7 +667,7 @@ describe("what's already stored", () => {
   });
 
   it("a login GitHub wouldn't name at connect time learns its name on first use, sessions included", async () => {
-    const { caller, userId, parent, session, grant } = await cloudUser();
+    const { caller, userId, parent, session, grant } = await deviceUser();
     const shy = person("shy-me", 1, [workInstall], { "work-org/api": true }, { anonymous: true });
     const github = fakeGithub(shy);
     expect(await connect(caller, github, shy, [parent])).toEqual({ state: "connected" });
@@ -728,7 +688,7 @@ describe("what's already stored", () => {
 
 describe("old clients on the new vault", () => {
   it("still read every single-account shape", async () => {
-    const { caller, parent, session, grant } = await cloudUser();
+    const { caller, parent, session, grant } = await deviceUser();
     const work = person("work-me", 1, [workInstall], { "work-org/api": true });
     const home = person("home-me", 2, [homeInstall], { "home-user/blog": true });
     const github = fakeGithub(work, home);
@@ -770,7 +730,7 @@ describe("old clients on the new vault", () => {
 
 describe("installing the App", () => {
   it("a repository's owner without it gets a link aimed at that owner", async () => {
-    const { caller, parent, session, grant } = await cloudUser();
+    const { caller, parent, session, grant } = await deviceUser();
     const work = person("work-me", 1, [workInstall], {});
     const github = fakeGithub(work);
     await connect(caller, github, work, [parent]);
@@ -784,7 +744,7 @@ describe("installing the App", () => {
   });
 
   it("the link still works when GitHub won't say who the owner is", async () => {
-    const { caller, parent, session, grant } = await cloudUser();
+    const { caller, parent, session, grant } = await deviceUser();
     const work = person("work-me", 1, [workInstall], {});
     const github = fakeGithub(work);
     await connect(caller, github, work, [parent]);
@@ -811,7 +771,7 @@ describe("revoking a disconnected login's tokens", () => {
     value(await vault().accounts(caller, "github")).find((a) => a.account === login)!.slot;
 
   it("revokes its user token and every installation token minted for its sessions, and no one else's", async () => {
-    const { caller, userId, parent, session, grant } = await cloudUser();
+    const { caller, userId, parent, session, grant } = await deviceUser();
     const work = person("work-me", 1, [sharedInstall], { "shared-org/app": true });
     const home = person("home-me", 2, [sharedInstall], { "shared-org/app": true });
     const github = fakeGithub(work, home);
@@ -841,7 +801,7 @@ describe("revoking a disconnected login's tokens", () => {
   });
 
   it("disconnects even when GitHub can't be reached, and revokes on the alarm once it can", async () => {
-    const { caller, userId, parent, session, grant } = await cloudUser();
+    const { caller, userId, parent, session, grant } = await deviceUser();
     const work = person("work-me", 1, [workInstall], { "work-org/api": true });
     const github = fakeGithub(work);
     await connect(caller, github, work, [parent]);
@@ -867,7 +827,7 @@ describe("revoking a disconnected login's tokens", () => {
   });
 
   it("a revocation past its token's end is dropped, not sent", async () => {
-    const { caller, userId, parent, session, grant } = await cloudUser();
+    const { caller, userId, parent, session, grant } = await deviceUser();
     const work = person("work-me", 1, [workInstall], { "work-org/api": true });
     const github = fakeGithub(work);
     await connect(caller, github, work, [parent]);
@@ -885,7 +845,7 @@ describe("revoking a disconnected login's tokens", () => {
   });
 
   it("a token GitHub mints while its login is being disconnected is revoked, never handed out", async () => {
-    const { caller, userId, parent, session, grant } = await cloudUser();
+    const { caller, userId, parent, session, grant } = await deviceUser();
     const work = person("work-me", 1, [workInstall], { "work-org/api": true });
     const github = fakeGithub(work);
     await connect(caller, github, work, [parent]);
@@ -901,7 +861,7 @@ describe("revoking a disconnected login's tokens", () => {
   });
 
   it("disconnecting all of GitHub revokes every login's tokens", async () => {
-    const { caller, parent, session, grant } = await cloudUser();
+    const { caller, parent, session, grant } = await deviceUser();
     const work = person("work-me", 1, [workInstall], { "work-org/api": true });
     const home = person("home-me", 2, [homeInstall], { "home-user/blog": true });
     const github = fakeGithub(work, home);
@@ -917,7 +877,7 @@ describe("revoking a disconnected login's tokens", () => {
   });
 
   it("a token GitHub has already forgotten counts as revoked", async () => {
-    const { caller, userId, parent, session, grant } = await cloudUser();
+    const { caller, userId, parent, session, grant } = await deviceUser();
     const work = person("work-me", 1, [workInstall], { "work-org/api": true });
     const github = fakeGithub(work);
     await connect(caller, github, work, [parent]);

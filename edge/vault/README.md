@@ -1,31 +1,25 @@
 # zeron-vault
 
-The credential vault Worker (design: `docs/design/cloud-device.md`, "Credential vault"). It
+The credential vault Worker
 holds users' provider credentials encrypted, refreshes them, and hands enrolled devices
 short-lived **grants**: access tokens only, never refresh tokens. Providers: sign-ins `codex`,
 `claude`, `github`, `grok`, `xai-oauth`, `nous`, `antigravity`, `muse`, `copilot`, `devin`, and
 the user's own API keys (`anthropic-key`,
 `openai-key`, `openrouter-key`, `gemini-key`, `xai-key`, `deepseek-key`, `ai-gateway-key`,
-`meta-key`, `cursor-key`). Which agent runs on which is `docs/design/cloud-device.md`,
-"Providers".
+`meta-key`, `cursor-key`).
 
 ## Trust boundary
 
 - **No HTTP surface.** There are no routes, no workers.dev URL and no preview URLs, and `fetch`
   always answers 404. The only way in is the main edge Worker's service binding
   (`VAULT`, `entrypoint: "VaultApi"`), which passes an identity it has already verified
-  (WorkOS user or runner JWT). The vault re-validates every field it receives.
+  through WorkOS. The vault validates every field it receives.
 - **Grants need a device signature.** The device key (Ed25519, enrolled per device) signs
   `zeron-vault-grant\n{userId}\n{deviceId}\n{provider}\n{ts}`. The `ts` must be within ±120 s and
   strictly greater than the device's last one. `grantMany` signs the same statement with the
   providers (sorted, distinct, never `github`) joined by `,` in place of `{provider}`: one
   signature, one `ts`, every provider's own checks applied to each. The device must be enrolled, not revoked, and
-  listed in the credential's `authorizedDevices`. Runner callers may only request grants for
-  their own device.
-- **Cloud sessions are children.** Each Cloud session sandbox enrolls its own key with
-  `parentId` = the account's logical Cloud device. A credential connected once for that parent
-  covers every session. Revoking the parent (even one that never enrolled a key) refuses all its
-  children, present and future. Revoking a session touches only that session.
+  listed in the credential’s `authorizedDevices`.
 - **Vault-side GitHub calls.** `githubRepos` and `githubListing` list the repositories of the
   App installations every connected GitHub login can reach, merged, using the stored user tokens
   inside the vault, and return metadata only. Pagination follows `next` links on
@@ -36,7 +30,7 @@ the user's own API keys (`anthropic-key`,
   and mints a one-hour installation token for that repository with an App JWT. Minted tokens are
   cached sealed per repository and access level and reused while more than 15 minutes remain.
 - **Logins and installations are separate records.** A session keeps both from its first grant
-  (`github_sessions`); docs/design/cloud-device.md, "Several logins", states the rules.
+  (`github_sessions`).
 - **Nothing decrypts from storage alone.** Records are AES-256-GCM under a KEK held as a
   Worker secret (`VAULT_KEK`), never in Durable Object storage, and imported as a
   non-extractable key. AAD `{userId}|{provider}|{generation}` binds each ciphertext to its slot.
@@ -128,7 +122,7 @@ Workers observability. Statuses: `refreshed` / `valid` (ok); `missing`, `needs_r
 
 | Scope | How | Effect |
 | --- | --- | --- |
-| Device | `revokeDevice` (Settings → Cloud, or deleting the Cloud device) | That key can never draw grants again; re-enrolling needs a new key |
+| Device | `revokeDevice` | That key can never draw grants again; re-enrolling needs a new key |
 | User | `setDisabled(true)` | Grants, reads and uploads refused (403); revoke/disconnect/re-enable still work |
 | Global | `npx wrangler secret put VAULT_DISABLED` with value `1` | Every call refused (503) |
 | Global, crypto | Delete `VAULT_KEK` (keep the offline copy) | Nothing can be decrypted (503) until it is restored |
@@ -140,8 +134,8 @@ installation tokens.
 
 ## Custom Claude provider usage
 
-Devices and Cloud append `/usage` to a custom Claude base URL and send the configured API key in
-`x-api-key`. Devices accept HTTPS and local HTTP. Cloud uses public HTTPS. The endpoint can
+Devices and the vault append `/usage` to a custom Claude base URL and send the configured API key in
+`x-api-key`. Devices accept HTTPS and local HTTP. The vault uses public HTTPS. The endpoint can
 return HTTP 200 with a JSON object under 64 KiB.
 
 ```json

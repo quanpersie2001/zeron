@@ -83,11 +83,3 @@ test("Harnesses' fallback model is opt-in, device-scoped, and saved through the 
 	expect(saved(app).model).to_be("sonnet")
 	expect(app:error()).to_be(nil)
 end)
-
-test("Harnesses hides the fallback model row on Cloud", function()
-	local app = open_with_models()
-	app:command("cloud_stub.offer")
-	choose_device(app, "Cloud")
-	expect(app:has(`{PAGE} >> "Fallback model"`)).to_be(false)
-	expect(app:error()).to_be(nil)
-end)

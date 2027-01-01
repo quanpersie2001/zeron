@@ -1672,20 +1672,6 @@ impl ChatDocHandle {
         &self.chat_id
     }
 
-    pub(crate) fn commit_voice(
-        &self,
-        transcript: &zeron_proto::voice::VoiceTranscript,
-    ) -> Result<Option<String>, EngineError> {
-        let _owner = lock(&self.transcript_import);
-        zeron_doc::voice::commit_voice_transcript(
-            &self.doc,
-            transcript,
-            &self.device_id,
-            chrono::Utc::now().timestamp_millis(),
-        )
-        .map_err(EngineError::from)
-    }
-
     pub fn doc(&self) -> &SessionDoc {
         &self.doc
     }
@@ -2294,78 +2280,6 @@ impl DocHost {
                 host.drain_commands(&handle).await;
                 host.drain_queue(&handle).await;
             });
-        }
-    }
-
-    async fn settle_rolled_back_turn(&self, weak: Weak<ChatDocHandle>) {
-        const CATCH_UP_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
-        let deadline = tokio::time::Instant::now() + CATCH_UP_WAIT;
-        let handle = loop {
-            let Some(handle) = weak.upgrade() else {
-                return;
-            };
-            let caught_up = self.inner.config.edge.is_none()
-                || lock(&handle.chat2).as_ref().is_some_and(|c| c.caught_up());
-            if caught_up {
-                break handle;
-            }
-            drop(handle);
-            if tokio::time::Instant::now() >= deadline {
-                return;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-        };
-        let Some(sessions) = self.sessions() else {
-            return;
-        };
-        if !self.is_host(&handle.chat_id)
-            || sessions.has_run(&handle.chat_id)
-            || sessions.reviving(&handle.chat_id)
-        {
-            return;
-        }
-        let Ok(commands) = handle.doc.read_commands() else {
-            return;
-        };
-        let is_processed = |id: &str| self.inner.store.is_processed(id).unwrap_or(true);
-        if commands.iter().any(|c| {
-            c.status == SessionCommandStatus::Pending || lock(&self.inner.executing).contains(&c.id)
-        }) {
-            return;
-        }
-        let stamped = match handle.mark_abandoned_streams(ROLLED_BACK_NOTE) {
-            Ok(stamped) => stamped,
-            Err(err) => {
-                tracing::warn!(chat = %handle.chat_id, error = %err, "settling a lost turn failed");
-                return;
-            }
-        };
-        if !stamped.is_empty() {
-            if let Err(err) = sessions.settle_lost_turn(&handle, zeron_doc::TurnOutcome::Interrupted) {
-                tracing::warn!(chat = %handle.chat_id, error = %err, "lost turn mark failed");
-            }
-            tracing::warn!(chat = %handle.chat_id, "a turn was lost with this machine's disk");
-            return;
-        }
-        let Ok(entries) = handle.doc.read_entries_shared() else {
-            return;
-        };
-        let Some(last) = entries.last().filter(|entry| entry.role == MessageRole::User) else {
-            return;
-        };
-        let lost = commands.iter().any(|c| {
-            matches!(&c.payload, SessionCommandPayload::Run { message_id, .. } if *message_id == last.id)
-                && c.status == SessionCommandStatus::Applied
-                && !is_processed(&c.id)
-        });
-        if lost {
-            tracing::warn!(chat = %handle.chat_id, "a turn was lost with this machine's disk");
-            if let Err(err) = handle.note_turn_failure(&last.id, ROLLED_BACK_NOTE) {
-                tracing::warn!(chat = %handle.chat_id, error = %err, "noting a lost turn failed");
-            }
-            if let Err(err) = sessions.settle_lost_turn(&handle, zeron_doc::TurnOutcome::Interrupted) {
-                tracing::warn!(chat = %handle.chat_id, error = %err, "lost turn mark failed");
-            }
         }
     }
 
@@ -7125,7 +7039,6 @@ impl DocHost {
                         entry.payload,
                         SessionCommandPayload::Run { .. } | SessionCommandPayload::Steer { .. }
                     ) {
-                        crate::wake_trace::mark_command(entry.issued_at);
                         tracing::debug!(target: "first_word", chat = %handle.chat_id, "drain picked the run");
                         self.await_earlier_controls(handle, &entry.id).await;
                     }
@@ -9079,9 +8992,6 @@ mod queued_message_prompt_tests {
     }
 }
 
-const ROLLED_BACK_NOTE: &str =
-    "The Cloud machine stopped during this turn and lost its place. Send a message to continue.";
-
 async fn chat_task(host: DocHost, weak: Weak<ChatDocHandle>, mut changed_rx: watch::Receiver<u64>) {
     let control_host = host.clone();
     let control_weak = weak.clone();
@@ -9098,11 +9008,6 @@ async fn chat_task(host: DocHost, weak: Weak<ChatDocHandle>, mut changed_rx: wat
             }
         }
     });
-    if crate::runner::session().is_some() {
-        let settling = host.clone();
-        let settling_weak = weak.clone();
-        host.spawn_worker(async move { settling.settle_rolled_back_turn(settling_weak).await });
-    }
     {
         let Some(handle) = weak.upgrade() else { return };
         host.drain_commands(&handle).await;

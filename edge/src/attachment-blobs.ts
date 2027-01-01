@@ -1,7 +1,6 @@
 import type { Verified } from "./auth";
 import type { Env } from "./env";
 import { json } from "./http";
-import { runnerChatGate } from "./runner-access";
 
 export const MAX_ATTACHMENT_BYTES = 32 * 1024 * 1024;
 
@@ -57,8 +56,6 @@ export const handleAttachmentBlob = async (
   chatId: string,
   uploadId: string
 ): Promise<Response> => {
-  const admission = await runnerChatGate(env, auth, chatId);
-  if (admission.refused) return admission.refused;
   const key = attachmentKey(auth.userId, chatId, uploadId);
 
   switch (request.method) {
@@ -76,7 +73,7 @@ export const handleAttachmentBlob = async (
         return json(
           {
             error: "quota_exceeded",
-            message: "Too many files are waiting for Cloud machines to collect them.",
+            message: "Too many files are waiting for devices to collect them.",
             usedBytes: used.bytes,
             usedObjects: used.objects,
             limitBytes: quota.bytes,
@@ -154,8 +151,6 @@ export const handleToolSidecarBlob = async (
   partId: string,
   maxBytes: number
 ): Promise<Response> => {
-  const admission = await runnerChatGate(env, auth, chatId);
-  if (admission.refused) return admission.refused;
   const key = `blob/${auth.userId}/${chatId}/${partId}`;
   if (request.method === "PUT") {
     const revHeader = request.headers.get("x-zeron-blob-rev");

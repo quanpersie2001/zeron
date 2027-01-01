@@ -50,8 +50,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import sh.zeron.android.core.AppModel
 import sh.zeron.android.core.BrowserReturns
-import sh.zeron.android.core.CloudStore
-import sh.zeron.android.core.signInToCloud
+import sh.zeron.android.core.accountError
 import sh.zeron.android.design.ZIcon
 import sh.zeron.android.design.ZIcons
 import uniffi.zeron_core.CoreException
@@ -70,7 +69,6 @@ private data class Account(
     val active: Boolean,
     val switchable: Boolean,
     val isKey: Boolean,
-    val cloudProvider: String?,
 )
 
 private data class SignInState(val option: String, val message: String? = null)
@@ -82,14 +80,11 @@ fun AgentAccountsScreen(model: AppModel, target: AccountsTarget, signIn: Boolean
     val view = LocalView.current
     val scope = rememberCoroutineScope()
     val client by model.client.collectAsState()
-    val cloud = model.cloud
     val rules = remember(target.harness) { agentLoginRules(target.harness) }
     val deviceName = when (target) {
-        is AccountsTarget.Cloud -> "Cloud"
         is AccountsTarget.Device -> target.name
     }
     val title = when (target) {
-        is AccountsTarget.Cloud -> target.agent.name
         is AccountsTarget.Device -> rules.name.ifEmpty { target.label }
     }
 
@@ -98,13 +93,11 @@ fun AgentAccountsScreen(model: AppModel, target: AccountsTarget, signIn: Boolean
     var busy by remember { mutableStateOf<String?>(null) }
     var signing by remember { mutableStateOf<SignInState?>(null) }
     var signJob by remember { mutableStateOf<Job?>(null) }
-    var askKey by remember { mutableStateOf(false) }
     var codeRequest by remember { mutableStateOf<CompletableDeferred<String?>?>(null) }
     var removing by remember { mutableStateOf<Account?>(null) }
 
     suspend fun load() {
         when (target) {
-            is AccountsTarget.Cloud -> cloud.refreshAccounts()
             is AccountsTarget.Device -> {
                 val c = client ?: return
                 try {
@@ -113,7 +106,7 @@ fun AgentAccountsScreen(model: AppModel, target: AccountsTarget, signIn: Boolean
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    loadError = CloudStore.message(e)
+                    loadError = accountError(e)
                 }
             }
         }
@@ -121,25 +114,6 @@ fun AgentAccountsScreen(model: AppModel, target: AccountsTarget, signIn: Boolean
     LaunchedEffect(target, client) { load() }
 
     val accounts: List<Account> = when (target) {
-        is AccountsTarget.Cloud -> {
-            val agent = target.agent
-            val logins = cloud.accounts[agent.login].orEmpty().map { a ->
-                val key = "${agent.login}:${a.slot}"
-                val usage = cloud.usage[key]
-                Account(
-                    id = key,
-                    title = a.email ?: a.displayName ?: "${agent.name} account",
-                    detail = listOfNotNull(usage?.plan ?: a.plan, a.organization).joinToString(" · ").ifEmpty { null },
-                    usage = usage?.windows.orEmpty(),
-                    note = if (a.needsReconnect) "Sign in again" else if (usage?.windows?.isNotEmpty() == true) null else cloud.usageErrors[key],
-                    active = a.active, switchable = true, isKey = false, cloudProvider = agent.login,
-                )
-            }
-            val keys = cloud.accounts[agent.key].orEmpty().map { a ->
-                Account("${agent.key}:${a.slot}", agent.keyName, null, emptyList(), null, a.active, true, true, agent.key)
-            }
-            logins + keys
-        }
         is AccountsTarget.Device -> deviceAccounts.orEmpty().filter { it.harness == target.harness }.map { a ->
             val option = a.provider?.let { p -> if (rules.options.size > 1) rules.options.firstOrNull { it.provider == p }?.label else null }
             Account(
@@ -151,19 +125,16 @@ fun AgentAccountsScreen(model: AppModel, target: AccountsTarget, signIn: Boolean
                 active = a.active,
                 switchable = a.switchable && rules.switches,
                 isKey = a.apiKey,
-                cloudProvider = null,
             )
         }
     }
 
-    val addRows: List<Pair<String, LoginOptionInfo?>> = buildList {
+    val addRows: List<Pair<String, LoginOptionInfo>> = buildList {
         if (accounts.isEmpty() || !rules.keepsOneLogin) {
             rules.options.forEach { add((if (accounts.isEmpty()) it.firstTitle else it.moreTitle) to it) }
         }
-        if (target is AccountsTarget.Cloud) add("Add ${target.agent.keyName}" to null)
     }
 
-    fun cloudAccount(a: Account) = a.cloudProvider?.let { p -> cloud.accounts[p]?.firstOrNull { "$p:${it.slot}" == a.id } }
 
     fun run(key: String, work: suspend () -> Unit) {
         if (busy != null) return
@@ -175,7 +146,7 @@ fun AgentAccountsScreen(model: AppModel, target: AccountsTarget, signIn: Boolean
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                model.toast(CloudStore.message(e))
+                model.toast(accountError(e))
             } finally {
                 busy = null
             }
@@ -187,7 +158,6 @@ fun AgentAccountsScreen(model: AppModel, target: AccountsTarget, signIn: Boolean
         val c = client ?: return
         run(a.id) {
             when (target) {
-                is AccountsTarget.Cloud -> { cloudAccount(a)?.let { cloud.activate(it, a.cloudProvider!!) } }
                 is AccountsTarget.Device -> { deviceAccounts = c.deviceActivateAccount(target.deviceId, target.harness, a.id) }
             }
         }
@@ -197,7 +167,6 @@ fun AgentAccountsScreen(model: AppModel, target: AccountsTarget, signIn: Boolean
         val c = client ?: return
         run(a.id) {
             when (target) {
-                is AccountsTarget.Cloud -> { cloudAccount(a)?.let { cloud.remove(it, a.cloudProvider!!) } }
                 is AccountsTarget.Device -> { deviceAccounts = c.deviceForgetAccount(target.deviceId, target.harness, a.id) }
             }
         }
@@ -267,13 +236,12 @@ fun AgentAccountsScreen(model: AppModel, target: AccountsTarget, signIn: Boolean
         signJob = scope.launch {
             try {
                 when (target) {
-                    is AccountsTarget.Cloud -> model.signInToCloud(context, target.agent)
                     is AccountsTarget.Device -> deviceSignIn(target, option)
                 }
                 view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
             } catch (e: CancellationException) {
             } catch (e: Exception) {
-                model.toast(CloudStore.message(e))
+                model.toast(accountError(e))
             } finally {
                 signing = null
                 signJob = null
@@ -284,15 +252,14 @@ fun AgentAccountsScreen(model: AppModel, target: AccountsTarget, signIn: Boolean
     LaunchedEffect(Unit) { if (signIn) rules.options.firstOrNull()?.let(::startSignIn) }
     DisposableEffect(Unit) { onDispose { signJob?.cancel() } }
 
-    CloudPage(title, deviceName, onBack) {
+    AccountPage(title, deviceName, onBack) {
         val footer = listOfNotNull(
             rules.note,
             when (target) {
-                is AccountsTarget.Cloud -> "Cloud sessions use the account in use. Sign-ins and keys are kept in Cloud, never on this phone."
                 is AccountsTarget.Device -> "Account changes affect new sessions on ${target.name}. Signing in runs on ${target.name}; you finish in the browser here."
             },
         ).joinToString("\n\n")
-        cloudSection("Accounts on $deviceName", footer = footer) {
+        accountSection("Accounts on $deviceName", footer = footer) {
             val placeholder: Pair<String, String?>? = when {
                 target is AccountsTarget.Device && deviceAccounts == null ->
                     (if (loadError == null) "Loading accounts…" else "Couldn't load accounts") to loadError
@@ -303,7 +270,7 @@ fun AgentAccountsScreen(model: AppModel, target: AccountsTarget, signIn: Boolean
             var i = 0
             if (placeholder != null) {
                 val (text, detail) = placeholder
-                CloudRow(
+                AccountRowItem(
                     i++, count, text, detail,
                     leading = {
                         if (detail == null) LoadingIndicator(Modifier.size(32.dp))
@@ -322,36 +289,29 @@ fun AgentAccountsScreen(model: AppModel, target: AccountsTarget, signIn: Boolean
             }
             val disabled = signing != null || busy != null
             for ((label, option) in addRows) {
-                CloudRow(
+                AccountRowItem(
                     i++, count, label,
                     leading = { IconTile(ZIcons.Plus, chipContainer(), MaterialTheme.colorScheme.onSurfaceVariant) },
                     trailing = {},
                     enabled = !disabled,
                     titleColor = if (disabled) MaterialTheme.colorScheme.outline else Color.Unspecified,
                     onClick = {
-                        if (option == null) askKey = true else startSignIn(option)
+                        startSignIn(option)
                     },
                 )
             }
             signing?.let { s ->
-                val device = target is AccountsTarget.Device
-                CloudRow(
+                AccountRowItem(
                     i, count, "Finish signing in in the browser…",
-                    listOfNotNull(s.message, if (device) "Tap to cancel" else null).joinToString(" · ").ifEmpty { null },
+                    listOfNotNull(s.message, "Tap to cancel").joinToString(" · ").ifEmpty { null },
                     leading = { LoadingIndicator(Modifier.size(32.dp)) },
                     trailing = {},
-                    onClick = if (device) ({ signJob?.cancel() }) else null,
+                    onClick = { signJob?.cancel() },
                 )
             }
         }
     }
 
-    if (askKey && target is AccountsTarget.Cloud) {
-        ApiKeyDialog(target.agent, onDismiss = { askKey = false }) { key ->
-            askKey = false
-            run("api-key") { cloud.saveKey(key, target.agent) }
-        }
-    }
     codeRequest?.let { request ->
         PasteCodeDialog(onDismiss = { request.complete(null) }, onCode = { request.complete(it) })
     }
@@ -362,8 +322,7 @@ fun AgentAccountsScreen(model: AppModel, target: AccountsTarget, signIn: Boolean
             title = { Text("Remove account?") },
             text = {
                 Text(
-                    if (target is AccountsTarget.Cloud) "“${a.title}” will be removed from Cloud."
-                    else "“${a.title}” will be signed out on $deviceName.",
+                    "“${a.title}” will be signed out on $deviceName.",
                 )
             },
             confirmButton = {
@@ -448,35 +407,6 @@ private fun InUseBadge() {
     Surface(shape = RoundedCornerShape(8.dp), color = tone.copy(alpha = 0.12f), contentColor = tone) {
         Text("In use", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
     }
-}
-
-@Composable
-private fun ApiKeyDialog(agent: CloudStore.Agent, onDismiss: () -> Unit, onSave: (String) -> Unit) {
-    var key by remember { mutableStateOf("") }
-    val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { focus.requestFocus() }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        icon = { ZIcon(ZIcons.Key, null) },
-        title = { Text(agent.keyName) },
-        text = {
-            Column {
-                Text("Cloud sessions use this key instead of a subscription sign-in.", style = MaterialTheme.typography.bodyMedium)
-                Spacer(Modifier.height(12.dp))
-                OutlinedTextField(
-                    key, { key = it.trim() },
-                    singleLine = true,
-                    placeholder = { Text(if (agent.key == "anthropic-key") "sk-ant-…" else "sk-…") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth().focusRequester(focus),
-                )
-            }
-        },
-        confirmButton = { TextButton(onClick = { onSave(key) }, enabled = key.isNotEmpty()) { Text("Save key") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-    )
 }
 
 @Composable

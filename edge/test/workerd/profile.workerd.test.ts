@@ -1,3 +1,4 @@
+import { seedLegacyUsername } from "./legacy-profile";
 import { SELF, env } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
 import { MAX_PHOTO_BYTES, handleAuthRoute } from "../../src/auth-routes";
@@ -77,7 +78,7 @@ const keyOf = (avatar: unknown): string => {
 };
 
 describe("Profile's routes' bearer", () => {
-  it("answers 401 without one and 403 for a runner token", async () => {
+  it("answers 401 for missing or retired runner tokens", async () => {
     const orgId = newId("org");
     const { userId } = await member(orgId, "member");
     for (const [method, path] of [
@@ -86,14 +87,14 @@ describe("Profile's routes' bearer", () => {
       ["DELETE", "/auth/me/photo"]
     ] as const) {
       expect((await send(method, path)).status, `${method} ${path}`).toBe(401);
-      expect((await send(method, path, `runner:${userId}@${orgId}:cloud-1`)).status, `${method} ${path}`).toBe(403);
+      expect((await send(method, path, `runner:${userId}@${orgId}:cloud-1`)).status, `${method} ${path}`).toBe(401);
     }
     expect((await workos()).users.some((u) => u.id === userId)).toBe(true);
   });
 });
 
 describe("a title", () => {
-  it("is set, read back, shown to the org, and cleared; the name is left alone", async () => {
+  it("is set, read back, and cleared; the name is left alone", async () => {
     const orgId = newId("org");
     const { userId, email } = await member(orgId, "member", { first_name: "Ada", last_name: "Lovelace" });
     await recorded(userId, email);
@@ -102,8 +103,6 @@ describe("a title", () => {
       body: { firstName: "Ada", lastName: "Lovelace", email, name: "Ada Lovelace", title: "Analyst", avatar: null }
     });
     expect((await call("GET", "/auth/me", userId)).body.title).toBe("Analyst");
-    const members = (await call("GET", `/auth/orgs/${orgId}/members`, userId)).body.members as { title: string | null }[];
-    expect(members[0]!.title).toBe("Analyst");
     expect((await call("PATCH", "/auth/me", userId, { name: "Ada King", title: "Countess" })).body).toMatchObject({
       name: "Ada King",
       title: "Countess"
@@ -163,7 +162,7 @@ describe("an image of one's own (a project's icon)", () => {
     big.set(PNG);
     expect((await send("PUT", "/auth/me/images", userId, { bytes: big })).status).toBe(413);
     expect((await send("PUT", "/auth/me/images")).status).toBe(401);
-    expect((await send("PUT", "/auth/me/images", `runner:${userId}@${orgId}:cloud-1`, { bytes: PNG })).status).toBe(403);
+    expect((await send("PUT", "/auth/me/images", `runner:${userId}@${orgId}:cloud-1`, { bytes: PNG })).status).toBe(401);
     expect((await send("DELETE", `/auth/me/images/${"0".repeat(32)}`)).status).toBe(401);
   });
 });
@@ -180,8 +179,6 @@ describe("a photo", () => {
     const first = keyOf(((await put.json()) as { avatar: string }).avatar);
     expect(first).not.toContain(userId);
     expect((await call("GET", "/auth/me", userId)).body.avatar).toBe(`https://edge.test/auth/avatars/${first}`);
-    const members = (await call("GET", `/auth/orgs/${orgId}/members`, userId)).body.members as { avatar: string }[];
-    expect(members[0]!.avatar).toBe(`https://edge.test/auth/avatars/${first}`);
 
     const served = await send("GET", `/auth/avatars/${first}`);
     expect(served.status).toBe(200);
@@ -231,13 +228,13 @@ describe("deleting an account", () => {
   it("is refused for the only admin of an org others are in, until there's another", async () => {
     const orgId = newId("org");
     const admin = await member(orgId, "admin");
-    const other = await member(orgId, "member");
+    await member(orgId, "member");
     expect(await call("DELETE", "/auth/me", admin.userId, { confirm: admin.email, stepUp: await signIn(admin.userId) })).toEqual({
       status: 409,
       body: { error: "last_admin", organization: orgId }
     });
     expect((await workos()).users.some((u) => u.id === admin.userId)).toBe(true);
-    await call("PATCH", `/auth/orgs/${orgId}/members/${other.membershipId}`, admin.userId, { role: "admin" });
+    await member(orgId, "admin");
     expect((await call("DELETE", "/auth/me", admin.userId, { confirm: admin.email, stepUp: await signIn(admin.userId) })).status).toBe(200);
     const solo = await member(newId("org"), "admin");
     expect((await call("DELETE", "/auth/me", solo.userId, { confirm: solo.email, stepUp: await signIn(solo.userId) })).status).toBe(200);
@@ -248,7 +245,7 @@ describe("deleting an account", () => {
     const { userId, email } = await member(orgId, "member", { first_name: "Gone" });
     await recorded(userId, email);
     const username = `d${crypto.randomUUID().replaceAll("-", "").slice(0, 10)}`;
-    expect((await directory().claimUsername(userId, username, 1)).error).toBeUndefined();
+    expect(await seedLegacyUsername(userId, username)).toBe(true);
     await call("PATCH", "/auth/me", userId, { title: "Leaving" });
     const key = keyOf(((await (await send("PUT", "/auth/me/photo", userId, { bytes: PNG })).json()) as { avatar: string }).avatar);
     const ticket = await signIn(userId);
@@ -267,7 +264,6 @@ describe("deleting an account", () => {
     expect(state.memberships.some((m) => m.user_id === userId)).toBe(false);
     expect(await directory().profiles([userId])).toEqual({});
     expect(await directory().username(userId)).toBeNull();
-    expect(await directory().card(username)).toBeUndefined();
     expect((await send("GET", `/auth/avatars/${key}`)).status).toBe(404);
     const text = JSON.stringify(logged);
     expect(text).not.toContain(userId);
@@ -299,7 +295,7 @@ describe("deleting an account", () => {
     const { userId, email } = await member(orgId, "member");
     await recorded(userId, email);
     const username = `r${crypto.randomUUID().replaceAll("-", "").slice(0, 10)}`;
-    expect((await directory().claimUsername(userId, username, 1)).error).toBeUndefined();
+    expect(await seedLegacyUsername(userId, username)).toBe(true);
     const key = keyOf(((await (await send("PUT", "/auth/me/photo", userId, { bytes: PNG })).json()) as { avatar: string }).avatar);
     await fetch(`https://api.workos.com/user_management/users/${userId}`, { method: "DELETE" });
     expect(await directory().username(userId)).toBe(username);
@@ -310,7 +306,7 @@ describe("deleting an account", () => {
     expect((await send("GET", `/auth/avatars/${key}`)).status).toBe(404);
     const other = await member(newId("org"), "member");
     await recorded(other.userId, other.email);
-    expect((await directory().claimUsername(other.userId, username, 1)).error).toBeDefined();
+    expect(await seedLegacyUsername(other.userId, username)).toBe(false);
   });
 
   it("leaves nothing changed when WorkOS fails, and a retry then finishes", async () => {

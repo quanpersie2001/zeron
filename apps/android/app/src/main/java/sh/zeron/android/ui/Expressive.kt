@@ -157,8 +157,6 @@ fun NewSessionBar(
     summary: String?,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    voiceLive: Boolean = false,
-    voice: (@Composable RowScope.() -> Unit)? = null,
 ) {
     Surface(
         onClick = onClick,
@@ -173,15 +171,14 @@ fun NewSessionBar(
                 contentAlignment = Alignment.Center,
             ) { ZIcon(ZIcons.NewSession, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onPrimary) }
             Spacer(Modifier.width(14.dp))
-            if (!voiceLive) Text("New session", style = MaterialTheme.typography.titleMediumEmphasized, modifier = Modifier.weight(1f))
-            if (summary != null && !voiceLive) {
+            Text("New session", style = MaterialTheme.typography.titleMediumEmphasized, modifier = Modifier.weight(1f))
+            if (summary != null) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(end = 12.dp)) {
                     Box(Modifier.size(8.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary))
                     Spacer(Modifier.width(6.dp))
                     Text(summary, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
-            voice?.invoke(this)
         }
     }
 }

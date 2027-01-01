@@ -53,7 +53,7 @@ nightly schedule, and by manual dispatch. It runs these jobs in order:
    all of those runners are free.
 3. **The suites** all start together. Each is a reusable workflow:
    `zgx-tests.yml` (macOS and Linux), `ui-tests.yml` (Linux core tests),
-   `windows.yml`, `macos.yml` (macOS and iOS), `voice-tests.yml`,
+   `windows.yml`, `macos.yml` (macOS and iOS),
    `android.yml`, `preview-tests.yml`, `linux-installer.yml` and
    `cursor-compatibility.yml`.
 4. **Full CI result** passes when no selected suite failed or was cancelled.
@@ -69,7 +69,6 @@ nightly schedule, and by manual dispatch. It runs these jobs in order:
 | Windows tests, macOS | when their files change |
 | Windows packaging (`app`) | with Windows tests |
 | Android APK | Android app, Rust crates, Android build scripts, or shared iOS assets changed |
-| Voice (audio stack, Windows media runtime) | nightly or manual run only |
 
 The `iOS core` paths come from the Cargo graph: every crate `zeron-mobile`
 depends on. The `zgx` suite runs `scripts/ci/test-zgx.sh rust` (Rust host unit
@@ -88,9 +87,7 @@ everything.
 ### Scheduled runs
 
 - **Nightly** (`ci.yml`, schedule) runs every suite and job, including slow
-  tests, with no result reuse. The same suites run on manual dispatch. Voice
-  protocol, transport, MCP and voice-media also run in `core-tests`,
-  `ios-core` and the Windows tests.
+  tests, with no result reuse. The same suites run on manual dispatch.
 - **Nightly** (`release-profile-tests.yml`): Linux core suite in the release
   profile.
 - **Weekly** (`weekly-tests.yml`): the tests no other workflow runs. That is
@@ -146,7 +143,7 @@ For each selected suite, `plan` hashes the inputs in the tree being tested
 
 When a job passes, its last step saves a tiny Actions cache entry named after
 the suite's hash and the job. `plan` skips a suite when all its jobs have such
-an entry. A single Windows or voice job can be skipped while the suite's other
+an entry. A single Windows job can be skipped while the suite's other
 jobs run. Skipped suites reserve no runners and count as passed in **Full CI
 result**. The plan summary shows what was reused. Only pushes to `main` reuse
 these results, and only from earlier runs on `main`.
@@ -254,7 +251,7 @@ The repository has 10 GB of Actions cache. When it is full, GitHub evicts the
 least recently used entries. Only `main` saves caches, so pull requests can't
 push out the caches that `main` seeds. There is one cache per build: ZGX
 (macOS and Linux, plus `zgx-cli` and `zgx-ghostty`), Linux core,
-Linux voice, one shared by the Windows jobs, macOS native, iOS core and
+one shared by the Windows jobs, macOS native, iOS core and
 simulator, and Android.
 
 ## Locally

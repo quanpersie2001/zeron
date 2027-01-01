@@ -239,34 +239,9 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         Ok(Value::Nil)
     } });
     let a = auth.clone();
-    host.async_action("account.username", move |_| {
-        let a = a.clone();
-        { let allowed = crate::plugins::preview::refuse("account.username"); async move { allowed?; a.username().await.map_err(String::from) } }
-    });
-    let a = auth.clone();
-    host.async_action("account.check_username", move |name| {
-        let a = a.clone();
-        { let allowed = crate::plugins::preview::refuse("account.check_username"); async move { allowed?; a.check_username(text(&name)).await.map_err(String::from) } }
-    });
-    let a = auth.clone();
-    host.async_action("account.claim_username", move |name| {
-        let a = a.clone();
-        { let allowed = crate::plugins::preview::refuse("account.claim_username"); async move { allowed?; a.claim_username(text(&name)).await.map_err(String::from) } }
-    });
-    let a = auth.clone();
-    host.async_action("account.card", move |name| {
-        let a = a.clone();
-        { let allowed = crate::plugins::preview::refuse("account.card"); async move { allowed?; a.card(text(&name)).await.map_err(String::from) } }
-    });
-    let a = auth.clone();
     host.async_action("account.orgs", move |_| {
         let a = a.clone();
         { let allowed = crate::plugins::preview::refuse("account.orgs"); async move { allowed?; a.orgs().await.map_err(String::from) } }
-    });
-    let a = auth.clone();
-    host.async_action("account.create_org", move |name| {
-        let a = a.clone();
-        { let allowed = crate::plugins::preview::refuse("account.create_org"); async move { allowed?; a.create_org(text(&name)).await.map_err(String::from) } }
     });
     let a = auth.clone();
     host.async_action("account.choose_org", move |id| {
@@ -278,7 +253,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         let a = a.clone();
         { let allowed = crate::plugins::preview::refuse("account.onboarding"); async move { allowed?; a.onboarding().await.map_err(String::from) } }
     });
-    let a = auth.clone();
+    let a = auth;
     host.async_action("account.onboarded", move |ids| {
         let a = a.clone();
         let ids: Vec<String> = match &ids {
@@ -286,16 +261,6 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
             _ => Vec::new(),
         };
         { let allowed = crate::plugins::preview::refuse("account.onboarded"); async move { allowed?; a.onboarded(ids).await.map_err(String::from) } }
-    });
-    let a = auth;
-    host.async_action("account.invite", move |args| {
-        let a = a.clone();
-        let id = args.field("organization_id").map(text).unwrap_or_default();
-        let emails: Vec<String> = match args.field("emails") {
-            Some(Value::List(list)) => list.iter().map(text).collect(),
-            _ => Vec::new(),
-        };
-        { let allowed = crate::plugins::preview::refuse("account.invite"); async move { allowed?; a.invite(id, emails).await.map_err(String::from) } }
     });
 }
 
@@ -314,10 +279,6 @@ pub(crate) async fn edge(method: &'static str, path: String, body: Option<Json>)
 pub(crate) async fn edge_bytes(method: &'static str, path: String, bytes: Vec<u8>, content_type: &'static str) -> Result<(u16, Json), Outcome> {
     let auth = AUTH.with(Rc::clone);
     auth.authed_bytes(method, path, bytes, content_type).await
-}
-
-pub(crate) fn encode_path(value: &str) -> String {
-    encode(value)
 }
 
 pub fn session_exists() -> bool {
@@ -625,13 +586,6 @@ impl Auth {
         Err("failed")
     }
 
-    async fn username(&self) -> Result<Value, Outcome> {
-        match self.authed("GET", "/username".into(), None).await? {
-            (200, body) => Ok(body["username"].as_str().map_or(Value::Nil, Value::from)),
-            _ => Err("failed"),
-        }
-    }
-
     async fn onboarding(&self) -> Result<Value, Outcome> {
         match self.authed("GET", "/onboarding".into(), None).await? {
             (200, body) => Ok(done_ids(&body)),
@@ -645,34 +599,6 @@ impl Auth {
             (200, body) => Ok(done_ids(&body)),
             (400, _) => Err("invalid"),
             _ => Err("failed"),
-        }
-    }
-
-    async fn check_username(&self, name: String) -> Result<Value, Outcome> {
-        let path = format!("/username/check?username={}", encode(&name));
-        match self.authed("GET", path, None).await? {
-            (200, body) => Ok(Value::record([
-                ("available", Value::Bool(body["available"].as_bool() == Some(true))),
-                ("reason", body["reason"].as_str().map_or(Value::Nil, Value::from)),
-            ])),
-            (429, _) => Err("rate_limited"),
-            _ => Err("failed"),
-        }
-    }
-
-    async fn claim_username(&self, name: String) -> Result<Value, Outcome> {
-        let body = json!({ "username": name });
-        match self.authed("POST", "/username".into(), Some(body)).await? {
-            (200, card) => Ok(card_value(&card)),
-            (status, body) => Err(match (status, body["error"].as_str()) {
-                (400, _) => "invalid",
-                (403, Some("reserved_username")) => "reserved",
-                (409, Some("username_taken")) => "taken",
-                (409, Some("already_claimed")) => "already_claimed",
-                (409, Some("not_ready")) => "not_ready",
-                (429, _) => "rate_limited",
-                _ => "failed",
-            }),
         }
     }
 
@@ -702,26 +628,6 @@ impl Auth {
         }
     }
 
-    async fn create_org(&self, name: String) -> Result<Value, Outcome> {
-        let body = json!({ "name": name });
-        match self.authed("POST", "/auth/orgs".into(), Some(body)).await? {
-            (200, body) => Ok(Value::record([(
-                "organization_id",
-                body["organizationId"].as_str().map_or(Value::Nil, Value::from),
-            )])),
-            (409, body) if body["error"].as_str() == Some("org_exists") => match body["organizationId"].as_str() {
-                Some(id) => Ok(Value::record([
-                    ("organization_id", Value::from(id)),
-                    ("existing", Value::Bool(true)),
-                ])),
-                None => Err("failed"),
-            },
-            (400, _) => Err("invalid"),
-            (429, _) => Err("rate_limited"),
-            _ => Err("failed"),
-        }
-    }
-
     async fn choose_org(&self, id: String) -> Result<Value, Outcome> {
         match engine::get()
             .call("SelectOrg", json!({ "organizationId": id }))
@@ -739,50 +645,6 @@ impl Auth {
                     Err(engine::outcome(&error))
                 }
             }
-        }
-    }
-
-    async fn invite(&self, id: String, emails: Vec<String>) -> Result<Value, Outcome> {
-        let body = json!({ "emails": emails });
-        match self.authed("POST", format!("/auth/orgs/{}/invitations", encode(&id)), Some(body)).await? {
-            (200, body) => {
-                let sent: Vec<Value> = body["sent"]
-                    .as_array()
-                    .map(|l| l.iter().filter_map(|e| e.as_str()).map(Value::from).collect())
-                    .unwrap_or_default();
-                let failed: Vec<Value> = body["failed"]
-                    .as_array()
-                    .map(|l| {
-                        l.iter()
-                            .map(|f| {
-                                let str = |key: &str| f[key].as_str().map_or(Value::Nil, Value::from);
-                                Value::record([("email", str("email")), ("error", str("error"))])
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                Ok(Value::record([
-                    ("sent", Value::List(sent.into())),
-                    ("failed", Value::List(failed.into())),
-                ]))
-            }
-            (400, _) => Err("invalid"),
-            (403, _) => Err("refused"),
-            (429, _) => Err("rate_limited"),
-            _ => Err("failed"),
-        }
-    }
-
-    async fn card(&self, name: String) -> Result<Value, Outcome> {
-        let url = format!("{}/cards/{}", self.endpoint.edge, encode(&name));
-        match off_thread(move || request("GET", &url, None, None))
-            .await
-            .unwrap_or(Http::Offline)
-        {
-            Http::Ok(card) => Ok(card_value(&card)),
-            Http::Status(404, _) => Ok(Value::Nil),
-            Http::Status(..) => Err("failed"),
-            Http::Offline => Err("offline"),
         }
     }
 }
@@ -809,36 +671,6 @@ fn session_from(item: &Json) -> Session {
         },
         _ => Session::SignedOut,
     }
-}
-
-fn card_value(card: &Json) -> Value {
-    let str = |key: &str| card[key].as_str().map_or(Value::Nil, Value::from);
-    let num = |key: &str| card[key].as_f64().map_or(Value::Nil, Value::from);
-    let badges: Vec<Value> = card["badges"]
-        .as_array()
-        .map(|badges| {
-            badges
-                .iter()
-                .map(|b| {
-                    Value::record([
-                        ("id", b["id"].as_str().map_or(Value::Nil, Value::from)),
-                        ("name", b["name"].as_str().map_or(Value::Nil, Value::from)),
-                        ("icon", b["icon"].as_str().map_or(Value::Nil, Value::from)),
-                    ])
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    Value::record([
-        ("username", str("username")),
-        ("first_name", str("firstName")),
-        ("number", num("userNumber")),
-        ("joined_on", str("joinedOn")),
-        ("badges", Value::List(badges.into())),
-        ("scene", num("scene")),
-        ("holo", str("holo")),
-        ("sky", num("sky")),
-    ])
 }
 
 pub fn open_sign_in(url: &str) -> std::io::Result<()> {
@@ -950,17 +782,6 @@ fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64)
-}
-
-fn encode(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for byte in value.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(byte as char),
-            _ => out.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    out
 }
 
 #[cfg(test)]

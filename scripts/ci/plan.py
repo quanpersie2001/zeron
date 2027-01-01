@@ -18,16 +18,14 @@ SUITE_JOBS: dict[str, list[tuple[str, str]]] = {
     "cursor": [("cursor-compatibility", "linux")],
     "edge": [("edge", "linux")],
     "installer": [("desktop-entry", "linux")],
-    "voice": [("offline-linux", "linux"), ("windows-runtime", "windows")],
     "windows": [("tests", "windows"), ("app", "windows")],
     "macos": [("macos-native", "macos")],
     "ios": [("ios-core", "linux"), ("ios-tests", "macos")],
     "android": [("apk", "linux")],
     "zgx": [("zgx-macos", "macos"), ("zgx-linux", "linux")],
 }
-NIGHTLY_SUITES = ("voice",)
 NIGHTLY_FLAGS: tuple[tuple[str, str], ...] = ()
-SPLITTABLE = ("voice", "windows")
+SPLITTABLE = ("windows",)
 
 CARGO = ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml"]
 CI_SELF = [
@@ -40,12 +38,10 @@ CI_SELF = [
 MOBILE_CORE = [
     "crates/mobile/**", "crates/client/**", "crates/text/**", "crates/markdown/**",
     "crates/doc/**", "crates/sync/**", "crates/proto/**", "crates/rpc/**", "crates/syntax/**",
-    "crates/orb/**", "crates/voice-session/**", "crates/visual/**", "crates/visual-gpu/**",
+    "crates/visual/**", "crates/visual-gpu/**",
     "crates/term/**", "crates/term-link/**", "crates/veil/**", "crates/zatex/**", "crates/preview/**",
 ]
 
-VOICE_PATHS = ["crates/audio/**", "crates/voice-media/**", "dist/voice/**", "scripts/package-voice-runtime.py",
-               "scripts/codex-voice-remote-smoke.py", "scripts/tests/*voice*", ".github/workflows/voice-tests.yml"]
 
 ZGX_PATHS = ["apps/zgx/**", "scripts/ci/nextest.toml", "scripts/ci/test-zgx.sh", "scripts/ci/zgx-known-failures.txt",
              ".github/workflows/zgx-tests.yml"]
@@ -64,7 +60,6 @@ BROAD: dict[str, list[str]] = {
     "installer": ["edge/src/install.sh", "scripts/package-linux.sh", "scripts/test-linux-desktop-entry.sh",
                   "scripts/ci/apt-install.sh", "dist/zeron.desktop", "dist/zeron.png",
                   ".github/workflows/linux-installer.yml"],
-    "voice": CARGO + VOICE_PATHS,
     "windows": CARGO + ["crates/**", "apps/zeron/**", "dist/windows/**", "scripts/test-windows-*.ps1",
                         "scripts/package-windows.ps1", ".github/actions/windows-ci-setup/**",
                         ".github/workflows/windows.yml"],
@@ -76,7 +71,6 @@ BROAD: dict[str, list[str]] = {
 }
 
 FAST_PATHS: dict[str, list[str]] = {
-    "voice": VOICE_PATHS,
     "windows": CARGO + ["apps/zeron/**", "dist/windows/**", "scripts/test-windows-*.ps1",
                         "scripts/package-windows.ps1", ".github/actions/windows-ci-setup/**",
                         ".github/workflows/windows.yml", "crates/update/**", "crates/cli/**",
@@ -115,7 +109,7 @@ PLATFORM_CODE = {
 COMMENT = re.compile(r"^\s*(?://|/\*|\*)")
 
 
-PLATFORM_FAST_SUITES = ("voice", "windows", "macos", "android")
+PLATFORM_FAST_SUITES = ("windows", "macos", "android")
 
 
 def changed_code(patch: str) -> str:
@@ -158,9 +152,6 @@ def version_only(f: dict) -> bool:
 def plan(files: list[dict] | None, tier: str, mobile: list[str] | None = None,
          nightly: bool = False, zgx: list[str] | None = None) -> dict[str, bool]:
     suites = select(files, tier, mobile, zgx)
-    if not nightly:
-        for suite in NIGHTLY_SUITES:
-            suites[suite] = False
     return suites
 
 
@@ -390,8 +381,6 @@ def main() -> int:
     if tier == "fast":
         lines += ["", "Windows, macOS and Android run on pull requests only when the change looks "
                   "platform specific. Add the `ci:full` label and re-run for everything."]
-    if not nightly:
-        lines += ["", "Nightly only (or with `ci:full`): voice."]
     files_read = {path for paths in extra.values() for path in paths}
     if files_read:
         lines += ["", "Files outside their packages that Rust suites read (part of their fingerprints): "

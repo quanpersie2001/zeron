@@ -5,7 +5,6 @@ local M = {}
 M.DEVICES = {
 	{ value = "mac", label = "Mara's MacBook Pro", icon = "laptop" },
 	{ value = "box", label = "build-box-02", icon = "remote-server" },
-	{ value = "cloud", label = "Cloud", icon = "cloud" },
 }
 M.device = ui.state("ex_pv_device", "mac")
 function M.device_name(): string

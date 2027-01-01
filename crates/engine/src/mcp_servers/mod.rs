@@ -159,10 +159,9 @@ impl McpServers {
         let presets = presets::default_presets();
 
         let vault_client = if profile.scope() != WorkspaceScope::Local
-            && !crate::runner::is_cloud_platform()
             && let Some(edge) = edge
         {
-            let signer = VaultDeviceSigner::Laptop(Arc::new(LaptopDeviceKey::new(
+            let signer = VaultDeviceSigner(Arc::new(LaptopDeviceKey::new(
                 data_dir,
                 device_id.clone(),
             )));
@@ -273,20 +272,8 @@ impl McpServers {
         let mut should_refresh = false;
         {
             let mut state = lock(&self.vault);
-            if let Some(identity) = auth.runner_identity() {
-                let client = VaultClient::new(
-                    edge_url,
-                    identity.org_id().to_owned(),
-                    identity.user_id().to_owned(),
-                    token_source,
-                    VaultDeviceSigner::Runner(identity),
-                    self.http.clone(),
-                );
-                state.client = Some(Arc::new(client));
-                state.disabled = false;
-                should_refresh = true;
-            } else if state.client.is_none() && !crate::runner::is_cloud_platform() {
-                let signer = VaultDeviceSigner::Laptop(Arc::new(LaptopDeviceKey::new(
+            if state.client.is_none() {
+                let signer = VaultDeviceSigner(Arc::new(LaptopDeviceKey::new(
                     &self.data_dir,
                     self.device_id.clone(),
                 )));
@@ -532,8 +519,7 @@ impl McpServers {
             .filter(|c| {
                 c.enabled
                     && (c.status == "connected" || c.auth_kind == "none")
-                    && (client.is_runner()
-                        || device_authorized_for_vault_conn(
+                    && (device_authorized_for_vault_conn(
                             &c.authorized_devices,
                             client.device_id(),
                         ))
@@ -828,8 +814,7 @@ impl McpServers {
                 if !conn.enabled {
                     return Err(format!("MCP server '{server_id}' is disabled"));
                 }
-                if !vault.is_runner()
-                    && !device_authorized_for_vault_conn(&conn.authorized_devices, vault.device_id())
+                if !device_authorized_for_vault_conn(&conn.authorized_devices, vault.device_id())
                 {
                     vault.invalidate_grant(short_id);
                     return Err(format!(
@@ -859,8 +844,7 @@ impl McpServers {
                     };
                     let still_authorized = current_conn.as_ref().is_none_or(|c| {
                         c.enabled
-                            && (vault.is_runner()
-                                || device_authorized_for_vault_conn(
+                            && (device_authorized_for_vault_conn(
                                     &c.authorized_devices,
                                     vault.device_id(),
                                 ))
@@ -2782,7 +2766,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let profile = EngineProfile::synced(dir.path(), "org-1", "user-1");
-        let signer = VaultDeviceSigner::Laptop(Arc::new(LaptopDeviceKey::new(
+        let signer = VaultDeviceSigner(Arc::new(LaptopDeviceKey::new(
             dir.path(),
             "dev-laptop-1",
         )));
@@ -3004,7 +2988,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let profile = EngineProfile::synced(dir.path(), "org-1", "user-1");
-        let signer = VaultDeviceSigner::Laptop(Arc::new(LaptopDeviceKey::new(dir.path(), "dev-1")));
+        let signer = VaultDeviceSigner(Arc::new(LaptopDeviceKey::new(dir.path(), "dev-1")));
         let vault = Arc::new(VaultClient::new(
             &base,
             "org-1",
@@ -3093,7 +3077,7 @@ mod tests {
         });
 
         let dir = tempfile::tempdir().unwrap();
-        let signer = VaultDeviceSigner::Laptop(Arc::new(LaptopDeviceKey::new(dir.path(), "dev-1")));
+        let signer = VaultDeviceSigner(Arc::new(LaptopDeviceKey::new(dir.path(), "dev-1")));
         let vault = Arc::new(VaultClient::new(
             &base,
             "org-1",
@@ -3195,7 +3179,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let profile = EngineProfile::synced(dir.path(), "org-1", "user-1");
-        let signer = VaultDeviceSigner::Laptop(Arc::new(LaptopDeviceKey::new(dir.path(), "dev-1")));
+        let signer = VaultDeviceSigner(Arc::new(LaptopDeviceKey::new(dir.path(), "dev-1")));
         let vault = Arc::new(VaultClient::new(
             &base,
             "org-1",
@@ -3448,7 +3432,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let profile = EngineProfile::synced(dir.path(), "org-1", "user-1");
-        let signer = VaultDeviceSigner::Laptop(Arc::new(LaptopDeviceKey::new(dir.path(), "dev-1")));
+        let signer = VaultDeviceSigner(Arc::new(LaptopDeviceKey::new(dir.path(), "dev-1")));
         let vault = Arc::new(VaultClient::new(
             &base,
             "org-1",
@@ -3600,7 +3584,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let profile = EngineProfile::synced(dir.path(), "org-1", "user-1");
-        let signer = VaultDeviceSigner::Laptop(Arc::new(LaptopDeviceKey::new(dir.path(), "dev-1")));
+        let signer = VaultDeviceSigner(Arc::new(LaptopDeviceKey::new(dir.path(), "dev-1")));
         let vault = Arc::new(VaultClient::new(
             &vault_base,
             "org-1",
@@ -3738,7 +3722,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let profile = EngineProfile::synced(dir.path(), "org-1", "user-1");
-        let signer = VaultDeviceSigner::Laptop(Arc::new(LaptopDeviceKey::new(dir.path(), "dev-1")));
+        let signer = VaultDeviceSigner(Arc::new(LaptopDeviceKey::new(dir.path(), "dev-1")));
         let vault = Arc::new(VaultClient::new(
             &base,
             "org-1",
@@ -3889,7 +3873,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let profile = EngineProfile::synced(dir.path(), "org-1", "user-1");
-        let signer = VaultDeviceSigner::Laptop(Arc::new(LaptopDeviceKey::new(dir.path(), "dev-1")));
+        let signer = VaultDeviceSigner(Arc::new(LaptopDeviceKey::new(dir.path(), "dev-1")));
         let vault = Arc::new(VaultClient::new(
             &base,
             "org-1",

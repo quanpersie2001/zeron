@@ -24,8 +24,6 @@ SUITE_INPUTS: dict[str, list[str]] = {
     "installer": [".github/workflows/linux-installer.yml", "edge/src/install.sh", "scripts/package-linux.sh",
                   "scripts/test-linux-desktop-entry.sh", "dist/zeron.desktop", "dist/zeron.png",
                   "scripts/ci/apt-install.sh"],
-    "voice": [".github/workflows/voice-tests.yml", "dist/voice/**", "scripts/package-voice-runtime.py",
-              "scripts/codex-voice-remote-smoke.py", "scripts/tests/*voice*"] + LINUX_SETUP + NEXTEST,
     "windows": [".github/workflows/windows.yml", "dist/windows/**", "scripts/test-windows-*.ps1",
                 "scripts/package-windows.ps1", ".github/actions/windows-ci-setup/**"] + NEXTEST,
     "macos": [".github/workflows/macos.yml", "dist/macos/**"] + NEXTEST,
@@ -38,10 +36,9 @@ SUITE_INPUTS: dict[str, list[str]] = {
 
 SUITE_PACKAGES: dict[str, list[str]] = {
     "core": ["zeron-harness", "zeron-engine", "zeron-sync", "zeron-update", "zeron-doc", "zeron-preview",
-             "zeron-mcp", "zeron-proto", "zeron-rpc", "zeron-orb", "zeron-voice-session", "zeron-voice-media",
+             "zeron-mcp", "zeron-proto", "zeron-rpc", "zeron-voice",
              "zeron-cli", "zeron-launch", "zeron-notify"],
-    "voice": ["zeron-audio", "zeron-voice-media"],
-    "windows": ["zeron-harness", "zeron", "zeron-update", "zeron-proto", "zeron-engine", "zeron-voice-media"],
+    "windows": ["zeron-harness", "zeron", "zeron-update", "zeron-proto", "zeron-engine"],
     "macos": ["zeron-update", "zeron-preview", "zeron-text", "zeron"],
     "ios": ["zeron-mobile", "zeron-text", "zeron-markdown", "zeron-client"],
     "android": ["zeron-mobile"],

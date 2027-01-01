@@ -206,7 +206,7 @@ export class VaultDevices extends DurableObject<Env> {
     const now = Date.now();
     if (!existing) {
       this.sql.exec(
-        "INSERT INTO devices (device_id, kind, public_key, enrolled_at, revoked_at) VALUES (?, 'cloud', ?, ?, ?)",
+        "INSERT INTO devices (device_id, kind, public_key, enrolled_at, revoked_at) VALUES (?, 'laptop', ?, ?, ?)",
         deviceId,
         NO_KEY,
         now,
@@ -253,7 +253,7 @@ export class VaultDevices extends DurableObject<Env> {
     };
     if (this.disabledFlag()) return refuse(fail("disabled", "the vault is disabled for this user"));
     const device = this.device(request.deviceId);
-    if (!device || device.public_key === NO_KEY) return refuse(fail("device_unknown", "device is not enrolled"));
+    if (!device || device.kind !== "laptop" || device.public_key === NO_KEY) return refuse(fail("device_unknown", "device is not enrolled"));
     const revoked = this.revocation(device);
     if (revoked) return refuse(revoked);
 
@@ -359,11 +359,11 @@ export class VaultDevices extends DurableObject<Env> {
 
   private listDevices(): VaultDeviceView[] {
     return this.sql
-      .exec<DeviceRow>("SELECT * FROM devices ORDER BY enrolled_at, device_id")
+      .exec<DeviceRow>("SELECT * FROM devices WHERE kind = 'laptop' ORDER BY enrolled_at, device_id")
       .toArray()
       .map((row) => ({
         deviceId: row.device_id,
-        kind: row.kind === "cloud" ? "cloud" : "laptop",
+        kind: "laptop",
         enrolledAt: row.enrolled_at,
         ...(row.revoked_at === null ? {} : { revokedAt: row.revoked_at }),
         ...(row.parent_id ? { parentId: row.parent_id } : {})

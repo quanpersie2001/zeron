@@ -34,13 +34,8 @@ class MainActivity : ComponentActivity() {
                 route = extras?.getString("route"),
                 companion = extras?.getString("companion"),
                 terminalDemo = extras?.getBoolean("terminal-demo") == true,
-                cloud = extras?.getBoolean("cloud") == true,
                 wallpaper = extras?.getString("wallpaper"),
                 wallpaperEffect = extras?.getString("wallpaper-effect"),
-                voicePreview = extras?.getBoolean("voice-preview") == true,
-                voiceStage = extras?.getBoolean("voice-stage") == true,
-                remoteVoice = extras?.getBoolean("remote-voice") == true,
-                voiceSelfTest = extras?.getBoolean("voice-selftest") == true,
                 dev = rig?.getString("dev-user")?.let { user -> rig.getString("dev-org")?.let { org -> user to org } },
                 edge = rig?.getString("edge"),
                 noRelayLayer = rig?.getBoolean("no-relay-layer") == true,
@@ -87,10 +82,6 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleCallback(intent: Intent?) {
-        if (sh.zeron.android.voice.VoiceController.opensStage(intent)) {
-            if (model.voice.live) model.voice.requestStage()
-            return
-        }
         val data = intent?.data ?: return
         if (data.scheme != "zeron") return
         if (data.host == "callback") model.handleCallback(data.toString()) else model.browser.links.tryEmit(data)

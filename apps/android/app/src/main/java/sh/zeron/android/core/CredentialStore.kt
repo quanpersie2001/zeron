@@ -85,12 +85,12 @@ class CredentialStore(context: Context) {
         prefs.edit().clear().apply()
     }
 
-    data class Profile(val name: String? = null, val email: String? = null, val orgName: String? = null)
+    data class Profile(val name: String? = null, val email: String? = null)
 
     var profile: Profile
-        get() = Profile(prefs.getString("name", null), prefs.getString("email", null), prefs.getString("orgName", null))
+        get() = Profile(prefs.getString("name", null), prefs.getString("email", null))
         set(value) {
-            prefs.edit().putString("name", value.name).putString("email", value.email).putString("orgName", value.orgName).apply()
+            prefs.edit().putString("name", value.name).putString("email", value.email).remove("orgName").apply()
         }
 
     private companion object {

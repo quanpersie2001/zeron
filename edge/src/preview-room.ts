@@ -120,7 +120,7 @@ export class PreviewRoom {
       const signal = previewSignal(value.signal) as { kind?: string } | undefined;
       if (!signal) { ws.close(1008, "Invalid preview signaling"); return; }
       if (info.publisher && (signal.kind === "connect" || !(info.peers ?? []).includes(value.to))) {
-        ws.close(1008, "A Cloud machine only answers preview requests");
+        ws.close(1008, "A publisher only answers preview requests");
         return;
       }
       const target = this.sockets().find(peer => this.info(peer).device === value.to);

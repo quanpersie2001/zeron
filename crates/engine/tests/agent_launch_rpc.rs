@@ -12,8 +12,8 @@ use zeron_harness::{Harness, HarnessError, RunControls};
 use zeron_proto::{AgentEvent, HarnessId, Model, ReasoningLevel, RunRequest, SteeringMode};
 use zeron_rpc::{RpcError, RpcService, methods};
 
-#[path = "support/voice_relay.rs"]
-mod voice_relay;
+#[path = "support/device_relay.rs"]
+mod device_relay;
 
 static TABLE_LOCK: AsyncMutex<()> = AsyncMutex::const_new(());
 
@@ -193,7 +193,7 @@ async fn local_get_and_set_are_forwarded_with_their_params() {
         inner: host.rpc_service(),
         calls: calls.clone(),
     });
-    let (url, room) = voice_relay::fake_device_room().await;
+    let (url, room) = device_relay::fake_device_room().await;
     let connected = Arc::new(tokio::sync::Notify::new());
     let notify = connected.clone();
     let mut config = zeron_rpc::HostRelayConfig::new(

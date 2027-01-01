@@ -69,7 +69,7 @@ export class Vault implements VaultRpc {
   constructor(private readonly env: Env) {}
 
   status(caller: VaultCaller): Promise<VaultResult<VaultStatusView>> {
-    return this.run(caller, {}, async (userId) => {
+    return this.run(caller, async (userId) => {
       const disabled = await this.userDisabled(userId);
       if (disabled) return disabled;
       return this.view(userId);
@@ -81,7 +81,7 @@ export class Vault implements VaultRpc {
     provider: VaultProviderId,
     request: PutCredentialRequest
   ): Promise<VaultResult<VaultStatusView>> {
-    return this.run(caller, {}, async (userId) => {
+    return this.run(caller, async (userId) => {
       if (!isProvider(provider)) return fail("bad_request", "unknown provider");
       if (provider === "github") return fail("bad_request", "github connects through the device flow");
       const material = (request as Partial<PutCredentialRequest> | null)?.material;
@@ -106,7 +106,7 @@ export class Vault implements VaultRpc {
     provider: VaultProviderId,
     authorizedDevices: readonly string[]
   ): Promise<VaultResult<VaultStatusView>> {
-    return this.run(caller, {}, async (userId) => {
+    return this.run(caller, async (userId) => {
       if (!isProvider(provider)) return fail("bad_request", "unknown provider");
       const devices = parseDeviceList(authorizedDevices);
       if (!devices) return fail("bad_request", "authorizedDevices must be a list of device ids");
@@ -120,7 +120,7 @@ export class Vault implements VaultRpc {
   }
 
   disconnect(caller: VaultCaller, provider: VaultProviderId): Promise<VaultResult<VaultStatusView>> {
-    return this.run(caller, {}, async (userId) => {
+    return this.run(caller, async (userId) => {
       if (!isProvider(provider)) return fail("bad_request", "unknown provider");
       const result = await accountStub(this.env, userId, provider).disconnect(userId, provider);
       if (!result.ok) return result;
@@ -130,10 +130,10 @@ export class Vault implements VaultRpc {
   }
 
   enrollDevice(caller: VaultCaller, request: EnrollDeviceRequest): Promise<VaultResult<VaultStatusView>> {
-    return this.run(caller, {}, async (userId) => {
+    return this.run(caller, async (userId) => {
       const body = request as Partial<EnrollDeviceRequest> | null;
-      if (!body || !isId(body.deviceId) || (body.kind !== "laptop" && body.kind !== "cloud") || typeof body.publicKey !== "string") {
-        return fail("bad_request", "expected {deviceId, kind: laptop|cloud, publicKey, parentId?}");
+      if (!body || !isId(body.deviceId) || (body.kind !== "laptop" || body.deviceId.startsWith("cloud-")) || typeof body.publicKey !== "string") {
+        return fail("bad_request", "expected {deviceId, kind: laptop, publicKey, parentId?}");
       }
       if (body.parentId !== undefined && !isId(body.parentId)) return fail("bad_request", "malformed parentId");
       const result = await devicesStub(this.env, userId).enroll(userId, caller.orgId, {
@@ -148,7 +148,7 @@ export class Vault implements VaultRpc {
   }
 
   revokeDevice(caller: VaultCaller, deviceId: string): Promise<VaultResult<VaultStatusView>> {
-    return this.run(caller, {}, async (userId) => {
+    return this.run(caller, async (userId) => {
       if (!isId(deviceId)) return fail("bad_request", "malformed deviceId");
       const result = await devicesStub(this.env, userId).revoke(userId, caller.orgId, deviceId);
       if (!result.ok) return result;
@@ -157,7 +157,7 @@ export class Vault implements VaultRpc {
   }
 
   setDisabled(caller: VaultCaller, disabled: boolean): Promise<VaultResult<VaultStatusView>> {
-    return this.run(caller, {}, async (userId) => {
+    return this.run(caller, async (userId) => {
       if (typeof disabled !== "boolean") return fail("bad_request", "disabled must be a boolean");
       const result = await devicesStub(this.env, userId).setDisabled(userId, caller.orgId, disabled);
       if (!result.ok) return result;
@@ -166,13 +166,10 @@ export class Vault implements VaultRpc {
   }
 
   grant(caller: VaultCaller, request: GrantRequest): Promise<VaultResult<Grant>> {
-    return this.run(caller, { runner: true }, async (userId) => {
+    return this.run(caller, async (userId) => {
       if (!isGrantRequest(request)) return fail("bad_request", "expected {provider, deviceId, ts, sig, repo?}");
       if (request.provider === "github" && request.repo === undefined) {
         return fail("bad_request", "github grants need the repository (owner/name) they are for");
-      }
-      if (caller.kind === "runner" && caller.deviceId !== request.deviceId) {
-        return fail("forbidden", "runners may only request grants for their own device");
       }
       const devices = devicesStub(this.env, userId);
       const subject = request.forceRefresh
@@ -196,7 +193,7 @@ export class Vault implements VaultRpc {
         request.deviceId,
         verified.value.parentId,
         request.repo,
-        caller.kind === "runner" ? request.inheritFrom : undefined,
+        undefined,
         request.supportsClaudeBaseUrl === true,
         request.forceRefresh,
         request.slot
@@ -215,12 +212,9 @@ export class Vault implements VaultRpc {
   }
 
   grantMany(caller: VaultCaller, request: GrantManyRequest): Promise<VaultResult<GrantManyReply>> {
-    return this.run(caller, { runner: true }, async (userId) => {
+    return this.run(caller, async (userId) => {
       if (!isGrantManyRequest(request)) {
         return fail("bad_request", "expected {providers (sorted, distinct, no github), deviceId, ts, sig}");
-      }
-      if (caller.kind === "runner" && caller.deviceId !== request.deviceId) {
-        return fail("forbidden", "runners may only request grants for their own device");
       }
       const verified = await devicesStub(this.env, userId).verifyGrant(userId, caller.orgId, {
         provider: request.providers[0]!,
@@ -271,7 +265,7 @@ export class Vault implements VaultRpc {
   }
 
   githubDeviceStart(caller: VaultCaller, authorizedDevices: readonly string[]): Promise<VaultResult<GithubDeviceStart>> {
-    return this.run(caller, {}, async (userId) => {
+    return this.run(caller, async (userId) => {
       const devices = parseDeviceList(authorizedDevices);
       if (!devices) return fail("bad_request", "authorizedDevices must be a list of device ids");
       const disabled = await this.userDisabled(userId);
@@ -281,7 +275,7 @@ export class Vault implements VaultRpc {
   }
 
   githubDevicePoll(caller: VaultCaller, flowId: string): Promise<VaultResult<GithubDevicePoll>> {
-    return this.run(caller, {}, async (userId) => {
+    return this.run(caller, async (userId) => {
       if (!isFlowId(flowId)) return fail("not_found", "no such GitHub device flow");
       const disabled = await this.userDisabled(userId);
       if (disabled) return disabled;
@@ -294,7 +288,7 @@ export class Vault implements VaultRpc {
   }
 
   githubRepos(caller: VaultCaller, query?: string): Promise<VaultResult<readonly GithubRepoView[]>> {
-    return this.run(caller, {}, async (userId) => {
+    return this.run(caller, async (userId) => {
       const refused = await this.listingRefused(userId, query);
       if (refused) return refused;
       return accountStub(this.env, userId, "github").githubRepos(userId, query);
@@ -302,7 +296,7 @@ export class Vault implements VaultRpc {
   }
 
   githubListing(caller: VaultCaller, query?: string): Promise<VaultResult<GithubListingView>> {
-    return this.run(caller, {}, async (userId) => {
+    return this.run(caller, async (userId) => {
       const refused = await this.listingRefused(userId, query);
       if (refused) return refused;
       return accountStub(this.env, userId, "github").githubListing(userId, query);
@@ -317,7 +311,7 @@ export class Vault implements VaultRpc {
   }
 
   githubBranches(caller: VaultCaller, repo: string): Promise<VaultResult<readonly string[]>> {
-    return this.run(caller, {}, async (userId) => {
+    return this.run(caller, async (userId) => {
       if (!isRepoFullName(repo)) return fail("bad_request", "repo must be owner/name");
       const disabled = await this.userDisabled(userId);
       if (disabled) return disabled;
@@ -326,7 +320,7 @@ export class Vault implements VaultRpc {
   }
 
   accounts(caller: VaultCaller, provider: VaultProviderId): Promise<VaultResult<readonly VaultAccountView[]>> {
-    return this.run(caller, {}, async (userId) => {
+    return this.run(caller, async (userId) => {
       if (!isProvider(provider)) return fail("bad_request", "unknown provider");
       const disabled = await this.userDisabled(userId);
       if (disabled) return disabled;
@@ -339,7 +333,7 @@ export class Vault implements VaultRpc {
     provider: VaultProviderId,
     slot: string | null
   ): Promise<VaultResult<readonly VaultAccountView[]>> {
-    return this.run(caller, {}, async (userId) => {
+    return this.run(caller, async (userId) => {
       if (!isProvider(provider)) return fail("bad_request", "unknown provider");
       if (slot !== null && !isId(slot)) return fail("bad_request", "malformed account id");
       const disabled = await this.userDisabled(userId);
@@ -382,7 +376,7 @@ export class Vault implements VaultRpc {
     slot: string,
     displayName: string | null
   ): Promise<VaultResult<readonly VaultAccountView[]>> {
-    return this.run(caller, {}, async (userId) => {
+    return this.run(caller, async (userId) => {
       if (!isProvider(provider)) return fail("bad_request", "unknown provider");
       if (!isId(slot)) return fail("bad_request", "malformed account id");
       if (displayName !== null && (typeof displayName !== "string" || displayName.length > ACCOUNT_NAME_MAX)) {
@@ -395,7 +389,7 @@ export class Vault implements VaultRpc {
   }
 
   forgetAccount(caller: VaultCaller, provider: VaultProviderId, slot: string): Promise<VaultResult<readonly VaultAccountView[]>> {
-    return this.run(caller, {}, async (userId) => {
+    return this.run(caller, async (userId) => {
       if (!isProvider(provider)) return fail("bad_request", "unknown provider");
       if (!isId(slot)) return fail("bad_request", "malformed account id");
       const result = await accountStub(this.env, userId, provider).forget(userId, provider, slot);
@@ -406,7 +400,7 @@ export class Vault implements VaultRpc {
   }
 
   accountUsage(caller: VaultCaller, provider: VaultProviderId, slot: string): Promise<VaultResult<VaultUsageView>> {
-    return this.run(caller, {}, async (userId) => {
+    return this.run(caller, async (userId) => {
       if (!isProvider(provider)) return fail("bad_request", "unknown provider");
       if (!isId(slot)) return fail("bad_request", "malformed account id");
       const disabled = await this.userDisabled(userId);
@@ -416,35 +410,12 @@ export class Vault implements VaultRpc {
   }
 
   listConnections(caller: VaultCaller, kind?: VaultConnectionKind): Promise<VaultResult<VaultConnectionsView>> {
-    return this.run(caller, { runner: true }, async (userId) => {
+    return this.run(caller, async (userId) => {
       if (kind !== undefined && !isConnectionKind(kind)) {
         return fail("bad_request", "kind must be 'mcp' or 'plugin'");
       }
       const snapshot = await devicesStub(this.env, userId).snapshot(userId);
       if (!snapshot.ok) return snapshot;
-
-      if (caller.kind === "runner") {
-        if (snapshot.value.disabled) {
-          return fail("disabled", "the vault is disabled for this user", 403);
-        }
-        const device = snapshot.value.devices.find((d) => d.deviceId === caller.deviceId);
-        if (!device) return fail("device_unknown", "device is not enrolled");
-        if (device.revokedAt !== undefined) return fail("device_revoked", "device was revoked");
-        if (device.parentId) {
-          const parent = snapshot.value.devices.find((d) => d.deviceId === device.parentId);
-          if (parent && parent.revokedAt !== undefined) {
-            return fail("device_revoked", "parent device was revoked");
-          }
-        }
-        const listed = await connectionsStub(this.env, userId).list(userId, {
-          ...(kind !== undefined ? { kind } : {}),
-          deviceId: device.deviceId,
-          ...(device.parentId !== undefined ? { parentId: device.parentId } : {}),
-          enabledOnly: true
-        });
-        if (!listed.ok) return listed;
-        return ok({ disabled: false, connections: listed.value });
-      }
 
       const listed = await connectionsStub(this.env, userId).list(userId, {
         ...(kind !== undefined ? { kind } : {})
@@ -459,7 +430,7 @@ export class Vault implements VaultRpc {
     id: string,
     request: PutConnectionRequest
   ): Promise<VaultResult<VaultConnectionView>> {
-    return this.run(caller, {}, async (userId) => {
+    return this.run(caller, async (userId) => {
       if (!isConnectionId(id)) return fail("bad_request", "malformed connection id");
       if (typeof request !== "object" || request === null) return fail("bad_request", "request must be an object");
       const disabled = await this.userDisabled(userId);
@@ -480,7 +451,7 @@ export class Vault implements VaultRpc {
     id: string,
     patch: UpdateConnectionRequest
   ): Promise<VaultResult<VaultConnectionView>> {
-    return this.run(caller, {}, async (userId) => {
+    return this.run(caller, async (userId) => {
       if (!isConnectionId(id)) return fail("bad_request", "malformed connection id");
       if (typeof patch !== "object" || patch === null) return fail("bad_request", "patch must be an object");
       const disabled = await this.userDisabled(userId);
@@ -493,7 +464,7 @@ export class Vault implements VaultRpc {
   }
 
   deleteConnection(caller: VaultCaller, id: string): Promise<VaultResult<{ readonly deleted: boolean }>> {
-    return this.run(caller, {}, async (userId) => {
+    return this.run(caller, async (userId) => {
       if (!isConnectionId(id)) return fail("bad_request", "malformed connection id");
       const result = await connectionsStub(this.env, userId).delete(userId, id);
       if (!result.ok) return result;
@@ -503,7 +474,7 @@ export class Vault implements VaultRpc {
   }
 
   disconnectConnectionAuth(caller: VaultCaller, id: string): Promise<VaultResult<VaultConnectionView>> {
-    return this.run(caller, {}, async (userId) => {
+    return this.run(caller, async (userId) => {
       if (!isConnectionId(id)) return fail("bad_request", "malformed connection id");
       const result = await connectionsStub(this.env, userId).disconnectAuth(userId, id);
       if (!result.ok) return result;
@@ -513,12 +484,9 @@ export class Vault implements VaultRpc {
   }
 
   grantConnection(caller: VaultCaller, request: ConnectionGrantRequest): Promise<VaultResult<ConnectionGrant>> {
-    return this.run(caller, { runner: true }, async (userId) => {
+    return this.run(caller, async (userId) => {
       if (!isConnectionGrantRequest(request)) {
         return fail("bad_request", "expected {id, deviceId, ts, sig, forceRefresh?}");
-      }
-      if (caller.kind === "runner" && caller.deviceId !== request.deviceId) {
-        return fail("forbidden", "runners may only request grants for their own device");
       }
       const verified = await devicesStub(this.env, userId).verifyGrant(userId, caller.orgId, {
         subject: `conn:${request.id}`,
@@ -549,12 +517,9 @@ export class Vault implements VaultRpc {
     caller: VaultCaller,
     request: ConnectionGrantManyRequest
   ): Promise<VaultResult<ConnectionGrantManyReply>> {
-    return this.run(caller, { runner: true }, async (userId) => {
+    return this.run(caller, async (userId) => {
       if (!isConnectionGrantManyRequest(request)) {
         return fail("bad_request", "expected {ids (distinct connection ids), deviceId, ts, sig}");
-      }
-      if (caller.kind === "runner" && caller.deviceId !== request.deviceId) {
-        return fail("forbidden", "runners may only request grants for their own device");
       }
       const verified = await devicesStub(this.env, userId).verifyGrant(userId, caller.orgId, {
         subject: `conns:${request.ids.join(",")}`,
@@ -836,14 +801,11 @@ export class Vault implements VaultRpc {
 
   private async run<T>(
     caller: VaultCaller,
-    options: { readonly runner?: boolean },
     body: (userId: string) => Promise<VaultResult<T>>
   ): Promise<VaultResult<T>> {
     if (this.env.VAULT_DISABLED === "1") return fail("disabled", "the vault is disabled", 503);
+    if (caller?.kind === "runner" && caller.deviceId) return fail("forbidden", "Device tokens are no longer accepted");
     if (!isCaller(caller)) return fail("bad_request", "malformed caller identity");
-    if (caller.kind === "runner" && !options.runner) {
-      return fail("forbidden", "runner tokens may only request grants");
-    }
     try {
       return await body(caller.userId);
     } catch (error) {

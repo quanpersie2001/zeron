@@ -700,11 +700,11 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     host.async_action("sessions.create", move |args| {
         let a = a.clone();
         async move {
+            // Older templates must never redirect a hosted request to this computer.
             if args.field("cloud").is_some_and(Value::truthy) {
-                a.create_on_cloud(args).await
-            } else {
-                a.create(args).await
+                return Err("Choose a computer to start this chat.".into());
             }
+            a.create(args).await
         }
     });
     let a = s.clone();
@@ -1368,37 +1368,6 @@ impl Sessions {
         Ok(Value::from(id.as_str()))
     }
 
-    async fn create_on_cloud(&self, args: Value) -> Result<Value, String> {
-        let field = |key: &str| args.field(key).map(text).filter(|s| !s.is_empty());
-        let project = field("project").ok_or("Cloud chats run in a project.")?;
-        let id = field("id").filter(|id| plain_id(id)).unwrap_or_else(new_id);
-        let mut params = json!({ "op": "createChat", "chatId": id, "spaceId": project, "cloud": true });
-        if let Some(branch) = field("branch") {
-            params["branch"] = Json::from(branch);
-        }
-        if let Some(reach) = field("reach").filter(|r| matches!(r.as_str(), "devices" | "isolated")) {
-            params["cloudReach"] = Json::from(reach);
-        }
-        if let Some(config) = args
-            .field("config")
-            .filter(|c| !matches!(c, Value::Nil))
-            .and_then(|c| serde_json::from_str::<Json>(&c.to_json()).ok())
-        {
-            params["config"] = config;
-        }
-        let made = engine::get().call("Mutate", params).await.map_err(|error| {
-            eprintln!("zeron-zgx: sessions: no Cloud session: {error}");
-            match engine::outcome(&error) {
-                "failed" => cloud_words(&error),
-                word => word.to_string(),
-            }
-        })?;
-        let cwd = made["cwd"].as_str().unwrap_or_default();
-        if let Some(device) = made["deviceId"].as_str().filter(|d| !d.is_empty()) {
-            crate::chat::made(&json!({ "chatId": id, "deviceId": device, "spaceId": project }));
-        }
-        Ok(Value::record([("id", Value::from(id.as_str())), ("cwd", Value::from(cwd))]))
-    }
 
     async fn create_from_history(&self, args: Value) -> Result<Value, String> {
         let field = |key: &str| args.field(key).map(text).filter(|s| !s.is_empty());
@@ -1522,10 +1491,6 @@ impl Sessions {
     }
 }
 
-pub(crate) fn uses_cloud() -> bool {
-    SESSIONS.with(|s| s.devices.borrow().as_array().into_iter().flatten().any(is_cloud))
-}
-
 pub(crate) fn is_cloud(d: &Json) -> bool {
     let id = d["id"].as_str().unwrap_or_default();
     let platform = d["platform"].as_str().unwrap_or_default();
@@ -1568,24 +1533,6 @@ fn fail(error: &str) -> Outcome {
         "offline" => "offline",
         _ => "failed",
     }
-}
-
-pub(crate) fn cloud_words(error: &str) -> String {
-    let lower = error.to_ascii_lowercase();
-    if lower.contains("credit") {
-        return "You're out of Cloud credits. Add some in Settings → Billing.".into();
-    }
-    let mut words = error.trim();
-    for prefix in ["forwarded:", "github_not_connected:", "failed:"] {
-        while let Some(rest) = words.strip_prefix(prefix) {
-            words = rest.trim();
-        }
-    }
-    let readable = !words.is_empty()
-        && words.len() <= 160
-        && words.chars().next().is_some_and(char::is_uppercase)
-        && !words.contains('{');
-    if readable { words.to_string() } else { "Cloud couldn't start this chat. Try again.".into() }
 }
 
 fn plain_id(id: &str) -> bool {

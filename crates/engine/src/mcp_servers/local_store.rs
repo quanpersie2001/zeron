@@ -9,7 +9,7 @@ use zeron_proto::{
 
 use crate::now_ms;
 use crate::profile::EngineProfile;
-use crate::runner::write_private_atomic;
+use crate::device_io::write_private_atomic;
 
 const STORE_VERSION: u32 = 1;
 const OAUTH_REFRESH_LEAD_MS: i64 = 60_000;

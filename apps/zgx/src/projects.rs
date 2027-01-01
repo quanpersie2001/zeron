@@ -55,9 +55,8 @@ pub fn install(host: &ScriptHost) {
         let device = field(&arg, "device").ok_or("Choose a device")?;
         let path = field(&arg, "path").ok_or("Choose a folder")?;
         let git = arg.field("git").is_some_and(Value::truthy);
-        let repo = field(&arg, "repo");
         let call = |method, params| async move { engine::get().call(method, params).await };
-        let id = add(call, &device, &path, git, repo).await?;
+        let id = add(call, &device, &path, git).await?;
         Ok(Value::from(id.as_str()))
     });
     host.async_action("projects.delete", |id| { let allowed = crate::plugins::preview::refuse("projects.delete"); async move {
@@ -72,39 +71,36 @@ pub fn install(host: &ScriptHost) {
 }
 
 /// The device that owns the folder adds it, so one folder makes one project whoever adds it.
-/// Cloud's projects, and a device whose Zeron doesn't have `AddProject` yet, are written from here.
+/// Older devices without AddProject need the project row written here.
 async fn add<F>(
     call: impl Fn(&'static str, Json) -> F,
     device: &str,
     path: &str,
     git: bool,
-    repo: Option<String>,
 ) -> Result<String, String>
 where
     F: Future<Output = Result<Json, String>>,
 {
-    if repo.is_none() && !zeron_proto::is_cloud_device(device, "") {
-        let params = json!({ "path": path, "anywhere": true, "targetDeviceId": device });
-        match call("AddProject", params).await {
-            Ok(added) => {
-                let id = added["space"]["id"].as_str().ok_or("The device didn't say which project it is")?;
-                return Ok(id.to_owned());
-            }
-            Err(error) if error.starts_with("unknown method") => {}
-            Err(error) => return Err(refusal(&error, path).map_or(error, str::to_owned)),
+    if zeron_proto::is_cloud_device(device, "") {
+        return Err("Choose a computer to add a project.".into());
+    }
+    let params = json!({ "path": path, "anywhere": true, "targetDeviceId": device });
+    match call("AddProject", params).await {
+        Ok(added) => {
+            let id = added["space"]["id"].as_str().ok_or("The device didn't say which project it is")?;
+            return Ok(id.to_owned());
         }
+        Err(error) if error.starts_with("unknown method") => {}
+        Err(error) => return Err(refusal(&error, path).map_or(error, str::to_owned)),
     }
     let id = crate::sessions::new_id();
-    let mut params = json!({
+    let params = json!({
         "op": "createSpace",
         "spaceId": id,
         "deviceId": device,
         "path": path,
         "gitDetected": git,
     });
-    if let Some(repo) = repo {
-        params["githubRepo"] = Json::from(repo);
-    }
     call("Mutate", params).await?;
     Ok(id)
 }
@@ -156,13 +152,13 @@ mod tests {
 
     type Reply = Result<Json, String>;
 
-    fn add(device: &str, repo: Option<&str>, added: Reply) -> (Result<String, String>, Vec<(&'static str, Json)>) {
+    fn add(device: &str, added: Reply) -> (Result<String, String>, Vec<(&'static str, Json)>) {
         let calls = RefCell::new(Vec::new());
         let call = |method: &'static str, params: Json| {
             calls.borrow_mut().push((method, params));
             ready(if method == "AddProject" { added.clone() } else { Ok(json!({})) })
         };
-        let future = super::add(call, device, "/srv/comet", true, repo.map(str::to_owned));
+        let future = super::add(call, device, "/srv/comet", true);
         let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
         let std::task::Poll::Ready(id) = std::pin::pin!(future).poll(&mut cx) else { panic!("it waited") };
         (id, calls.into_inner())
@@ -174,14 +170,14 @@ mod tests {
 
     #[test]
     fn the_folders_own_device_adds_it_and_names_the_project() {
-        let (id, calls) = add("box", None, space("known"));
+        let (id, calls) = add("box", space("known"));
         assert_eq!(id.as_deref(), Ok("known"));
         assert_eq!(calls, [("AddProject", json!({ "path": "/srv/comet", "anywhere": true, "targetDeviceId": "box" }))]);
     }
 
     #[test]
     fn a_device_without_add_project_gets_the_row_written_from_here() {
-        let (id, calls) = add("box", None, Err("unknown method: AddProject".into()));
+        let (id, calls) = add("box", Err("unknown method: AddProject".into()));
         assert_eq!(calls.len(), 2);
         let row = json!({ "op": "createSpace", "spaceId": id.unwrap(), "deviceId": "box", "path": "/srv/comet", "gitDetected": true });
         assert_eq!(calls[1], ("Mutate", row));
@@ -202,7 +198,7 @@ mod tests {
             ("closed", "offline"),
             ("database is locked", "database is locked"),
         ] {
-            let (id, calls) = add("box", None, Err(error.into()));
+            let (id, calls) = add("box", Err(error.into()));
             assert_eq!(id, Err(said.to_owned()), "{error}");
             assert_eq!(calls.len(), 1, "{error}");
         }
@@ -213,11 +209,10 @@ mod tests {
     }
 
     #[test]
-    fn a_cloud_project_is_written_from_here_with_its_repository() {
-        let (id, calls) = add("cloud-org", Some("acme/comet"), space("never"));
-        let row = json!({ "op": "createSpace", "spaceId": id.unwrap(), "deviceId": "cloud-org", "path": "/srv/comet",
-            "gitDetected": true, "githubRepo": "acme/comet" });
-        assert_eq!(calls, [("Mutate", row)]);
+    fn a_hosted_device_cannot_receive_projects() {
+        let (id, calls) = add("cloud-org", space("never"));
+        assert!(id.is_err());
+        assert!(calls.is_empty());
     }
 
     #[test]

@@ -7,7 +7,7 @@ use super::EngineRpc;
 pub(super) struct Calling {
     pub id: String,
     pub label: String,
-    pub ceiling: Option<(SandboxLevel, AccessMode)>,
+    pub ceiling: (SandboxLevel, AccessMode),
 }
 
 fn label(chat: Option<&Chat>, id: &str) -> String {
@@ -69,9 +69,6 @@ fn refused_child_cwd(space: Option<&zeron_proto::Space>) -> RpcError {
 
 impl EngineRpc {
     fn check_child_cwd(&self, params: &mut Value, parent: &Chat) -> Result<(), RpcError> {
-        if params["cloud"].as_bool().unwrap_or(false) {
-            return Ok(());
-        }
         let space_id = params["spaceId"]
             .as_str()
             .map(str::trim)
@@ -130,14 +127,10 @@ impl EngineRpc {
     }
 
     pub(super) fn calling(&self, chat_id: &str, chat: Option<&Chat>) -> Calling {
-        let ceiling = if zeron_proto::voice::is_orchestrator_chat(chat_id) {
-            None
-        } else {
-            Some(match chat.and_then(|c| c.config.as_ref()) {
-                Some(config) => (config.sandbox, config.access),
-                None if chat.is_some() => (SandboxLevel::WorkspaceWrite, AccessMode::FullAccess),
-                None => (SandboxLevel::ReadOnly, AccessMode::Supervised),
-            })
+        let ceiling = match chat.and_then(|c| c.config.as_ref()) {
+            Some(config) => (config.sandbox, config.access),
+            None if chat.is_some() => (SandboxLevel::WorkspaceWrite, AccessMode::FullAccess),
+            None => (SandboxLevel::ReadOnly, AccessMode::Supervised),
         };
         Calling {
             id: chat_id.to_owned(),
@@ -152,7 +145,7 @@ impl EngineRpc {
         origin: Option<&Chat>,
         mut params: Value,
     ) -> Result<Value, RpcError> {
-        if chat.as_deref().is_some_and(|id| !zeron_proto::voice::is_orchestrator_chat(id)) {
+        if chat.is_some() {
             match origin {
                 Some(chat) if chat.parent_chat_id.is_some() => {
                     return Err(refused(
@@ -232,9 +225,7 @@ impl EngineRpc {
             let Some(chat) = chat else {
                 return Err(refused("Only an agent running in a Zeron chat waits on its work"));
             };
-            if method == methods::REGISTER_DELEGATED_TASK
-                && !zeron_proto::voice::is_orchestrator_chat(&chat)
-            {
+            if method == methods::REGISTER_DELEGATED_TASK {
                 let (origin, unknown) = self.chat_and_parent_unknown(&chat)?;
                 check_delegator(origin.as_ref(), unknown)?;
             }
@@ -261,9 +252,7 @@ impl EngineRpc {
         }
         let calling = chat.as_deref().map(|id| self.calling(id, origin.as_ref()));
         if command {
-            let full = calling.as_ref().is_none_or(|c| {
-                c.ceiling.is_none_or(|(_, access)| access == AccessMode::FullAccess)
-            });
+            let full = calling.as_ref().is_none_or(|c| c.ceiling.1 == AccessMode::FullAccess);
             if !full {
                 return Err(refused(
                     "A command runs as the person, unconfined: only a chat with full access runs one or changes a harness. Ask the person to give this chat full access, or to run it themselves",
@@ -318,7 +307,7 @@ impl EngineRpc {
                     {
                         return Err(refused("An agent's child chat is delegated work: childKind must be \"subagent\". Only the person opens side chats"));
                     }
-                    if chat.as_deref().is_some_and(|id| !zeron_proto::voice::is_orchestrator_chat(id)) {
+                    if chat.is_some() {
                         check_delegator(origin.as_ref(), unknown)?;
                     }
                     if has_parent {
@@ -337,7 +326,7 @@ impl EngineRpc {
                     let Some(config) = params.get_mut("config").filter(|c| c.is_object()) else {
                         return Err(refused("An agent's new chat names its config (harness, sandbox, access)"));
                     };
-                    if let Some((max_sandbox, max_access)) = calling.as_ref().and_then(|c| c.ceiling) {
+                    if let Some((max_sandbox, max_access)) = calling.as_ref().map(|c| c.ceiling) {
                         let sandbox = serde_json::from_value(config["sandbox"].clone())
                             .unwrap_or(SandboxLevel::DangerFullAccess);
                         let access = serde_json::from_value(config["access"].clone()).unwrap_or_default();
@@ -388,7 +377,7 @@ impl EngineRpc {
                             None => {
                                 let ceiling = calling
                                     .as_ref()
-                                    .and_then(|c| c.ceiling)
+                                    .map(|c| c.ceiling)
                                     .unwrap_or((SandboxLevel::DangerFullAccess, AccessMode::FullAccess));
                                 let sandbox = serde_json::from_value(request["sandbox"].clone())
                                     .unwrap_or(SandboxLevel::DangerFullAccess);
@@ -414,9 +403,7 @@ impl EngineRpc {
                                 .flatten()
                                 .any(|l| l.as_str().is_some_and(|l| l.trim().eq_ignore_ascii_case("yes")))
                         });
-                        let full = calling.as_ref().is_none_or(|c| {
-                            c.ceiling.is_none_or(|(_, access)| access == AccessMode::FullAccess)
-                        });
+                        let full = calling.as_ref().is_none_or(|c| c.ceiling.1 == AccessMode::FullAccess);
                         if approves && !full {
                             return Err(refused(
                                 "This chat isn't in full access, so it can't approve what another chat asks: tell the person, who answers it in that chat",
@@ -683,10 +670,6 @@ mod tests {
         with_caller(Caller::Agent { chat: None }, async {
             rpc.agent_gate(methods::MUTATE, json!({"op":"createChat", "config":{"harness":"codex"}}))
         }).await.unwrap();
-        let orchestrator = format!("{}1", zeron_proto::voice::ORCHESTRATOR_CHAT_PREFIX);
-        with_caller(agent(&orchestrator), async {
-            rpc.agent_gate(methods::MUTATE, json!({"op":"createChat", "config":{"harness":"codex"}}))
-        }).await.unwrap();
         core.sessions.shutdown().await;
     }
 
@@ -855,7 +838,7 @@ mod tests {
         let gated = with_caller(agent("careful"), async {
             rpc.agent_gate(
                 methods::MUTATE,
-                json!({"op":"createChat", "chatId":"cloudy", "cloud": true,
+                json!({"op":"createChat", "chatId":"restricted",
                     "config":{"harness":"codex","sandbox":"danger-full-access"}}),
             )
         })
@@ -957,18 +940,11 @@ mod tests {
         std::fs::create_dir(&unrelated).unwrap();
         chat_at(&core, "parent", &repo).await;
         let rpc = core.rpc_service();
-        rpc.handle(
-            methods::MUTATE,
-            json!({"op":"createChat", "chatId":"cloud-parent", "deviceId":"cloud-session",
-                "config":{"harness":"codex","sandbox":"workspace-write","access":"supervised"}}),
-        )
-        .await
-        .unwrap();
+        // Simulate a legacy row received through sync.
+        core.workspace.create_chat("cloud-parent", None, Some("cloud-session"), None, None).unwrap();
         let cwd = unrelated.to_string_lossy().into_owned();
         let mut standalone = create_child(&core.device_id, "standalone", "parent", &cwd);
         standalone.as_object_mut().unwrap().remove("parentChatId");
-        let mut cloud = create_child(&core.device_id, "cloud", "parent", &cwd);
-        cloud["cloud"] = json!(true);
         let mut cloud_inherited = create_child(
             &core.device_id,
             "cloud-inherited",
@@ -977,7 +953,7 @@ mod tests {
         );
         cloud_inherited.as_object_mut().unwrap().remove("deviceId");
         let remote = create_child("another-device", "remote", "parent", &cwd);
-        for params in [standalone, cloud, cloud_inherited, remote] {
+        for params in [standalone, cloud_inherited, remote] {
             let gated = with_caller(agent("parent"), async {
                 rpc.agent_gate(methods::MUTATE, params)
             })
@@ -1371,7 +1347,6 @@ mod tests {
             agent("bold"),
             agent("missing"),
             Caller::Agent { chat: None },
-            agent(&format!("{}1", zeron_proto::voice::ORCHESTRATOR_CHAT_PREFIX)),
         ] {
             for target in ["careful", "bold", "configless", "missing"] {
                 for config in [
@@ -1584,7 +1559,6 @@ mod tests {
             for caller in [
                 agent("main"),
                 Caller::Agent { chat: None },
-                Caller::Agent { chat: Some(format!("{}1", zeron_proto::voice::ORCHESTRATOR_CHAT_PREFIX)) },
             ] {
                 let refused = add(caller.clone(), json!({"path": path, "anywhere": true})).await;
                 assert!(

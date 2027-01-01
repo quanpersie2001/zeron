@@ -149,35 +149,28 @@ describe("grants", () => {
 describe("runner callers", () => {
   it("may not call admin methods", async () => {
     const { userId, caller } = await setup();
-    const cloud = await enroll(caller, "cloud");
-    const runner = runnerCaller(userId, cloud.deviceId);
+    const secondDevice = await enroll(caller, "laptop");
+    const runner = runnerCaller(userId, secondDevice.deviceId);
     const refusals = await Promise.all([
       vault().status(runner),
-      vault().putCredential(runner, "anthropic-key", { material: { key: KEY }, authorizedDevices: [cloud.deviceId] }),
-      vault().authorize(runner, "anthropic-key", [cloud.deviceId]),
+      vault().putCredential(runner, "anthropic-key", { material: { key: KEY }, authorizedDevices: [secondDevice.deviceId] }),
+      vault().authorize(runner, "anthropic-key", [secondDevice.deviceId]),
       vault().disconnect(runner, "anthropic-key"),
-      vault().enrollDevice(runner, { deviceId: "cloud-2", kind: "cloud", publicKey: cloud.publicKey }),
-      vault().revokeDevice(runner, cloud.deviceId),
+      vault().enrollDevice(runner, { deviceId: "device-2", kind: "laptop", publicKey: secondDevice.publicKey }),
+      vault().revokeDevice(runner, secondDevice.deviceId),
       vault().setDisabled(runner, false),
-      vault().githubDeviceStart(runner, [cloud.deviceId]),
+      vault().githubDeviceStart(runner, [secondDevice.deviceId]),
       vault().githubDevicePoll(runner, "A".repeat(22))
     ]);
     for (const result of refusals) expect(result).toMatchObject({ ok: false, error: "forbidden", status: 403 });
   });
 
-  it("may grant only for their own device", async () => {
-    const { userId, caller, device: laptop } = await withKey();
-    const cloud = await enroll(caller, "cloud");
-    value(await vault().authorize(caller, "anthropic-key", [laptop.deviceId, cloud.deviceId]));
-    const runner = runnerCaller(userId, cloud.deviceId);
-
-    const forLaptop = await signedGrant(laptop, userId, "anthropic-key");
-    expect(await vault().grant(runner, forLaptop)).toMatchObject({ ok: false, error: "forbidden", status: 403 });
-
-    const own = value(await vault().grant(runner, await signedGrant(cloud, userId, "anthropic-key")));
-    expect(own.accessToken).toBe(KEY);
+  it("refuses device tokens even for a valid signature from the same device", async () => {
+    const { userId, device } = await withKey();
+    const token = runnerCaller(userId, device.deviceId);
+    const result = await vault().grant(token, await signedGrant(device, userId, "anthropic-key"));
+    expect(result).toMatchObject({ ok: false, error: "forbidden" });
   });
-
   it("must carry a device id", async () => {
     const { userId, device } = await withKey();
     const result = await vault().grant(

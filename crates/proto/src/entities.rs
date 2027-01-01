@@ -385,7 +385,8 @@ where
 
 impl Chat {
     pub fn is_top_level(&self) -> bool {
-        self.parent_chat_id.is_none() && !crate::voice::is_orchestrator_chat(&self.id)
+        // Keep legacy call transcripts out of the chat list.
+        self.parent_chat_id.is_none() && !self.id.starts_with("voice-orchestrator-")
     }
 
     pub fn on_chat2(&self) -> bool {

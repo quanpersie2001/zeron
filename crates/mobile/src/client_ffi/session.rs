@@ -353,7 +353,6 @@ pub struct TranscriptStatus {
     pub working: bool,
     pub working_since_ms: Option<i64>,
     pub last_entry_id: Option<String>,
-    pub restored_at_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -461,12 +460,7 @@ impl SessionHandle {
             working: snap.working,
             working_since_ms: snap.working_since_ms,
             last_entry_id: snap.entries.last().map(|e| e.id.clone()),
-            restored_at_ms: snap.restored_at_ms,
         }
-    }
-
-    pub fn dismiss_restored_note(&self) {
-        self.inner.dismiss_restored_note();
     }
 
     pub fn message_text(&self, entry_id: String) -> Option<String> {

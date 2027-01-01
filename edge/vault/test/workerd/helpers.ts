@@ -41,7 +41,7 @@ export const signedGrant = async (
   ...(repo !== undefined ? { repo } : {})
 });
 
-export const setup = async (kind: "laptop" | "cloud" = "laptop") => {
+export const setup = async (kind: "laptop" = "laptop") => {
   const userId = `user_${crypto.randomUUID()}`;
   const caller = userCaller(userId);
   const device = await makeDevice(`${kind}-${crypto.randomUUID()}`);
@@ -49,7 +49,7 @@ export const setup = async (kind: "laptop" | "cloud" = "laptop") => {
   return { userId, caller, device };
 };
 
-export const enroll = async (caller: VaultCaller, kind: "laptop" | "cloud" = "laptop") => {
+export const enroll = async (caller: VaultCaller, kind: "laptop" = "laptop") => {
   const device = await makeDevice(`${kind}-${crypto.randomUUID()}`);
   value(await vault().enrollDevice(caller, { deviceId: device.deviceId, kind, publicKey: device.publicKey }));
   return device;

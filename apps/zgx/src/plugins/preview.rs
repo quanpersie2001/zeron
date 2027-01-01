@@ -59,18 +59,9 @@ pub const BLOCKED: &[&str] = &[
     "sessions.remove_device",
     "projects.clone",
     "projects.delete",
-    "github.disconnect",
-    "github.forget",
     "engine.restart",
     "settings.agent_launch",
     "settings.agent_models",
-    "billing.checkout",
-    "cloud.wake",
-    "cloud.sleep",
-    "cloud.retry",
-    "cloud.set_machine",
-    "cloud.set_reach",
-    "cloud.set_session_reach",
     "mcp.upsert",
     "mcp.set_enabled",
     "mcp.delete",
@@ -1493,7 +1484,7 @@ return ui.column { P {} }"#;
             assert!(refuse(action).is_ok(), "nothing in preview: {action} allowed");
         }
         set(Some(Preview { id: "agent".into(), name: "Agent's".into() }));
-        for action in ["terminal.start", "terminal.write", "account.sign_out", "account.delete", "plugins.install", "templates.use", "files.write", "chat.send", "chat.respond", "chat.open_url", "chat.retry", "chat.queue_edit", "chat.queue_finish", "chat.configure", "files.open_external", "github.forget", "github.disconnect", "settings.agent_launch", "acp_registry.rename_own"] {
+        for action in ["terminal.start", "terminal.write", "account.sign_out", "account.delete", "plugins.install", "templates.use", "files.write", "chat.send", "chat.respond", "chat.open_url", "chat.retry", "chat.queue_edit", "chat.queue_finish", "chat.configure", "files.open_external", "settings.agent_launch", "acp_registry.rename_own"] {
             assert!(refuse(action).is_err(), "{action}");
         }
         for action in ["files.read", "files.list", "chat.open", "appearance", "templates.review", "sessions.seen"] {
@@ -1706,7 +1697,7 @@ return ui.column {{ ui.text {{ id = "out", function() return out:get() end }} }}
             assert!(!app.text("out").contains("is a preview"), "{action} without a preview: {}", app.text("out"));
             assert_eq!(app.error(), None, "{action}");
         }
-        for action in ["github.disconnect", "sessions.delete", "plugins.set_off"] {
+        for action in ["sessions.delete", "plugins.set_off"] {
             set(Some(sleek()));
             assert!(refuse(action).is_err(), "{action}");
             set(None);

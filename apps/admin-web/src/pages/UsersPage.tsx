@@ -25,7 +25,6 @@ const reportSummary = (r: Record<string, number> | null): string => {
   ];
   if (r.chatsSkipped) parts.push(`${r.chatsSkipped} foreign chats skipped`);
   if (r.vaultPendingRevocations) parts.push(`${r.vaultPendingRevocations} GitHub revocations retrying`);
-  if (r.cloudSessionsLeft) parts.push(`${r.cloudSessionsLeft} cloud machines still stopping`);
   return parts.join(" · ");
 };
 
@@ -208,8 +207,7 @@ export function UsersPage(props: UsersPageProps) {
                     we purge their profile, username, avatar and organization memberships;
                     their chats, projects, devices, attachments, error reports and backups;
                     their connected agent, GitHub and MCP credentials (GitHub tokens are
-                    revoked); and their Cloud machines. Billing records are kept as tax law
-                    requires. This can't be undone.
+                    revoked). This can't be undone.
                   </p>
                   <Show when={latest()}>
                     {(d) => (

@@ -6,7 +6,7 @@ import { connectionAad } from "../../src/connections";
 import { envelopeKid, loadKeyring, open, sealJson } from "../../src/crypto";
 import { connectionsStub, devicesStub } from "../../src/names";
 import { makeDevice, type TestDevice } from "../support";
-import { enroll, json, mockUpstream, nextTs, runnerCaller, setup, value, vault } from "./helpers";
+import { enroll, json, mockUpstream, nextTs, setup, value, vault } from "./helpers";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -41,7 +41,7 @@ const signedConnGrantMany = async (
 const enrollChild = async (caller: VaultCaller, parentId: string) => {
   const child = await makeDevice(`session-${crypto.randomUUID()}`);
   value(
-    await vault().enrollDevice(caller, { deviceId: child.deviceId, kind: "cloud", publicKey: child.publicKey, parentId })
+    await vault().enrollDevice(caller, { deviceId: child.deviceId, kind: "laptop", publicKey: child.publicKey, parentId })
   );
   return child;
 };
@@ -310,12 +310,11 @@ describe("VaultConnections CRUD, views & encryption", () => {
 });
 
 describe("VaultConnections grants, device authorization, runners & kill switches", () => {
-  it("enforces wildcard '*', explicit laptop, and Cloud parent/child authorization plus batch grants", async () => {
+  it("enforces wildcard '*', explicit laptop, and device parent/child authorization plus batch grants", async () => {
     const { userId, caller, device: laptop } = await setup("laptop");
     const otherLaptop = await enroll(caller, "laptop");
-    const cloudParentId = `cloud-${crypto.randomUUID()}`;
-    const cloudChild = await enrollChild(caller, cloudParentId);
-    const runner = runnerCaller(userId, cloudChild.deviceId);
+    const parentId = `device-${crypto.randomUUID()}`;
+    const childDevice = await enrollChild(caller, parentId);
 
     value(
       await vault().putConnection(caller, "mcp:all", {
@@ -335,12 +334,12 @@ describe("VaultConnections grants, device authorization, runners & kill switches
       })
     );
     value(
-      await vault().putConnection(caller, "mcp:cloud-only", {
+      await vault().putConnection(caller, "mcp:device-only", {
         name: "Cloud Only",
-        url: "https://cloud.example.com/mcp",
+        url: "https://secondDevice.example.com/mcp",
         authKind: "headers",
-        authorizedDevices: [cloudParentId],
-        material: { kind: "headers", headers: { Authorization: "Bearer cloud" } }
+        authorizedDevices: [parentId],
+        material: { kind: "headers", headers: { Authorization: "Bearer secondDevice" } }
       })
     );
     value(
@@ -352,47 +351,24 @@ describe("VaultConnections grants, device authorization, runners & kill switches
       })
     );
 
-    const runnerList = value(await vault().listConnections(runner));
-    expect(runnerList.disabled).toBe(false);
-    expect(runnerList.connections.map((c) => c.id).sort()).toEqual(["mcp:all", "mcp:cloud-only"]);
-
-    expect(
-      await vault().putConnection(runner, "mcp:evil", { name: "Evil", url: "https://evil.example.com/mcp", authKind: "none" })
-    ).toMatchObject({ ok: false, error: "forbidden", status: 403 });
-    expect(await vault().updateConnection(runner, "mcp:all", { enabled: false })).toMatchObject({
-      ok: false,
-      error: "forbidden",
-      status: 403
-    });
-    expect(await vault().deleteConnection(runner, "mcp:all")).toMatchObject({ ok: false, error: "forbidden", status: 403 });
-    expect(await vault().disconnectConnectionAuth(runner, "mcp:all")).toMatchObject({
-      ok: false,
-      error: "forbidden",
-      status: 403
-    });
-
-    expect(
-      await vault().grantConnection(runner, await signedConnGrant(laptop, userId, "mcp:laptop-only"))
-    ).toMatchObject({ ok: false, error: "forbidden", status: 403 });
-
-    const cloudGrant = value(
-      await exports.VaultApi.grantConnection(runner, await signedConnGrant(cloudChild, userId, "mcp:cloud-only"))
+    const childGrant = value(
+      await exports.VaultApi.grantConnection(caller, await signedConnGrant(childDevice, userId, "mcp:device-only"))
     );
-    expect(cloudGrant.headers).toEqual({ Authorization: "Bearer cloud" });
+    expect(childGrant.headers).toEqual({ Authorization: "Bearer secondDevice" });
 
     const batch = value(
       await vault().grantConnections(
-        runner,
-        await signedConnGrantMany(cloudChild, userId, [
+        caller,
+        await signedConnGrantMany(childDevice, userId, [
           "mcp:all",
-          "mcp:cloud-only",
+          "mcp:device-only",
           "mcp:laptop-only",
           "mcp:disabled-conn",
           "mcp:nonexistent"
         ])
       )
     );
-    expect(batch.grants.map((g) => g.id).sort()).toEqual(["mcp:all", "mcp:cloud-only"]);
+    expect(batch.grants.map((g) => g.id).sort()).toEqual(["mcp:all", "mcp:device-only"]);
     expect(batch.missing).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ id: "mcp:laptop-only", error: "not_authorized" }),
@@ -407,18 +383,17 @@ describe("VaultConnections grants, device authorization, runners & kill switches
       error: "not_authorized",
       status: 403
     });
-    expect(await vault().grantConnection(caller, await signedConnGrant(otherLaptop, userId, "mcp:cloud-only"))).toMatchObject({
+    expect(await vault().grantConnection(caller, await signedConnGrant(otherLaptop, userId, "mcp:device-only"))).toMatchObject({
       ok: false,
       error: "not_authorized",
       status: 403
     });
   });
 
-  it("blocks grants and runner listing on device/parent revocation and kill switches, while allowing cleanup", async () => {
+  it("blocks grants on device/parent revocation and kill switches, while allowing cleanup", async () => {
     const { userId, caller, device: laptop } = await setup("laptop");
-    const cloudParentId = `cloud-${crypto.randomUUID()}`;
-    const cloudChild = await enrollChild(caller, cloudParentId);
-    const runner = runnerCaller(userId, cloudChild.deviceId);
+    const parentId = `device-${crypto.randomUUID()}`;
+    const childDevice = await enrollChild(caller, parentId);
 
     value(
       await vault().putConnection(caller, "mcp:one", {
@@ -437,13 +412,8 @@ describe("VaultConnections grants, device authorization, runners & kill switches
       })
     );
 
-    value(await vault().revokeDevice(caller, cloudParentId));
-    expect(await vault().grantConnection(runner, await signedConnGrant(cloudChild, userId, "mcp:one"))).toMatchObject({
-      ok: false,
-      error: "device_revoked",
-      status: 403
-    });
-    expect(await vault().listConnections(runner)).toMatchObject({
+    value(await vault().revokeDevice(caller, parentId));
+    expect(await vault().grantConnection(caller, await signedConnGrant(childDevice, userId, "mcp:one"))).toMatchObject({
       ok: false,
       error: "device_revoked",
       status: 403
@@ -471,7 +441,6 @@ describe("VaultConnections grants, device authorization, runners & kill switches
       error: "disabled",
       status: 403
     });
-    expect(await vault().listConnections(runner)).toMatchObject({ ok: false, error: "disabled", status: 403 });
 
     const whileDisabled = value(await vault().listConnections(caller));
     expect(whileDisabled.disabled).toBe(true);
@@ -486,7 +455,7 @@ describe("VaultConnections OAuth single-flight refresh & SSRF defense", () => {
 
   it("does not refresh when token has > 5 min left; shares ONE refresh across concurrent grants with rotating refresh_token", async () => {
     const { userId, caller, device: laptop } = await setup("laptop");
-    const cloud = await enroll(caller, "cloud");
+    const secondDevice = await enroll(caller, "laptop");
 
     value(
       await vault().putConnection(caller, "mcp:oauth", {
@@ -559,7 +528,7 @@ describe("VaultConnections OAuth single-flight refresh & SSRF defense", () => {
 
     let secondSettled = false;
     const second = vault()
-      .grantConnection(caller, await signedConnGrant(cloud, userId, "mcp:oauth"))
+      .grantConnection(caller, await signedConnGrant(secondDevice, userId, "mcp:oauth"))
       .finally(() => (secondSettled = true));
 
     await new Promise((resolve) => setTimeout(resolve, 100));
@@ -729,7 +698,7 @@ describe("VaultConnections OAuth single-flight refresh & SSRF defense", () => {
 
   it("skips redundant forceRefresh when vault generation already advanced past failedGeneration", async () => {
     const { userId, caller, device: laptop } = await setup("laptop");
-    const cloud = await enroll(caller, "cloud");
+    const secondDevice = await enroll(caller, "laptop");
 
     value(
       await vault().putConnection(caller, "mcp:dedup", {
@@ -759,10 +728,10 @@ describe("VaultConnections OAuth single-flight refresh & SSRF defense", () => {
     expect(g2).toMatchObject({ headers: { Authorization: "Bearer at-gen2" }, generation: 2 });
     expect(upstream.count(TOKEN_URL)).toBe(1);
 
-    const g2FromCloud = value(
-      await vault().grantConnection(caller, await signedConnGrant(cloud, userId, "mcp:dedup", undefined, true, 1))
+    const g2FromDevice = value(
+      await vault().grantConnection(caller, await signedConnGrant(secondDevice, userId, "mcp:dedup", undefined, true, 1))
     );
-    expect(g2FromCloud).toMatchObject({ headers: { Authorization: "Bearer at-gen2" }, generation: 2 });
+    expect(g2FromDevice).toMatchObject({ headers: { Authorization: "Bearer at-gen2" }, generation: 2 });
     expect(upstream.count(TOKEN_URL)).toBe(1);
   });
 
